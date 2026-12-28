@@ -27,7 +27,7 @@ pub struct State {
     pub(crate) menu: Option<Menu>,
     /// Where the window was at the last frame.
     place: Option<Place>,
-    /// Replies on their way to the agent, by their ids.
+    /// Replies that the agent may not have read, by their ids.
     replies: HashMap<String, Sending>,
     /// Changes that the tracker hasn't answered yet.
     saves: HashMap<Ticket, Saving>,
@@ -321,7 +321,12 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 Message::Reply(_) => before_turn(s.store(), session, message.id()),
                 _ => Some(message.id().to_owned()),
             };
-            let room = s.conversation_mut().room_mut(session);
+            let state = s.conversation_mut();
+            // Whatever the agent answers now, it has read all that was sent before.
+            if matches!(**message, Message::Reply(_)) {
+                state.replies.retain(|id, sending| sending.session != *session || id.as_str() > message.id());
+            }
+            let room = state.room_mut(session);
             // The ids grow with the order that the messages came in.
             if room.newest.as_deref().is_none_or(|newest| newest < message.id()) {
                 room.newest = Some(message.id().to_owned());
@@ -351,10 +356,8 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 s.insert(&session, Insert::Text(text), tx);
             }
         }
-        Update::Sent { session, message } => {
-            s.conversation_mut().replies.remove(message);
-            remember_sent(s, session, message);
-        }
+        // A stop can still overtake it. Then it comes back as not sent.
+        Update::Sent { session, message } => remember_sent(s, session, message),
         Update::NotSent { session, message, .. } => {
             if let Some(sending) = s.conversation_mut().replies.remove(message) {
                 s.save(Change::Remove { id: sending.record });

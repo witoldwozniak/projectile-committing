@@ -549,6 +549,27 @@ fn a_refused_reply_comes_back_before_what_was_typed_since() {
 }
 
 #[test]
+fn a_reply_that_a_stop_overtakes_comes_back_until_the_agent_has_read_it() {
+    let sent = |answered: bool| {
+        let mut s = chat(Look::dark());
+        crate::actions::begin_reply(&mut s, &On::new(ROOM, "m08"));
+        crate::state::tests_reply(&mut s, ROOM, "Which map?");
+        crate::actions::send_reply(&mut s, ROOM, "m08", false);
+        let (session, message) = (ROOM.to_owned(), "msg_0".to_owned());
+        let tx = &mut Tx::default();
+        tell(&mut s, Update::Sent { session: session.clone(), message: message.clone() }, tx);
+        let id = if answered { "msg_1" } else { "m12" };
+        let answer = Box::new(reply(id, 16, 1, vec![text("The old one.")]));
+        tell(&mut s, Update::Message { session: session.clone(), message: answer }, tx);
+        let why = Refusal::Failed("it was stopped".into());
+        tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), why }, tx);
+        draft(&s, "m08")
+    };
+    assert_eq!(sent(false), "Which map?", "what the agent said was older");
+    assert_eq!(sent(true), "");
+}
+
+#[test]
 fn half_a_reply_stays_when_its_thread_is_folded_or_another_is_begun() {
     let mut drawn = scene("conversation/chat");
     press(&mut drawn, "m08", "reply-to-m08");
