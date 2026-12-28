@@ -468,7 +468,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Editors**
 
 - Problem: the user can only look at what agents make, and can't make things together with them.
-- Check: for each of Docs, Slides, Whiteboard, Data, Design, Sheets and 3D Builds: a new one can be made from the display, the user and an agent can both change it, it is saved as a plain file in an open format, closing and opening it loses nothing, and an agent can make and change it with its file tools alone. A sheet keeps its formulas. Slides export to PDF.
+- Check: for each of Docs, Slides, Whiteboard, Data, Design, Sheets and 3D Builds: a new one can be made from the display, the user and an agent can both change it, it is saved as a plain file in an open format, closing and opening it loses nothing, and an agent can make and change it with its file tools alone. A sheet keeps its formulas. Slides export to PDF. A database in Data is only looked at and commented on, and agents change it with their own tools.
 - Scope: 3D Builds are Blender files that an agent makes through Baku. The display shows pictures that Baku renders with its `views` setting, which takes any viewpoint, so turning the model asks for a new picture. Its live connection can't do that: it uses only the scene's own camera. This part opens the file in Baku when it is closed. Baku is installed beside the app as a program of its own. Design is commented on, not dragged around. An editor from outside must be open source and work without the network.
 - Pointers: the Display part's shared editing; "Files made on the display".
 - Carries out: what the display shows.
