@@ -1,6 +1,6 @@
-// Keeps the canvas of each conversation and thread, and changes one at a time.
+// Keeps the display of each conversation and thread, and changes one at a time.
 
-import { type Canvas, EMPTY } from "./layout.ts"
+import { type Canvas, current, EMPTY } from "./layout.ts"
 
 /** The storage of a plugin, as far as it's needed here. */
 export interface Storage {
@@ -22,7 +22,8 @@ export class Store {
 	}
 
 	async read(session: string): Promise<Canvas> {
-		return ((await this.#storage.get(session)) as Canvas | undefined) ?? EMPTY
+		const stored = (await this.#storage.get(session)) as Parameters<typeof current>[0] | undefined
+		return stored ? current(stored) : EMPTY
 	}
 
 	change(session: string, change: (canvas: Canvas) => Canvas): Promise<Canvas> {

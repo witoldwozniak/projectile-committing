@@ -1,12 +1,11 @@
 [
   { "crate": "opencode", "uses": "opencode-kit", "stays": "It is what the adapter is made of" },
   { "crate": "opencode", "uses": "opencode-kernel", "stays": "Reserved for the adapter", "unused": true },
-  { "crate": "opencode", "uses": "terminal", "stays": "Opens terminals and hands them to the display", "unused": true },
-  { "crate": "display", "uses": "browser-pane", "stays": "Behind a wrapper", "unused": true },
-  { "crate": "display", "uses": "terminal", "stays": "Behind a wrapper", "unused": true },
+  { "crate": "opencode", "uses": "terminal", "stays": "Opens terminals and hands them to the display" },
+  { "crate": "display", "uses": "browser-pane", "stays": "Behind a wrapper" },
+  { "crate": "display", "uses": "terminal", "stays": "Behind a wrapper" },
   { "crate": "text-box", "uses": "hex-client", "stays": "Behind a wrapper" },
   { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box"] },
-  { "crate": "projectile-committing", "uses": "opencode-feature-files", "until": ["Display"] },
   { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] },
   { "crate": "projectile-committing", "uses": "opencode-kernel", "until": ["Display"] },
   { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Display"] }

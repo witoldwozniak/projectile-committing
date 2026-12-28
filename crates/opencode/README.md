@@ -8,6 +8,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `engine.rs` | Commands, what arrives, what has to be asked again, and what is news |
 | `translate.rs` | OpenCode's types in ours |
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
+| `authors.rs` | Who wrote a message that OpenCode calls the user's |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
@@ -21,7 +22,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
 | `catalog.rs` | The agents and models of a folder |
 | `display.rs` | Calls to the display's plugin |
-| `terminal.rs` | Terminals for the display. It belongs to that part, and holds only its plan so far |
+| `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it |
 | `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
@@ -50,6 +51,19 @@ What to know about the rest:
   the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show only
   when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show twice
   until that part of the reply ends.
+- **Who wrote a message** (`UserMessage::by`, `authors.rs`): OpenCode gives an agent everything as a message of the
+  user. What this app sends carries a mark in the message's metadata (`projectile-committing-by`), which the agent
+  doesn't see and can't write with OpenCode's tools for sessions. A program that prompts an agent by itself can name
+  itself there: `{"projectile-committing-by": {"program": "its name"}}`. OpenCode marks what an agent sends with its
+  tool for other sessions. Everything else is `Unknown`: what was written in another app of OpenCode, what an agent
+  writes to its thread after the first message, and the text of a shortcut. **The mark is good for showing who wrote
+  something, never for deciding what is allowed.** An agent that may run commands can set it: `opencode api post
+  /api/session/<id>/prompt` finds a server that runs as a service and signs in by itself, and a skill that comes with
+  OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
+- **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
+  `LookUp`. `Open` alone can't tell it from a new one.
+- **How a request ended** (`Ended`) comes right before its `Answered`. A dismissed question is `Unanswered`, whoever
+  dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`.
 - **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's client
   hands on a command without its folder and what stands around it, and a file without its change, so the adapter reads
   the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has no
@@ -82,15 +96,17 @@ What to know about the rest:
   has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
 - **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched, and
   shows no mode.
-- **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What doesn't:**
-  a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its own agent. The
-  adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be faster: **a
-  first call can slip through, and with no window open an agent that may only read can write for its whole run.** While
-  no window is open, nothing brings the rules of any session up to date either. **A session that an agent makes with
-  OpenCode's own tool `opencode.session.create` isn't held to its agent's denials, even with a window open:** it gets the
-  rules of who made it, but no mode, so the adapter leaves it alone and the window shows none. The plugin should close all
-  of that; for a session made this way nobody has tried it yet.
-  While a session has full access on a server without the plugin, `Trouble` says so.
+- **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What
+  doesn't:** a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its
+  own agent. The adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be
+  faster: **a first call can slip through, and with no window open an agent that may only read can write for its whole
+  run.** While no window is open, nothing brings the rules of any session up to date either. The same goes for a session
+  that an agent makes with OpenCode's own tool `opencode.session.create`. It gets the rules of who made it and nothing
+  that says so, so the adapter gives it the mode of a session that works at that moment and whose rules it has. A
+  session that an agent made while no window listened, or in the moment before a new window knows its maker's mode,
+  never gets a mode later. The plugin asks for each action what the acting agent may not do, so it holds both, by its
+  code; nobody has tried it for a session made this way. While a session has full access on a server without the plugin,
+  `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
   adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
   that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,
@@ -129,9 +145,10 @@ What to know about the rest:
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have
   cost comes from the public list of prices at models.dev, which OpenCode reads too. Without it the cost is unknown.
 - Claude's limits come from `claude` (the request `get_usage`) and ChatGPT's from `codex app-server`
-  (`account/rateLimits/read`). Both programs use their own sign-in, and no model is called. `claude` is asked without the person's settings, hooks and
-  MCP servers, which it would start otherwise. Hooks that an organization set for the computer may still run. This works only when the
-  window and the server run on this computer. OpenCode's own plans come from the server.
+  (`account/rateLimits/read`). Both programs use their own sign-in, and no model is called. `claude` is asked without
+  the person's settings, hooks and MCP servers, which it would start otherwise. Hooks that an organization set for the
+  computer may still run. This works only when the window and the server run on this computer. OpenCode's own plans come
+  from the server.
 - Banked resets without a date of expiry are left out, because `BankedReset` has to have one.
 - `src/usage/*.jsonl` hold the answers for the tests. Their shapes are those that both programs describe, with made-up
   numbers: neither was tried with a real subscription.
