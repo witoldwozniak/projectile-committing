@@ -59,7 +59,7 @@ fn compare<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>, steps: &mut
 }
 
 /// Which of `begins` is the one of `part`, looking to both sides of `near`.
-fn find(line: &str, part: &str, begins: &[usize], near: usize, steps: &mut usize) -> Option<usize> {
+fn find(line: &str, part: &str, begins: &[Begin], near: usize, steps: &mut usize) -> Option<usize> {
     if part.is_empty() {
         return None;
     }
@@ -75,15 +75,24 @@ fn find(line: &str, part: &str, begins: &[usize], near: usize, steps: &mut usize
             if *steps > STEPS {
                 return None;
             }
-            if line[begins[at]..].strip_prefix(part).is_some_and(|rest| ends(rest, steps)) {
+            let Begin { at: begin, closes } = begins[at];
+            if line[begin..].strip_prefix(part).is_some_and(|rest| ends(rest, closes, steps)) {
                 return Some(at);
             }
         }
     }
 }
 
+/// Where a command can begin, and what ends it apart from what ends every command: a `)` or a backtick, when it stands
+/// between two of them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Begin {
+    at: usize,
+    closes: Option<char>,
+}
+
 /// Whether a command ends before `rest`.
-fn ends(rest: &str, steps: &mut usize) -> bool {
+fn ends(rest: &str, closes: Option<char>, steps: &mut usize) -> bool {
     let mut left = rest;
     loop {
         let next = left.trim_start_matches([' ', '\t']);
@@ -95,7 +104,10 @@ fn ends(rest: &str, steps: &mut usize) -> bool {
     }
     *steps += (rest.len() - left.len()) / 16;
     let comment = left.len() < rest.len() && left.starts_with('#');
-    comment || left.is_empty() || left.starts_with([';', '&', '|', ')', '`', '\n'])
+    comment
+        || left.is_empty()
+        || left.starts_with([';', '&', '|', '\n'])
+        || closes.is_some_and(|end| left.starts_with(end))
 }
 
 /// What the text at some place stands in.
@@ -111,6 +123,8 @@ enum Inside {
     Test,
     /// `${…}`, and whether that stands in quotes.
     Value(bool),
+    /// `$[…]`, an old way to write a sum, and whether that stands in quotes.
+    Sum(bool),
     Ticks,
     Quotes,
     /// The text for a program, in which only `$(…)` and the like still run.
@@ -126,7 +140,7 @@ impl Inside {
     }
 
     fn quoted(self) -> bool {
-        matches!(self, Inside::Quotes | Inside::Text | Inside::Value(true))
+        matches!(self, Inside::Quotes | Inside::Text | Inside::Value(true) | Inside::Sum(true))
     }
 }
 
@@ -144,7 +158,7 @@ enum Head {
 const LEADS: [&str; 13] = ["if", "then", "elif", "else", "while", "until", "do", "!", "{", "}", "done", "fi", "esac"];
 
 /// Where a command can begin in `line`, from the first to the last.
-fn begins_of(line: &str) -> Vec<usize> {
+fn begins_of(line: &str) -> Vec<Begin> {
     let mut found = Vec::new();
     read(line, 0..line.len(), None, 0, &mut found);
     found.sort_unstable();
@@ -163,7 +177,7 @@ struct Follows {
 
 /// Adds to `found` where commands begin in `range`, which stands in `start` as a whole. It ends early when a text for a
 /// program has no end.
-fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, found: &mut Vec<usize>) {
+fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, found: &mut Vec<Begin>) {
     let mut inside: Vec<(Inside, Head)> = start.map(|start| (start, Head::None)).into_iter().collect();
     let mut ticks = 0;
     let mut follows: Vec<Follows> = Vec::new();
@@ -230,7 +244,12 @@ fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, fo
             }
             word = Some(here);
             if first && runs {
-                found.push(here);
+                let closes = match top {
+                    Some(Inside::Group | Inside::Result) => Some(')'),
+                    Some(Inside::Ticks) => Some('`'),
+                    _ => None,
+                };
+                found.push(Begin { at: here, closes });
             }
         }
 
@@ -266,6 +285,9 @@ fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, fo
             }
             '{' if before == Some('$') => inside.push((Inside::Value(quoted), head)),
             '}' if matches!(top, Some(Inside::Value(_))) => (_, head) = inside.pop().expect("it stands in a value"),
+            '[' if before == Some('$') => inside.push((Inside::Sum(quoted), head)),
+            '[' if matches!(top, Some(Inside::Sum(_))) => inside.push((Inside::Sum(quoted), head)),
+            ']' if matches!(top, Some(Inside::Sum(_))) => (_, head) = inside.pop().expect("it stands in a sum"),
             // A sum.
             '(' if before == Some('$') && next == Some('(') => inside.push((Inside::Other, head)),
             '(' if before == Some('$') || (!quoted && matches!(before, Some('<' | '>'))) => {
@@ -274,13 +296,16 @@ fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, fo
             }
             _ if quoted => {}
             ')' if top == Some(Inside::Case) => (first, word) = (true, None),
-            ')' => {
-                let ended = inside.pop();
-                head = ended.map_or(Head::None, |(_, head)| head);
-                // What a group reads or writes can follow on it. One that nothing opened ends nothing.
-                first = matches!(ended, None | Some((Inside::Group, _)));
+            ')' if matches!(top, Some(Inside::Group | Inside::Result | Inside::Other)) => {
+                let (ended, of) = inside.pop().expect("it stands in brackets");
+                head = of;
+                // What a group reads or writes can follow on it.
+                first = ended == Inside::Group;
                 word = (!first).then_some(here);
             }
+            // Nothing opened it, or it is a letter like any other, as in `${a:-)}`.
+            ')' => first = false,
+            '(' if matches!(top, Some(Inside::Value(_) | Inside::Sum(_))) => {}
             '(' if !runs => inside.push((Inside::Other, head)),
             '(' if first && word.is_none() && next == Some('(') => inside.push((Inside::Other, head)),
             '(' if first && word.is_none() => {
@@ -421,6 +446,8 @@ mod tests {
     /// An agent can write any line, and the window waits for the answer.
     #[test]
     fn a_long_line_takes_few_steps() {
+        /// About 6 ms.
+        const LIMIT: usize = 1_120_000;
         let steps = |line: &str, parts: &[&str]| {
             let mut steps = 0;
             (compare(line, parts.iter().copied(), &mut steps), steps)
@@ -435,12 +462,12 @@ mod tests {
             // The other way round, no next one stands beside the last.
             let turned: Vec<&str> = parts.iter().rev().copied().collect();
             let (_, taken) = steps(&line, &turned);
-            assert!(taken <= STEPS + line.len(), "{taken} steps");
+            assert!(taken <= LIMIT, "{taken} steps");
         }
         // One that is nowhere, and one that stands only in the last quotes.
         let line = format!("{} '; b'", "a;".repeat(30_000));
         assert_eq!(steps(&line, &["b"; 1000]).0, Fits::Unsure);
-        assert!(steps(&line, &["b"; 1000]).1 <= STEPS + line.len());
+        assert!(steps(&line, &["b"; 1000]).1 <= LIMIT);
         assert_eq!(steps(&line, &["c"; 1000]).0, Fits::No);
     }
 
@@ -481,6 +508,9 @@ mod tests {
             ("[[ a && b ]] && rm x", "rm x"),
             ("echo $((1 << 2)); rm x", "rm x"),
             ("echo ${A:-$(rm x)}", "rm x"),
+            ("echo ${a:-(} ; rm x", "rm x"),
+            ("echo $[a[1] + 2]; rm x", "rm x"),
+            ("a=`rm x`", "rm x"),
             ("echo \"${A:-it's}\"; rm x", "rm x"),
             ("echo $'it\\'s'; rm x", "rm x"),
             ("rm x # why", "rm x"),
@@ -508,6 +538,13 @@ mod tests {
             ("cat <<END\nrm x", "rm x"),
             ("[[ a && rm x ]]", "rm x"),
             ("echo ${A:-; rm x}", "rm x"),
+            ("echo ${a:-);mk;}", "mk"),
+            ("echo ${a:-(};mk", "a"),
+            ("mk`echo x`", "mk"),
+            ("case x in mk) ;; esac", "mk"),
+            ("echo $[1;mk;]", "mk"),
+            ("echo \"$[a[1];mk;]\"", "mk"),
+            ("a) ; b)", "b"),
             ("echo \"${A:-; rm x}\"", "rm x"),
             ("list=(rm x)", "rm x"),
             ("list=(a; rm x)", "rm x"),
