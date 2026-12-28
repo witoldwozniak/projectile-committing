@@ -456,6 +456,14 @@ mod tests {
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
 
     #[test]
+    fn an_approval_says_what_is_there_only_in_part() {
+        let approval = json!({"id": "p", "sessionID": "s", "action": "edit", "resources": ["a"]});
+        let rest = Rest { cut: vec!["a".into()], ..Rest::default() };
+        let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &rest).ask else { panic!() };
+        assert_eq!(approval.cut, ["a"]);
+    }
+
+    #[test]
     fn what_is_outside_a_repository_has_no_project() {
         let entry = |id: &str| parse_project(&json!({"id": id, "canonical": "/", "vcs": "git", "time": {}})).unwrap();
         assert_eq!(project(&entry("global")), None);

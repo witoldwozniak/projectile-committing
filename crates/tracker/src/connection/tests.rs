@@ -348,9 +348,40 @@ fn a_change_is_done_when_the_window_has_seen_it() {
     shared.wait(Ticket(1), Until::Revision(6));
     shared.wait(Ticket(2), Until::Gone("reaction_1".into()));
     shared.wait(Ticket(3), Until::Revision(4));
-    shared.pass_on(5, Update::Removed("reaction_1".into()));
+    shared.pass_on(5, Update::Removed { id: "reaction_1".into(), revision: 5 });
     shared.pass_on(6, Update::Record(read("reaction_2", 6)));
     let done: Vec<usize> =
         connection.poll().iter().map(|u| if let Update::Done(t) = u { t.0 as usize } else { 0 }).collect();
     assert_eq!(done, [0, 3, 0, 2, 0, 1]);
+}
+
+#[test]
+fn a_refusal_tells_first_that_the_record_is_gone() {
+    let refused = |body: Value| {
+        let (folder, asked) = answering(vec![whole(409, &body)]);
+        let mut connection = Connection::new(folder.access());
+        let (shared, _to_send) = connection.start.take().unwrap();
+        shared.seen().reach = Reach::There(read(&folder.access()).unwrap());
+        let made = make(&shared, Change::Remove { id: "issue_1".into(), revision: 1 });
+        assert_eq!(made.err(), Some(Refusal::Changed("no".into())));
+        asked.join().unwrap();
+        connection.poll()
+    };
+    let gone = json!({"error": "conflict", "message": "no", "record": null, "removed": 7});
+    assert_eq!(refused(gone), [Update::Removed { id: "issue_1".into(), revision: 7 }]);
+    let older = json!({"error": "conflict", "message": "no", "record": null});
+    assert_eq!(refused(older), [], "an older tracker doesn't say the number");
+}
+
+#[test]
+fn a_removal_from_another_tracker_is_not_passed_on() {
+    let mut connection = Connection::new("nowhere".into());
+    let (shared, _to_send) = connection.start.take().unwrap();
+    let access = |url: &str| Access { url: url.into(), tokens: tokens(), proof: String::new() };
+    shared.gone(&access("before"), "issue_1".into(), 7);
+    shared.seen().reach = Reach::There(access("now"));
+    shared.gone(&access("before"), "issue_1".into(), 7);
+    assert_eq!(connection.poll(), []);
+    shared.gone(&access("now"), "issue_1".into(), 7);
+    assert_eq!(connection.poll().len(), 1);
 }

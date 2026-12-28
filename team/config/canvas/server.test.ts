@@ -46,6 +46,16 @@ test("what can't be done is refused with its reason", async () => {
 	expect((await rpc("show", { session, item: { kind: "tv" }, beside: false })).body.message).toContain("doesn't know")
 })
 
+test("a page of the project gets a file that agents may read, and no other", async () => {
+	expect(await rpc("beside", { path: "plan.md" })).toEqual({ status: 200, body: { output: { data: btoa("# Plan") } } })
+	writeFileSync(join(server.home, ".env"), "secret")
+	for (const [path, why] of [["gone.css", "There is no file"], [".env", "A page doesn't get"], ["/etc/hostname", "outside the project"]]) {
+		const { status, body } = await rpc("beside", { path })
+		expect([status, body.type]).toEqual([400, "refused"])
+		expect(body.message).toContain(why!)
+	}
+})
+
 test("each change is announced with the whole canvas", async () => {
 	const stop = new AbortController()
 	const events = await server.call("GET", "event", undefined, stop.signal)

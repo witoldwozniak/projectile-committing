@@ -1,0 +1,31 @@
+[package]
+name = "voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Tests with the real models, which are downloaded once: `cargo test -p voice --features models --release`.
+models = []
+
+# It runs beside the window and never in a browser, where it is an empty program.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2 = "1"
+libc = "0.2"
+# The library itself is downloaded with the models and opened when it is needed, so building needs no network.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-20"] }
+ptts = { version = "0.10", features = ["hf"] }
+rand = "0.9"
+# The same Rune as in the workspace.
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rustfft = "6"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+sonora = "0.3"
+sonora-common-audio = "0.3"
+tar = "0.4"
+unicode-normalization = "0.1"
+ureq = "3"
+voice-wire = { path = "wire" }

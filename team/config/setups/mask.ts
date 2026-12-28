@@ -15,7 +15,7 @@ import { type Handed, PIPE } from "./shells.ts"
 
 const FILTER = "--filter"
 
-const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, ...rest } = process.env
+const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, PROJECTILE_COMMITTING_CALL: _, ...rest } = process.env
 const env: Record<string, string | undefined> = rest
 delete env.BUN_BE_BUN
 const instead = Buffer.from(HIDDEN)

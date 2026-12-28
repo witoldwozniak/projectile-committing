@@ -3,16 +3,20 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
-import { Shells } from "./shells.ts"
+import { KEY, Shells } from "./shells.ts"
 
 const shells = new Shells()
 afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
-const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => [shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide }).path, "-c", command]
+const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
+	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide })
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH, [KEY]: key } }
+}
 
 async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
-	const child = Bun.spawn(started(command, secrets, hide), { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+	const { words, env } = started(command, secrets, hide)
+	const child = Bun.spawn(words, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
@@ -65,7 +69,8 @@ test("all that the shell wrote is there when it ends, also when the filter is sl
 	try {
 		// Into a file, which has what was written until now and nothing that is still on its way.
 		const out = join(folder, "out")
-		const child = Bun.spawn(started("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", secrets), { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
+		const { words, env } = started("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", secrets)
+		const child = Bun.spawn(words, { env, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
 		await child.exited
 		const said = readFileSync(out, "utf8")
 		expect(said.slice(-20)).toEndWith("the end\n")

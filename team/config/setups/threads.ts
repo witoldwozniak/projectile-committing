@@ -6,7 +6,8 @@
 
 import { existsSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { denied, last, type Rule } from "./denied.ts"
+import { allowsMore } from "./compare.ts"
+import { last, type Rule } from "./denied.ts"
 import { real } from "./guard.ts"
 
 /** The one that allows the least first, as the window writes them (crates/opencode/src/permissions.rs). */
@@ -14,6 +15,9 @@ const MODES = ["ask_first", "accept_edits", "full_access"]
 const MODE = "projectile-committing-mode"
 
 const INSTEAD = "To give work to somebody else, make a task or write a message with the tracker's tools, or tell the user."
+
+/** Agents that may read the threads of all projects. */
+const READ_ALL: readonly string[] = []
 
 /** What is known of a thread. */
 export interface Thread {
@@ -39,6 +43,8 @@ export interface Known {
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined)
 
+const READS = "Agents read only the threads of their own project. Ask the user when you need something from another one."
+
 /** Why the call isn't allowed, or `undefined`. */
 export async function refused(tool: string, input: unknown, known: Known): Promise<string | undefined> {
 	const given = (input ?? {}) as Record<string, unknown>
@@ -61,11 +67,18 @@ export async function refused(tool: string, input: unknown, known: Known): Promi
 			return target(aim(given))
 		case "automation_create":
 			return target(aim(given))
-		// These change nothing.
+		// It shows those of the project.
 		case "automation_list":
-		case "opencode_session_search":
-		case "opencode_session_read":
 			return undefined
+		// What is private in one project could end up in the public files of another one.
+		case "opencode_session_search":
+		case "opencode_session_read": {
+			if (READ_ALL.includes(known.caller.agent ?? "")) return undefined
+			if (given.scope !== undefined && given.scope !== "project") return READS
+			const id = text(given.sessionID)
+			if (id === undefined || id === known.caller.id) return undefined
+			return (await known.thread(id)).projectID === known.caller.projectID ? undefined : READS
+		}
 		default:
 			return /^(opencode_session|automation)_/.test(tool) ? `Nobody knows here what this tool does to other threads. ${INSTEAD}` : undefined
 	}
@@ -88,13 +101,15 @@ export function isOwn(directory: string, folders: readonly string[]): boolean {
 
 const rulesOf = (id: string | undefined, { agents }: Known) => (id === undefined ? agents[0] : agents.find((agent) => agent.id === id))
 
-/** Why an agent may not start a thread in this role. */
+/** Why an agent may not start a thread in this role. OpenCode gives it the rules of the thread that starts it. */
 function role(id: string | undefined, known: Known) {
 	const [own, other] = [rulesOf(known.caller.agent, known), rulesOf(id, known)]
 	// OpenCode says itself that there is no such agent.
 	if (!other) return undefined
 	if (!own || last(own.permissions, "subagent", other.id)?.effect !== "allow") return `The settings don't let you start the agent "${other.id}". ${INSTEAD}`
-	return lets(other.permissions, own.permissions) ? `The agent "${other.id}" may do things that are denied to you, so you can't start a thread with it. ${INSTEAD}` : undefined
+	const session = known.caller.permissions ?? []
+	const why = wider([other.permissions, session], [own.permissions, session])
+	return why && `The agent "${other.id}" ${why}, so you can't start a thread with it. ${INSTEAD}`
 }
 
 /** Why a thread is out of reach. */
@@ -103,21 +118,22 @@ function more(thread: Thread, known: Known) {
 	if (thread.projectID !== caller.projectID) return `This thread is in another project. ${INSTEAD}`
 	const [own, other] = [rulesOf(caller.agent, known), rulesOf(thread.agent, known)]
 	if (!own || !other) return `Nobody knows what the agent of this thread may do. ${INSTEAD}`
-	const modes = [thread, caller].map(({ metadata }) => metadata?.[MODE]).map((mode) => (mode === undefined ? undefined : MODES.indexOf(String(mode))))
-	const [its, mine] = modes
-	// Without a mode for both, only the same rules are sure to allow no more.
-	const wider = its !== undefined && mine !== undefined ? its < 0 || its > mine : its !== mine || JSON.stringify(thread.permissions ?? []) !== JSON.stringify(caller.permissions ?? [])
-	if (wider) return `This thread may do more without asking than you may. ${INSTEAD}`
-	return lets(other.permissions, own.permissions) || lets(thread.permissions ?? [], (caller.permissions ?? []).filter((rule) => rule.effect === "deny"), other.permissions) ? `This thread may do things that are denied to you. ${INSTEAD}` : undefined
+	const [its, mine] = [thread, caller].map(({ metadata }) => metadata?.[MODE])
+	// A thread that an agent started has no mode until a window gives it one. Its rules say enough.
+	const higher = its !== undefined && mine !== undefined && (!MODES.includes(String(its)) || MODES.indexOf(String(its)) > MODES.indexOf(String(mine)))
+	const why = higher ? MORE : wider([other.permissions, thread.permissions ?? []], [own.permissions, caller.permissions ?? []])
+	return why && `This thread ${why}. ${INSTEAD}`
 }
 
-/** Whether `rules` let something through that `denying` deny. `beside` are rules that hold too. */
-function lets(rules: readonly Rule[], denying: readonly Rule[], beside: readonly Rule[] = []) {
-	return denying.some((rule, at) => {
-		if (rule.effect !== "deny") return false
-		// One that was taken back later isn't one.
-		if (last(denying.slice(at), rule.action, rule.resource)?.effect !== "deny") return false
-		const asked = { action: rule.action, resources: [rule.resource] }
-		return denied(rules, asked) === undefined && denied(beside, asked) === undefined
-	})
+const MORE = "may do more without asking than you may"
+
+/** The window marks where its rules end with a rule about nothing. */
+const isReal = ({ action }: Rule) => action !== "projectile-committing"
+
+/** What one side may do that the other may not. Each side is the rules of the agent and those of its thread. What an agent's
+ * own rules deny stays denied whatever its thread allows (denied.ts), so they are compared alone too. */
+function wider([its, inIts]: [readonly Rule[], readonly Rule[]], [own, inOwn]: [readonly Rule[], readonly Rule[]]) {
+	const denials = (rules: readonly Rule[]) => rules.map((rule) => (rule.effect === "deny" ? rule : { ...rule, effect: "allow" as const }))
+	if (allowsMore(denials(its), denials(own), "allow")) return "may do things that are denied to you"
+	return allowsMore([...its, ...inIts].filter(isReal), [...own, ...inOwn].filter(isReal), "ask") ? MORE : undefined
 }

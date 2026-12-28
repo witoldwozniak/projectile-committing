@@ -1141,7 +1141,7 @@ fn what_another_window_took_back_can_be_given_again() {
         given += 1;
         assert_eq!(drawn.state.done.len(), given);
         let made = Record { content, ..record(&id, Author::User, answers("a", Author::User, "a", "b").content) };
-        for update in [tracker::Update::Record(Box::new(made)), tracker::Update::Removed(id)] {
+        for update in [tracker::Update::Record(Box::new(made)), tracker::Update::Removed { id, revision: 2 }] {
             drawn.update(|s, tx| {
                 s.hear_tracker(update.clone());
                 hear_tracker(s, &update, tx);
