@@ -44,7 +44,7 @@ The style follows Discord. The picture shows it.
 - **Forward** to another channel. The agent there gets it like an emoji: at once, and it decides whether to act.
 - **Edit and delete** correct a message. Everything after it stays, and the agent is told what changed.
 - **Rewind to here** is a separate button. The messages after that point go, and the agent carries on as if they never happened. The user chooses whether files go back too.
-- **Bookmark, set a reminder, copy.**
+- **Bookmark, copy, set a reminder.** A reminder is for the user: it brings the message back at the chosen time.
 
 ### How agents work together
 
@@ -52,6 +52,13 @@ The style follows Discord. The picture shows it.
 - Work is given as tasks. A task names its goal and the model that does it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
 - Workers of one project write to each other directly. The Coordinator is told of it afterwards and doesn't have to approve it. A Worker's result goes to its Coordinator.
 - Agents of other projects may post on a project's main channel when they need to.
+
+### Notifications
+
+- A system notification tells the user that a thread waits for them, failed or finished, or that a reminder is due. A click opens that message.
+- Settings: off, only when a thread needs the user (approvals, questions and failures), or everything. It starts with "only when a thread needs the user". Reminders come through unless notifications are off.
+- They also arrive when the window is closed. While the window has focus, a small note inside it takes their place, which can be turned off, and nothing is said about the thread that is on screen.
+- A project can be muted.
 
 ### What the tracker holds
 
@@ -241,7 +248,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the settings page.
+- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `src/start.rs`, `src/threads.rs`, `src/view.rs`, `src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
@@ -290,11 +297,11 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 **Delivery to agents**
 
-- Problem: reactions, replies, forwards, edits and reminders are only stored. Nothing tells the agent.
-- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. A reminder arrives when it is due.
-- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react.
+- Problem: reactions, replies, forwards and edits are only stored. Nothing tells the agent, and nothing tells the user what waits for them while the window is closed.
+- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due.
+- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications.
 - Pointers: OpenCode's `session.synthetic`; `team/start.ts`, which starts this program.
-- Carries out: what can be done with a message.
+- Carries out: what can be done with a message, notifications.
 - Order: after Tracker and OpenCode adapter.
 - Open questions: none.
 
