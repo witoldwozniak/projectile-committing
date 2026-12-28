@@ -2,7 +2,7 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import type { Page } from "playwright"
+import type { Locator, Page } from "playwright"
 import { World, touch, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
@@ -88,6 +88,10 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const reaction = await until("the reaction", () => kept("reaction"))
 	expect([reaction.fields.emoji, reaction.fields.on.session]).toEqual(["👍", session])
 
+	// The page has no font with emoji, so the device draws them.
+	const yellow = ([red, green, blue]: Color) => red > 200 && green > 140 && blue < 110
+	const thumb = page.locator("[data-rune-a11y]").getByRole("button", { name: /^👍/ }).first()
+	await until("the thumb in its colors", async () => (await pixels(thumb, yellow)) > 10)
 	// It is taken back with another touch, and the tracker is told which version of it the phone knew.
 	await touch(page, "button", /^👍/)
 	await until("the end of the reaction", async () => !(await kept("reaction")))
@@ -190,6 +194,21 @@ test("a removed phone is asked to pair again, and keeps nothing", async () => {
 	await context.close()
 })
 
+type Color = [red: number, green: number, blue: number]
+/** How many pixels in the picture of `what` have a color like this. */
+async function pixels(what: Locator, like: (color: Color) => boolean) {
+	const picture = (await what.page().screenshot({ clip: (await what.boundingBox())! })).toString("base64")
+	const all = await what.page().evaluate(async (picture) => {
+		const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
+		const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!
+		canvas.drawImage(image, 0, 0)
+		return [...canvas.getImageData(0, 0, image.width, image.height).data]
+	}, picture)
+	let count = 0
+	for (let at = 0; at < all.length; at += 4) if (like([all[at]!, all[at + 1]!, all[at + 2]!])) count++
+	return count
+}
+
 test("code is drawn in colors", async () => {
 	const session = await world.say("Hello")
 	const { page, context } = await world.paired()
@@ -201,19 +220,8 @@ test("code is drawn in colors", async () => {
 	// The words of the language are purple, and nothing else in the message is.
 	const code = page.locator("[data-rune-a11y]").getByRole("button", { name: /fn main/ }).first()
 	await code.waitFor({ state: "attached" })
-	const colors = async () => {
-		const picture = (await page.screenshot({ clip: (await code.boundingBox())! })).toString("base64")
-		return page.evaluate(async (picture) => {
-			const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
-			const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!
-			canvas.drawImage(image, 0, 0)
-			const { data } = canvas.getImageData(0, 0, image.width, image.height)
-			let purple = 0
-			for (let at = 0; at < data.length; at += 4) if (data[at + 2]! > 180 && data[at]! > 150 && data[at + 1]! < 170) purple++
-			return purple
-		}, picture)
-	}
-	await until("colors", async () => (await colors()) > 10)
+	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
+	await until("colors", async () => (await pixels(code, purple)) > 10)
 	expect(refused).toEqual([])
 	await context.close()
 })
