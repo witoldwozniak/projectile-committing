@@ -258,16 +258,7 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> impl Iterator<Item = (&Record, &Task)>
         Content::Task(task) => Some((record, &**task)),
         _ => None,
     });
-    tasks.filter(|(record, task)| waits(task) && !starting(s, record) && !in_duel(s, record))
-}
-
-/// The task belongs to a duel that isn't decided. The one that was given has no Worker of its own, and nothing may show
-/// which model has which attempt. Both stand under "Duels".
-fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
-    s.store().records.iter().any(|other| {
-        let Content::Duel(duel) = &other.content else { return false };
-        duel.choice.is_none() && (duel.task == record.id || duel.attempts.contains(&record.id))
-    })
+    tasks.filter(|(record, task)| waits(task) && !starting(s, record))
 }
 
 /// The task was started long ago, and nobody took it.
@@ -276,8 +267,7 @@ pub fn left<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 }
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    let fits = task.state == TaskState::Next || waits(task) || left(s, record, task);
-    fits && !starting(s, record) && !in_duel(s, record)
+    (task.state == TaskState::Next || waits(task) || left(s, record, task)) && !starting(s, record)
 }
 
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so

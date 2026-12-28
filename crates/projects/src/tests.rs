@@ -1604,31 +1604,6 @@ fn what_a_task_gives_stands_beside_its_start_whatever_an_agent_says() {
     assert!(drawn_in(stage, (1300.0, 3000.0)).find(key).is_none());
 }
 
-/// Nothing may show which model has which attempt until the user has chosen.
-#[test]
-fn a_task_of_an_undecided_duel_has_no_card_and_no_button() {
-    let key = "start-task_next_0";
-    let with = |task: &str, attempts: &[&str], choice: Option<tracker::Verdict>| {
-        let duel = tracker::Duel {
-            project: "project_lighthouse".into(),
-            task: task.into(),
-            attempts: attempts.iter().map(|&attempt| attempt.into()).collect(),
-            kind_of_work: "interface".into(),
-            choice,
-        };
-        let duel = tracker::sample("duel_1", tracker::Author::User, 1, tracker::Content::Duel(duel));
-        let mut drawn = drawn_in(waiting_task(|_| {}, vec![duel]), (1300.0, 3000.0));
-        settle(&mut drawn);
-        let shown = words(&mut drawn).contains("Start it like that?");
-        assert_eq!(shown, drawn.find(key).is_some());
-        shown
-    };
-    assert!(!with("task_next_0", &["task_a"], None));
-    assert!(!with("task_a", &["task_b", "task_next_0"], None));
-    assert!(with("task_next_0", &["task_a"], Some(tracker::Verdict::Tie)));
-    assert!(with("task_a", &["task_b"], None));
-}
-
 #[test]
 fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
     let with = |state: tracker::TaskState| {
