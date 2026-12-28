@@ -2,6 +2,7 @@
 //! projects, and in each project its conversations and the threads they started.
 
 mod app;
+mod closing;
 mod kept;
 mod launch;
 mod notice;
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
     spec.with_state(app)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
+        .on_close_request(closing::asked)
         .on_quit(|s, _| s.quit())
         .run();
     ExitCode::SUCCESS
