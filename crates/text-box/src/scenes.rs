@@ -36,6 +36,10 @@ impl TextBoxHost for Window {
         }
         Ok(taken)
     }
+    #[cfg(test)]
+    fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
+        self.part.went.push((message.to_owned(), from_field));
+    }
 }
 
 /// The conversation in [`recordings::usage`], with messages that wait.
