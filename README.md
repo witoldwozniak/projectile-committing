@@ -11,7 +11,9 @@ What it does today:
 
 - **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
-  send.
+  send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
+  agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
+  ask. It has no tools, so it can do nothing but write.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
@@ -127,11 +129,12 @@ plugin's folder in the server's `opencode.json`:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live --locked -- -D warnings
 cargo test --workspace --locked
 cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
+cargo test -p overview --features live --test live --locked   # the same, with the tracker too: build it first (tracker/README.md)
 cd team && bun run check
 ```
 

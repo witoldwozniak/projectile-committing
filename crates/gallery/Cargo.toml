@@ -12,6 +12,7 @@ display.workspace = true
 editors.workspace = true
 host.workspace = true
 look.workspace = true
+overview.workspace = true
 pdf.workspace = true
 projects.workspace = true
 rune.workspace = true

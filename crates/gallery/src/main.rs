@@ -29,6 +29,7 @@ fn scenes() -> Vec<Scene> {
         text_box::scenes(),
         approvals::scenes(),
         projects::scenes(),
+        overview::scenes(),
         display::scenes(),
         pdf::scenes(),
         editors::scenes(),

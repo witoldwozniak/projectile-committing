@@ -35,7 +35,7 @@ jobs:
             ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live --locked -- -D warnings
       - run: cargo test --workspace --locked
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
@@ -155,3 +155,10 @@ jobs:
           restore-keys: check-${{ runner.os }}-
       - run: cargo clippy --package tracker --all-targets --features live --locked -- -D warnings
       - run: cargo test --package tracker --features live --test live --locked
+      # What agents reported, summed up by the stand-in model: the real tracker and a real OpenCode server at once.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+        working-directory: team
+      - run: cargo test --package overview --features live --test live --locked

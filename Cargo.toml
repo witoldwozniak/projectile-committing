@@ -20,6 +20,7 @@ host = { path = "crates/host" }
 look = { path = "crates/look" }
 opencode = { path = "crates/opencode" }
 pdf = { path = "crates/pdf" }
+overview = { path = "crates/overview" }
 projects = { path = "crates/projects" }
 text-box = { path = "crates/text-box" }
 tracker = { path = "crates/tracker" }

@@ -5,6 +5,7 @@
 pub mod approvals;
 pub mod conversation;
 pub mod display;
+pub mod overview;
 pub mod projects;
 pub mod text_box;
 pub mod tools;
