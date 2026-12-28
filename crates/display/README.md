@@ -14,6 +14,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+| `gate.rs` | What a web page of the project gets, and that nothing leaves it |
 
 ## A new kind of view
 
@@ -65,8 +66,10 @@ server:
 4. If both changed the same lines, the user sees the agent's, and is asked whether to keep both, their own or the agent's.
    Nothing is written until then.
 
+A deleted file is never made again by itself. The text stays, and the user chooses "Make it again" or "Discard".
+
 What the user typed is never dropped. When it can't be saved (the answer is missing, the file can't be read or isn't text any
-more), closing the tab says so, the text stays for when the file is opened again, and agents stop waiting. The window writes
+more), closing the tab says so, the text stays and is found under "+", and agents stop waiting. The window writes
 what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
 several windows left of one file comes in one after the other, each against the version it was made from.
 
@@ -97,16 +100,34 @@ curl -s https://opencode.ai/update/api/latest/browser-engine/opencode |
 ```
 
 Then run the test below. Three kinds of pages never mix: the user's own keep their sign-ins, each page of an agent has an
-empty profile that goes with its tab, and a page of the project gets nothing but itself, neither the network nor files.
+empty profile that goes with its tab, and a page of the project gets no network and no sign-ins.
 
 The plugin, and so the agents, never learn which pages the user opens with their own sign-ins: they get a name (`page-…`), and
-the window alone knows the address. The next window knows it too, but not that of a pop-up, which can have a code in it. In
-another window such a tab says that it was opened elsewhere.
+the window alone knows the address. The next window knows it too, and where a page went on to, but not that of a pop-up or
+one with a code or a key in it (`without_secrets` in `lib.rs` has the names). Anything longer than 32 letters that is given with
+an address is left out. A secret in the path itself can't be told from a name and is kept: `window.json`, which only the user can
+read, has it then. In another window such a tab says that it was opened elsewhere.
 
-**One way out of a page of the project is open:** WebRTC through a relay over TCP (TURN). The engine means to close it with
-the header `Connection-Allowlist`, and switches off the part of Chromium that reads it. Until it is closed, such a page can
-send out what is in it and what the user types into it. It must not get other files of the project before that. Looking up
-names (`dns-prefetch`, `stun:`) was tried by hand with a name server that wrote down what it was asked, and nothing came.
+**A page of the project has its files or its scripts, never both.** An agent wrote it, so whatever it reads must stay here:
+
+- Everything that it asks for goes to a small proxy of its own on this computer (`gate.rs`), addresses of this computer
+  included. It answers for `http://project.invalid/`, where the files of the project are, and sends nothing on. Other
+  programs can't use it without its password.
+- The plugin hands out the files (`team/config/canvas/beside.ts`): only what is in the project once every link is followed,
+  and nothing that looks like a secret or that the rules of an agent deny to read.
+- **One thing goes around the proxy:** the browser looks up the names of WebRTC's TURN servers itself, whatever its settings
+  say, and a name can carry what a script has read. A name server that wrote down what it was asked showed it. The engine
+  removes the switch that could stop it (`host-resolver-rules`) and can't be started with others. So no script runs in a
+  page that has files, and one with scripts has only itself. It can still send out what is in it and what the user types
+  into it, in such names.
+- A page starts with its scripts when it has any, otherwise with its files. A button over it changes that.
+- Links to the web and mail aren't followed from there, because an address can carry something too.
+
+A project whose page needs both can serve it on `localhost`. An agent opens that like any page of the web.
+
+To try the names again after an update of the engine: run a name server on this computer that writes down what it is asked,
+name it in `/etc/resolv.conf`, unset the variables for a proxy, and give the page of the test
+`turn:something.example:3478?transport=tcp` as a server. An ordinary page has to show up there, or the try says nothing.
 
 One test runs the real engine: it types, resizes the page, and checks the three profiles. It needs a display server, and
 any will do:

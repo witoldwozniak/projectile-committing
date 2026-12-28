@@ -143,11 +143,12 @@ What other parts fill or connect later:
 - `projects::show_note` shows a note in the window. Nothing calls it until the window is connected to the program of
   "Delivery to agents", which decides which notes come.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
-  draws the messages, the text box and the requests there.
+  draws the messages, the text box and the requests there. Then a file's card in that chat needs a look: it asks whether
+  the file has a tab on the display of its own session (`ConversationHost::has_tab`), while a click opens it on the display
+  of the session that is open. So the card could keep the name of a tab that is there (`display::name_of`), and Rune matches
+  only one of two elements with the same name.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
-- Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
-  `Place::Setup` says that its page isn't there yet.
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
   adapter leaves the work alone that a restart cut off.
 
@@ -167,7 +168,7 @@ One thing that is known:
 | A session that stands still after a restart | `Session::halted`, and `Command::GoOn` |
 | The timeline, and which commits a task led to | The records `event` and `task` of the tracker |
 | What agents have to work with | `Setups`, with `Setups::of` for what holds in a project |
-| Rules out of corrections | The record `rule` of the tracker |
+| Rules out of corrections | The record `rule` of the tracker. `tools::contradicted` says which others a rule contradicts and what becomes of them, and `tools::switched_off` gives the changes for that |
 | Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
 | Data for scenes about usage, limits, the queue and terminals | `recordings::usage()` |
 | Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |

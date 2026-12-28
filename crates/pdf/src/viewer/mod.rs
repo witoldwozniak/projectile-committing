@@ -55,8 +55,10 @@ pub struct Viewer {
     trouble: BTreeMap<usize, End>,
     /// The process does one job at a time, to find out which page ends it.
     careful: bool,
-    /// A process ended in that way and no page was to blame.
+    /// A process ended in that way and no page was to blame, and none has done since what was asked of it.
     lost: bool,
+    /// This process did something that was asked of it.
+    useful: bool,
     sizes: Arc<Vec<Size>>,
     read: HashMap<usize, Read>,
     /// The pages that are being read.
@@ -104,6 +106,7 @@ impl Viewer {
             trouble: BTreeMap::new(),
             careful: false,
             lost: false,
+            useful: false,
             sizes: Arc::new(sizes),
             read: HashMap::new(),
             reading: BTreeSet::new(),
@@ -148,6 +151,8 @@ impl Viewer {
     fn hear(&mut self) -> Result<bool, End> {
         for count in 0..AT_ONCE {
             let Some(heard) = self.process.hear() else {
+                // All is there again, so what ended the ones before has passed.
+                self.lost &= !self.useful || self.busy();
                 return Ok(count > 0);
             };
             match heard {
@@ -178,7 +183,8 @@ impl Viewer {
         } else if !self.careful {
             self.careful = true;
         } else if self.lost {
-            return Err(end);
+            // It isn't about opening, which is what the other words are about.
+            return Err(End::Failed);
         } else {
             self.lost = true;
         }
@@ -190,6 +196,7 @@ impl Viewer {
     fn renew(&mut self) {
         let without = self.trouble.keys().copied().collect();
         self.process = Process::start(self.bytes.clone(), without, self.careful, self.waker.clone());
+        self.useful = false;
         self.drawing.clear();
         self.reading.clear();
         // The selection was in the process.
@@ -239,6 +246,7 @@ impl Viewer {
                     _ => return None,
                 };
                 self.tiles.insert(tile, Shown { size, colors, cut });
+                self.useful = true;
                 self.let_go();
             }
             Say::Page { page, links, picture, cut } => {
@@ -247,6 +255,7 @@ impl Viewer {
                 // One that was scrolled away in the meantime is read again when it comes back.
                 if self.reading.remove(&page) {
                     self.read.insert(page, Read { links, cut });
+                    self.useful = true;
                 }
             }
             Say::Selected { any, places } => {
@@ -262,7 +271,8 @@ impl Viewer {
             }
             Say::Places { id, page, first, places } => {
                 page_there(page)?;
-                let heard = self.search.placed(id, page, first, places.into_iter().map(rects).collect());
+                (first < search::MOST).then_some(())?;
+                let heard = self.search.placed(&self.process, id, page, first, places.into_iter().map(rects).collect());
                 self.go_to_match(heard);
             }
             Say::Searched { id, without } => self.search.searched(id, without),
@@ -1014,7 +1024,9 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    /// One whose processes say nothing, so that only the test speaks. They belong to the thread of the test.
     fn viewer() -> Viewer {
+        crate::process::tests::OTHER.set(Some("mute".into()));
         let bytes: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
         let waker: Waker = Arc::new(|| {});
         let process = Process::start(bytes.clone(), BTreeSet::new(), false, waker.clone());
@@ -1071,6 +1083,71 @@ mod tests {
         assert!(found(1, usize::MAX).is_none());
         assert!(found(1, 0).is_none());
         assert!(found(2, 5).is_some());
+        let far = Say::Places { id: 1, page: 0, first: usize::MAX, places: vec![Vec::new()] };
+        assert!(viewer.take(far, Vec::new()).is_none());
         assert_eq!(viewer.matches(), (Some(0), 12));
+    }
+
+    #[test]
+    fn processes_that_ended_long_ago_do_not_count() {
+        let mut viewer = viewer();
+        let useful = |viewer: &mut Viewer| {
+            for tile in viewer.drawing.clone() {
+                let say = Say::Tile { tile, size: (1, 1), color: Some([255; 4]), cut: false };
+                viewer.take(say, Vec::new()).unwrap();
+            }
+            for page in viewer.reading.clone() {
+                viewer.take(Say::Page { page, links: Vec::new(), picture: false, cut: false }, Vec::new()).unwrap();
+            }
+            viewer.hear().unwrap();
+        };
+        for time in 0..9 {
+            assert_eq!(viewer.start_again(End::Slow, &[]), Ok(()), "time {time}");
+            // It is asked for again, as after a jump.
+            viewer.tiles.clear();
+            viewer.read.clear();
+            viewer.sync();
+            useful(&mut viewer);
+        }
+        // Those that end at once do count, so this comes to an end.
+        assert_eq!(viewer.start_again(End::Slow, &[]), Ok(()));
+        viewer.hear().ok();
+        assert_eq!(viewer.start_again(End::Slow, &[]), Err(End::Failed));
+    }
+
+    /// On a page with very many matches only those around one of them are here.
+    #[test]
+    fn a_match_is_marked_also_when_the_places_of_others_come_first() {
+        let mut viewer = viewer();
+        let places = |first: usize| {
+            let places = vec![vec![[1.0, 1.0, 9.0, 9.0]]; 1000];
+            (Say::Places { id: 1, page: 0, first, places }, Vec::new())
+        };
+        viewer.search("a");
+        viewer.take(Say::Found { id: 1, page: 0, count: 5000 }, Vec::new()).unwrap();
+        // The user goes back to the last one before the places around the first are here.
+        viewer.step_match(false);
+        assert_eq!(viewer.matches(), (Some(4999), 5000));
+        let asked = viewer.process.asked.get();
+        let (say, bytes) = places(0);
+        viewer.take(say, bytes).unwrap();
+        assert!(!viewer.is_marked() && viewer.search.looks_up(), "it still looks for the marked one");
+        // Neither do more steps in the meantime ask twice.
+        viewer.step_match(false);
+        viewer.step_match(true);
+        assert_eq!(viewer.process.asked.get(), asked + 1, "and asks for it");
+        let (say, bytes) = places(4500);
+        viewer.take(say, bytes).unwrap();
+        assert!(viewer.is_marked() && !viewer.search.looks_up());
+
+        // One that never says where the marked match is isn't asked forever.
+        viewer.step_match(true);
+        let asked = viewer.process.asked.get();
+        for _ in 0..5 {
+            let (say, bytes) = places(2000);
+            viewer.take(say, bytes).unwrap();
+        }
+        assert_eq!(viewer.process.asked.get(), asked);
+        assert!(!viewer.search.looks_up());
     }
 }
