@@ -51,6 +51,13 @@ struct Setup {
     voices: Vec<Voice>,
 }
 
+impl Setup {
+    /// Whether it can listen, and answer in at least one language.
+    fn is_ready(&self) -> bool {
+        self.listening.installed && self.voices.iter().any(|voice| voice.chosen && voice.files.installed)
+    }
+}
+
 impl State {
     /// The thread that is switched to voice.
     pub fn session(&self) -> Option<&str> {
@@ -80,7 +87,7 @@ pub fn switch<H: VoiceHost>(s: &mut H, session: &str) {
     let voice = s.voice_mut();
     voice.session = Some(session.to_owned());
     voice.followed = followed;
-    let ready = voice.setup.as_ref().is_none_or(|setup| setup.listening.installed);
+    let ready = voice.setup.as_ref().is_none_or(Setup::is_ready);
     voice.open = !ready;
     if ready {
         s.ask_voice(Ask::Listen);
@@ -118,11 +125,13 @@ fn tell_agent<H: VoiceHost>(s: &mut H, session: &str, text: &str, label: &str) {
 pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell) {
     match tell {
         Tell::Setup { choices, listening, voices } => {
-            let was_ready = s.voice().setup.as_ref().is_some_and(|setup| setup.listening.installed);
-            let ready = listening.installed;
-            s.voice_mut().setup = Some(Setup { choices, listening, voices });
+            let was_ready = s.voice().setup.as_ref().is_some_and(Setup::is_ready);
+            let setup = Setup { choices, listening, voices };
+            let ready = setup.is_ready();
+            s.voice_mut().setup = Some(setup);
             if s.voice().session.is_some() && s.voice().now == voice_wire::State::Off {
                 if ready && !was_ready {
+                    s.voice_mut().open = false;
                     s.ask_voice(Ask::Listen);
                 } else if !ready {
                     s.voice_mut().open = true;

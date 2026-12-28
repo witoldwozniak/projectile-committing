@@ -1,11 +1,14 @@
 //! What stands in the place of the text box while a thread is switched to voice.
 
 use look::{Look, corner, motion, size, space, text};
-use rune::{El, Tx, col, el, row};
+use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, State as Now};
 
 use crate::{VoiceHost, hold, settings, switch};
+
+/// How tall the settings above the bar get before they scroll.
+const PANEL: f32 = 420.0;
 
 /// Switches `session` to voice. The text box has it beside its other buttons.
 pub fn button<H: VoiceHost>(s: &H, session: &str) -> El {
@@ -32,7 +35,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         let holds = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
             .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| hold(s, down))
             .on_press(|_: &mut H, _: &mut Tx| {});
-        buttons.push(if voice.held { holds.fill(look.accent) } else { holds });
+        buttons.push(holds.fill(if voice.held { look.accent } else { look.selected }));
     }
     if voice.now == Now::Speaking {
         let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
@@ -45,7 +48,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         voice.agreeing = None;
     }));
     let to = session.to_owned();
-    let write = look::icon_button(look, &format!("voice-off-{session}"), "Write instead", &icons::KEYBOARD);
+    let write = look::icon_button(look, &format!("voice-off-{session}"), "Write instead", &icons::PENCIL_LINE);
     buttons.push(write.on_press(move |s: &mut H, _: &mut Tx| switch(s, &to)));
 
     let bar = row()
@@ -63,8 +66,10 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         .child(words)
         .children(buttons);
     let panel = voice.open.then(|| {
-        let panel = col().key(format!("voice-panel-{session}")).w_full().padding(space::L).gap(space::L);
-        panel.radius(corner::MENU).border(size::LINE, look.line).fill(look.sunken).child(settings(s))
+        // The bar below it stays in sight.
+        let panel = col().key(format!("voice-panel-{session}")).w_full().max_h(PANEL).padding(space::L);
+        let panel = panel.radius(corner::MENU).border(size::LINE, look.line).fill(look.sunken);
+        panel.scroll(ScrollSpec::default()).child(settings(s)).transition(motion::arrive())
     });
     Some(col().w_full().padding(space::S).gap(space::S).fill(look.chat).children(panel).child(bar))
 }
@@ -75,8 +80,8 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
     let (says, more) = match voice.now {
-        Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.listening.installed) => {
-            ("Not ready yet", "Voice needs a few files first. They are listed above.".into())
+        Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
+            ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }
         Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
         Now::Starting => ("Getting ready", String::new()),

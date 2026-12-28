@@ -57,11 +57,13 @@ fn entry<H: VoiceHost>(s: &H, voice: &Voice) -> El {
         buttons.push(look::mark(look, Mark::Failed, "Too slow on this computer"));
     }
     if voice.chosen {
-        buttons.push(look::mark(look, Mark::Done, "In use"));
+        let (mark, says) =
+            if voice.files.installed { (Mark::Done, "In use") } else { (Mark::Waits, "Start with this one") };
+        buttons.push(look::mark(look, mark, says));
     }
     if voice.files.installed {
         let id = voice.id.clone();
-        let sample = look::button(look, &format!("voice-sample-{id}"), "Listen");
+        let sample = look::button(look, &format!("voice-sample-{id}"), "Hear it");
         buttons.push(sample.on_press(move |s: &mut H, _: &mut Tx| s.ask_voice(Ask::Sample { voice: id.clone() })));
         if !voice.chosen {
             let (id, language) = (voice.id.clone(), voice.language.clone());
@@ -84,7 +86,7 @@ fn entry<H: VoiceHost>(s: &H, voice: &Voice) -> El {
         (Some(measured), _) => {
             format!("Begins after {:.1} s, {:.1} times as fast as speech", measured.begins, measured.speed)
         }
-        (None, true) => "Listen to it once to see how fast it is here".to_owned(),
+        (None, true) => "Hear it once to see how fast it is here".to_owned(),
         (None, false) => size_of(voice.files.missing),
     };
     if voice.graphics {
@@ -134,7 +136,7 @@ fn with_licenses<H: VoiceHost>(s: &H, what: &str, files: &Files, row_of_it: El) 
         s.voice_mut().agreeing = None;
         s.ask_voice(Ask::Install { what: id.clone(), licenses: names.clone() });
     });
-    let no = look::button(look, &format!("voice-refuse-{what}"), "Not now");
+    let no = look::button(look, &format!("voice-refuse-{what}"), "Not now").fill(look.selected);
     let no = no.on_press(|s: &mut H, _: &mut Tx| s.voice_mut().agreeing = None);
     let about = format!("{}, under these licenses:", size_of(files.missing));
     let mut card = col().w_full().padding(space::M).gap(space::S).radius(corner::ROW).fill(look.raised);

@@ -35,7 +35,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/conversation", "Listening, hearing, thinking and speaking", (760.0, 330.0), all, four),
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
-        Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 900.0), first, draw),
+        Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
         Scene::new(
             "voice/settings",
             "The voices, one that is too slow and one about to load",
@@ -100,7 +100,7 @@ fn setup(listening: bool) -> Tell {
             voice("voxcpm2", "VoxCPM2", "pl", 3_603_000_000, None),
             voice("reverb", "Reverb", "pl", there(1_031_000_000), listening.then_some((4.4, 1.0))),
             voice("supertonic-f", "Supertonic 3, female", "pl", there(398_000_000), listening.then_some((0.9, 4.5))),
-            voice("supertonic-m", "Supertonic 3, male", "pl", there(292_000), None),
+            voice("supertonic-m", "Supertonic 3, male", "pl", there(398_000_000), None),
         ],
     }
 }
@@ -323,5 +323,47 @@ mod tests {
         let Some(Done::Sent(Command::Tell { text, .. })) = drawn.state.done.last() else { panic!("nothing was told") };
         assert_eq!(text, voice_wire::READ_AGAIN);
         assert!(view(&drawn.state, &id).is_none(), "the text box is back");
+    }
+
+    const FRAME: f64 = 1.0 / 60.0;
+
+    #[test]
+    fn a_click_in_the_middle_of_a_movement_works() {
+        for less in [false, true] {
+            let mut drawn = drawn(on(Look::dark()));
+            let id = session(&drawn.state);
+            drawn.set_system_reduced_motion(less);
+            drawn.frame(FRAME);
+            click(&mut drawn, &format!("voice-settings-{id}"));
+            for _ in 0..3 {
+                drawn.frame(FRAME);
+            }
+            click(&mut drawn, "voice-sample-phonon");
+            assert_eq!(drawn.state.part.asked, [Ask::Listen, Ask::Sample { voice: "phonon".into() }], "less: {less}");
+            click(&mut drawn, &format!("voice-settings-{id}"));
+            assert!(!drawn.state.part.state.open);
+        }
+    }
+
+    #[test]
+    fn only_what_goes_on_moves() {
+        for (now, less, moves) in [
+            (Now::Listening, false, false),
+            (Now::Off, false, false),
+            (Now::Hearing, false, true),
+            (Now::Thinking, false, true),
+            (Now::Speaking, false, true),
+            (Now::Speaking, true, false),
+        ] {
+            let mut s = on(Look::dark());
+            hear_voice(&mut s, Tell::State { state: now });
+            let mut drawn = drawn(s);
+            drawn.set_system_reduced_motion(less);
+            (0..120).for_each(|_| {
+                drawn.frame(FRAME);
+            });
+            let busy = (0..60).filter(|_| drawn.frame(FRAME)).count();
+            assert_eq!(busy > 0, moves, "{now:?}, less motion: {less}: {busy} frames");
+        }
     }
 }
