@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use types::{Answer, Approval, Automation, Change, ChangeKind, Fits, Item, Moved, Request, Runs};
 
 use crate::card::{self, Card};
-use crate::{ApprovalsHost, asks, give, usable};
+use crate::{ApprovalsHost, Outdated, asks, give, usable};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 220.0;
@@ -43,8 +43,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let mut card = Card::new(s, session, id);
     let by_itself = approval.automation.is_some();
     let fits = s.approvals().fits(session);
-    let outdated = s.approvals().outdated.get(id).map(Vec::as_slice).unwrap_or_default();
-    let names = outdated.iter().map(|path| card::plain(path)).collect::<Vec<_>>().join(", ");
+    let outdated = s.approvals().outdated.get(id).cloned().unwrap_or_default();
+    let is_outdated = !outdated.files.is_empty();
+    let files = outdated.files.join(", ");
+    let names = card::plain(&files);
     // Its name as it is, also when it is long: a server for tools can name them as it likes.
     let tool = card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
     let verb = if by_itself { "wants to set up something that runs by itself, with" } else { "wants to use" };
@@ -56,7 +58,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         Some(evidence) => evidence,
         // Nobody told that this session is on screen.
         None => {
-            made = Rc::new(Evidence::new(approval, fits, outdated));
+            made = Rc::new(Evidence::new(approval, fits, &outdated));
             &made
         }
     };
@@ -89,10 +91,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             Some("All runs from now on. It doesn't ask again, and nobody watches".to_owned())
         }
         Some(_) => Some("All runs from now on".to_owned()),
-        None if !outdated.is_empty() && !whole => {
+        None if is_outdated && !whole => {
             Some(format!("The whole change, also what isn't shown. It undoes what changed in {names} since"))
         }
-        None if !outdated.is_empty() => Some(format!("What stands above. It undoes what changed in {names} since")),
+        None if is_outdated => Some(format!("What stands above. It undoes what changed in {names} since")),
         None if !whole => Some("The whole change, this one time, also what isn't shown".to_owned()),
         None if known && fits == Fits::No => Some("What OpenCode will run, this one time".to_owned()),
         None if known && !sure => Some("What OpenCode reads in it, this one time".to_owned()),
@@ -101,20 +103,20 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     };
     let allow = match by_itself {
         true => "Allow every run",
-        false if !outdated.is_empty() => "Allow anyway",
+        false if is_outdated => "Allow anyway",
         false => "Allow once",
     };
     let presses = match (by_itself, whole) {
         (_, true) => allow,
-        (false, false) if !outdated.is_empty() => "Allow anyway, also what isn't shown",
+        (false, false) if is_outdated => "Allow anyway, also what isn't shown",
         (true, false) => "Allow every run, shown or not",
         (false, false) => "Allow all, also what isn't shown",
     };
     let allowed = says.as_deref().unwrap_or("Not offered here: it isn't known what it would run");
-    let color = if by_itself || !known || !sure || !whole || !outdated.is_empty() { look.waits } else { look.text };
+    let color = if by_itself || !known || !sure || !whole || is_outdated { look.waits } else { look.text };
     facts.push(fact(allow, card::note(look, allowed).color(color)));
     // Nothing is allowed for good that can't be seen whole.
-    let always = approval.can_always && known && sure && whole && outdated.is_empty() && !by_itself;
+    let always = approval.can_always && known && sure && whole && !is_outdated && !by_itself;
     if always {
         facts.push(fact("Always allow", covers(s, request, approval)));
     } else if approval.can_always && !by_itself {
@@ -124,7 +126,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
                 look,
                 match fits {
                     _ if !known => "Not offered here: the whole call isn't known",
-                    _ if !outdated.is_empty() => "Not offered here: a file was changed after the agent asked",
+                    _ if is_outdated => "Not offered here: a file was changed after the agent asked",
                     _ if !whole => "Not offered here: only a part of the change is shown",
                     Fits::No => "Not offered here: the call isn't what will run",
                     _ => "Not offered here: it isn't sure what will run",
@@ -134,7 +136,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     }
     let rejects = "Also what else its message asks for. The agent stops";
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
-    if !outdated.is_empty() {
+    if is_outdated {
         let again =
             "Rejects it, and what else its message asks for. The agent goes on, and is told to read the file again";
         facts.push(fact("Look again", card::note(look, again).color(look.text)));
@@ -152,17 +154,17 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         card::button(look, format!("{key}-{id}"), says, can.then_some(press))
     };
     let mut buttons = vec![answer("reject", "Reject", Answer::Reject)];
-    if !outdated.is_empty() {
-        let words = format!("{} changed since you read it. Read it again before you change it.", outdated.join(", "));
+    if is_outdated {
+        let words = format!("{} changed since you read it. Read it again before you change it.", files);
         buttons.push(answer("again", "Let it look again", Answer::RejectWith(words)));
     }
     if always && !approval.always.is_empty() {
         buttons.push(answer("always", "Always allow", Answer::Always));
     }
     if says.is_some() {
-        let once = answer("once", presses, if outdated.is_empty() { Answer::Once } else { Answer::Anyway });
+        let once = answer("once", presses, if is_outdated { Answer::Anyway } else { Answer::Once });
         // Nothing invites to allow what can't be seen, or what undoes somebody's work.
-        buttons.push(if whole && outdated.is_empty() { card::main(look, once) } else { once });
+        buttons.push(if whole && !is_outdated { card::main(look, once) } else { once });
     }
     card.view::<H>(buttons)
 }
@@ -185,7 +187,7 @@ struct Piece {
 }
 
 impl Evidence {
-    pub fn new(approval: &Approval, fits: Fits, outdated: &[String]) -> Evidence {
+    pub fn new(approval: &Approval, fits: Fits, outdated: &Outdated) -> Evidence {
         let lines = lines(approval, fits, outdated);
         let told: Vec<&str> = lines.iter().filter_map(Line::told).collect();
         let large = told.iter().map(|told| told.lines().count()).sum::<usize>() > LINES
@@ -366,19 +368,39 @@ fn blanks_only(patch: &str) -> bool {
 }
 
 /// What has to be said about the files because the lines of the change don't show it.
-fn unseen(approval: &Approval, outdated: &[String]) -> Vec<Line> {
+fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
     let plain = |path: &String| card::plain(path);
-    let outdated = outdated.iter().map(plain);
-    let outdated = outdated.map(|path| {
-        format!("{path} was changed after the agent asked, so nothing was done yet. Allowing undoes that change.")
+    let outdated = outdated.files.iter().map(|path| {
+        let path = card::plain(path);
+        match outdated.times {
+            0 | 1 => {
+                format!(
+                    "{path} was changed after the agent asked, so nothing was done yet. Allowing undoes that change."
+                )
+            }
+            _ => format!("{path} was changed once more, so nothing was done again. Allowing undoes that change."),
+        }
     });
-    let uncompared = approval.uncompared.iter().map(plain);
-    let uncompared = uncompared.map(|path| format!("It isn't known whether {path} was changed after the agent asked."));
+    let uncompared = approval.uncompared.iter().map(|path| {
+        let (new, path) = (may_be_there(approval, path), card::plain(path));
+        match new {
+            true => format!("It isn't known whether {path} is there already. If it is, allowing replaces it."),
+            false => format!("It isn't known whether {path} was changed after the agent asked."),
+        }
+    });
     let moves = approval.moves.iter();
     let moves = moves.map(|Moved { from, to }| format!("{} is moved to {}.", card::plain(from), card::plain(to)));
     let replaces = approval.replaces.iter().map(plain);
     let replaces = replaces.map(|path| format!("{path} is there already. Allowing replaces it."));
     outdated.chain(uncompared).chain(moves).chain(replaces).map(|says| Line::Says(says.into())).collect()
+}
+
+/// Whether something can be at `path`, which the change calls new or moves another file to, and nobody could look.
+fn may_be_there(approval: &Approval, path: &str) -> bool {
+    let added = |change: &Change| change.path == path && change.change == ChangeKind::Added;
+    let comes = changes(approval).iter().any(added) || approval.moves.iter().any(|moved| moved.to == path);
+    let known = approval.replaces.iter().any(|there| there == path);
+    comes && !known && approval.uncompared.iter().any(|one| one == path)
 }
 
 /// The names in [`Approval::cut`] of which something really isn't here. The harness also names a file when it shortened only
@@ -465,7 +487,8 @@ fn compare(part: &[&str], shown: &[&str]) -> Indentation {
     // How much can have been left out of every line so far.
     let mut left_out: Option<HashSet<usize>> = None;
     let mut found = true;
-    for line in shown.iter().filter(|line| !line.trim().is_empty()) {
+    // OpenCode takes an added line that starts with `++` for the head of a file, and leaves its indentation.
+    for line in shown.iter().filter(|line| !line.trim().is_empty() && !line.starts_with("++")) {
         let same = same.get(line.trim_start());
         let blanks = same.into_iter().flatten().filter_map(|one| one.strip_suffix(line));
         let depths: HashSet<usize> = blanks.map(|blanks| blanks.chars().count()).collect();
@@ -501,7 +524,7 @@ fn itself(approval: &Approval) -> bool {
 }
 
 /// All that is known of what is asked for, the main thing first.
-pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> {
+pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> {
     let mut lines = unseen(approval, outdated);
     if lacks_input(approval) {
         lines.push(Line::Says("Only the beginning of what the agent gives to the tool stands here.".into()));
@@ -547,8 +570,14 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
     let written = written.filter(|(_, indentation)| *indentation != Indentation::Whole);
     lines.extend(written.map(|(_, indentation)| {
         Line::Says(match indentation {
+            Indentation::Unknown if approval.input_cut => {
+                "OpenCode may leave out some of the indentation here. The beginning of the patch stands below.".into()
+            }
             Indentation::Unknown => {
-                "OpenCode may leave out some of the indentation here. The patch stands below.".into()
+                "OpenCode may leave out some of the indentation here. The patch itself stands below.".into()
+            }
+            _ if approval.input_cut => {
+                "OpenCode leaves out some of the indentation here. The beginning of the patch stands below.".into()
             }
             _ => "OpenCode leaves out some of the indentation here. The patch itself stands below.".into(),
         })
@@ -566,6 +595,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
         let what = match change {
             // The harness calls it new all the same.
             ChangeKind::Added if approval.replaces.contains(path) => "Replaces",
+            ChangeKind::Added if may_be_there(approval, path) => "Writes",
             ChangeKind::Added => "New file",
             ChangeKind::Modified => "Changes",
             ChangeKind::Deleted => "Deletes",

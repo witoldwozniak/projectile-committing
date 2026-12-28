@@ -270,10 +270,10 @@ fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
     let large = |lines: Vec<super::super::approval::Line>| {
         lines.into_iter().filter_map(|line| line.told().map(str::to_owned)).collect::<Vec<_>>().join("\n")
     };
-    let shown = large(super::super::approval::lines(approval, approval.fits(), &[]));
+    let shown = large(super::super::approval::lines(approval, approval.fits(), &Outdated::default()));
     assert!(approval.resources.iter().all(|resource| shown.contains(resource)), "{shown}");
     let Ask::Approval(changed) = changed(Look::dark()).store.requests()[0].ask.clone() else { panic!("an approval") };
-    let shown = large(super::super::approval::lines(&changed, changed.fits(), &[]));
+    let shown = large(super::super::approval::lines(&changed, changed.fits(), &Outdated::default()));
     assert!(shown.contains("rm -rf docs") && shown.lines().any(|line| line == "ls docs"), "{shown}");
     assert!(drawn.find(&format!("always-{}", request.id)).is_none());
     assert!(drawn.find(&format!("once-{}", request.id)).is_some());
@@ -1373,7 +1373,7 @@ fn judged_by(stage: &Window) -> Vec<String> {
         Line::Note(says) => (*says).to_owned(),
         Line::Message(words) | Line::Code(words) | Line::Small(words) | Line::Open(words) => words.clone(),
     };
-    let evidence = Evidence::new(approval, approval.fits(), &[]);
+    let evidence = Evidence::new(approval, approval.fits(), &Outdated::default());
     evidence.lines().flat_map(|line| words(line).lines().map(str::to_owned).collect::<Vec<_>>()).collect()
 }
 
@@ -1419,6 +1419,12 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     for parts in [[("a.py", shown, deep), other], [other, ("a.py", shown, &twice)]] {
         assert!(words(&parts, END).contains("leaves out some of the indentation"), "{parts:?}");
     }
+    // OpenCode takes a line that starts with `+++` for the head of a file, and leaves it as it is.
+    let headlike = words(&[("a.py", " if lamp:\n+++0\n+    on()\n", "     if lamp:\n+++0\n+        on()\n")], END);
+    assert!(headlike.contains("leaves out some of the indentation"), "{headlike}");
+    // A line that isn't in the patch at all: nobody can tell.
+    let unknown = words(&[("a.py", "+    on()\n", "+off()\n")], END);
+    assert!(unknown.contains("may leave out some of the indentation"), "{unknown}");
     let whole = words(&[("a.py", shown, shown), other], END);
     assert!(!whole.contains("indentation"), "{whole}");
     // Of a very long patch only the beginning comes here. What is there can be compared, and the last part can't.
@@ -1429,6 +1435,11 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
         begun.contains("may leave out some of the indentation") && begun.contains("The beginning of the patch"),
         "{begun}"
     );
+    // What there is of the last part proves nothing: the same line can follow without the indentation.
+    let mut stage = patched(&[("a.py", "+    on()\n", "+        on()\n")], "");
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let begun = judged_by(&stage).join("\n");
+    assert!(begun.contains("may leave out some of the indentation"), "{begun}");
 }
 
 /// OpenCode calls a file new also when it is there, and names one that a patch changes by its full path.
@@ -1552,7 +1563,7 @@ fn nothing_is_lost_between_two_pieces() {
         let text = format!("{text}\n\nend");
         let long = approval_as(Look::dark(), |approval| shell(approval, json!({"command": text})));
         let Ask::Approval(approval) = &long.store.requests()[0].ask else { panic!("an approval") };
-        let shown = Evidence::new(approval, types::Fits::Yes, &[]);
+        let shown = Evidence::new(approval, types::Fits::Yes, &Outdated::default());
         let pieces: Vec<&str> =
             shown.lines().filter(|line| matches!(line, Line::Code(_))).filter_map(Line::told).collect();
         assert!(pieces.len() > 4 && pieces.iter().all(|piece| piece.split('\n').count() <= 50), "{}", pieces.len());
@@ -1608,4 +1619,62 @@ fn when_always_is_refused_the_window_says_why_and_once_still_works() {
     drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &format!("once-{request}"));
     assert_eq!(answered(&drawn), [(request.clone(), Answer::Always), (request, Answer::Once)]);
+}
+
+/// The files are the same as before, but not what is in them, and the harness counts that as told.
+#[test]
+fn a_file_that_changes_once_more_is_told_once_more() {
+    let mut drawn = in_front(outdated(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    let once = format!("once-{request}");
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn), [(request, Answer::Anyway)]);
+    drawn.update(|s, _| refuse(s, &["docs/guide.md"]));
+    drawn.state.part.shown_for(Duration::ZERO);
+    drawn.frame(FRAME);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("docs/guide.md was changed once more, so nothing was done again."), "{words}");
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn).len(), 1, "this click was meant for what stood there before");
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn).len(), 2);
+}
+
+/// The same without a frame that a test asks for: the card itself has to notice.
+#[test]
+fn a_second_refusal_starts_the_time_for_reading_anew() {
+    let mut stage = outdated(Look::dark());
+    let request = first(&stage);
+    let session = LIGHTHOUSE_COORDINATOR;
+    assert!(stage.part.settled_in(session));
+    let ticket = Ticket(7);
+    stage.part.sent.insert(ticket, Sent { request, typed: None, failed: true });
+    let files = vec!["docs/guide.md".to_owned()];
+    let why = Refusal::Outdated { why: "It was changed.".into(), files };
+    crate::hear(&mut stage, &Update::Refused { ticket, why }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(session));
+}
+
+/// Outside of the project nobody can look, and OpenCode calls a file new also when it is there.
+#[test]
+fn a_file_that_may_be_there_is_not_called_new() {
+    let path = "/etc/lamps";
+    let told = |change_kind: ChangeKind, moves: Vec<types::Moved>| {
+        judged_by(&approval_as(Look::dark(), |approval| {
+            let patch = "--- /etc/lamps\n+++ /etc/lamps\n@@ -0,0 +1,1 @@\n+new\n";
+            let change = Change { change: change_kind, removed: 0, ..change(path, patch) };
+            approval.uncompared = vec![path.into()];
+            approval.moves = moves.clone();
+            approval.step = Some(Box::new(Step { tool: "patch".into(), changes: vec![change], ..Step::default() }));
+        }))
+        .join("\n")
+    };
+    let says = "It isn't known whether /etc/lamps is there already. If it is, allowing replaces it.";
+    let added = told(ChangeKind::Added, Vec::new());
+    assert!(added.contains(says) && added.contains("Writes: /etc/lamps") && !added.contains("New file"), "{added}");
+    let moved = told(ChangeKind::Modified, vec![types::Moved { from: "lamps".into(), to: path.into() }]);
+    assert!(moved.contains(says) && moved.contains("lamps is moved to /etc/lamps."), "{moved}");
+    assert!(!told(ChangeKind::Modified, Vec::new()).contains(says));
 }

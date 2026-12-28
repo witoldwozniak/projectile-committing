@@ -53,7 +53,7 @@ pub struct State {
     /// Requests whose answer was refused. The harness needn't say that they wait again.
     refused: HashSet<String>,
     /// Requests that can't be allowed as if nothing had happened: these files were changed since the agent asked.
-    outdated: HashMap<String, Vec<String>>,
+    outdated: HashMap<String, Outdated>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
     /// Counts what changed under the pointer. See [`Stands::turn`].
@@ -75,7 +75,7 @@ struct Stands {
     /// What the approval shows to judge by, made once as well.
     evidence: Option<Rc<approval::Evidence>>,
     /// From [`State::outdated`].
-    outdated: Vec<String>,
+    outdated: Outdated,
     /// The [`State::turn`] in which it became what it is.
     turn: u64,
     /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
@@ -90,11 +90,19 @@ struct New {
     session: String,
     face: Option<String>,
     request: Option<Request>,
-    outdated: Vec<String>,
+    outdated: Outdated,
 }
 
 const MORE: &str = "This card changed: more is known now. Read it again.";
 const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
+
+/// Files that somebody changed after an agent asked to change them.
+#[derive(Clone, Default, PartialEq)]
+struct Outdated {
+    files: Vec<String>,
+    /// How often an answer was refused for that.
+    times: u32,
+}
 
 /// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
 struct Sent {
@@ -442,7 +450,9 @@ pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             s.approvals_mut().going.remove(ticket);
             let sent = s.approvals_mut().sent.remove(ticket);
             if let (Some(sent), Refusal::Outdated { files, .. }) = (&sent, why) {
-                s.approvals_mut().outdated.insert(sent.request.clone(), files.clone());
+                let outdated = s.approvals_mut().outdated.entry(sent.request.clone()).or_default();
+                // Also when the names are the same: the harness counts what is in the files now as told.
+                (outdated.files, outdated.times) = (files.clone(), outdated.times + 1);
             }
             s.approvals_mut().refused.extend(sent.iter().map(|sent| sent.request.clone()));
             let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());
@@ -515,11 +525,11 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         let known = s.approvals().places.get(session);
         // This happens before every frame, and a request can be very large: only one that is new is copied.
         let outdated = request.and_then(|request| s.approvals().outdated.get(&request.id));
-        let outdated = outdated.map(Vec::as_slice).unwrap_or_default();
+        let outdated = outdated.cloned().unwrap_or_default();
         let same = known
             .is_some_and(|known| known.face == face && known.request.as_ref() == request && known.outdated == outdated);
         (!same).then(|| {
-            let (session, request, outdated) = (session.clone(), request.cloned(), outdated.to_vec());
+            let (session, request, outdated) = (session.clone(), request.cloned(), outdated);
             New { session, face, request, outdated }
         })
     };
