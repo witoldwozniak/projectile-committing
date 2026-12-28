@@ -2,7 +2,7 @@
 
 import { Database } from "bun:sqlite"
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { standIn, type StandIn } from "../dev/model.ts"
@@ -209,7 +209,76 @@ test("only paths in the old folder change", async () => {
 	database.close()
 	await moveOldHome(home, old)
 	const moved = new Database(join(home, "data/opencode/opencode.db"))
-	const found = moved.query("SELECT directory FROM session_v2").values().flat()
+	const found = [["project", "worktree"], ["session_v2", "directory"], ["worktree", "directory"]].map(([table, column]) => [
+		table,
+		...moved.query(`SELECT ${column} FROM ${table}`).values().flat(),
+	])
 	moved.close()
-	expect(found).toEqual([home, `${home}/project`, `${old}-2/project`, "/elsewhere"])
+	const wanted = [home, `${home}/project`, `${old}-2/project`, "/elsewhere"]
+	expect(found).toEqual([["project", ...wanted], ["session_v2", ...wanted], ["worktree", ...wanted]])
+})
+
+/** The old folder with nothing but a repository and a worktree of it. */
+function worktree(folder: string) {
+	const project = join(folder, "project")
+	mkdirSync(project, { recursive: true })
+	git(project, "init", "-q")
+	git(project, "commit", "-q", "--allow-empty", "-m", "Start")
+	git(project, "worktree", "add", "-q", join(folder, "trees/lamp"))
+	return [join(folder, "project/.git/worktrees/lamp/gitdir"), join(folder, "trees/lamp/.git")] as const
+}
+
+test("a note of Git's that is empty stops the move instead of losing the worktree", async () => {
+	for (const at of [0, 1]) {
+		const notes = worktree(old)
+		writeFileSync(notes[at]!, "")
+		await expect(moveOldHome(home, old)).rejects.toThrow("is empty")
+		expect(existsSync(join(home, "moving"))).toBe(true)
+		// It goes on once the note is there again.
+		const project = join(home, "project")
+		const words = at === 0 ? join(home, "trees/lamp/.git") : `gitdir: ${join(project, ".git/worktrees/lamp")}`
+		writeFileSync(join(home, relative(old, notes[at]!)), `${words}\n`)
+		await moveOldHome(home, old)
+		expect(git(join(home, "trees/lamp"), "status", "--short")).toBe("")
+		for (const folder of [old, home]) rmSync(folder, { recursive: true, force: true })
+	}
+})
+
+test("a note is never half written", async () => {
+	const [note] = worktree(old)
+	const before = lstatSync(note).ino
+	await moveOldHome(home, old)
+	const moved = join(home, relative(old, note))
+	expect(lstatSync(moved).ino).not.toBe(before)
+	expect(readdirSync(join(moved, "..")).filter((name) => name.includes("moving"))).toEqual([])
+})
+
+test("an old folder on another disk is followed", async () => {
+	const disk = join(base, "disk")
+	mkdirSync(disk)
+	symlinkSync(disk, old)
+	const [note] = worktree(old)
+	writeFileSync(join(old, "mine"), "kept")
+	await moveOldHome(home, old)
+	expect(readFileSync(join(home, "mine"), "utf8")).toBe("kept")
+	expect(lstatSync(home).isSymbolicLink()).toBe(true)
+	expect(git(join(home, "trees/lamp"), "status", "--short")).toBe("")
+	expect(existsSync(join(home, relative(old, note)))).toBe(true)
+	const again = files(disk)
+	await moveOldHome(home, old)
+	expect(files(disk)).toEqual(again)
+})
+
+test("an old folder on a disk that isn't there is said", async () => {
+	symlinkSync(join(base, "disk"), old)
+	await expect(moveOldHome(home, old)).rejects.toThrow("isn't there")
+	expect(existsSync(home)).toBe(false)
+})
+
+test("data that was deleted after the move starts anew", async () => {
+	mkdirSync(old)
+	await moveOldHome(home, old)
+	rmSync(home, { recursive: true })
+	await moveOldHome(home, old)
+	expect(existsSync(home)).toBe(false)
 })

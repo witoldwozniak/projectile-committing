@@ -1,9 +1,9 @@
 // Where the team and the window keep everything, and the move from the folder that it had under the program's old name.
 
 import { Database } from "bun:sqlite"
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { hold } from "./control.ts"
 import { Problem } from "./problem.ts"
 
@@ -21,10 +21,14 @@ const PATHS = [
 ] as const
 
 /** Moves the data from the old folder, if there is one. A link stays behind, because paths of the old folder stand in
- * conversations and in Git's files. */
+ * conversations and in Git's files. An old folder that is itself a link, such as to another disk, is moved as a link:
+ * the data stays where it is. */
 export async function moveOldHome(home = HOME, old = OLD_HOME) {
 	const there = lstatSync(old, { throwIfNoEntry: false })
-	if (there?.isDirectory()) {
+	const leads = there?.isSymbolicLink() ? resolve(dirname(old), readlinkSync(old)) : undefined
+	if (leads !== undefined && leads !== resolve(home) && !existsSync(old))
+		throw new Problem(`The data of this program is in ${leads}, where ${old} leads, and that isn't there. Connect its disk and start again, or remove ${old} to begin without the data.`)
+	if (there?.isDirectory() || (leads !== undefined && leads !== resolve(home))) {
 		if (existsSync(home))
 			throw new Problem(
 				`The data of this program is in two folders: ${old} from before it got its name, and ${home}. Look which one has your conversations, move the other one away, and start again.`,
@@ -72,7 +76,15 @@ function finish(home: string, old: string) {
 function moveWorktrees(home: string, old: string) {
 	const known = join(home, "project/.git/worktrees")
 	if (!existsSync(known)) return
-	const move = (file: string) => writeFileSync(file, readFileSync(file, "utf8").replace(`${old}/`, `${home}/`))
+	const move = (file: string) => {
+		const words = readFileSync(file, "utf8")
+		if (words.trim() === "")
+			throw new Problem(`${file} is empty, so Git has lost a worktree. Run \`git worktree repair\` with the path of the worktree in ${join(home, "project")}, then start again.`)
+		// Beside it first: cut off in the middle, either the old note is there or the new one.
+		const next = `${file}.moving`
+		writeFileSync(next, words.replace(`${old}/`, `${home}/`))
+		renameSync(next, file)
+	}
 	for (const name of readdirSync(known)) {
 		const note = join(known, name, "gitdir")
 		move(note)
