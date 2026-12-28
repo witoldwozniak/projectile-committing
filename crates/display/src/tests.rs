@@ -275,6 +275,40 @@ fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
     assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
 }
 
+#[test]
+fn the_next_window_shows_pages_where_they_were_last() {
+    let page = |address: &str| Item::Web { address: address.into(), profile: Profile::Agents };
+    let first = "https://example.org/a";
+    let mut stage = shows(Look::dark(), &[&[(page(first), true), (page("page-1"), false), (page("page-2"), false)]]);
+    let opened = |address: &str, passing| Mine { session: ROOT.into(), address: address.into(), passing };
+    stage.part.mine.0.insert("page-1".into(), opened("https://example.org/mine", false));
+    stage.part.mine.0.insert("page-2".into(), opened("https://example.org/pop-up", true));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    for (tab, item, to) in [
+        ("0", first, "https://example.org/b?room=2#lamp"),
+        ("1", "page-1", "https://example.org/mine/2"),
+        ("2", "page-2", "https://example.org/pop-up/2"),
+        // Where a sign-in comes back to, and what is no address of the web, isn't kept.
+        ("0", first, "https://example.org/back?state=1&code=4711"),
+        ("0", first, "https://example.org/back#access_token=4711"),
+        ("0", first, "https://example.org/b?apiKey=4711"),
+        ("0", first, "about:blank"),
+    ] {
+        stage.part.went(ROOT, tab, item, to);
+    }
+    let kept = kept_as(&stage, PART);
+    assert!(!kept.to_string().contains("4711") && !kept.to_string().contains("pop-up"), "{kept}");
+    let mut next = shows(Look::dark(), &[&[(page(first), true), (page("page-1"), false)]]);
+    next.keep(PART, kept);
+    hear(&mut next, &Update::Connected, &mut Tx::default());
+    assert_eq!(next.part.stands_at(ROOT, "0", first), Some("https://example.org/b?room=2#lamp"));
+    assert_eq!(next.part.stands_at(ROOT, "1", "page-1"), Some("https://example.org/mine/2"));
+    // An agent puts another page on the tab, and that one counts. Back at its first address, nothing is kept.
+    assert_eq!(next.part.stands_at(ROOT, "0", "https://example.org/c"), Some("https://example.org/c"));
+    next.part.went(ROOT, "0", first, first);
+    assert_eq!(kept_as(&next, PART)["moved"].as_array().unwrap().len(), 1);
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
@@ -800,6 +834,7 @@ mod browser {
                 let page = match &*path {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
+                    "goes" => "<!doctype html><title>new</title><script>location.href = 'gone'</script>",
                     "own/secret" => OWN,
                     "own/moves" => MOVES,
                     _ => PAGE,
@@ -922,6 +957,17 @@ mod browser {
         // The sign-ins are in a folder of this app's own, not in that of OpenCode's.
         let home = rune::dirs::AppDirs::new(web::HOME).unwrap().state().to_owned();
         assert!(browser_pane::shared_profile_dir().starts_with(&home));
+
+        // It is kept where a page went, here by itself, and a page that starts there is there at once.
+        let mut goes = web(&format!("{address}goes"), Profile::Agents);
+        until(&mut goes, "it goes on", |title| title.starts_with("none|"), |_| ());
+        let at = format!("{address}gone");
+        let start = Instant::now();
+        while goes.state.part.moved.first().is_none_or(|moved| moved.to != at) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", goes.state.part.moved);
+            until(&mut goes, "it stands there", |_| true, |_| ());
+        }
+        drop(goes);
 
         // The user's second page has the cookie, and the agents' hasn't.
         let mut again = web(address, Profile::User);

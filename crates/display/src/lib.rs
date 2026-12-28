@@ -79,6 +79,8 @@ pub struct State {
     own: Vec<OwnPage>,
     /// The addresses of the user's own pages.
     mine: Pages,
+    /// Where pages went on to since they were opened.
+    moved: Vec<Moved>,
     /// The open tabs that were scrolled to, and in how much room.
     revealed: Vec<(String, Option<[f32; 2]>)>,
     /// What an earlier window left was taken in.
@@ -288,6 +290,66 @@ struct Mine {
     passing: bool,
 }
 
+/// A page of a tab that went on to another address. Only the window knows, like the addresses of the user's pages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Moved {
+    session: String,
+    tab: String,
+    /// What the tab shows, as the plugin has it. With something else there, this no longer counts.
+    from: String,
+    to: String,
+}
+
+impl State {
+    /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
+    fn stands_at<'a>(&'a self, session: &str, tab: &str, item: &'a str) -> Option<&'a str> {
+        let is = |moved: &&Moved| (&*moved.session, &*moved.tab, &*moved.from) == (session, tab, item);
+        let first = self.mine.address(item)?;
+        Some(self.moved.iter().find(is).map_or(first, |moved| &moved.to))
+    }
+
+    /// The page of a tab with `item` is at `to` now.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn went(&mut self, session: &str, tab: &str, item: &str, to: &str) {
+        let passing = self.mine.0.get(item).is_some_and(|page| page.passing);
+        if passing || !leads_to_the_web(to) || is_secret(to) || self.stands_at(session, tab, item) == Some(to) {
+            return;
+        }
+        self.moved.retain(|moved| (&*moved.session, &*moved.tab) != (session, tab));
+        if self.mine.address(item) != Some(to) {
+            let [session, tab, from, to] = [session, tab, item, to].map(str::to_owned);
+            self.moved.push(Moved { session, tab, from, to });
+        }
+    }
+
+    /// Those that the next window may still show.
+    fn moved_to_keep(&self) -> Vec<&Moved> {
+        let there = |moved: &&Moved| {
+            let is = |tab: &Tab| tab.id == moved.tab;
+            self.canvases.get(&moved.session).is_none_or(|canvas| canvas.tabs().any(is))
+        };
+        self.moved.iter().filter(there).collect()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn leads_to_the_web(address: &str) -> bool {
+    address.starts_with("https://") || address.starts_with("http://")
+}
+
+/// Whether an address holds something that lets whoever has it in, such as when a sign-in comes back to a page.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_secret(address: &str) -> bool {
+    const NAMES: [&str; 9] =
+        ["code", "token", "secret", "password", "signature", "sig", "session", "sid", "samlresponse"];
+    let given = address.split(['?', '#', '&']).skip(1).filter_map(|part| part.split_once('='));
+    given.map(|(name, _)| name.to_lowercase()).any(|name| {
+        name.split(['_', '-', '.']).any(|word| NAMES.contains(&word))
+            || name.ends_with("token")
+            || name.ends_with("key")
+    })
+}
+
 /// How the names begin. No address of the web does.
 const NAME: &str = "page-";
 
@@ -348,6 +410,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     let state = s.display_mut();
     state.canvases.forget(session);
     state.mine.0.retain(|_, page| page.session != session);
+    state.moved.retain(|moved| moved.session != session);
     state.plus.remove(session);
     state.over.take_if(|(over, _)| over == session);
     state.comment.take_if(|comment| comment.session == session);
@@ -549,12 +612,13 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
-/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, and the
-/// addresses of their pages. Nothing before what an earlier window kept was taken in: that has to stay as it is.
+/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, the
+/// addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
 pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
     let Some(place) = state.keeps_in else { return Vec::new() };
-    let kept = json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
+    let (unsaved, pages) = (state.files.to_keep(), state.mine.to_keep(&state.canvases));
+    let kept = json!({"unsaved": unsaved, "pages": pages, "moved": state.moved_to_keep()});
     // Once the first place can be read, the second has nothing that isn't in the first.
     let done = place == PART && s.kept(BESIDE).is_some_and(|kept| !kept.is_null());
     [(place, kept)].into_iter().chain(done.then_some((BESIDE, Value::Null))).collect()
@@ -565,6 +629,9 @@ pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
 struct Kept {
     unsaved: Vec<files::Left>,
     pages: HashMap<String, Mine>,
+    /// An older version kept none.
+    #[serde(default)]
+    moved: Vec<Moved>,
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
@@ -576,9 +643,10 @@ fn restore<H: DisplayHost>(s: &mut H) {
     let mut places = [PART, BESIDE].into_iter().filter(|part| {
         let Some(kept) = s.kept(part).filter(|kept| !kept.is_null()).cloned() else { return true };
         match serde_json::from_value::<Kept>(kept) {
-            Ok(Kept { unsaved, pages }) => {
+            Ok(Kept { unsaved, pages, moved }) => {
                 s.display_mut().files.restore(unsaved, now);
                 s.display_mut().mine.0.extend(pages);
+                s.display_mut().moved.extend(moved);
                 true
             }
             Err(problem) => {

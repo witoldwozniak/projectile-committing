@@ -261,7 +261,9 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
                     continue;
                 }
                 // Another window opened it, and knows its address.
-                let Some(address) = s.display().mine.address(address).map(str::to_owned) else { continue };
+                let Some(address) = s.display().stands_at(&seen.session, &tab, address).map(str::to_owned) else {
+                    continue;
+                };
                 visible.push((Page::Tab(seen.session.clone(), tab), Some((address, *profile))));
             }
             Item::File { path, .. } => {
@@ -595,8 +597,23 @@ pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut T
     s.follow(&session, link, None, false, tx);
 }
 
-/// The address fields follow their pages.
+/// The address fields follow their pages, and the next window will too.
 fn addresses<H: DisplayHost>(s: &mut H) {
+    let state = s.display_mut();
+    let host = state.web.host.as_ref().expect("a page is open");
+    let stand = state.web.pages.iter().filter_map(|(page, open)| {
+        let Page::Tab(session, tab) = page else { return None };
+        let at = host.tab(open.id).filter(|at| !at.loading && at.load_error.is_none())?;
+        let tabs = state.canvases.get(session)?.tabs();
+        let item = tabs.filter(|one| one.id == *tab).find_map(|one| match &one.item {
+            Item::Web { address, .. } => Some(address.clone()),
+            _ => None,
+        });
+        Some((session.clone(), tab.clone(), item?, at.url.clone()))
+    });
+    for (session, tab, item, at) in stand.collect::<Vec<_>>() {
+        state.went(&session, &tab, &item, &at);
+    }
     let web = &mut s.display_mut().web;
     let host = web.host.as_ref().expect("a page is open");
     for open in web.pages.values_mut().filter(|open| !open.typing) {
@@ -612,7 +629,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let look: &Look = s.look();
     let web = &s.display().web;
     let page = Page::Tab(session.to_owned(), tab.to_owned());
-    let Some(address) = s.display().mine.address(address) else {
+    let Some(address) = s.display().stands_at(session, tab, address) else {
         return frame::note(
             look,
             "A page of yours",
