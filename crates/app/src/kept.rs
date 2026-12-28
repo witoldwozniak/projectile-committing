@@ -193,7 +193,7 @@ pub mod tests {
         let folder = nowhere();
         let mut one = Kept::read(folder.clone()).unwrap();
         let mut two = Kept::read(folder.clone()).unwrap();
-        let mut change = |window: &mut Kept, change: fn(&mut Settings)| {
+        let change = |window: &mut Kept, change: fn(&mut Settings)| {
             let mut settings = window.settings().clone();
             change(&mut settings);
             window.change_settings(settings).unwrap();
