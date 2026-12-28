@@ -7,6 +7,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod right_click;
 mod unsaved;
 mod view;
 
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)
+        .on_popup_menu(right_click::asked)
         .on_quit(|s, _| s.quit())
         .run();
     ExitCode::SUCCESS
