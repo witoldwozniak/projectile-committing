@@ -19,4 +19,5 @@ serde_json.workspace = true
 # Neither is in the build for the phone's browser. The engine isn't part of the program: crates/display/README.md.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 browser-pane = { workspace = true, features = ["engine"] }
+getrandom.workspace = true
 terminal.workspace = true
