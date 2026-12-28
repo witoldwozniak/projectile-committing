@@ -195,6 +195,7 @@ impl App {
     /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
     /// saved then for the next window.
     pub fn quit(&mut self) {
+        display::end(self);
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
         text_box::save(self);
