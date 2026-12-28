@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Rule } from "./denied.ts"
-import { Settings } from "./settings.ts"
+import { Settings, strict } from "./settings.ts"
 import { Server, until } from "./stand-ins.ts"
 
 const LIMIT = 50_000
@@ -70,6 +70,9 @@ test("a file that can't be read keeps what it said last, also over a restart", a
 			const { output } = await server.shell(session, "touch general-2")
 			expect([how, when, output]).toEqual([how, when, expect.stringContaining(NO)])
 		}
+		// The user is told which file it is, on the page.
+		const { problems } = await server.look(project)
+		expect([how, problems]).toEqual([how, [expect.stringContaining(`${join(server.home, "config/opencode.json")} can't be read`)]])
 		// What isn't denied goes on.
 		expect((await server.shell(session, "touch fine")).output).toContain('"exit":0')
 	}
@@ -105,6 +108,7 @@ test("with nothing to remember, only what looks is allowed until the file can be
 		expect(existsSync(join(project, "blind"))).toBe(false)
 		rmSync(join(fresh.home, "config/opencode.jsonc"))
 		expect((await fresh.shell(session, "touch blind")).output).toContain('"exit":0')
+		expect((await fresh.look(project)).problems).toEqual([])
 	} finally {
 		await fresh.stop()
 	}
@@ -150,6 +154,19 @@ test("the settings of a project count where the server reads them, in OpenCode's
 	expect(await says(without, "build", "shell", "git tag v1")).toBe(false)
 	expect([settings.isOne(join(home, "work/.opencode/new")), settings.isOne(join(inside, "opencode.json")), without.isOne(join(inside, "opencode.json")), settings.isOne(join(inside, "a"))]).toEqual([true, true, false, false])
 	rmSync(home, { recursive: true })
+})
+
+test("settings are read as strictly as OpenCode reads them", () => {
+	const reads = (text: string) => {
+		try {
+			return JSON.parse(strict(text))
+		} catch {
+			return "refused"
+		}
+	}
+	for (const text of ['{"a": 1}', '{"a": 1,}', '{ // x\n "a": 1 }', '{"a": 1} // x', '/* , } */ {"a": 1 /* " */ , }', '\uFEFF{"a": 1}']) expect([text, reads(text)]).toEqual([text, { a: 1 }])
+	expect(reads('{"a": "// no, } comment", "b": ["\\\\",]}')).toEqual({ a: "// no, } comment", b: ["\\"] })
+	for (const text of ["", " ", '{"a": 1', '{"a": 1} x', '{"a": 1}{}', "{a: 1}", "{'a': 1}", '{"a": 1,,}', '{"a" 1}', '{"a": 1 "b": 2}', '{"a": 1 /* x']) expect([text, reads(text)]).toEqual([text, "refused"])
 })
 
 test("whoever connects can tell that the plugin is there", async () => {

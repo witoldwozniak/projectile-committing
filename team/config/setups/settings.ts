@@ -92,6 +92,19 @@ export class Settings {
 		return undefined
 	}
 
+	/** For the user: each file that can't be read now, and what holds until it can. */
+	async problems(): Promise<string[]> {
+		const said: string[] = []
+		for (const file of this.#files()) {
+			const now = this.#look(file)
+			if (!now || now.said) continue
+			const kept = (await this.memory.get(memoryOf(file))) !== undefined
+			const agent = file.endsWith(".md") ? "its agent" : "agents"
+			said.push(`${file} can't be read: it is empty, not finished or has a mistake in it. ${kept ? "What it denied last still holds, and nothing else in it does." : `Nobody knows what it denies, so ${agent} may only look.`} Put it right, and this goes away.`)
+		}
+		return said
+	}
+
 	/** Remembers what the files say now. */
 	async remember() {
 		for (const file of this.#files()) {
@@ -155,7 +168,7 @@ function read(file: string, folders: string[], home: string): Said | undefined {
 			const name = typeof about.name === "string" ? about.name : agentOf(file, folders)
 			return { all: [], agents: { [name]: rulesIn(about, home) }, plugins: [] }
 		}
-		const root = Bun.JSONC.parse(text) as Record<string, unknown>
+		const root = JSON.parse(strict(text)) as Record<string, unknown>
 		if (!record(root)) return undefined
 		const agents: Record<string, Rule[]> = {}
 		for (const group of [root.mode, root.agent, root.agents])
@@ -167,6 +180,18 @@ function read(file: string, folders: string[], home: string): Said | undefined {
 		// Whatever is wrong with it, OpenCode leaves it out too.
 		return undefined
 	}
+}
+
+/** JSON out of JSON with comments and commas at the end, which is what OpenCode takes. Everything else stays in it, so that
+ * `JSON.parse` refuses what OpenCode refuses: Bun's own reader for this forgives more. */
+export function strict(text: string): string {
+	const pieces = text.replace(/^\uFEFF/, "").match(/"(?:\\.|[^"\\])*"|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|[\s\S]/g) ?? []
+	const left = pieces.map((piece) => (/^\/[/*]/.test(piece) ? " " : piece))
+	const behind = (index: number) => {
+		while (left[++index]?.trim() === "");
+		return left[index]
+	}
+	return left.filter((piece, index) => piece !== "," || !["}", "]"].includes(behind(index) ?? "")).join("")
 }
 
 /** The part between the two `---` of a Markdown file. */

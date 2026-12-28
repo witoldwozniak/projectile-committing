@@ -349,7 +349,7 @@ const plugin: Plugin.Plugin = {
 			look: async (_, { error }) => {
 				try {
 					await switching()
-					const problems = commandProblem ? [commandProblem] : []
+					const problems = [...(await settings.problems()), ...(commandProblem ? [commandProblem] : [])]
 					let envrc: Envrc | undefined
 					try {
 						envrc = (await environment(directory, process.env)).envrc
