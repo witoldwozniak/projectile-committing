@@ -377,8 +377,11 @@ impl File {
         if !self.busy
             && let Some(before) = self.unheard.take()
         {
-            // The page is done after all, and has sent what there was. What came from the disk meanwhile stays.
-            if let Stands::Unsaved(_) = self.stands {
+            // The page is done after all, and has sent what there was. What came from the disk meanwhile stays, also that the
+            // file is gone.
+            if self.base.1.is_some()
+                && let Stands::Unsaved(_) = self.stands
+            {
                 self.stands = before;
             }
         }
@@ -1510,5 +1513,22 @@ mod tests {
         disk.run();
         disk.typed("small now\n");
         assert_eq!(disk.file.grows(), None);
+    }
+
+    #[test]
+    fn a_page_that_finishes_late_does_not_bring_a_deleted_file_back() {
+        let mut disk = opened();
+        disk.file.set_busy(true);
+        disk.file.close(true, disk.now).unwrap();
+        disk.file.unheard();
+        assert!(disk.file.comes_back().is_some());
+        disk.others_deleted();
+        disk.run();
+        disk.file.set_busy(false);
+        disk.rest();
+        assert_eq!((disk.file.stands(), &disk.text), (&Stands::Unsaved("there is no such file".into()), &None));
+        disk.file.save();
+        disk.run();
+        assert_eq!(disk.both(), (TEXT, TEXT));
     }
 }
