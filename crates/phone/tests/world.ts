@@ -352,11 +352,21 @@ export class World {
 	}
 }
 
-/** Touches the middle of what has this name, as a finger does. */
+/** Touches the middle of what has this name, as a finger does. A person waits until it stands still and is in sight. */
 export async function touch(page: Page, role: Parameters<Page["getByRole"]>[0], name: string | RegExp) {
 	const found = page.locator("[data-rune-a11y]").getByRole(role, { name }).first()
 	await found.waitFor({ state: "attached" })
-	const box = (await found.boundingBox())!
+	const place = async () => (await found.boundingBox())!
+	let box = await place()
+	await until(`${name} to stand still`, async () => {
+		await Bun.sleep(100)
+		const before = box
+		box = await place()
+		return box.x === before.x && box.y === before.y
+	})
+	const { height } = page.viewportSize()!
+	const bar = role === "tab" ? height : height - 56
+	if (box.y + box.height / 2 > bar) throw new Error(`${name} is out of sight, at ${box.y} of ${height}.`)
 	await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
 }
 

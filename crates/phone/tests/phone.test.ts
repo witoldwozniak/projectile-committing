@@ -107,6 +107,8 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const worker = await world.say("slow")
 	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
 	await says(page, "Light the lamp, works")
+	// The worker's row comes on its own, and moves the task down.
+	await says(page, "Lamps, works")
 	await touch(page, "button", "Light the lamp, works")
 	await touch(page, "button", "Stop")
 	await until("the end of the work", async () => !(await works()).includes(worker))
@@ -142,6 +144,8 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	await context.grantPermissions(["notifications"], { origin: new URL(world.url).origin })
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
+	// The computer sends one only after four seconds, and then an open app has heard of it.
+	await says(page, "Home, 1 wait for you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
