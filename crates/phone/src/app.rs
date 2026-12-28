@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use host::{Beside, Host, Insert, Place};
 use look::Look;
+use projects::Wanted;
 use rune::{KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
 use text_box::Draft;
+use types::agents::When;
 use types::tracker::{self, Tracker};
-use types::{Agents, Colors, Command, Item, Refusal, Settings, State, Store, Ticket, Time, Update, Waits};
+use types::{Agents, Colors, Command, Item, Prompt, Refusal, Settings, State, Store, Ticket, Time, Update, Waits};
 
 use crate::known::Known;
 use crate::link;
@@ -191,6 +193,13 @@ impl App {
             changed = true;
         }
         changed |= projects::poll(self, tx) | display::poll(self, tx);
+        if changed {
+            // They tell whether the server can start tasks and write reports. Home offers both without a conversation.
+            projects::need_catalogs(self).into_iter().for_each(|directory| self.offer(directory));
+        }
+        for wanted in projects::wanted_reports(self) {
+            self.ask_for_a_report(wanted);
+        }
         // A card that came while the phone was locked can't be answered by the touch that wakes it.
         let on_screen = approvals::OnScreen { sessions: self.on_screen(), focused: self.visible };
         let cards = approvals::poll(self, on_screen, tx);
@@ -220,6 +229,11 @@ impl App {
         for update in &news {
             if !projects::shows_itself(self, update) {
                 self.hear(update);
+            }
+            if projects::is_ours(self, update) {
+                // Nobody wrote this message, so it doesn't come back into a text box.
+                projects::hear(self, update, tx);
+                continue;
             }
             conversation::hear(self, update, tx);
             text_box::hear(self, update, tx);
@@ -307,6 +321,15 @@ impl App {
             let directory = info.directory.clone();
             self.send(Command::Open { session: session.to_owned(), directory });
         }
+    }
+
+    /// Runs the command that lets the Coordinator write a report, after what it does now.
+    fn ask_for_a_report(&mut self, Wanted { home, session }: Wanted) {
+        self.ask_for(&session);
+        let shortcut = Some(format!("command:{}", projects::UPDATE_NOW));
+        let prompt = Prompt { id: self.agents.message_id(), shortcut, ..Prompt::default() };
+        projects::report_asked(self, &home, prompt.id.clone());
+        self.send(Command::Send { session, prompt, when: When::Queued });
     }
 
     /// Asks which models and agents can be picked in `directory`.
@@ -720,8 +743,11 @@ impl text_box::TextBoxHost for App {
         }
         Ok(taken)
     }
-    fn sent(&mut self, _: &str, _: &str, _: &mut Tx) {
-        self.problem = None;
+    fn sent(&mut self, _: &str, _: &str, from_field: bool, _: &mut Tx) {
+        // When one goes out that waited, nobody has read what went wrong before.
+        if from_field {
+            self.problem = None;
+        }
     }
 }
 

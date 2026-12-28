@@ -104,7 +104,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const task = await until("the task", () => kept("task"))
 	expect([task.fields.goal, task.fields.project]).toEqual(["Light the lamp", "project_lighthouse"])
 	await touch(page, "tab", /Home/)
-	await says(page, "Light the lamp, next")
+	await says(page, "Start this task: Light the lamp")
 
 	// The Coordinator gives it to a Worker.
 	const worker = await world.say("slow")
@@ -115,6 +115,23 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	await touch(page, "button", "Light the lamp, works")
 	await touch(page, "button", "Stop")
 	await until("the end of the work", async () => !(await works()).includes(worker))
+	await context.close()
+})
+
+test("a task is started on a phone that opened no conversation yet", async () => {
+	const { page, context } = await world.paired()
+	const task = { project: "project_lighthouse", goal: "Clean the lens", check: "It is clean", place: { folder: world.project }, state: "next", position: 2 }
+	const id = "task_cleanthelens000001"
+	await world.record(id, "task", task)
+	await says(page, "Start this task: Clean the lens")
+	// A touch right after the list changed doesn't count.
+	await Bun.sleep(600)
+	await touch(page, "button", "Start this task: Clean the lens")
+	const started = async () => (await world.records("task")).find((record) => record.id === id)!
+	await until("the start", async () => (await started()).fields.state === "working")
+	const { fields, revision, changed } = await started()
+	expect([fields.goal, changed.by]).toEqual(["Clean the lens", "user"])
+	await world.record(id, "task", { ...fields, state: "done" }, revision)
 	await context.close()
 })
 
