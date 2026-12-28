@@ -1599,6 +1599,84 @@ fn a_change_is_not_allowed_silently_when_the_file_was_changed_since() {
     }
 }
 
+/// The `patch` tool shows indented lines without what they have in common, and of a moved file only the new place.
+#[test]
+fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_from() {
+    let code = "fn a() {\n    one();\n\n    if two() {\n        three();\n    }\n}\n";
+    let update = "*** Update File: src/a.rs\n@@\n-        three();\n+        drei();\n";
+    let start_with = |parts: &str, files: &[(&str, &str)]| {
+        let patch = format!("*** Begin Patch\n{parts}*** End Patch");
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": "patch", "input": {"patchText": patch}}]}, {"text": "Done."}]},
+        ]});
+        let settings = json!({
+            "permissions": [{"action": "edit", "resource": "*", "effect": "ask"}], "model": "standin/gpt-standin",
+            "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let settings = settings.to_string();
+        let files = [&[("src/a.rs", code), ("opencode.json", &*settings)], files].concat();
+        let mut live = Live::start(&rules, "project", &files);
+        let session = live.say_first("Do it");
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].clone();
+        let Ask::Approval(approval) = request.ask else { panic!("a question") };
+        assert_eq!(approval.uncompared, [""; 0]);
+        (live, session, request.id, approval)
+    };
+    let once = |live: &mut Live, request: &str| {
+        let ticket = live.send(Command::Answer { request: request.into(), answer: types::Answer::Once });
+        match live.answer(ticket) {
+            Update::Done(_) => Vec::new(),
+            Update::Refused { why: Refusal::Outdated { files, .. }, .. } => files,
+            other => panic!("{other:?}"),
+        }
+    };
+    // Lines without anything in common at their beginning, and only indented ones.
+    for text in [code, "    one();\n    two();\n        three();\n    four();\n"] {
+        let (mut live, session, request, approval) = start_with(update, &[("src/a.rs", text)]);
+        assert_eq!((approval.moves.len(), approval.replaces.len()), (0, 0));
+        assert_eq!(once(&mut live, &request), [""; 0]);
+        until_said(&mut live, &session, "Done.");
+        assert!(std::fs::read_to_string(live.project.join("src/a.rs")).unwrap().contains("        drei();"));
+    }
+
+    // The same file gets another place, where something may be.
+    let from = |update: &str| update.replace("a.rs\n", "a.rs\n*** Move to: src/b.rs\n");
+    let start_moved = |files: &[(&str, &str)]| start_with(&from(update), files);
+    let to = |live: &Live| std::fs::read_to_string(live.project.join("src/b.rs")).ok();
+    let (mut live, session, request, approval) = start_moved(&[]);
+    let moves = [types::Moved { from: "src/a.rs".into(), to: "src/b.rs".into() }];
+    assert_eq!((&approval.moves[..], approval.replaces.len()), (&moves[..], 0));
+    assert_eq!(once(&mut live, &request), [""; 0]);
+    until_said(&mut live, &session, "Done.");
+    assert!(to(&live).unwrap().contains("drei") && !live.project.join("src/a.rs").exists());
+
+    let (mut live, session, request, approval) = start_moved(&[("src/b.rs", "Mine\n")]);
+    assert_eq!((&approval.moves[..], &approval.replaces[..]), (&moves[..], &["src/b.rs".to_owned()][..]));
+    std::fs::write(live.project.join("src/b.rs"), "Mine, and more\n").unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"], "that is new");
+    std::fs::write(live.project.join("src/b.rs"), "Mine\n").unwrap();
+    assert_eq!(once(&mut live, &request), [""; 0], "that was said with the request");
+    until_said(&mut live, &session, "Done.");
+
+    // What comes to be there while the request waits, and what is done to the file that is moved.
+    let (mut live, _, request, _) = start_moved(&[]);
+    std::fs::write(live.project.join("src/b.rs"), "Mine\n").unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"]);
+    std::fs::remove_file(live.project.join("src/b.rs")).unwrap();
+    std::fs::write(live.project.join("src/a.rs"), format!("{code}// By hand\n")).unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"], "the change knows it by this name");
+    assert_eq!(to(&live), None);
+
+    // A file that the patch calls new is there already.
+    let add = "*** Add File: src/b.rs\n+New\n";
+    let (mut live, session, request, approval) = start_with(add, &[("src/b.rs", "Mine\n")]);
+    assert_eq!((approval.moves.len(), &approval.replaces[..]), (0, &["src/b.rs".to_owned()][..]));
+    assert_eq!(once(&mut live, &request), [""; 0]);
+    until_said(&mut live, &session, "Done.");
+    assert_eq!(to(&live).as_deref(), Some("New\n"), "so it has to be said");
+}
+
 /// The window was opened after somebody changed the file. What is shown of the change says enough when that was close.
 #[test]
 fn a_window_that_came_later_sees_what_was_changed_close_to_it_and_the_agent_hears_why() {

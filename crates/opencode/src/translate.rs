@@ -150,7 +150,9 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 step: rest.step.clone(),
                 folder: rest.folder.clone(),
                 cut: rest.cut.clone(),
-                uncompared: rest.uncompared.clone(),
+                uncompared: rest.found.uncompared.clone(),
+                moves: rest.found.moves.clone(),
+                replaces: rest.found.replaces.clone(),
             };
             // Maybe a hook changed the command, and the folder with it.
             let folder = approval.folder.clone().filter(|_| approval.fits() == Fits::Yes);

@@ -382,6 +382,8 @@ pub enum Refusal {
 /// What the harness says. A recording ([`crate::recordings`]) is a list of these.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// Not `expect`: in the browser it is small enough.
+#[allow(clippy::large_enum_variant, reason = "a request comes seldom, and every part matches on it")]
 pub enum Update {
     // The connection
     /// Updates come in from now on, for the first time or again. Everything that may have changed arrives anew.

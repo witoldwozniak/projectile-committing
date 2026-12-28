@@ -1425,7 +1425,7 @@ mod tests {
         let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
         calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into() } });
         let Heard::Approval { rest, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
-        assert_eq!(rest.uncompared, ["/etc/hosts", "a.md"]);
+        assert_eq!(rest.found.uncompared, ["/etc/hosts", "a.md"]);
         let (session, request, answer) = ("s".into(), "p".into(), Answer::Once);
         calls(Call { ticket: None, what: What::Answer { session, request, directory: None, answer, changes: true } });
         assert!(matches!(

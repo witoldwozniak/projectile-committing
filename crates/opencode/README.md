@@ -93,9 +93,13 @@ What to know about the rest:
   first hears of the request, and again right before it is allowed. When one differs, nothing is allowed
   (`Refusal::Outdated`) until the person says `Anyway`, which covers the files named last, as they were then. What stays:
   a window that came after the change by hand sees it only near the places that the agent changes, because OpenCode shows
-  no more of the file. Nothing is compared for a file outside the session's folder (`Approval::uncompared`), for what is
+  no more of the file, and of `patch` without the beginning that its lines have in common. Nothing is compared for a file
+  outside the session's folder (`Approval::uncompared`), for what is
   allowed without a question (full access, a saved "always"), and for other requests that an "always" answers too. And
   between the last look and the writing there is a moment that nobody watches.
+- **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
+  and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
+  `Approval::replaces` names it.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes

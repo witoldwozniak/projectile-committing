@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::Value;
-use types::Change;
 use types::agents::Refusal;
+use types::{Change, Moved};
 
 use crate::calls::refusal;
 use crate::files::{self, content, version};
@@ -19,15 +19,37 @@ use crate::files::{self, content, version};
 /// What a file holds, by a name for its content. `None`: there is no such file.
 type Held = Option<String>;
 
-/// A file as it is now.
+/// A file that a request would write to or take away, as it is now.
 #[derive(Clone, Debug, PartialEq)]
 struct Now {
+    /// The path in the change. A file that is moved stands there with its new one.
+    name: String,
+    /// Where it is, from the session's folder.
+    path: String,
     held: Held,
-    /// Whether the lines that the change starts from are where it says.
+    /// Whether it holds the lines that the change starts from.
     fits: bool,
+    /// Whether the change says nothing of what is there: it calls the file new, or moves another one to it.
+    is_silent: bool,
 }
 
-/// What is known about the files of requests that wait, by request and path.
+/// What a request would do, as far as its change doesn't say it.
+#[derive(Debug, Default)]
+struct Looked {
+    files: Vec<Now>,
+    uncompared: Vec<String>,
+    moves: Vec<Moved>,
+}
+
+/// What was found out when a request was first heard of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub uncompared: Vec<String>,
+    pub moves: Vec<Moved>,
+    pub replaces: Vec<String>,
+}
+
+/// What is known about the files of requests that wait, by request and by where the file is.
 #[derive(Default)]
 pub struct Asked {
     /// As they were when the request was first heard of.
@@ -57,16 +79,18 @@ impl Asked {
     }
 }
 
-/// Remembers the files of the approval `row` of `session` as they are now, unless that was done before. Returns those that
-/// can't be compared.
-pub async fn remember(server: &Server, asked: &Asked, session: &str, row: &Value) -> Vec<String> {
+/// Remembers the files of the approval `row` of `session` as they are now, unless that was done before.
+pub async fn remember(server: &Server, asked: &Asked, session: &str, row: &Value) -> Found {
     let id = row["id"].as_str().unwrap_or_default();
     // Without an answer it is tried again before the request is allowed.
-    let Ok(now) = look(server, session, row).await else { return Vec::new() };
-    let unknown = now.iter().filter(|(_, now)| now.is_none()).map(|(path, _)| path.clone()).collect();
-    let held = now.into_iter().filter_map(|(path, now)| Some((path, now?.held))).collect();
+    let Ok(Looked { files, uncompared, moves }) = look(server, session, row).await else { return Found::default() };
+    let there = files.iter().filter(|now| now.is_silent && now.held.is_some());
+    let mut replaces: Vec<String> = there.map(|now| now.name.clone()).collect();
+    replaces.sort();
+    replaces.dedup();
+    let held = files.into_iter().map(|now| (now.path, now.held)).collect();
     asked.first.lock().expect("nobody panics while holding it").entry(id.to_owned()).or_insert(held);
-    unknown
+    Found { uncompared, moves, replaces }
 }
 
 /// Refuses to allow `request` when a file isn't as it was. `anyway`: the person knows what they were told.
@@ -75,50 +99,106 @@ pub async fn check(server: &Server, asked: &Asked, session: &str, request: &str,
     let row = listed["data"].as_array().into_iter().flatten().find(|row| row["id"] == *request);
     // It is gone, and the server says so to the answer.
     let Some(row) = row else { return Ok(()) };
-    let now = look(server, session, row).await.map_err(|e| refusal(&e))?;
+    let mut now = look(server, session, row).await.map_err(|e| refusal(&e))?.files;
     let first = asked.first(request);
-    let is_other = |path: &str, now: &Now| !now.fits || first.get(path).is_some_and(|held| *held != now.held);
-    let changed = now.into_iter().filter_map(|(path, now)| Some((path, now?)));
-    let changed: BTreeMap<String, Held> =
-        changed.filter(|(path, now)| is_other(path, now)).map(|(path, now)| (path, now.held)).collect();
+    now.retain(|now| match first.get(&now.path) {
+        // What a silent change replaces was said with the request.
+        Some(held) => *held != now.held || !(now.fits || now.is_silent),
+        None => !now.fits,
+    });
+    let changed: BTreeMap<String, Held> = now.iter().map(|now| (now.path.clone(), now.held.clone())).collect();
     if changed.is_empty() || (anyway && asked.is_told(request, &changed)) {
         return Ok(());
     }
-    let files: Vec<String> = changed.keys().cloned().collect();
+    let mut files: Vec<String> = Vec::new();
+    for now in now {
+        if !files.contains(&now.name) {
+            files.push(now.name);
+        }
+    }
     asked.tell(request, changed);
     let were = if files.len() == 1 { "was" } else { "were" };
     let why = format!("{} {were} changed since the agent asked. Allowing would undo that change.", files.join(" and "));
     Err(Refusal::Outdated { why, files })
 }
 
-/// The files that the approval `row` would change, as they are now. `None`: that can't be found out.
-async fn look(server: &Server, session: &str, row: &Value) -> Result<BTreeMap<String, Option<Now>>, WireError> {
-    let changes = row["metadata"]["files"].as_array().into_iter().flatten().filter_map(files::change);
-    // A patch lists a file once for each of its parts.
-    let mut patches: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
-    for Change { path, patch, .. } in changes {
-        patches.entry(path).or_default().push(patch);
-    }
-    let mut found = BTreeMap::new();
-    if patches.is_empty() {
-        return Ok(found);
+/// Looks at the files that the approval `row` would change.
+async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, WireError> {
+    let changes: Vec<Change> =
+        row["metadata"]["files"].as_array().into_iter().flatten().filter_map(files::change).collect();
+    let mut looked = Looked::default();
+    if changes.is_empty() {
+        return Ok(looked);
     }
     let info = server.get(&format!("/api/session/{session}")).await?["data"].take();
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
-    for (path, patches) in patches {
-        let patches: Option<Vec<String>> = patches.into_iter().collect();
-        let now = match patches.filter(|_| !path.starts_with('/')) {
-            None => None,
-            Some(patches) => match content(server, directory, &path).await {
-                Ok(bytes) => Some(Now { fits: fits(bytes.as_deref(), &patches), held: bytes.as_deref().map(version) }),
-                // The server answers, but doesn't show this one.
-                Err(error) if matches!(error.kind, WireKind::Status { .. }) => None,
-                Err(error) => return Err(error),
-            },
-        };
-        found.insert(path, now);
+    // By where the file is that the lines are from. A patch lists it once for each of its parts.
+    let mut parts: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for Change { path: name, patch, .. } in changes {
+        let from = patch.as_deref().and_then(heading).map(|from| inside(directory, from)).unwrap_or(name.clone());
+        if from != name {
+            targets.push((name.clone(), name.clone()));
+            looked.moves.push(Moved { from: from.clone(), to: name.clone() });
+        }
+        match (patch, parts.iter_mut().find(|(_, path, _)| *path == from)) {
+            (Some(patch), Some((_, _, patches))) => patches.push(patch),
+            (Some(patch), None) => parts.push((name, from, vec![patch])),
+            (None, _) => looked.uncompared.push(name),
+        }
     }
-    Ok(found)
+    for (name, path, patches) in parts {
+        let is_new = patches.first().is_some_and(|patch| patch.contains("\n@@ -0,0 ") || patch.starts_with("@@ -0,0 "));
+        match read(server, directory, &path).await? {
+            Some(bytes) => {
+                let (held, fits) = (bytes.as_deref().map(version), fits(bytes.as_deref(), &patches));
+                // A file without anything in it is as good as none.
+                let is_silent = is_new && bytes.is_some_and(|bytes| !bytes.is_empty());
+                looked.files.push(Now { name, path, held, fits, is_silent });
+            }
+            None => looked.uncompared.push(name),
+        }
+    }
+    for (name, path) in targets {
+        match read(server, directory, &path).await? {
+            Some(bytes) => {
+                let held = bytes.as_deref().map(version);
+                // On some computers a new name that differs only in its capitals is the same file.
+                let is_same = looked.files.iter().any(|now| now.path.to_lowercase() == path.to_lowercase());
+                if !is_same {
+                    looked.files.push(Now { name, path, fits: held.is_none(), held, is_silent: true });
+                }
+            }
+            None => looked.uncompared.push(name),
+        }
+    }
+    looked.uncompared.sort();
+    looked.uncompared.dedup();
+    Ok(looked)
+}
+
+/// What the file `path` of `directory` holds: `Some(None)` when it isn't there, `None` when the server doesn't show it.
+async fn read(server: &Server, directory: &str, path: &str) -> Result<Option<Option<Vec<u8>>>, WireError> {
+    if path.starts_with('/') {
+        return Ok(None);
+    }
+    match content(server, directory, path).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if matches!(error.kind, WireKind::Status { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The path that the heading of `patch` names: where the file is before the change.
+fn heading(patch: &str) -> Option<&str> {
+    let path = patch.lines().take_while(|line| !line.starts_with("@@")).find_map(|line| line.strip_prefix("--- "))?;
+    Some(path.split('\t').next().unwrap_or(path))
+}
+
+/// `path` from `directory`, when it is in there.
+fn inside(directory: &str, path: &str) -> String {
+    let below = path.strip_prefix(directory.trim_end_matches('/')).and_then(|path| path.strip_prefix('/'));
+    below.unwrap_or(path).to_owned()
 }
 
 /// Whether `bytes` have the lines that `patches` start from, one patch after the other.
@@ -162,10 +242,11 @@ fn patched<'a>(lines: &[&'a str], patch: &'a str) -> Option<Vec<&'a str>> {
             all.push(new);
         } else {
             let old = line.strip_prefix([' ', '-']).unwrap_or(line);
-            if lines.get(at) != Some(&old) {
+            // OpenCode's `patch` leaves out what the lines have in common at their beginning.
+            if lines.get(at).is_none_or(|line| line.trim_start() != old.trim_start()) {
                 return None;
             }
-            all.extend(line.starts_with(' ').then_some(old));
+            all.extend(line.starts_with(' ').then_some(lines[at]));
             at += 1;
         }
     }
@@ -199,6 +280,7 @@ mod tests {
         let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
         assert!(does(text, &[&patch]));
         assert!(!does(&text.replace("three", "by hand"), &[&patch]));
+        assert!(does(&text.replace("t", "\tt"), &[&patch]), "shown without what is before the lines");
         assert!(!does(&format!("new\n{text}"), &[&patch]), "everything moved");
         assert!(!does(&text.replace("six\n", ""), &[&patch]));
         assert!(!does("", &[&patch]));

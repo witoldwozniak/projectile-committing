@@ -15,7 +15,7 @@ use crate::calls::refusal;
 use crate::files;
 use crate::going_back::EDITS;
 use crate::guard::Shared;
-use crate::outdated;
+use crate::outdated::{self, Found};
 use crate::translate;
 
 /// How often, and how far apart, the server is asked for a call that it doesn't have yet.
@@ -40,8 +40,8 @@ pub struct Rest {
     pub folder: Option<String>,
     /// The files whose change is there only in part.
     pub cut: Vec<String>,
-    /// The files that can't be compared with what they were when the agent asked.
-    pub uncompared: Vec<String>,
+    /// What the change doesn't say about its files.
+    pub found: Found,
 }
 
 /// The call that `approval` comes from: the message it is in, and its id.
@@ -87,7 +87,7 @@ fn when(trigger: &Value) -> Option<String> {
 /// The rest of the approval `id` of `session`. It has no call in it when the server doesn't give that.
 pub async fn read(server: &Server, shared: &Shared, session: &str, id: &str) -> Rest {
     let mut found = Rest::default();
-    let mut uncompared = None;
+    let mut files = None;
     for again in 0..TRIES {
         if again > 0 {
             sleep_async(if again < SOON { TRY_AGAIN } else { TRY_LATER }).await;
@@ -97,10 +97,10 @@ pub async fn read(server: &Server, shared: &Shared, session: &str, id: &str) -> 
         // Somebody answered it.
         let Some(row) = row else { break };
         // Before anything else: the person can change a file any moment.
-        if uncompared.is_none() {
-            uncompared = Some(outdated::remember(server, &shared.asked, session, row).await);
+        if files.is_none() {
+            files = Some(outdated::remember(server, &shared.asked, session, row).await);
         }
-        found = Rest { uncompared: uncompared.clone().unwrap_or_default(), ..whole(server, session, row).await };
+        found = Rest { found: files.clone().unwrap_or_default(), ..whole(server, session, row).await };
         if found.step.is_some() || source(row).is_none() {
             break;
         }

@@ -79,6 +79,20 @@ pub struct Approval {
     /// `step`. It is allowed all the same, so the window has to say so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uncompared: Vec<String>,
+    /// The files that would be moved. The change shows only the new path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Moved>,
+    /// Where something is already that would be replaced, although the change doesn't say so: it calls the file new, or
+    /// moves another one there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+}
+
+/// A file that gets another place. The paths are as in [`Approval::step`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
 }
 
 impl Approval {
