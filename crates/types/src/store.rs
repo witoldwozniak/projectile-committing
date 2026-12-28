@@ -215,6 +215,7 @@ impl Store {
             | Update::Usage { .. }
             | Update::FileChanged { .. }
             | Update::Display { .. }
+            | Update::Setups { .. }
             | Update::PluginsChanged => {}
         }
     }
