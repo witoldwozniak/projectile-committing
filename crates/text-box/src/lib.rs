@@ -65,8 +65,14 @@ pub struct State {
     asked: HashMap<Ticket, Asked>,
     /// Records on their way to the tracker: the session, what was written for it, and what to say once it is there.
     saving: HashMap<Ticket, (String, String, String)>,
-    /// The sessions that agents work on, and since when they do as far as this window heard.
-    works: HashMap<String, types::Time>,
+    /// The sessions that agents began to work on, and when the last turn before that had ended, by the harness's clock.
+    works: HashMap<String, Option<types::Time>>,
+    /// When the last turn of each session ended, as it was last heard. The store is ahead of that: it takes in all news
+    /// before this part hears the first of it.
+    ended: HashMap<String, Option<types::Time>>,
+    /// The messages that went out, and whether from the field ([`TextBoxHost::sent`]).
+    #[cfg(test)]
+    went: Vec<(String, bool)>,
     reading: files::Reading,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
@@ -96,6 +102,9 @@ impl State {
             asked: HashMap::new(),
             saving: HashMap::new(),
             works: HashMap::new(),
+            ended: HashMap::new(),
+            #[cfg(test)]
+            went: Vec::new(),
             reading: files::Reading::default(),
             ears,
             listening: None,
@@ -190,8 +199,9 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
-    /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
-    fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
+    /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
+    /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
+    fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
 }
 
 /// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
@@ -615,8 +625,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Gone(session) => gone(s, session),
         Update::Works { session, works: true } => {
-            let now = s.now();
-            s.text_box_mut().works.insert(session.clone(), now);
+            let known = s.store().session(session).and_then(|runs| runs.idle);
+            let state = s.text_box_mut();
+            let ended = state.ended.get(session).copied().unwrap_or(known);
+            state.works.insert(session.clone(), ended);
         }
         Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {
@@ -635,6 +647,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             draft.into_iter().for_each(|draft| draft.give_back(message, text, files, why));
         }
         Update::Session(runs) => {
+            s.text_box_mut().ended.insert(runs.id.clone(), runs.idle);
             let draft = s.text_box_mut().draft_mut(&runs.id);
             draft.into_iter().for_each(|draft| draft.settle(runs));
         }
@@ -693,6 +706,8 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 /// The conversation `session` was deleted. What still comes in for it goes to the one that stands in for it.
 fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
     let state = s.text_box_mut();
+    state.works.remove(session);
+    state.ended.remove(session);
     state.copy.take_if(|copy| copy == session);
     state.question.take_if(|question| question.session == session);
     let instead = state.drafts.values().find(|draft| draft.instead_of.as_deref() == Some(session));
