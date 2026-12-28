@@ -62,10 +62,10 @@ impl Text {
                                 }
                             }
                         }
-                        None => bare = true,
+                        None => bare |= !record.cut,
                     }
                 }
-                if bare && !columns.iter().any(|name| name == VALUE) {
+                if (bare || columns.is_empty()) && !columns.iter().any(|name| name == VALUE) {
                     columns.push(VALUE.to_owned());
                 }
                 Some(columns)

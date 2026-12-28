@@ -48,8 +48,7 @@ test("turning the model asks for a picture from there, one at a time", async () 
   await page.click("text=Top");
   await quiet(page);
   const top = program.pictures.at(-1).view;
-  expect([top.location[0], top.location[1]].map(Math.round)).toEqual([0, 0]);
-  expect(top.up.map(Math.round)).toEqual([0, 1, 0]);
+  [top.location[0], top.location[1], top.up[0], top.up[1] - 1].forEach((one) => expect(one).toBeCloseTo(0, 6));
   await page.waitForTimeout(550);
   expect((await calls("keep")).at(-1)[0].eye.up).toBe(90);
   await shut();

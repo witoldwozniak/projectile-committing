@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 
+import { misbehaving } from "../slides/misbehaving.js";
 import { open, stop } from "../slides/stage.js";
 
 const PAGE = `<!doctype html>
@@ -53,3 +54,5 @@ test("a comment says where it was made", async () => {
   expect(await calls("comment")).toEqual([[{ lines: [5, 5], about, text: "Once" }]]);
   await shut();
 });
+
+test("nothing in the file runs or loads, and nothing leads out of the page", () => misbehaving("design"));

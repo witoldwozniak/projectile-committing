@@ -6,8 +6,10 @@
 
 import { parse, serialize } from "parse5";
 
-/** Doesn't get onto the page: it runs, loads something, or changes what an address means. */
-const OUT = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "portal"]);
+/** Doesn't get onto the page: it runs, loads something, changes what an address means, or hides what is in it. */
+const OUT = new Set([
+  "script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "portal", "template",
+]);
 const NUMBER = "data-paper";
 const HIDDEN = "paper:";
 /** Nothing in here is text that someone reads. */

@@ -1,6 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { createServer } from "node:http";
-
+import { lure, misbehaving } from "./misbehaving.js";
 import { open, stop } from "./stage.js";
 
 const DECK = `<!doctype html>
@@ -170,36 +169,22 @@ test("a broken file is never changed in more places than one", async () => {
   expect(tried).toBe(3);
 });
 
-test("nothing in the file runs or loads, and nothing leads out of the page", async () => {
-  const hits = [];
-  const bait = createServer((request, response) => {
-    hits.push(request.url);
-    response.end("x");
-  });
-  await new Promise((ready) => bait.listen(0, "127.0.0.1", ready));
-  const at = `http://127.0.0.1:${bait.address().port}`;
-  const deck = `<html><head><base href="${at}/"><link rel=stylesheet href="${at}/link"><link rel=preload as=image href="${at}/pre">
-    <meta http-equiv=refresh content="0;url=${at}/refresh"><style>@import "${at}/import"; section { background: url(${at}/bg);
-    font-family: x } @font-face { font-family: x; src: url(${at}/font) }</style></head><body background="${at}/body"
-    onload="parent.ran = 1"><section><h1>Hi</h1><img src="${at}/img" srcset="${at}/set 2x" onerror="parent.ran = 1">
-    <video src="${at}/video" poster="${at}/poster" autoplay></video><iframe src="${at}/iframe"></iframe>
-    <object data="${at}/object"></object><embed src="${at}/embed"><svg><image href="${at}/svg"/><use href="${at}/use#a"/>
-    <script>parent.ran = 1</script></svg><form action="${at}/form"><button>Send</button></form>
-    <a href="${at}/a" ping="${at}/ping" target=_top>go</a><a href="javascript:parent.ran=1">run</a></section></body></html>`;
-  const { page, inside, calls, shut } = await editor(deck);
-  await inside.locator("button").click();
-  for (const link of ["go", "run"]) {
-    await inside.getByText(link, { exact: true }).click();
-    await inside.getByText(link, { exact: true }).click({ button: "middle" });
-  }
-  await inside.getByText("go", { exact: true }).click({ modifiers: ["Control"] });
-  await page.waitForTimeout(300);
-  expect(await page.evaluate(() => window.ran)).toBeUndefined();
+test("nothing in the file runs or loads, and nothing leads out of the page", () => misbehaving("slides"));
+
+test("nothing runs or loads while the PDF is made either", async () => {
+  const { page, calls, shut, browser } = await editor(DECK);
+  const { bait, hits, file } = await lure();
+  await page.evaluate((text) => editor.show(text), file);
+  await page.click("[data-do=pdf]");
+  const [[html]] = await calls("pdf");
+  // Printed as it is, without the frame that keeps scripts out.
+  const paper = await browser.newPage();
+  await paper.setContent(html);
+  await paper.pdf();
+  await paper.waitForTimeout(200);
+  expect(await paper.evaluate(() => window.ran)).toBeUndefined();
   expect(hits).toEqual([]);
-  expect(await calls("link")).toEqual([[`${at}/a`]]);
-  // The bait does work.
-  await fetch(`${at}/control`);
-  expect(hits).toEqual(["/control"]);
+  await paper.close();
   await shut();
   bait.close();
 });

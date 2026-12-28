@@ -134,6 +134,48 @@ fn what_is_set_is_what_is_read() {
     }
 }
 
+#[test]
+fn a_huge_or_odd_entry_is_cut_and_the_others_are_there() {
+    let huge = "x".repeat(3 << 20);
+    let deep = "[".repeat(5000) + &"]".repeat(5000);
+    for (name, text) in [
+        ("a.csv", format!("a,b\n1,\"{huge}\"\n2,3\n")),
+        ("a.json", format!("[{{\"a\": 1, \"b\": \"{huge}\"}}, {{\"a\": 2, \"b\": 3}}]")),
+        ("a.json", format!("[{{\"a\": 1, \"b\": {deep}}}, {{\"a\": 2, \"b\": 3}}]")),
+        ("a.csv", format!("a,b\n{}\n2,3\n", "\0\u{1}\u{7f},".repeat(9))),
+    ] {
+        let file = Temp::new(name, text);
+        let answer = file.reader().answer(&Ask::Rows { table: String::new(), first: 0, count: 9 }).unwrap();
+        assert!(answer.to_string().len() < 20_000, "{name}: only the beginning goes to the page");
+        assert_eq!(file.rows(1, 9)[0][..2], ["2", "3"], "{name}");
+        let odd: Vec<Cell> = serde_json::from_value(answer["rows"][0].clone()).unwrap();
+        assert!(odd.iter().any(|cell| matches!(cell, Cell::Odd(_) | Cell::Json(_))), "{name}");
+    }
+}
+
+#[test]
+fn a_damaged_database_says_so() {
+    let file = Temp::new("a.db", "");
+    let connection = rusqlite::Connection::open(&file.0).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE t (a);
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)
+             INSERT INTO t SELECT hex(randomblob(450)) FROM n;",
+        )
+        .unwrap();
+    drop(connection);
+    let mut bytes = fs::read(&file.0).unwrap();
+    bytes[3 * 4096..].fill(0xa5);
+    fs::write(&file.0, bytes).unwrap();
+    let mut said = Vec::new();
+    let mut reader = file.reader();
+    for ask in [Ask::Open { table: None }, Ask::Rows { table: "t".into(), first: 0, count: 500 }] {
+        said.extend(reader.answer(&ask).err());
+    }
+    assert!(said.iter().any(|why| why.contains("malformed")), "{said:?}");
+}
+
 fn database() -> Temp {
     let file = Temp::new("a.sqlite", "");
     let connection = rusqlite::Connection::open(&file.0).unwrap();
