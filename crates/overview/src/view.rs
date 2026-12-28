@@ -63,7 +63,10 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
         }
         all.sort_by_key(|said| &said.home);
         rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), 0, None)));
-        rows.push(note("The projects or their reports aren't known right now, so this may be old.".into()));
+        rows.push(
+            note("The projects or their reports aren't known right now, so this may be old.".into())
+                .key("overview-old"),
+        );
     }
 
     let asks = kept.asked.as_ref().filter(|asked| asked.runs(now)).map(|asked| {
@@ -72,7 +75,7 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             Some(Content::Project(project)) => s.store().projects.name(project.directory.trim_end_matches('/')),
             _ => "a project",
         };
-        note(format!("A model is reading the reports of {name}."))
+        note(format!("A model is reading the reports of {name}.")).key("overview-asks")
     });
     let failed = kept.failed.as_ref().map(|failed| {
         let left = (failed.at + AT_MOST_EVERY - now).clamp(0, AT_MOST_EVERY);
@@ -82,10 +85,14 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             (_, minutes) => format!(" It is tried again in {minutes} min."),
         };
         let why = failed.why.trim_end_matches('.');
-        note(format!("The last try, {}, failed: {why}.{again}", ago(now, failed.at))).color(look.failed)
+        note(format!("The last try, {}, failed: {why}.{again}", ago(now, failed.at)))
+            .color(look.failed)
+            .key("overview-failed")
     });
     let broken = state.broken.as_ref().map(|why| {
-        note(format!("Nothing new is summed up, because the overview can't be kept: {why}")).color(look.failed)
+        note(format!("Nothing new is summed up, because the overview can't be kept: {why}"))
+            .color(look.failed)
+            .key("overview-broken")
     });
     let button = (news && asks.is_none()).then(|| {
         look::button(look, "overview-now", "Sum up what is new").on_press(|s: &mut H, _: &mut Tx| {
@@ -104,11 +111,12 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
         format!("{WHO} It is written while you look at this page, when there is something new.")
     };
     let foot = row()
+        .key("overview-foot")
         .w_full()
         .flex_wrap()
         .items_center()
         .gap(space::S)
-        .child(note(who).grow(1.0).flex_basis(320.0).min_w(0.0))
+        .child(note(who).key("overview-who").grow(1.0).flex_basis(320.0).min_w(0.0))
         .children(button)
         .child(switch);
     Some(col().w_full().gap(space::XS).children(rows).children(asks).children(failed).children(broken).child(foot))
