@@ -10,6 +10,7 @@ use serde_json::Value;
 use types::{Automation, Message, Runs, Step};
 
 use crate::files;
+use crate::going_back::EDITS;
 use crate::translate;
 
 /// How often, and how far apart, the server is asked for a call that it doesn't have yet.
@@ -119,16 +120,39 @@ fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
     Some(step)
 }
 
-/// Shortens the changes of `step` that are too large, at the end of a line. Returns their files.
+/// Shortens what `step` would change in files where that is too large. Returns the files. Only what goes into files: what is
+/// to be run stands there whole, however long it is.
 fn cut(step: &mut Step) -> Vec<String> {
-    let mut files = Vec::new();
-    for change in &mut step.changes {
-        let Some(patch) = change.patch.as_mut().filter(|patch| patch.len() > SHOWN) else { continue };
-        let end = patch.floor_char_boundary(SHOWN);
-        patch.truncate(patch[..end].rfind('\n').map_or(end, |line| line + 1));
-        files.push(change.path.clone());
+    let long = step.changes.iter_mut().filter_map(|change| Some((&change.path, change.patch.as_mut()?)));
+    let mut files: Vec<String> = long.filter_map(|(path, patch)| shorten(patch).then(|| path.clone())).collect();
+    // The agent's words hold the new text once more.
+    if EDITS.contains(&step.tool.as_str()) && shorten_all(&mut step.input) && files.is_empty() {
+        files.extend(step.changes.iter().map(|change| change.path.clone()));
+        if files.is_empty() {
+            files.push(step.input["path"].as_str().unwrap_or(&step.tool).to_owned());
+        }
     }
     files
+}
+
+/// Shortens every text in `value` that is too large. Returns whether there was any.
+fn shorten_all(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => shorten(text),
+        Value::Array(all) => all.iter_mut().fold(false, |any, value| shorten_all(value) | any),
+        Value::Object(all) => all.values_mut().fold(false, |any, value| shorten_all(value) | any),
+        _ => false,
+    }
+}
+
+/// Cuts `text` at the end of a line when it is too large. Returns whether it was.
+fn shorten(text: &mut String) -> bool {
+    if text.len() <= SHOWN {
+        return false;
+    }
+    let end = text.floor_char_boundary(SHOWN);
+    text.truncate(text[..end].rfind('\n').map_or(end, |line| line + 1));
+    true
 }
 
 /// `given` seen from `home`, without its `..`. `None` when only the server knows what it means.
@@ -189,6 +213,17 @@ mod tests {
         assert_eq!(step.changes[0].patch.as_deref(), Some("+a\n"));
         let mut line = Step { changes: vec![change("line", "ż".repeat(SHOWN))], ..Step::default() };
         assert_eq!(cut(&mut line), ["line"], "without an end of a line");
+        // A new file stands in the agent's words too. What is to be run is never cut.
+        let input = json!({"path": "new.md", "content": large, "more": [{"text": large}]});
+        let mut write = Step { tool: "write".into(), input: input.clone(), ..Step::default() };
+        assert_eq!(cut(&mut write), ["new.md"]);
+        assert!(write.input.to_string().len() < 3 * SHOWN, "{}", write.input.to_string().len());
+        let mut both = Step { changes: vec![change("sub/new.md", large.clone())], ..write };
+        both.input = input;
+        assert_eq!(cut(&mut both), ["sub/new.md"], "once");
+        let run = json!({"command": large});
+        let mut shell = Step { tool: "shell".into(), input: run.clone(), ..Step::default() };
+        assert_eq!((cut(&mut shell).len(), shell.input), (0, run));
     }
 
     #[test]

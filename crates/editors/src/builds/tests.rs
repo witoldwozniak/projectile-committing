@@ -18,7 +18,9 @@ impl Bench {
         self.folder.0.join("a.blend")
     }
     fn build(&self) -> Build {
-        Build::new(&self.folder.0.join("ba"), &self.path())
+        let mut build = Build::new(&self.folder.0.join("ba"), &self.path());
+        build.home = Some(self.folder.0.join("cache"));
+        build
     }
     fn written(&self) -> Value {
         serde_json::from_slice(&fs::read(self.path()).unwrap()).unwrap()
@@ -45,6 +47,12 @@ fn moved(object: &str, now: &Value, x: f64) -> Ask {
     Ask::Change { change, stamp }
 }
 
+/// Things that only an agent does to a build. The stand-in knows these three.
+const QUATERNION: &str = "const one = D.objects.get('Plinth'); one.rotation_mode = 'QUATERNION';
+one.rotation_quaternion = [Math.SQRT1_2, Math.SQRT1_2, 0, 0]; null;";
+const DRIVER: &str = "D.objects.get('Plinth').driver_add('location', 0).driver.expression = '2 * 3'; null;";
+const LONG: &str = "'x'.repeat(40000);";
+
 /// Every kind of call that this app makes of Baku, and what was answered.
 fn exchange(program: &Path) -> Value {
     let folder = Folder::new().unwrap();
@@ -55,13 +63,20 @@ fn exchange(program: &Path) -> Value {
     let change = |object: &str| {
         let location = Some([Some(7.0), None, None]);
         let change = Change { object: object.into(), name: Some("Plinth".into()), location, ..Change::default() };
-        format!("const change = {};\n{CHANGE}", serde_json::to_string(&change).unwrap())
+        let was = match object {
+            "Plinth" => {
+                json!({"location": [6, 0, 1], "rotation": [std::f64::consts::FRAC_PI_2, 0, 0], "scale": [1, 1, 1]})
+            }
+            _ => json!({"location": [0, 0, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1]}),
+        };
+        format!("const [change, was, OTHER, HELD] = {};\n{STANDS}{CHANGE}", json!([change, was, OTHER, HELD]))
     };
-    let (good, bad) = (change("Cube"), change("Nothing"));
+    let turns = format!("{STANDS}{TURNS}");
+    let (good, bad, held) = (change("Cube"), change("Nothing"), change("Plinth"));
     let view = r#"{"location":[5,-5,4],"target":[0,0,0],"up":[0,0,1],"fov_v":35}"#;
     let all = ["--detail", "true", "--include_bounds", "true"];
     let size = ["--view", view, "--width", "64", "--height", "64", "--path", &png, "--attach", "none"];
-    let calls: [(&str, &str, Vec<&str>); 15] = [
+    let calls: [(&str, &str, Vec<&str>); 22] = [
         ("a new session", "session.info", vec![]),
         ("what it starts with", "scene.inspect", all.to_vec()),
         ("nothing in it", "session.reset", vec![]),
@@ -69,10 +84,17 @@ fn exchange(program: &Path) -> Value {
         ("saved", "session.save", vec!["--path", &a, "--copy", "true"]),
         ("opened", "session.open", vec!["--path", &a, "--run_scripts", "false"]),
         ("with a file", "session.info", vec![]),
+        ("as it is at this moment", "script.run", vec!["--code", SETTLE]),
+        ("turns that aren't said otherwise", "script.run", vec!["--code", &turns]),
         ("its objects", "scene.inspect", all.to_vec()),
         ("a change", "script.run", vec!["--code", &good]),
         ("a change to what isn't there", "script.run", vec!["--code", &bad]),
         ("the objects after that", "scene.inspect", all.to_vec()),
+        ("one is turned otherwise", "script.run", vec!["--code", QUATERNION]),
+        ("its turn", "script.run", vec!["--code", &turns]),
+        ("one is held", "script.run", vec!["--code", DRIVER]),
+        ("a change to that", "script.run", vec!["--code", &held]),
+        ("an answer that is long", "script.run", vec!["--code", LONG]),
         ("a quick picture without a graphics card", "render.frame", [&size[..], &["--preset", "workbench"]].concat()),
         ("a slow picture", "render.frame", [&size[..], &["--engine", "CYCLES", "--samples", "1"]].concat()),
         ("a file that is no build", "session.open", vec!["--path", &no, "--run_scripts", "false"]),
@@ -84,6 +106,14 @@ fn exchange(program: &Path) -> Value {
         if *call == "session.info" {
             answer.as_object_mut().unwrap().remove("commands");
             answer["build"].as_object_mut().unwrap().remove("lib");
+        }
+        // In which line of the script it was changes with every line above it.
+        if let Some((_, why)) = answer["error"]["message"].as_str().and_then(|why| why.split_once(": Error: ")) {
+            answer["error"]["message"] = json!(format!("<program>: Error: {why}"));
+            answer["error"]["details"] = Value::Null;
+        }
+        if answer["result_file"].is_string() {
+            answer["result_file"] = json!("/a/file");
         }
         json!({"what": what, "call": call, "answer": answer})
     });
@@ -317,6 +347,105 @@ fn changes_are_taken_back_one_by_one_until_somebody_else_saved() {
 }
 
 #[test]
+fn an_object_that_says_its_turn_otherwise_is_shown_and_turned_as_it_stands() {
+    let bench = Bench::new();
+    bench.build().create().unwrap();
+    let mut all = bench.written();
+    all[0]["turned"] = json!([1.5, 0.25, 0]);
+    fs::write(bench.path(), all.to_string()).unwrap();
+    for long in [false, true] {
+        if long {
+            fs::write(bench.folder.0.join("long"), "yes").unwrap();
+        }
+        let open = bench.build().answer(&Ask::Open).unwrap();
+        assert_eq!(open["objects"][0]["rotation"], json!([1.5, 0.25, 0]), "long: {long}");
+    }
+    let mut build = bench.build();
+    let open = build.answer(&Ask::Open).unwrap();
+    let (mut mine, stamp) = change("Cube", &open["stamp"]);
+    mine.rotation = Some([None, None, Some(2.0)]);
+    let after = build.answer(&Ask::Change { change: mine, stamp }).unwrap();
+    assert_eq!(after["objects"][0]["rotation"], json!([1.5, 0.25, 2.0]));
+}
+
+#[test]
+fn an_object_that_something_else_holds_is_said_and_nothing_is_kept_as_words() {
+    let bench = Bench::new();
+    bench.build().create().unwrap();
+    let mut all = bench.written();
+    all[0]["held"] = json!(true);
+    fs::write(bench.path(), all.to_string()).unwrap();
+    let mut build = bench.build();
+    let open = build.answer(&Ask::Open).unwrap();
+    assert_eq!(build.answer(&moved("Cube", &open, 7.0)).unwrap_err(), HELD);
+    assert!(!bench.path().with_file_name("a (your change).txt").exists());
+    assert_eq!(bench.written(), all);
+}
+
+#[test]
+fn a_build_whose_list_is_cut_is_only_looked_at() {
+    let bench = Bench::new();
+    bench.build().create().unwrap();
+    let before = bench.written();
+    fs::write(bench.folder.0.join("cut"), "1").unwrap();
+    let mut build = bench.build();
+    let open = build.answer(&Ask::Open).unwrap();
+    assert!(open["say"].as_str().unwrap().starts_with("1 more objects"), "{open}");
+    assert_eq!(build.answer(&Ask::Open).unwrap()["say"], Value::Null);
+    let why = build.answer(&moved("Sun", &open, 7.0)).unwrap_err();
+    assert!(why.contains("doesn't list all objects"), "{why}");
+    assert_eq!(bench.written(), before);
+}
+
+/// The session ends right after the file was put back. That is done, and is no reason to refuse it.
+#[test]
+fn an_undo_that_was_done_is_never_called_refused() {
+    for (call, always) in [("session.open", false), ("scene.inspect", false), ("session.info", false), ("", true)] {
+        let bench = Bench::new();
+        let mut build = bench.build();
+        build.create().unwrap();
+        let open = build.answer(&Ask::Open).unwrap();
+        let before = fs::read(bench.path()).unwrap();
+        let after = build.answer(&moved("Cube", &open, 7.0)).unwrap();
+        fs::write(bench.folder.0.join("ends"), call).unwrap();
+        if always {
+            fs::remove_file(bench.folder.0.join("ba")).unwrap();
+        }
+        let undone = build.answer(&Ask::Undo { stamp: after["stamp"].as_str().unwrap().to_owned() });
+        assert_eq!(fs::read(bench.path()).unwrap(), before, "{call}");
+        match undone {
+            Ok(undone) => assert_eq!((always, &undone["objects"][0]["location"]), (false, &json!([0, 0, 1])), "{call}"),
+            Err(why) => assert!(always && why.starts_with("Your last change was taken back"), "{call}: {why}"),
+        }
+    }
+}
+
+#[test]
+fn a_folder_can_have_any_name() {
+    let bench = Bench::new();
+    let folder = bench.folder.0.join("Żółty dom");
+    fs::create_dir(&folder).unwrap();
+    let mut build = Build::new(&bench.folder.0.join("ba"), &folder.join("krzesło 'a'.blend"));
+    build.home = Some(bench.folder.0.join("cache"));
+    build.create().unwrap();
+    let open = build.answer(&Ask::Open).unwrap();
+    build.answer(&moved("Cube", &open, 7.0)).unwrap();
+}
+
+#[test]
+fn what_cant_be_kept_isnt_changed() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let open = build.answer(&Ask::Open).unwrap();
+    let before = fs::read(bench.path()).unwrap();
+    fs::write(bench.folder.0.join("cache"), "no folder").unwrap();
+    let why = build.answer(&moved("Cube", &open, 7.0)).unwrap_err();
+    assert!(why.contains("couldn't be kept, so nothing was changed"), "{why}");
+    assert_eq!(fs::read(bench.path()).unwrap(), before);
+}
+
+#[test]
 fn only_the_last_versions_are_kept() {
     let bench = Bench::new();
     let mut build = bench.build();
@@ -326,7 +455,7 @@ fn only_the_last_versions_are_kept() {
         now = build.answer(&moved("Cube", &now, x as f64 + 1.0)).unwrap();
     }
     assert_eq!(build.versions.len(), MOST_VERSIONS);
-    build.versions.iter_mut().for_each(|version| version.size = LARGEST_VERSIONS);
+    build.versions.iter_mut().for_each(|version| version.file.size = LARGEST_VERSIONS);
     build.forget_versions();
     assert_eq!(build.versions.len(), 1);
     assert_eq!(build.versions[0].led_to, now["stamp"]);
@@ -526,7 +655,10 @@ fn a_baku_that_was_not_checked_is_said_once() {
 fn a_session_that_the_real_baku_ended_is_opened_again() {
     let folder = Folder::new().unwrap();
     let program = PathBuf::from(std::env::var_os("PROJECTILE_BAKU").expect("PROJECTILE_BAKU names Baku"));
-    let mut build = Build::new(&program, &folder.0.join("a.blend"));
+    let home = folder.0.join("Żółty dom");
+    fs::create_dir(&home).unwrap();
+    let mut build = Build::new(&program, &home.join("krzesło.blend"));
+    build.home = Some(folder.0.join("cache"));
     build.create().unwrap();
     let names = |answer: &Value| -> Vec<String> {
         let all = answer["objects"].as_array().unwrap().iter();
@@ -569,4 +701,52 @@ fn a_session_that_the_real_baku_ended_is_opened_again() {
     let (mut gone, stamp) = change("Sun", &now["stamp"]);
     gone.remove = true;
     assert_eq!(names(&build.answer(&Ask::Change { change: gone, stamp }).unwrap()), ["Cube"]);
+}
+
+/// With the real Baku, as above. Another way of turning would switch off what holds the first one, without a word.
+#[test]
+#[ignore = "needs Baku, which isn't part of this repository"]
+fn a_turn_that_the_real_baku_animates_is_held() {
+    let folder = Folder::new().unwrap();
+    let program = PathBuf::from(std::env::var_os("PROJECTILE_BAKU").expect("PROJECTILE_BAKU names Baku"));
+    let mut build = Build::new(&program, &folder.0.join("a.blend"));
+    build.home = Some(folder.0.join("cache"));
+    let make = "const cube = (name, mode) => { bpy.ops.mesh.primitive_cube_add(); C.object.name = name;
+C.object.rotation_mode = mode; return C.object; };
+cube('Keys', 'QUATERNION').keyframe_insert('rotation_quaternion');
+cube('Driver', 'QUATERNION').driver_add('rotation_quaternion', 1).driver.expression = '0.5';
+cube('Axis', 'AXIS_ANGLE').keyframe_insert('rotation_axis_angle');
+cube('Order', 'ZYX').keyframe_insert('rotation_euler');
+for (const mode of ['QUATERNION', 'AXIS_ANGLE', 'ZYX', 'XYZ']) cube('Free ' + mode, mode); null;";
+    build.run("session.reset", &[]).unwrap();
+    build.run("script.run", &["--code", make]).unwrap();
+    build.run("session.save", &["--path", &build.path.to_string_lossy(), "--copy", "true"]).unwrap();
+    let mut now = build.answer(&Ask::Open).unwrap();
+    for one in now["objects"].as_array().unwrap().clone() {
+        let name = one["name"].as_str().unwrap();
+        let (mut mine, stamp) = change(name, &now["stamp"]);
+        mine.rotation = Some([None, None, Some(0.5)]);
+        match build.answer(&Ask::Change { change: mine, stamp }) {
+            Ok(after) => {
+                assert!(name.starts_with("Free"), "{name}");
+                now = after;
+            }
+            Err(why) => assert!(why == HELD && !name.starts_with("Free"), "{name}: {why}"),
+        }
+    }
+}
+
+#[test]
+fn a_cache_that_is_emptied_meanwhile_is_made_anew() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let open = build.answer(&Ask::Open).unwrap();
+    build.answer(&moved("Cube", &open, 1.0)).unwrap();
+    fs::remove_dir_all(bench.folder.0.join("cache")).unwrap();
+    let now = build.answer(&Ask::Open).unwrap();
+    assert_eq!(now["undo"], false, "it went with the cache");
+    let after = build.answer(&moved("Cube", &now, 2.0)).unwrap();
+    let undone = build.answer(&Ask::Undo { stamp: after["stamp"].as_str().unwrap().to_owned() }).unwrap();
+    assert_eq!((&undone["undo"], &undone["objects"][0]["location"][0]), (&json!(false), &json!(1.0)));
 }

@@ -215,6 +215,30 @@ fn a_change_from_an_old_revision_is_refused() {
 }
 
 #[test]
+fn a_record_that_somebody_removed_can_be_made_again() {
+    let tracker = Running::start();
+    let (mut window, mut other) = (tracker.window(), tracker.window());
+    window.save("project_1", project(), 0);
+    other.until("the project", |other| other.records.get("project_1").is_some());
+    let ticket = window.connection.send(Change::Remove { id: "project_1".into(), revision: 1 });
+    window.until("the removal", |window| window.done(ticket));
+    // One that was there hears the number with the removal.
+    other.until("the removal", |other| other.records.removed("project_1") == Some(2));
+    // One that comes later hears it when its change is refused.
+    let mut late = tracker.window();
+    late.until("the list", |late| !late.heard.is_empty());
+    assert_eq!(late.records.removed("project_1"), None);
+    let save = Change::Save { id: "project_1".into(), content: project(), revision: 1 };
+    assert!(matches!(late.refused(save), Refusal::Changed(_)));
+    let removal = late.records.removed("project_1").expect("it comes before the refusal");
+    late.save("project_1", project(), removal);
+    let made = late.records.get("project_1").unwrap();
+    assert_eq!((made.revision, made.changed_from), (3, Some(2)));
+    other.until("the new one", |other| other.records.get("project_1").is_some());
+    assert_eq!(other.records.removed("project_1"), None);
+}
+
+#[test]
 fn nothing_that_was_confirmed_is_missing_after_the_program_was_killed_during_a_write() {
     let mut tracker = Running::start();
     let mut confirmed = BTreeSet::new();

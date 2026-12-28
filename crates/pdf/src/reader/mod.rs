@@ -21,7 +21,8 @@ use crate::process::{End, Heard, Process};
 use crate::viewer::{self, Fit, Spot, Viewer};
 use crate::wire::{Link, Say, To, Why};
 use crate::{PdfHost, address, broken, frame, name, note};
-use elsewhere::{Copy, Told};
+pub use elsewhere::Copies;
+use elsewhere::Keeper;
 pub use scenes::scenes;
 
 enum Content {
@@ -68,16 +69,16 @@ pub struct Pdf {
     /// Since when nobody sees it.
     unseen: Option<Instant>,
     /// Another program is opening it.
-    elsewhere: Option<Receiver<Told>>,
+    elsewhere: Option<Receiver<String>>,
     /// Why that failed.
     not_opened: Option<String>,
-    /// What other programs read.
-    copies: Vec<Copy>,
+    /// Who keeps what other programs read.
+    copies: Keeper,
 }
 
 impl Pdf {
     /// The file `path` of the project that `session` works in. [`Self::read`] brings its content.
-    pub fn new(session: &str, path: &str, waker: Waker) -> Pdf {
+    pub fn new(session: &str, path: &str, copies: Keeper, waker: Waker) -> Pdf {
         Pdf {
             session: session.to_owned(),
             path: path.to_owned(),
@@ -94,7 +95,7 @@ impl Pdf {
             unseen: None,
             elsewhere: None,
             not_opened: None,
-            copies: Vec::new(),
+            copies,
         }
     }
 
@@ -166,17 +167,11 @@ impl Pdf {
     fn hear_elsewhere(&mut self) -> bool {
         let Some(told) = &self.elsewhere else { return false };
         match told.try_recv() {
-            Ok(Told::Copied(copy)) => self.copies.push(copy),
-            Ok(Told::Failed(problem)) => self.not_opened = Some(problem),
+            Ok(problem) => self.not_opened = Some(problem),
             Err(TryRecvError::Disconnected) => self.elsewhere = None,
             Err(TryRecvError::Empty) => return false,
         }
         true
-    }
-
-    /// The copies that other programs read. They stay longer than the document does here.
-    pub fn take_copies(&mut self) -> Vec<Copy> {
-        std::mem::take(&mut self.copies)
     }
 
     /// Takes in what the process says that opens the file. Returns whether something changed.
@@ -547,5 +542,5 @@ fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str) {
     let Some(pdf) = s.pdf_mut(key) else { return };
     let Some(bytes) = pdf.bytes.clone() else { return };
     pdf.not_opened = None;
-    pdf.elsewhere = Some(elsewhere::open(original, name(&pdf.path), bytes, pdf.waker.clone()));
+    pdf.elsewhere = Some(elsewhere::open(original, name(&pdf.path), bytes, pdf.copies.clone(), pdf.waker.clone()));
 }

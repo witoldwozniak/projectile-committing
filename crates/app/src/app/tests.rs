@@ -1168,6 +1168,22 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     exists(&mut app);
     asked.take(&app.agents);
     app.terminal(signs_in.clone(), &mut Tx::default());
+    // Without a display nobody would see it, so that is said instead.
+    let answers = |app: &mut App, answer| {
+        let ticket = app.tools.waits_for();
+        assert!(ticket.is_some());
+        app.hear(&Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+        assert_eq!(app.tools.waits_for(), None);
+    };
+    let sent = asked.take(&app.agents);
+    assert!(sent.contains(&READ.to_owned()) && !sent.iter().any(|one| one.starts_with("terminal")), "{sent:?}");
+    answers(&mut app, Err(types::agents::DisplayRefusal::NoPlugin));
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("no display") && said.contains("run `gh auth login` in a terminal of your own"), "{said}");
+    assert_eq!(app.page, Page::Setup);
+    assert!(!asked.take(&app.agents).iter().any(|one| one.starts_with("terminal")));
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    answers(&mut app, Ok(json!({})));
     assert_eq!((app.problem.clone(), app.page), (None, Page::Talk));
     let asked = asked.take(&app.agents);
     assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");

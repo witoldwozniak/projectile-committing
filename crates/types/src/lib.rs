@@ -13,6 +13,7 @@ mod message;
 mod projects;
 pub mod recordings;
 mod request;
+pub mod rules;
 mod session;
 mod settings;
 mod setup;

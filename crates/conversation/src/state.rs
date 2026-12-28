@@ -6,7 +6,7 @@ use host::{Insert, Place};
 use look::motion;
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
-use types::tracker::{self, MessageRef};
+use types::tracker::{self, MessageRef, RuleState};
 use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::remove;
@@ -180,9 +180,11 @@ pub(crate) enum Saving {
         session: String,
         message: String,
     },
+    /// The rule as it is going to be.
     Rule {
         session: String,
-        rule: String,
+        id: String,
+        rule: tracker::Rule,
     },
     Note {
         session: String,
@@ -564,8 +566,13 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
             Some(Saving::Edit { session, message }) => {
                 state.room_mut(&session).edits.remove(&message);
             }
-            Some(Saving::Rule { session, rule }) => {
-                state.room_mut(&session).wordings.remove(&rule);
+            Some(Saving::Rule { session, id, rule }) => {
+                state.room_mut(&session).wordings.remove(&id);
+                // Not before: if the tracker didn't take the new one, the old one would be off and nothing in its place.
+                if rule.state == RuleState::On {
+                    let off = types::rules::switched_off(&s.store().records, &id, &rule);
+                    off.into_iter().for_each(|change| _ = s.save(change));
+                }
             }
             Some(Saving::Note { session, message }) => {
                 state.room_mut(&session).notes.remove(&message);
@@ -580,8 +587,8 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     let edit = state.room_mut(&session).edits.get_mut(&message);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
-                Some(Saving::Rule { session, rule }) => {
-                    let edit = state.room_mut(&session).wordings.get_mut(&rule);
+                Some(Saving::Rule { session, id, .. }) => {
+                    let edit = state.room_mut(&session).wordings.get_mut(&id);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {

@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::Waker;
@@ -58,6 +58,33 @@ impl Copy {
     }
 }
 
+/// The copies that other programs read. They stay for as long as the window does, whatever becomes of the document here.
+pub struct Copies {
+    keeper: Sender<Copy>,
+    // Nobody takes them out: they are kept in here.
+    kept: Receiver<Copy>,
+}
+
+impl Default for Copies {
+    fn default() -> Copies {
+        let (keeper, kept) = channel();
+        Copies { keeper, kept }
+    }
+}
+
+impl Copies {
+    /// Where the copies go that a document makes.
+    pub fn keeper(&self) -> Keeper {
+        self.keeper.clone()
+    }
+
+    pub fn clear(&mut self) {
+        self.kept.try_iter().for_each(drop);
+    }
+}
+
+pub type Keeper = Sender<Copy>;
+
 /// Removes the copies in `temporary` of windows that ended without doing it.
 pub fn clean(temporary: &Path) -> io::Result<()> {
     for entry in fs::read_dir(temporary)? {
@@ -87,16 +114,9 @@ fn clean_one(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// What came of it.
-pub enum Told {
-    /// The other program reads this. It has to stay for as long as the window does.
-    Copied(Copy),
-    Failed(String),
-}
-
 /// Opens `bytes` in the user's program for PDFs, in a thread: `original` itself when it has the same content, or else a
-/// copy called `name`. The other end closes when the program opened it.
-pub fn open(original: Option<PathBuf>, name: &str, bytes: Arc<[u8]>, waker: Waker) -> Receiver<Told> {
+/// copy called `name`, which goes to `keeper`. Returns where it says why that failed, and which closes when it is done.
+pub fn open(original: Option<PathBuf>, name: &str, bytes: Arc<[u8]>, keeper: Keeper, waker: Waker) -> Receiver<String> {
     let (tell, told) = channel();
     let name = name.to_owned();
     let program = program();
@@ -106,15 +126,14 @@ pub fn open(original: Option<PathBuf>, name: &str, bytes: Arc<[u8]>, waker: Wake
         let file = original.map_or_else(
             || {
                 let (copy, file) = Copy::new(&std::env::temp_dir(), &name, &bytes)?;
-                tell.send(Told::Copied(copy)).ok();
-                waker();
+                keeper.send(copy).map_err(|_| io::Error::other("the window has closed"))?;
                 Ok(file)
             },
             Ok,
         );
         let opened = file.map_err(|problem: io::Error| format!("It couldn't be copied: {problem}."));
         if let Err(problem) = opened.and_then(|file| start(&program, &file)) {
-            tell.send(Told::Failed(problem)).ok();
+            tell.send(problem).ok();
         }
         drop(tell);
         waker();
@@ -194,6 +213,21 @@ pub mod tests {
         assert!(new.exists() && other.exists() && second.folder.join("a.pdf").exists());
         drop(second);
         fs::remove_dir_all(&temporary).unwrap();
+    }
+
+    /// The document can be closed before the other program has started.
+    #[test]
+    fn a_copy_stays_whoever_waits_for_it() {
+        PROGRAM.set("true".into());
+        let mut copies = Copies::default();
+        let bytes: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
+        drop(open(None, "a.pdf", bytes, copies.keeper(), Arc::new(|| {})));
+        let copy = copies.kept.recv_timeout(Duration::from_secs(10)).expect("it is kept");
+        let folder = copy.folder.clone();
+        assert_eq!(fs::read(folder.join("a.pdf")).unwrap(), b"%PDF");
+        copies.keeper.send(copy).ok().unwrap();
+        copies.clear();
+        assert!(!folder.exists(), "it goes with the window");
     }
 
     #[test]
