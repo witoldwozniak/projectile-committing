@@ -37,6 +37,7 @@ mod replace;
 mod scenes;
 pub mod sheets;
 pub mod slides;
+mod temporary;
 pub mod whiteboard;
 // Editors stay on the computer: the phone's browser has nothing that could serve a page.
 #[cfg(not(target_arch = "wasm32"))]
@@ -175,6 +176,7 @@ pub struct State {
     parts: BTreeMap<(String, String), parts::Part>,
     /// The new files that are being made.
     new: Vec<new::New>,
+    temporary: temporary::Temporary,
     /// The window is about to close, so the pages were asked to finish.
     quits: bool,
     /// Whether what an earlier window left was taken in. `None`: nobody tried yet.
@@ -199,14 +201,19 @@ impl State {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let place = (directory.to_owned(), path.to_owned());
-            let page = self.pages.get(&place).or(self.parts.get(&place).and_then(|part| part.page.as_ref()));
-            page.map(|page| &*page.address)
+            self.page(&place).map(|page| &*page.address)
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (directory, path);
             None
         }
+    }
+
+    /// The page of the file at `place`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn page(&self, place: &(String, String)) -> Option<&server::Page> {
+        self.pages.get(place).or(self.parts.get(place).and_then(|part| part.page.as_ref()))
     }
 
     /// Whether [`view`] can draw the file.
@@ -301,8 +308,7 @@ pub trait EditorsHost: Host {
 /// What is on the clipboard goes to the page that asked for it with [`EditorsHost::paste`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pasted(state: &State, place: &(String, String), clip: Clip) {
-    let page = state.pages.get(place).or(state.parts.get(place).and_then(|part| part.page.as_ref()));
-    page.into_iter().for_each(|page| page.pasted(clip.clone()));
+    state.page(place).into_iter().for_each(|page| page.pasted(clip.clone()));
 }
 
 /// Carries out what pages want of the clipboard.
@@ -398,6 +404,16 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
 /// The editor with the file, which [`open`] was called for. `session` is whose display it is on.
 pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
     s.editors().shown.borrow_mut().insert((directory.to_owned(), path.to_owned()), session.to_owned());
+    let editor = editor_of(s, session, directory, path);
+    // One that was deleted has nothing to keep, and says so itself.
+    if !temporary::is_new(path) || s.editors().file(directory, path).is_some_and(|file| file.is_gone()) {
+        return editor;
+    }
+    let editor = rune::col().w_full().h(0.0).grow(1.0).min_h(0.0).child(editor);
+    rune::col().w_full().h_full().child(temporary::bar(s, session, directory, path)).child(editor)
+}
+
+fn editor_of<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(part) = s.editors().parts.get(&(directory.to_owned(), path.to_owned())) {
         return parts::view(s, session, part);
@@ -533,6 +549,7 @@ pub fn restore<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
 /// Takes in answers about files, and that one changed.
 pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     new::hear(s, update, tx);
+    temporary::hear(s, update, tx);
     s.editors_mut().files.values_mut().for_each(|file| file.hear(update));
     #[cfg(not(target_arch = "wasm32"))]
     s.editors_mut().parts.iter_mut().for_each(|(place, part)| part.hear(place, update));
@@ -551,6 +568,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed |= parts::poll(s, tx);
         clipboard(s, tx);
     }
+    temporary::poll(s, tx);
     let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {
