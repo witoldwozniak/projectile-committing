@@ -22,7 +22,10 @@ What it does today:
   work from the conversation that started it, so it has no text box, but you can answer its requests there.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
-  new one if the conversation is deleted.
+  new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+- **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
+  reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
+  the files, and asks first when that would overwrite files that may hold changes of yours.
 - **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
@@ -91,7 +94,6 @@ plugin's folder in the server's `opencode.json`:
 
 ## Known limits
 
-- Only the newest 80 messages of a conversation are loaded, because that is what OpenCode's client asks for.
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
@@ -106,10 +108,10 @@ plugin's folder in the server's `opencode.json`:
 - A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
   still open to it (WebRTC through a relay), so don't type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
-- The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
-  permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
-  text box, and a message that was refused comes back. `/task` and `/remind` wait for the tracker. OpenCode's own commands
-  and skills aren't in the list. They are in OpenCode's own app, which can be open on the same server.
+- `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
+  [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
+- A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
+  comes back.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
   beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
