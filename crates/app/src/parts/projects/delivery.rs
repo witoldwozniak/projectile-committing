@@ -281,7 +281,8 @@ impl About {
 }
 
 /// What is wrong with what is done with messages. What the window says about itself isn't said again.
-pub fn trouble(s: &App) -> Vec<String> {
+/// `no_tracker`: it says already that the tracker is away.
+pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let link = &s.projects.delivery;
     let away = link.away.as_ref().map(|why| {
         format!(
@@ -291,8 +292,7 @@ pub fn trouble(s: &App) -> Vec<String> {
     });
     // Its words about the tracker all begin like that.
     let same = |problem: &&String| {
-        s.store.offline.as_ref() == Some(problem)
-            || s.store.records.offline.is_some() && problem.starts_with("The tracker ")
+        s.store.offline.as_ref() == Some(problem) || no_tracker && problem.starts_with("The tracker ")
     };
     let problems = link.problems.iter().filter(|problem| !same(problem));
     let words = |problem: &String| {

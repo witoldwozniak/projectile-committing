@@ -26,10 +26,10 @@ What goes wrong is written to standard error and said to every open window.
 | `memory.rs` | What has to survive a kill |
 | `files.rs` | Files that are whole at any moment |
 | `tracker.rs`, `keeper.rs` | The connection to the tracker, and the tracker's own life |
-| `harness.rs`, `tell.rs`, `http.rs` | OpenCode through the adapter. The last two go when the adapter carries out `Command::Tell` |
+| `harness.rs` | OpenCode through the adapter, also before its server is there |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
 | `windows.rs` | The socket for windows, and `Connection` for their end of it |
-| `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages and the rules |
+| `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages, the rules, and the tracker's own tools |
 
 ## How each thing arrives once
 
@@ -45,6 +45,9 @@ A letter is a record of the tracker that an agent has to be told of.
 A kill between any two of these leads to the same letter being sent again. Letters to one session go one after the other,
 those to others don't wait for them. One without an answer is sent until there is one. One that is refused five times is
 given up. That is always said, whatever the settings are: to every window for a day, in the timeline and on standard error.
+A letter about a message waits until that can be looked up: for the list of conversations, and for one that isn't on it,
+such as an archived one, up to 20 seconds each. Then it goes without the message's text.
+One that has had no clear answer for ten minutes is among the `problems` in every window until it has one.
 
 When the tracker has another `history`, an older file took the place of its records. Then none of them is news, and only
 what changes from then on is told.
@@ -60,10 +63,19 @@ reminders and banked resets, and a time in the file that is still to come counts
 
 At most 20 letters within an hour may start an agent between the same two conversations, and 60 from one agent to all others
 (`policy.rs`). Anything from the user in one of the conversations starts the count again: a message, an answer, or
-something done with a message. In a thread, which an agent started, a written message doesn't count, because it comes from
-that agent and can't be told from the user's. So the user may be asked although they wrote there. Beyond that the letters are kept and the user is asked. "Let them go on" sends them. "Stop"
-drops them, and all that follow until the user does something in one of the conversations. The question is a
-notification with two buttons, and a note with `choices` in every window, whatever the settings for notifications are.
+something done with a message. That is in `delivery.json` too, so a restart doesn't forget it.
+
+- The harness says who wrote a message. One without a name counts too, because the user may have written it in another app.
+  In a thread it doesn't: there it can come from the agent that started the thread.
+- A request that only goes away, because its run was stopped or while nobody listened, is no answer.
+- Nothing is decided before the harness told of its conversations, because what the user did there isn't known until then.
+
+Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
+`choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and
+all that follow until the user does something in one of the conversations.
+
+From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
+one letter after the 20. The tracker still has them all.
 
 ## The tracker's life
 
@@ -71,11 +83,20 @@ How it is started and stopped is in `format/README.md`. When it stops by itself 
 the same tokens, because OpenCode was told of them at its start. Each start that doesn't last makes the wait before the next
 one longer, from half a second to half a minute. The user is told after the third in a row, and at once when it can't start at
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
-ends with a message.
+ends with a message. When the team is killed, the system ends this program too, and with it the tracker.
+
+`tracker.json` is removed only when this program is told to end. When it fails, also at its start, the file stays, because the
+agents that run were told of what is in it. It is written only when something in it changes, so a full disk doesn't keep a
+tracker that crashed from starting again. The user is told that the tracker is out of reach after two seconds.
 
 After a crash somebody else can sit at that address. So every connection of this program begins with a challenge that only the
 tracker can answer, and the call with the token follows on the same one (`tracker::http`, which the window uses too). A `tracker.json` from before that gets the secret it
 needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
+
+`team/start.ts` starts this program before the server, and waits up to five seconds for the tracker. Without it the team
+starts too, and after three seconds the window says what doesn't work until it comes. The plugin looks for it every two seconds and tells
+OpenCode where it is, so agents have its tools `tracker_list`, `tracker_save` and `tracker_remove`. The token isn't in
+the server's variables, because every command of an agent would inherit those.
 
 ## What an agent reads
 
@@ -97,6 +118,8 @@ needs and keeps its address and tokens. The plugin sends the agents' token witho
 - A post to a project goes to its latest conversation with the agent `coordinator`, and waits until there is one.
 
 ## Talking to it
+
+The window's end of it is `crates/app/src/parts/projects/delivery.rs`.
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
 open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
@@ -125,5 +148,4 @@ The second uses a stand-in for the tracker (`tests/tracker.ts`), or the program 
 such as the real one. Two of its tests kill the program: again and again at odd moments, and at the two that matter the most,
 right before a letter arrives and right after.
 
-Three things are asked of the adapter that it doesn't do yet, and are tested only with a stand-in for it: limits, new
-versions, and going on after a restart.
+What is asked of the adapter about limits, new versions and going on after a restart is tested only with a stand-in for it.

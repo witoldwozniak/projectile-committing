@@ -829,8 +829,9 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
     app.poll(0.0, &mut Tx::default());
+    app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker stopped. Tasks"];
+    let begins = [gone, "The work tracker isn't running."];
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
@@ -1437,6 +1438,38 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
         assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
     }
+}
+
+/// The team starts without the tracker, so the window has to say what doesn't work then.
+#[test]
+fn a_tracker_that_is_not_there_is_said_until_it_is() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let polls = |app: &mut App, now: f64, news: Option<Update>| {
+        told.borrow_mut().news.extend(news);
+        app.poll(now, &mut Tx::default())
+    };
+    let gone = || Some(Update::Offline("Nobody answers.".into()));
+    // After a crash it is back in a moment.
+    polls(&mut app, 10.0, gone());
+    polls(&mut app, 12.0, None);
+    assert!(app.chat_trouble().is_empty());
+    polls(&mut app, 12.5, Some(Update::All(Vec::new())));
+    polls(&mut app, 20.0, gone());
+    polls(&mut app, 22.9, None);
+    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+
+    assert!(polls(&mut app, 23.0, None), "it is drawn");
+    let said = app.chat_trouble();
+    assert_eq!(said.len(), 1, "{said:?}");
+    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+        assert!(said[0].contains(words), "{said:?}");
+    }
+    assert!(!polls(&mut app, 24.0, None), "and not again and again");
+    polls(&mut app, 25.0, Some(Update::All(Vec::new())));
+    assert!(app.chat_trouble().is_empty());
 }
 
 /// The window on the page of the project in `/work`, and the folder with its files.
