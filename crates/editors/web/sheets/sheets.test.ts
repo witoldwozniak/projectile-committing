@@ -247,11 +247,7 @@ test("a cell that was open when its file was changed and deleted is kept", async
   unlinkSync(sheet.path)
   await sleep(500)
   await sheet.page.keyboard.press("Enter")
-  await until(() => sheet.stands().stands === "torn", "it asks").catch((why) => {
-    // The words of a failure name what is in the file.
-    if (!existsSync(sheet.path)) sheet.write("it is gone")
-    throw why
-  })
+  await until(() => sheet.stands().stands === "torn", "it asks")
   sheet.say("keep mine costs.sheet.json")
   await until(() => existsSync(sheet.path) && cell(sheet, 0, 1)?.v === 10, "it is written anew")
   await sheet.close()
@@ -277,5 +273,64 @@ test("what the user took stays when the next cell was open already", async () =>
   await sheet.page.keyboard.press("Enter")
   await until(() => cell(sheet, 1, 1)?.v === 20, "the cell after it is saved")
   expect(cell(sheet, 0, 1).v).toBe(99)
+  await sheet.close()
+})
+
+/** A sheet with "42" in a cell that is still open. */
+async function halfway() {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 5, 3)
+  await sheet.page.keyboard.type("42")
+  await until(() => sheet.stands().stands === "open", "an open cell counts as not saved")
+  return sheet
+}
+
+/** The page does nothing for so long, and hears nothing. */
+const hang = (sheet: Sheet, ms: number) =>
+  sheet.page.evaluate((ms) => {
+    const end = Date.now() + ms
+    while (Date.now() < end);
+  }, ms)
+
+test("a page that is slow to finish is waited for", async () => {
+  const sheet = await halfway()
+  const hangs = hang(sheet, 3500)
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "closed", "it is closed")
+  expect(cell(sheet, 5, 3)?.v).toBe(42)
+  await hangs.catch(() => {})
+  await sheet.close()
+})
+
+test("a file whose page doesn't finish in time comes back, and keeps the cell", async () => {
+  const sheet = await halfway()
+  const hangs = hang(sheet, 7000)
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "unsaved", "it comes back")
+  expect(sheet.stands().why).toContain("in the middle of")
+  expect(sheet.said().join()).toContain("costs.sheet.json was closed and couldn't be saved")
+  await hangs
+  await until(() => cell(sheet, 5, 3)?.v === 42, "the cell is saved after all")
+  await saved(sheet)
+  await sheet.close()
+})
+
+test("a cell that went with its page is spoken of", async () => {
+  const sheet = await halfway()
+  await sheet.page.close()
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "closed", "it is closed")
+  expect(sheet.said()).toEqual(["What was still open in costs.sheet.json is lost: its page is gone."])
+  await sheet.close()
+})
+
+test("closing takes in the open cell of a file that was deleted", async () => {
+  const sheet = await halfway()
+  unlinkSync(sheet.path)
+  await until(() => sheet.stands().stands === "unsaved", "it is noticed")
+  sheet.say("close costs.sheet.json")
+  await until(() => existsSync(sheet.path) && sheet.stands().stands === "closed", "it is written anew")
+  expect(cell(sheet, 5, 3)?.v).toBe(42)
   await sheet.close()
 })

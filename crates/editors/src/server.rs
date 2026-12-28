@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -62,6 +63,8 @@ struct Desk {
     /// The file was closed.
     gone: bool,
     busy: bool,
+    /// The connections on which the page waits for an answer. One that it has closed says that the page is gone.
+    waiting: Vec<(u64, TcpStream)>,
     /// The page is asked to finish, and has done so.
     finish: bool,
     finished: bool,
@@ -138,6 +141,21 @@ impl Page {
         (desk.busy, desk.finished)
     }
 
+    /// Whether the page is known to be gone. One that hangs isn't, and neither is one that was between two questions.
+    pub fn is_gone(&self) -> bool {
+        let desk = self.open.desk();
+        // Whoever answers takes the connection out of the list first, for which it needs the desk. So nobody else uses it
+        // here.
+        desk.waiting.iter().any(|(_, line)| {
+            let look = line.set_nonblocking(true).and_then(|()| line.peek(&mut [0]));
+            line.set_nonblocking(false).ok();
+            match look {
+                Ok(read) => read == 0,
+                Err(odd) => odd.kind() != std::io::ErrorKind::WouldBlock,
+            }
+        })
+    }
+
     /// Asks the page to end and send what the user is in the middle of, or takes that back.
     pub fn ask_to_finish(&self, finish: bool) {
         let mut desk = self.open.desk();
@@ -193,7 +211,7 @@ const GONE: Reply = Reply::Bare("410 Gone");
 fn answer(stream: TcpStream, at: SocketAddr, pages: &Pages) {
     // A page that went away in the middle hears nothing more, and has nothing to be told.
     let _ = stream.set_read_timeout(Some(SLOW)).and_then(|()| stream.set_write_timeout(Some(SLOW)));
-    let reply = read(&stream, at).map_or(ODD, |asked| reply(&asked, pages));
+    let reply = read(&stream, at).map_or(ODD, |asked| reply(&asked, &stream, pages));
     let (status, about, body) = match &reply {
         Reply::Asset(asset) => {
             let about = format!("Content-Type: {}\r\nContent-Encoding: gzip\r\n", asset.mime);
@@ -247,7 +265,20 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
     Some(Asked { post: method == "POST", path: path.to_owned(), query, body })
 }
 
-fn reply(asked: &Asked, pages: &Pages) -> Reply {
+/// Waits until `waits` is false, for [`PATIENCE`] at most, and says whether that was over first. The page is known to be
+/// there meanwhile ([`Page::is_gone`]).
+fn wait<'a>(open: &'a Open, line: &TcpStream, waits: impl Fn(&Desk) -> bool) -> (MutexGuard<'a, Desk>, bool) {
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    let name = LINES.fetch_add(1, Ordering::Relaxed);
+    let mut desk = open.desk();
+    desk.waiting.extend(line.try_clone().ok().map(|line| (name, line)));
+    let waited = open.turned.wait_timeout_while(desk, PATIENCE, |desk| waits(desk));
+    let (mut desk, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+    desk.waiting.retain(|(one, _)| *one != name);
+    (desk, waited.timed_out())
+}
+
+fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
     let Some((token, path)) = asked.path.trim_start_matches('/').split_once('/') else { return UNKNOWN };
     let open = pages.lock().unwrap_or_else(PoisonError::into_inner).get(token).cloned();
     let Some(open) = open else { return GONE };
@@ -264,13 +295,12 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
         }
         (false, "next") => {
             let (viewer, after) = (number("viewer"), number("after"));
-            let waits = |desk: &mut Desk| !desk.gone && viewer == Some(desk.viewer) && after == Some(desk.turn);
-            let waited = open.turned.wait_timeout_while(open.desk(), PATIENCE, waits);
-            let (mut desk, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+            let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && after == Some(desk.turn);
+            let (mut desk, too_long) = wait(&open, line, waits);
             if desk.gone || viewer != Some(desk.viewer) {
                 return GONE;
             }
-            if waited.timed_out() {
+            if too_long {
                 return NOTHING;
             }
             let (turn, text) = (desk.turn, desk.text.clone());
@@ -311,12 +341,11 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
         }
         (false, "finish") => {
             let viewer = number("viewer");
-            let waits = |desk: &mut Desk| !desk.gone && viewer == Some(desk.viewer) && (!desk.finish || desk.finished);
-            let waited = open.turned.wait_timeout_while(open.desk(), PATIENCE, waits);
-            let (desk, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+            let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && (!desk.finish || desk.finished);
+            let (desk, too_long) = wait(&open, line, waits);
             match () {
                 () if desk.gone || viewer != Some(desk.viewer) => GONE,
-                () if waited.timed_out() => NOTHING,
+                () if too_long => NOTHING,
                 () => Reply::Json(json!({})),
             }
         }
@@ -330,7 +359,7 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 

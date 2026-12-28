@@ -11,8 +11,9 @@ use crate::{Editor, EditorsHost};
 const REST: f64 = 0.8;
 /// Typing that never rests is saved this long after it began, in seconds.
 const LONGEST: f64 = 5.0;
-/// How long closing waits for the page to finish what the user is in the middle of, in seconds.
-const LAST_WORDS: f64 = 2.0;
+/// How long closing waits for the page to finish what the user is in the middle of, in seconds. A large sheet takes 1.5 on
+/// a slow computer, and browsers slow down pages that are out of sight.
+const LAST_WORDS: f64 = 5.0;
 
 /// One file that is open in an editor. It holds two versions of the text: the one on disk, as far as is known, and the
 /// one the user sees. When they differ, the user's is saved. When the one on disk changes, both are brought together.
@@ -36,6 +37,10 @@ pub struct File {
     unsure: Option<String>,
     /// The user is in the middle of something that only the page knows, such as a cell that is being written.
     busy: bool,
+    /// The user gave up what the page was in the middle of, so nobody waits for it until it sends something.
+    given_up: bool,
+    /// How it stood before it was [`Stands::Unsaved`] because the page didn't finish in time.
+    unheard: Option<Stands>,
     asked: Option<Asked>,
     /// It may have changed on disk.
     stale: bool,
@@ -98,6 +103,8 @@ impl File {
             first: None,
             unsure: None,
             busy: false,
+            given_up: false,
+            unheard: None,
             asked: None,
             stale: true,
             watched: false,
@@ -153,6 +160,7 @@ impl File {
     /// The user made `text` out of what [`Self::text`] was at `turn`. If somebody else's change came in since, both are
     /// brought together.
     pub fn change(&mut self, text: String, turn: u64, now: f64) {
+        self.given_up = false;
         if let (Stands::Shut(why), true) = (&self.stands, self.turn > 0) {
             // A page sent it off just before somebody else made something of the file that can't be opened.
             let (theirs, version) = self.base.clone();
@@ -191,6 +199,7 @@ impl File {
     fn touched(&mut self, now: f64) {
         self.changed = Some(now);
         self.first.get_or_insert(now);
+        self.unheard = None;
         if let Stands::Unsaved(_) = self.stands {
             self.stands = Stands::Open;
         }
@@ -210,6 +219,7 @@ impl File {
         if let Stands::Unsaved(_) = self.stands {
             self.stands = Stands::Open;
         }
+        self.unheard = None;
         (self.changed, self.first) = (None, None);
     }
 
@@ -219,6 +229,7 @@ impl File {
         self.stands = if self.base.1.is_some() { Stands::Open } else { Stands::Shut(why.clone()) };
         self.give(self.base.0.clone());
         (self.changed, self.first) = (None, None);
+        (self.busy, self.given_up, self.unheard) = (false, true, None);
     }
 
     /// Ends [`Stands::Torn`]. Does nothing when there is nothing to pick from.
@@ -238,7 +249,29 @@ impl File {
     /// The page says whether the user is in the middle of something.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_busy(&mut self, busy: bool) {
-        self.busy = busy;
+        self.busy = busy && !self.given_up;
+        if !self.busy
+            && let Some(before) = self.unheard.take()
+        {
+            // The page is done after all, and has sent what there was.
+            self.stands = before;
+        }
+    }
+
+    /// The page is there, but didn't finish in time. What the user is in the middle of isn't lost yet, so the file comes
+    /// back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn unheard(&mut self) {
+        self.page = None;
+        if let Stands::Open | Stands::Unsaved(_) = self.stands {
+            let why = "the editor didn't finish what you are in the middle of".to_owned();
+            self.unheard = Some(std::mem::replace(&mut self.stands, Stands::Unsaved(why)));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy
     }
 
     /// Only a page can fail to start.
@@ -250,6 +283,7 @@ impl File {
     pub(crate) fn keep_open(&mut self) {
         self.closing = false;
         self.page = None;
+        self.given_up = false;
     }
 
     /// Whether the page has to finish now, and until when.
@@ -271,15 +305,16 @@ impl File {
         match &self.stands {
             Stands::Torn { why, .. } => Err(why.clone()),
             Stands::Unsaved(why) if self.mine != self.base.0 => Err(format!("{} isn't saved: {why}", self.path)),
-            // It is gone, and nobody wants it back.
+            // It is gone, and nobody wants it back, unless something is still open in the page.
             Stands::Unsaved(_) => {
                 self.closing = true;
+                self.page = (there && self.busy).then_some(now + LAST_WORDS);
                 Ok(())
             }
             _ => {
                 self.save();
                 self.closing = true;
-                self.page = there.then_some(now + LAST_WORDS);
+                self.page = (there && !self.given_up).then_some(now + LAST_WORDS);
                 Ok(())
             }
         }
@@ -290,13 +325,18 @@ impl File {
         let shut = matches!(self.stands, Stands::Shut(_));
         let writes = matches!(self.asked, Some(Asked::Write(..)));
         let is_new = self.stands == Stands::Reads && !self.stale && self.asked.is_none();
-        self.closing && self.page.is_none() && !writes && !is_new && (shut || self.mine == self.base.0)
+        self.closing
+            && self.unheard.is_none()
+            && self.page.is_none()
+            && !writes
+            && !is_new
+            && (shut || self.mine == self.base.0)
     }
 
     /// Why a file that was closed has to be shown again. Says it once.
     pub(crate) fn comes_back(&mut self) -> Option<String> {
         let (Stands::Torn { why, .. } | Stands::Unsaved(why)) = &self.stands else { return None };
-        if matches!(self.stands, Stands::Unsaved(_)) && self.mine == self.base.0 {
+        if matches!(self.stands, Stands::Unsaved(_)) && self.mine == self.base.0 && self.unheard.is_none() {
             return None;
         }
         self.page = None;
@@ -992,6 +1032,68 @@ mod tests {
         disk.run();
         assert!(disk.file.is_closed());
         assert_eq!(disk.both().1, "the cell\n");
+    }
+
+    /// The page hangs with an open cell when its file is closed.
+    #[test]
+    fn a_file_comes_back_when_its_page_doesn_t_finish() {
+        let hung = || {
+            let mut disk = opened();
+            disk.file.set_busy(true);
+            disk.file.close(true, disk.now).unwrap();
+            disk.file.unheard();
+            assert!(!disk.file.is_closed());
+            assert!(disk.file.comes_back().unwrap().contains("in the middle of"));
+            assert!(matches!(disk.file.stands(), Stands::Unsaved(_)));
+            disk
+        };
+        // It sends the cell after all.
+        let mut disk = hung();
+        disk.typed("the cell\n");
+        disk.file.set_busy(false);
+        disk.rest();
+        assert_eq!((disk.both().1, disk.file.stands()), ("the cell\n", &Stands::Open));
+        // It ends the cell without a change.
+        let mut disk = hung();
+        disk.file.set_busy(false);
+        assert_eq!(disk.file.stands(), &Stands::Open);
+        // The user closes it all the same. Nobody waits for the page again.
+        let mut disk = hung();
+        disk.file.discard();
+        disk.file.set_busy(true);
+        assert_eq!(disk.file.close(true, disk.now), Ok(()));
+        disk.run();
+        assert!(disk.file.is_closed());
+        assert_eq!(disk.both().1, TEXT);
+    }
+
+    #[test]
+    fn an_open_cell_of_a_deleted_file_is_asked_for() {
+        let deleted = || {
+            let mut disk = opened();
+            disk.file.set_busy(true);
+            disk.others_deleted();
+            disk.run();
+            disk.file.close(true, disk.now).unwrap();
+            disk.run();
+            assert!(!disk.file.is_closed() && disk.file.last_words().is_some());
+            disk
+        };
+        let mut disk = deleted();
+        disk.typed("the cell\n");
+        disk.file.heard_out();
+        disk.run();
+        assert!(disk.file.is_closed());
+        assert_eq!(disk.both().1, "the cell\n");
+        // There was nothing in the cell, so the file stays deleted, also when the page took too long.
+        let mut disk = deleted();
+        disk.file.unheard();
+        assert!(disk.file.comes_back().is_some());
+        disk.file.set_busy(false);
+        disk.rest();
+        assert_eq!(disk.text, None);
+        assert_eq!(disk.file.close(true, disk.now), Ok(()));
+        assert!(disk.file.is_closed());
     }
 
     /// Lines of a document that both sides change at random, with a view that is behind, lost answers, deleted files and

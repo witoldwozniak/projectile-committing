@@ -268,8 +268,19 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
             }
             changed = true;
         }
-        if file.last_words().is_some_and(|until| finished || now >= until) {
+        if finished && file.last_words().is_some()
+            || file.last_words().is_some_and(|until| now >= until && !file.is_busy())
+        {
             file.heard_out();
+        } else if file.last_words().is_some_and(|until| now >= until) {
+            let page = pages.get(place).expect("only a page is busy");
+            page.ask_to_finish(false);
+            if page.is_gone() {
+                problems.push(format!("What was still open in {} is lost: its page is gone.", file.path));
+                file.heard_out();
+            } else {
+                file.unheard();
+            }
         }
         if !file.is_open() {
             continue;

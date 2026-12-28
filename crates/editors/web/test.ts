@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
@@ -26,13 +26,17 @@ export async function open(name: string, text?: string) {
   const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"] })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
+  const said: string[] = []
   let ended: string | undefined
   child.on("exit", (code, signal) => (ended = `the program ended: ${signal ?? code}`))
   let rest = ""
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     const lines = (rest + chunk).split("\n")
     rest = lines.pop()!
-    for (const line of lines.map((line) => JSON.parse(line))) if (line.file) ({ file, address } = line)
+    for (const line of lines.map((line) => JSON.parse(line))) {
+      if (line.file) ({ file, address } = line)
+      if (line.said) said.push(line.said)
+    }
   })
   browser ??= chromium.launch({ executablePath: process.env.CHROMIUM })
   const context = await (await browser).newContext({ viewport: { width: 960, height: 700 } })
@@ -65,6 +69,8 @@ export async function open(name: string, text?: string) {
     page: undefined as unknown as Page,
     view,
     stands: () => file,
+    /** What was said to the user. */
+    said: () => said,
     address: () => address,
     text: () => readFileSync(path, "utf8"),
     json: () => JSON.parse(readFileSync(path, "utf8")),
@@ -85,7 +91,8 @@ export async function open(name: string, text?: string) {
     },
   }
   const about = () => {
-    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", it.text(), ...log, ...problems]
+    const text = existsSync(path) ? it.text() : "There is no file."
+    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
     return seen.join("\n")
   }
   files.add(about)
