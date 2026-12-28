@@ -82,6 +82,10 @@ const AROUND = [
 	"sh <<EOF\ngh pr merge 7\nEOF",
 	"bash <<< 'gh pr merge 7'",
 	"cat <<EOF\n$(gh pr merge 7)\nEOF",
+	"cat <<EOF\n`gh pr merge 7`\nEOF",
+	"cat <<'EOF'\nx\nEOF\ngh pr merge 7",
+	"cat \\\n<<EOF\n`gh pr merge 7`\nEOF",
+	"echo 'a' <<EOF\n`gh pr merge 7`\nEOF",
 	"cat <<EOF | sh\ngh pr merge 7\nEOF",
 	"echo gh pr merge 7 | bash",
 	"echo gh pr merge 7 | bash -s",
@@ -171,6 +175,7 @@ test("what isn't about a tool is left as it is", () => {
 		"gh-dash",
 		"./justfile.sh",
 		"sh build.sh",
+		"cat > notes.md <<'EOF'\nDon't run `gh pr merge` or $(gh pr merge)\nEOF",
 	])
 		expect([command, effect(command, all)]).toEqual([command, undefined])
 })

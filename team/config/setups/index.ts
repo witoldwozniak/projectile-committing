@@ -7,7 +7,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
-import { denied, type Rule } from "./denied.ts"
+import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { isKept, names, WHY } from "./guard.ts"
 import { judge, reaches } from "./judge.ts"
@@ -119,10 +119,19 @@ const plugin: Plugin.Plugin = {
 				event.effect = "deny"
 				event.message = why
 			}
+			const whole = event.source && written.get(event.source.id)
+			/** What the rules of the agent leave to the user. */
+			let ask: string | undefined
 			try {
 				const opaque = event.action === "shell" && typeof event.metadata?.reason === "string"
-				const why = denied(await rulesOf(event.sessionID, event.agent), { action: event.action, resources: event.resources, opaque })
+				const rules = await rulesOf(event.sessionID, event.agent)
+				const why = denied(rules, { action: event.action, resources: event.resources, opaque })
 				if (why) return refuse(why)
+				for (const command of event.action === "shell" ? [...event.resources, ...(whole ? [whole] : [])] : []) {
+					const inside = deniedInside(rules, command)
+					if (inside?.effect === "deny") return refuse(inside.why)
+					ask ??= inside?.why
+				}
 			} catch (problem) {
 				return refuse(`What the settings and the agent's rules deny can't be read, so nothing is allowed: ${problem instanceof Error ? problem.message : problem}`)
 			}
@@ -131,14 +140,13 @@ const plugin: Plugin.Plugin = {
 				return
 			}
 			if (event.action !== "shell") return
-			const whole = event.source && written.get(event.source.id)
 			if ([...event.resources, ...(whole ? [whole] : [])].some((command) => names(command, directory))) return refuse(WHY)
 			try {
 				const reason = event.metadata?.reason
 				const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
-				if (!effect) return
-				event.effect = effect
-				if (why) event.message = why
+				if (!effect && !ask) return
+				event.effect = effect ?? "ask"
+				event.message = why ?? ask
 			} catch (problem) {
 				// Whatever went wrong, nobody knows how far the agent may go.
 				if (problem instanceof Problem) return refuse(problem.message)

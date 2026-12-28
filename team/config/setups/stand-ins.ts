@@ -1,7 +1,7 @@
 // A real OpenCode server with this plugin, a stand-in for the model, for the tracker and for every known tool. Nothing it
 // does leaves its temporary home.
 
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
@@ -51,8 +51,8 @@ export class Server {
 		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => this.#track((await request.json()) as any, request.headers) })
 	}
 
-	/** `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true }: { settings?: object; plugin?: boolean } = {}) {
+	/** `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents }: { settings?: object; plugin?: boolean; agents?: string } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -60,6 +60,7 @@ export class Server {
 			writeFileSync(join(home, "bin", name), `#!/bin/bash\necho "${name} $*" >> "$STANDINS/log"\n${script}\n`)
 			chmodSync(join(home, "bin", name), 0o755)
 		}
+		if (agents) cpSync(agents, join(home, "config/agents"), { recursive: true })
 		writeFileSync(
 			join(home, "config/opencode.json"),
 			JSON.stringify({
@@ -160,8 +161,8 @@ export class Server {
 		return output
 	}
 
-	async session(directory: string, permissions: { action: string; resource: string; effect: string }[] = [{ action: "*", resource: "*", effect: "allow" }]): Promise<string> {
-		return (await this.call("POST", "session", { location: { directory }, permissions })).data.id
+	async session(directory: string, permissions: { action: string; resource: string; effect: string }[] = [{ action: "*", resource: "*", effect: "allow" }], agent?: string): Promise<string> {
+		return (await this.call("POST", "session", { location: { directory }, permissions, ...(agent && { agent }) })).data.id
 	}
 
 	/** Says something, to which the model answers with `turns`. Returns right away. */

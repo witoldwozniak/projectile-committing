@@ -4,7 +4,8 @@
 
 import { basename } from "node:path"
 import known from "./known.json"
-import { read, type Simple, type Word } from "./read.ts"
+import type { Word } from "./read.ts"
+import { walk } from "./walk.ts"
 
 export type Reach = "freely" | "look_only" | "always_ask" | "never"
 
@@ -63,21 +64,10 @@ export interface Verdict {
 	why?: string
 }
 
-/** Programs whose words are only words: they never run them. */
-const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis apropos which whereis type cat ls ll head tail wc less more test [ [[ case for select mkdir touch".split(" "))
-/** Programs that take a word as a command to read. */
-const SHELLS = new Set("sh bash zsh dash ksh mksh ash fish busybox eval source . su runuser ssh watch parallel script env flock trap nu pwsh".split(" "))
 /** Known tools that start other programs. */
 const START = new Set(["git", "direnv", "pass-cli", "chezmoi"])
-/** Shells that read from what runs before them. */
-const READERS = /^(ba|z|da|k|mk|a|fi)?sh$/
-/** Programs that take code in another language. */
-const CODE = /^(python|pypy|node|nodejs|bun|deno|perl|ruby|php|lua|luajit|awk|gawk|mawk|nawk|tclsh|osascript|Rscript)[\d.]*$/i
-/** Programs that put more words behind the ones that stand there. */
-const MORE = new Set(["xargs", "parallel", "find", "fd"])
-/** Options whose next word is a command to read, in many programs. */
-const RUNS = /^(-\w*[cexS]|--(exec|command|run|eval|split-string))$/
-const DEPTH = 6
+/** Whether the words of a known tool are its own, and no command stands in them. */
+export const keepsToItself = (name: string) => !START.has(name) && KNOWN.some((tool) => tool.name === name || tool.also?.includes(name))
 
 interface Found {
 	/** The higher, the stricter. */
@@ -102,9 +92,9 @@ export interface Question {
 export function judge(question: Question): Verdict {
 	const { tools, parts, opaque, whole } = question
 	const judges = new Judge(tools, question.real, whole ?? parts.join("\n"))
-	const found = parts.map((part) => judges.script(part, 0))
+	const found = parts.map((part) => judges.script(part))
 	// Once more in one piece, so that nothing gets lost in how it was taken apart.
-	if (whole !== undefined) found.push(judges.script(whole, 0))
+	if (whole !== undefined) found.push(judges.script(whole))
 	if (opaque?.startsWith("dynamic") && judges.limited) found.push(judges.unclear())
 	const { rank, why } = worst(found)
 	return rank === NOTHING ? {} : { effect: rank === ASK ? "ask" : "deny", why }
@@ -123,47 +113,26 @@ class Judge {
 			for (const name of [tool, ...(KNOWN.find((one) => one.name === tool)?.also ?? [])]) this.#reaches.set(name.toLowerCase(), { tool, reach })
 	}
 
-	script(source: string, depth: number): Found {
-		if (depth > DEPTH) return this.unclear()
-		const { commands, broken } = read(source)
-		const found = commands.map((command) => this.#command(command, depth))
-		if (broken) found.push(this.#mention(source))
-		return worst(found)
+	script(source: string): Found {
+		const itself = (program: string) => {
+			const found = this.#tool(program, true)
+			return found !== undefined && !START.has(found.tool)
+		}
+		return worst(
+			walk(source, itself, this.whole).map((step) => {
+				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
+				if (step.kind !== "command") return this.#mention(step.text)
+				const [head, ...rest] = step.words
+				const found = head!.fixed ? this.#tool(head!.text, true) : undefined
+				const own = found ? this.#reach(found, rest) : FREE
+				return step.speaks ? own : worst([own, this.#within(rest, step.more)])
+			}),
+		)
 	}
 
 	/** For a command that can't be read. */
 	unclear(): Found {
 		return { rank: ASK, why: "It isn't clear from the text which program this starts. Name the program plainly, without variables or `eval`, and it doesn't have to be asked for." }
-	}
-
-	#command(command: Simple, depth: number): Found {
-		const { words, input } = command
-		const [head, ...rest] = words
-		if (!head) return FREE
-		if (!head.fixed) return worst([this.limited ? this.unclear() : FREE, this.#within(rest, false)])
-		const found = this.#tool(head.text, true)
-		const own = found ? this.#reach(found, rest) : FREE
-		if (found && !START.has(found.tool)) return own
-		const name = basename(head.text).toLowerCase()
-		if (SPEAK.has(name)) return FREE
-		if (name === "command" && rest[0]?.fixed && /^-p?[vV]/.test(rest[0].text)) return FREE
-		const all = [own, this.#within(rest, MORE.has(name))]
-		const shell = [head, ...rest].some((word) => word.fixed && SHELLS.has(basename(word.text).toLowerCase()))
-		for (const [index, word] of rest.entries()) {
-			const before = rest[index - 1]
-			const code = before?.fixed === true && RUNS.test(before.text)
-			if (word.fixed && (shell || code)) all.push(/[\s;|&$`'"\\]/.test(word.text) ? this.script(word.text, depth + 1) : FREE)
-			else if (word.fixed) all.push(this.script(/^--(?:exec|command|run|eval)=(.*)$/s.exec(word.text)?.[1] ?? "", depth + 1))
-			else if (this.limited && (name === "eval" || (shell && code))) all.push(this.unclear())
-		}
-		if (shell) for (const text of input) all.push(text !== "\0" ? this.script(text, depth + 1) : this.limited ? this.unclear() : FREE)
-		// A shell that is given nothing reads its commands from whatever runs before it.
-		if (READERS.test(name) && input.length === 0 && this.limited && rest.every((word) => word.fixed && /^-(?!\w*c)|^\+/.test(word.text) && !/^--(version|help)$/.test(word.text))) all.push(this.unclear(), this.#mention(this.whole))
-		if (name === "alias") for (const word of rest) all.push(this.script(word.text.replace(/^[^=]*=/, ""), depth + 1))
-		if (CODE.test(name)) for (const text of [...rest.map((word) => word.text), ...input]) all.push(this.#mention(text))
-		// Git runs what stands in some of its options and settings.
-		if (name === "git") for (const word of rest) if (/^(!|(-c)?alias\.[^=]*=!?)/.test(word.text)) all.push(this.script(word.text.replace(/^[^!=]*[!=]!?/, ""), depth + 1))
-		return worst(all)
 	}
 
 	/** Whether any tool here has a limit that the user or the app set. What always asks doesn't count: then every

@@ -46,7 +46,9 @@ export function read(source: string, depth = 0): Script {
 	let next: "target" | "input" | "delimiter" | undefined
 	/** How many `(` are open. */
 	let open = 0
-	const waiting: { delimiter: string; of: Simple }[] = []
+	const waiting: { delimiter: string; plain: boolean; of: Simple }[] = []
+	/** Whether a part of the word being read stands in quotes. */
+	let quoted = false
 	let at = 0
 
 	const add = (text: string, fixed = true) => {
@@ -56,9 +58,10 @@ export function read(source: string, depth = 0): Script {
 	}
 	const endWord = () => {
 		if (!word) return
-		const done = word
+		const [done, plain] = [word, quoted]
 		word = undefined
-		if (next === "delimiter") waiting.push({ delimiter: done.text, of: simple })
+		quoted = false
+		if (next === "delimiter") waiting.push({ delimiter: done.text, plain, of: simple })
 		else if (next === "input") simple.input.push(done.fixed ? done.text : "\0")
 		else if (next === "target") {
 			if (done.fixed && (done.text === "/dev/null" || /^(\d+|-)$/.test(done.text))) return void (next = undefined)
@@ -82,7 +85,14 @@ export function read(source: string, depth = 0): Script {
 		let level = 1 + more
 		for (; at < source.length; at++) {
 			const char = source[at]!
-			if (char === "\\") at++
+			const document = char === "<" && source[at - 1] !== "<" ? /^<<-?[ \t]*(['"]?)([\w.-]+)\1/.exec(source.slice(at, at + 200)) : null
+			// A text for a command, up to its delimiter. Quotes and brackets in it mean nothing.
+			if (document) {
+				const body = source.indexOf("\n", at)
+				const end = body < 0 ? -1 : source.slice(body).search(new RegExp(`\\n\\t*${document[2]!.replace(/[.-]/g, "\\$&")}(?=\\n|$)`))
+				if (end < 0) break
+				at = body + end + 1 + source.slice(body + end + 1).indexOf(document[2]!) + document[2]!.length - 1
+			} else if (char === "\\") at++
 			else if (char === "'") {
 				const end = source.indexOf("'", at + 1)
 				if (end < 0) break
@@ -124,7 +134,7 @@ export function read(source: string, depth = 0): Script {
 		return name ? add("\0", false) : add("$")
 	}
 	const heredocs = () => {
-		for (const { delimiter, of } of waiting.splice(0)) {
+		for (const { delimiter, plain, of } of waiting.splice(0)) {
 			const lines: string[] = []
 			for (;;) {
 				if (at >= source.length) break
@@ -136,12 +146,15 @@ export function read(source: string, depth = 0): Script {
 			}
 			const body = lines.join("\n")
 			of.input.push(body)
+			// With a delimiter in quotes, the shell leaves the text as it is.
+			if (plain) continue
 			for (const nested of body.matchAll(/\$\((.*?)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
 		}
 	}
 
 	while (at < source.length) {
 		const char = source[at]!
+		if (`\\'"`.includes(char) && !(char === "\\" && source[at + 1] === "\n")) quoted = true
 		if (char === "\\") {
 			// A line that goes on behind it.
 			if (source[at + 1] !== "\n") add(source[at + 1] ?? "")

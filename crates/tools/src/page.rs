@@ -22,7 +22,7 @@ const REACHES: [(Reach, &str, &str); 4] = [
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
     "These limits stop accidents. They are not a wall. The app reads the text of a command before it runs and looks for the tools above, also behind `sudo`, `sh -c`, a full path, a pipe or a second line.",
-    "It doesn't look into scripts, recipes and other programs that start a tool by themselves. Only a tool that is set to \"Not at all\" is also kept from those, as long as they call it by its name.",
+    "It doesn't look into files. An agent can write a script and then run it, and nothing in that script is compared with these limits or with what the server's settings deny. The same goes for recipes and other programs that start a tool by themselves. Only a tool that is set to \"Not at all\" is also kept from those, as long as they call it by its name.",
     "An agent that hides what it does on purpose gets around all of this, for example with a copy of the program under another name.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",

@@ -5,6 +5,10 @@
 // How rules match is copied from OpenCode (packages/core/src/util/wildcard.ts and packages/core/src/permission/policy.ts at
 // e78283a2, MIT, see THIRD_PARTY_NOTICES.md). A test compares it with the server itself.
 
+import { basename } from "node:path"
+import { keepsToItself } from "./judge.ts"
+import { walk } from "./walk.ts"
+
 export interface Rule {
 	readonly action: string
 	readonly resource: string
@@ -27,6 +31,32 @@ export function denied(rules: readonly Rule[], { action, resources, opaque }: As
 	return undefined
 }
 
+/** The same for the commands that a shell command runs inside: `sh -c '…'`, `env …`, `xargs …`, or by a full path.
+ * OpenCode compares only the text from its beginning. */
+export function deniedInside(rules: readonly Rule[], command: string): { effect: "deny" | "ask"; why: string } | undefined {
+	if (!someDenied(rules, "shell")) return undefined
+	const steps = walk(command, (program) => keepsToItself(basename(program).toLowerCase()))
+	for (const step of steps) {
+		if (step.kind !== "command" || !step.words[0]!.fixed) continue
+		const texts = step.words.map(({ text }) => text.replaceAll("\0", "$"))
+		// Where the command begins behind a launcher depends on its options, so every place is looked at.
+		const starts = step.launches ? texts.keys() : [0]
+		for (const start of starts) {
+			const [program, ...rest] = texts.slice(start)
+			const text = [basename(program!), ...rest].join(" ")
+			const rule = last(rules, "shell", text)
+			// A rule for everything is about the outer command, which OpenCode judges itself.
+			if (rule?.effect === "deny" && !EVERYTHING.test(rule.resource)) return { effect: "deny", why: `The settings or the agent's own rules deny \`${text}\`, also inside another command, and nothing else can allow it.` }
+		}
+	}
+	if (steps.some(({ kind }) => kind === "unclear" || kind === "broken"))
+		return { effect: "ask", why: "The settings or the agent's own rules deny some commands, and it isn't clear from the text what this one runs. Write the command plainly, without `eval`, variables for its name or a script that is piped into a shell, and it doesn't have to be asked for." }
+	return undefined
+}
+
+/** A pattern that fits everything. */
+const EVERYTHING = /^\*+(?: \*)?$/
+
 const last = (rules: readonly Rule[], action: string, resource: string) => {
 	const ignoreCase = ignoresCase(action, resource)
 	return rules.findLast((rule) => match(action, rule.action) && match(resource, rule.resource, ignoreCase))
@@ -37,7 +67,7 @@ function someDenied(rules: readonly Rule[], action: string) {
 	let some = false
 	for (const { resource, effect, action: about } of rules) {
 		if (!match(action, about)) continue
-		if (/^\*+(?: \*)?$/.test(resource)) some = effect === "deny"
+		if (EVERYTHING.test(resource)) some = effect === "deny"
 		else some ||= effect === "deny"
 	}
 	return some

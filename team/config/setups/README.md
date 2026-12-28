@@ -7,7 +7,7 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | It | How |
 |---|---|
 | Holds agents to how far they may go with a tool | `judge.ts` reads each command in OpenCode's hook `permission.evaluate`. It makes the answer stricter and never milder |
-| Keeps what is denied denied | `denied.ts` applies the rules of the agent that acts, with those of the settings, and leaves out the session's, which OpenCode would let win. Like those rules, it compares text: `sh -c 'gh pr merge'` isn't `gh pr merge` to it |
+| Keeps what is denied denied | `denied.ts` applies the rules of the agent that acts, with those of the settings, and leaves out the session's, which OpenCode would let win. It also looks at the commands inside `sh -c`, `env`, `xargs` and the like, and asks where it can't tell what runs. `walk.ts` finds them, for the judge too |
 | Knows common tools | `known.json`: how each starts, what only looks, what always asks, how it says whether it is signed in, and where that is documented. `crates/tools` reads the same file |
 | Gives commands variables | The general ones, then those of an allowed `.envrc`, then the project's own. The later one wins |
 | Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. `mask.ts` stands in for the shell and hides them in what a command prints |
