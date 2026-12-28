@@ -346,8 +346,10 @@ mod tests {
 
         /// Does what the window asks for, until it asks for nothing more. Returns until when agents were told to wait.
         fn serve(&mut self, shared: &mut Shared, now: Time) -> Option<Time> {
-            let mut until = None;
+            let (mut until, mut steps) = (None, 0);
             while let Some(next) = shared.next(now) {
+                steps += 1;
+                assert!(steps < 20, "it never comes to rest: {next:?}");
                 match next {
                     Next::Typing { until: time } => until = Some(time),
                     Next::Read => match &self.text {

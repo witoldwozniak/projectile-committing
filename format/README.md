@@ -262,8 +262,8 @@ and a time that has passed ends it. The plugin forgets it when the server restar
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB. It never gets a file or a folder whose name begins with
-a dot or says that it holds a secret (`*.env`, `*.pem`, `id_ed25519`, `credentials.json`, …), nor one that the rules of any agent
-deny to `read`.
+a dot or says that it holds a secret (`env.local`, `*.pem`, `id_ed25519`, `client_secret.json`, `dump.sql`, …), nor one that the
+rules of any agent deny to `read` or ask for. Files for looks, such as `tokens.css`, are only judged by their folders.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and

@@ -104,7 +104,9 @@ empty profile that goes with its tab, and a page of the project gets no network 
 
 The plugin, and so the agents, never learn which pages the user opens with their own sign-ins: they get a name (`page-…`), and
 the window alone knows the address. The next window knows it too, and where a page went on to, but not that of a pop-up or
-one with a code or a key in it. In another window such a tab says that it was opened elsewhere.
+one with a code or a key in it (`without_secrets` in `lib.rs` has the names). Anything longer than 32 letters that is given with
+an address is left out. A secret in the path itself can't be told from a name and is kept: `window.json`, which only the user can
+read, has it then. In another window such a tab says that it was opened elsewhere.
 
 **A page of the project has its files or its scripts, never both.** An agent wrote it, so whatever it reads must stay here:
 

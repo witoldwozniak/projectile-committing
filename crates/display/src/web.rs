@@ -566,12 +566,18 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     for (tab, link) in apps {
         let web = &s.display().web;
         let from = web.pages.iter().find(|(_, open)| open.id == tab).map(|(page, _)| page.clone());
-        if let Some(page @ Page::File(_)) = from {
-            wanted(s, &page, &link);
-        } else if link.starts_with("mailto:") {
-            s.open_outside(&link, tx);
+        match from {
+            Some(page) if !may_write_mail(&page) => wanted(s, &page, &link),
+            _ if link.starts_with("mailto:") => s.open_outside(&link, tx),
+            _ => {}
         }
     }
+}
+
+/// Whether a click on an address of mail in this page opens the user's program. The engine gives none for a page of the
+/// project, and neither does this: the mail could have anything in it that the page has read.
+fn may_write_mail(page: &Page) -> bool {
+    !matches!(page, Page::File(_))
 }
 
 /// A page of the project wanted to open `link`. Its address could have anything in it that the page has read.
@@ -762,9 +768,12 @@ fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
 /// What a page wanted, over it. A page may have written a part of it, so it stays on one line.
 fn line(look: &Look, words: String) -> El {
     let words = words.replace(char::is_control, " ");
-    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0);
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate();
+    // Wide enough for the longest of ours. Without room for that, the buttons go below it.
+    let words = words.grow(1.0).min_w(350.0);
     let line = row()
         .key("web-refused")
+        .flex_wrap()
         .w_full()
         .shrink_by(0.0)
         .items_center()
@@ -914,6 +923,14 @@ mod tests {
         assert!(!web.brought(Ticket(2), &Ok(json!({}))), "that is about something else");
         assert!(web.brought(Ticket(1), &Ok(example["response"]["body"]["output"].clone())));
         assert!(matches!(content.recv(), Ok(Content::Base64(data)) if data == "IyBndWlkZQ=="));
+    }
+
+    #[test]
+    fn a_page_of_the_project_writes_no_mail() {
+        assert!(!may_write_mail(&Page::File(("/work".into(), "docs/page.html".into()))));
+        assert!(
+            may_write_mail(&Page::Tab("ses_a".into(), "1".into())) && may_write_mail(&Page::Own("http://a/".into()))
+        );
     }
 
     #[test]

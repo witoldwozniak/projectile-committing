@@ -313,12 +313,13 @@ impl State {
     #[cfg(not(target_arch = "wasm32"))]
     fn went(&mut self, session: &str, tab: &str, item: &str, to: &str) {
         let passing = self.mine.0.get(item).is_some_and(|page| page.passing);
-        if passing || !leads_to_the_web(to) || is_secret(to) || self.stands_at(session, tab, item) == Some(to) {
+        let Some(to) = without_secrets(to).filter(|to| !passing && leads_to_the_web(to)) else { return };
+        if self.stands_at(session, tab, item) == Some(&*to) {
             return;
         }
         self.moved.retain(|moved| (&*moved.session, &*moved.tab) != (session, tab));
-        if self.mine.address(item) != Some(to) {
-            let [session, tab, from, to] = [session, tab, item, to].map(str::to_owned);
+        if self.mine.address(item) != Some(&*to) {
+            let [session, tab, from] = [session, tab, item].map(str::to_owned);
             self.moved.push(Moved { session, tab, from, to });
         }
     }
@@ -338,17 +339,66 @@ fn leads_to_the_web(address: &str) -> bool {
     address.starts_with("https://") || address.starts_with("http://")
 }
 
-/// Whether an address holds something that lets whoever has it in, such as when a sign-in comes back to a page.
+/// `address` as the next window may know it. `None`: something in it lets in whoever has it, such as when a sign-in comes
+/// back to a page. Anything long that is given with it goes too, because nobody can tell what it is. What stands in the path
+/// itself can't be told either, and stays.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_secret(address: &str) -> bool {
-    const NAMES: [&str; 9] =
-        ["code", "token", "secret", "password", "signature", "sig", "session", "sid", "samlresponse"];
-    let given = address.split(['?', '#', '&']).skip(1).filter_map(|part| part.split_once('='));
-    given.map(|(name, _)| name.to_lowercase()).any(|name| {
-        name.split(['_', '-', '.']).any(|word| NAMES.contains(&word))
-            || name.ends_with("token")
-            || name.ends_with("key")
-    })
+fn without_secrets(address: &str) -> Option<String> {
+    const NAMES: [&str; 21] = [
+        "code",
+        "token",
+        "secret",
+        "password",
+        "signature",
+        "sig",
+        "session",
+        "sid",
+        "samlresponse",
+        "ticket",
+        "otp",
+        "pwd",
+        "auth",
+        "jwt",
+        "assertion",
+        "phpsessid",
+        "jsessionid",
+        "hash",
+        "magic",
+        "passwd",
+        "credential",
+    ];
+    /// Longer than a name or a number of something.
+    const LONG: usize = 32;
+    let is_secret = |name: &str| {
+        let words = name.split(|letter: char| !letter.is_ascii_alphanumeric());
+        words.into_iter().any(|word| NAMES.contains(&word) || word.ends_with("token") || word.ends_with("key"))
+    };
+    let mut kept = String::new();
+    for part in address.split_inclusive(['?', '#', '&', ';']) {
+        let (part, end) = match part.char_indices().next_back() {
+            Some((at, end @ ('?' | '#' | '&' | ';'))) => (&part[..at], Some(end)),
+            _ => (part, None),
+        };
+        let first = kept.is_empty();
+        let (name, value) = part.split_once('=').unwrap_or((part, ""));
+        let given = part.contains('=');
+        if !first && given && is_secret(&gate::decoded(name)?.to_lowercase()) {
+            return None;
+        }
+        let value = gate::decoded(value)?;
+        let leads_on = value.contains("://") && value.contains(['?', '#', ';']);
+        // A question without a name can be one long secret. Behind "#" it is a place on the page.
+        let unnamed = !given && kept.ends_with(['?', '&', ';']) && part.len() > LONG;
+        if !first && (value.len() > LONG || leads_on || unnamed) {
+            // The next one takes its place.
+            let before = kept.pop();
+            kept.extend(if matches!(end, Some('#' | '?')) { end } else { end.and(before) });
+            continue;
+        }
+        kept.push_str(part);
+        kept.extend(end);
+    }
+    Some(kept)
 }
 
 /// How the names begin. No address of the web does.

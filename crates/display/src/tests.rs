@@ -390,6 +390,113 @@ fn below_a_short_text_is_still_the_text() {
     assert_eq!(text, "use lamp;x");
 }
 
+#[test]
+fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
+    let mut page = drawn(deleted(Look::dark()), (740.0, 220.0));
+    let height = |page: &Runtime<Window>, key: &str| page.find(key).unwrap_or_else(|| panic!("{key} is there")).1;
+    assert!((80.0..220.0).contains(&height(&page, "open-left-docs/night.md")));
+    assert!(height(&page, "display-plus") < 80.0, "the tabs stay");
+    let last = "open-chat-ses_room";
+    let last = page.state.store.threads(ROOT).last().map_or(last.to_owned(), |one| format!("open-chat-{}", one.id));
+    assert!(height(&page, &last) > 220.0, "there is more than has room");
+    for _ in 0..30 {
+        page.wheel(300.0, 180.0, -120.0);
+        page.frame(1.0 / 60.0);
+    }
+    assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
+    // With room, it leaves some to what is shown.
+    let page = drawn(deleted(Look::dark()), LONE);
+    assert!(height(&page, "open-left-docs/night.md") > LONE.1 / 2.0);
+}
+
+#[test]
+fn wide_tables_scroll_sideways() {
+    let row = |cell: &str| (1..=30).map(|at| format!("{cell} {at}")).collect::<Vec<_>>();
+    let csv = row("Lamp").join(",") + "\n" + &row("small").join(",");
+    let bars = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
+    let markdown = bars(row("Lamp")) + &bars(vec!["---".into(); 30]) + &bars(row("small"));
+    for (path, content) in [("docs/rooms.csv", csv), ("docs/guide.md", markdown)] {
+        let mut stage = one(Look::dark(), a(path));
+        arrives(&mut stage, path, content.as_bytes(), "2");
+        let mut page = drawn(stage, LONE);
+        let across = |page: &Runtime<Window>| {
+            let hit = page.accessibility_tree();
+            let nodes: HashMap<_, _> = hit.nodes.iter().map(|(id, node)| (id, node)).collect();
+            let above: HashMap<_, _> =
+                hit.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+            let (id, node) =
+                hit.nodes.iter().find(|(_, node)| node.label().or(node.value()) == Some("small 1")).expect(path);
+            let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+            node.bounds().unwrap().x0 + around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[4])).sum::<f64>()
+        };
+        let before = across(&page);
+        let at = page.find(&format!("file-0-{path}")).expect("it is drawn");
+        page.wheel_xy(at.0, 140.0, -300.0, 0.0);
+        (0..30).for_each(|_| _ = page.frame(1.0 / 60.0));
+        assert!(across(&page) < before - 100.0, "{path}: from {before} to {}", across(&page));
+    }
+}
+
+#[test]
+fn a_narrow_page_keeps_its_reason_whole() {
+    for (width, below) in [(460.0, true), (740.0, false)] {
+        let page = drawn(project_page(Look::dark()), (width, 700.0));
+        let (button, line) = (page.find("web-may").unwrap(), page.find("web-refused").unwrap());
+        assert_eq!(button.1 > line.1 + 5.0, below, "at {width}");
+    }
+}
+
+#[test]
+fn addresses_are_kept_without_what_lets_somebody_in() {
+    let kept = |address: &str| without_secrets(&format!("https://example.org/{address}"));
+    let same = [
+        "",
+        "a/b.html",
+        "a?page=2&sort=name#part-3",
+        "#/rooms?open=7",
+        "a?q=%C5%BC%C3%B3%C5%82w",
+        "a?",
+        "a#a-long-heading-with-more-than-thirty-two-letters",
+    ];
+    for address in same {
+        assert_eq!(kept(address), Some(format!("https://example.org/{address}")));
+    }
+    let long = "x".repeat(33);
+    for (address, rest) in [
+        (format!("a?q={long}"), "a"),
+        (format!("a?q={long}&page=2"), "a?page=2"),
+        (format!("a?page=2&q={long}#top"), "a?page=2#top"),
+        (format!("a?{long}#top"), "a#top"),
+        (format!("a;v={long}?page=2"), "a?page=2"),
+        ("a?next=https%3A%2F%2Fb.example%2F%3Fx%3D1&page=2".to_owned(), "a?page=2"),
+    ] {
+        assert_eq!(kept(&address), Some(format!("https://example.org/{rest}")), "{address}");
+    }
+    for name in [
+        "ticket",
+        "otp",
+        "pwd",
+        "auth",
+        "jwt",
+        "assertion",
+        "PHPSESSID",
+        "hash",
+        "magic",
+        "code",
+        "id_token",
+        "apiKey",
+        "c%6Fde",
+        "user[password]",
+        "X-Amz-Signature",
+    ] {
+        for before in ["a?", "a?page=2&", "a#", "a;", "a#/b?"] {
+            assert_eq!(kept(&format!("{before}{name}=1")), None, "{before}{name}");
+        }
+    }
+    assert_eq!(kept("a;jsessionid=1?page=2"), None);
+    assert_eq!(kept("a?%zz=1"), None, "it can't be read");
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
@@ -1172,6 +1279,17 @@ mod browser {
         let says = words(&mut leaves);
         assert!(says.contains("wanted to open another app") && !says.contains("doesn't open this page"), "{says}");
         drop(leaves);
+
+        // Mail that a page of the project wants to write could have anything in it, so nothing is opened for it.
+        let mail = "<!doctype html><title>new</title><script>location.href = 'mailto:keeper@example.org?body=lamp';\
+            setTimeout(() => { document.title = 'still here' }, 1500)</script>";
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut stage, "docs/page.html", mail.as_bytes(), "2");
+        let mut mails = drawn(stage, LONE);
+        until(&mut mails, "it goes on", |title| title == "still here", |_| ());
+        assert!(words(&mut mails).contains("wanted to open another app"), "{}", words(&mut mails));
+        assert!(!mails.state.done.iter().any(|done| matches!(done, Done::Followed(..))));
+        drop(mails);
 
         // A page of the project shows its new content.
         let mut changes = one(Look::dark(), a("docs/page.html"));

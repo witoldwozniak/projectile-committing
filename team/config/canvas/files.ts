@@ -27,7 +27,7 @@ export async function inside(directory: string, file: string, kind: "file" | "fo
 	return (isIn(directory, path) ? relative(directory, path) : relative(root, real)).split(sep).join("/")
 }
 
-function isIn(directory: string, path: string) {
+export function isIn(directory: string, path: string) {
 	const way = relative(directory, path)
 	return way !== "" && way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way)
 }

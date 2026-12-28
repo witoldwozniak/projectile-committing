@@ -163,11 +163,10 @@ pub fn address(path: &str) -> String {
     address
 }
 
-/// The file that a path of an address names. `None`: it names none, whatever it tries.
-fn file(path: &str) -> Option<String> {
-    let path = path.split(['?', '#']).next()?.strip_prefix('/')?;
+/// A part of an address without its `%`. `None`: it isn't text.
+pub fn decoded(part: &str) -> Option<String> {
     let mut bytes = Vec::new();
-    let mut rest = path.bytes();
+    let mut rest = part.bytes();
     while let Some(byte) = rest.next() {
         if byte == b'%' {
             let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
@@ -177,7 +176,13 @@ fn file(path: &str) -> Option<String> {
             bytes.push(byte);
         }
     }
-    let mut file = String::from_utf8(bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// The file that a path of an address names. `None`: it names none, whatever it tries.
+fn file(path: &str) -> Option<String> {
+    let path = path.split(['?', '#']).next()?.strip_prefix('/')?;
+    let mut file = decoded(path)?;
     if file.is_empty() || file.ends_with('/') {
         file.push_str("index.html");
     }

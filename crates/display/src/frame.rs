@@ -175,7 +175,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .h_full()
         .child(strip)
         .child(look::line_across(look))
-        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
         .children(sheet)
 }
 
@@ -271,6 +271,9 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
     }
 }
 
+/// The sheet with it leaves room for what is on the display, and scrolls when it has more.
+const SHEET: f32 = 360.0;
+
 /// What the user can open. An editor adds a button here that makes a new file and shows it.
 fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     let look: &Look = s.look();
@@ -318,8 +321,10 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
         .children(running)
         .child(new)
-        .children(s.more(session))
-        .children(threads);
+        .children(s.more(session));
+    // Any number of them can be there, so they come last.
+    let threads: Vec<El> = threads.collect();
+    let threads = (!threads.is_empty()).then(|| row().w_full().flex_wrap().gap(space::XS).children(threads));
     let address = {
         let session = session.to_owned();
         TextInput::new(&s.display().address)
@@ -338,14 +343,18 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     col()
         .key("display-sheet")
         .w_full()
-        .shrink_by(0.0)
+        .shrink_by(1.0)
+        .min_h(0.0)
+        .max_h(SHEET)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .padding(space::M)
         .gap(space::S)
         .fill(look.side)
+        .children(left)
         .child(rune::text("Open").font(text::SMALL).color(look.muted))
         .child(buttons)
         .child(row().w_full().max_w(420.0).child(address.w_full()))
-        .children(left)
+        .children(threads)
         .transition(motion::arrive())
 }
 

@@ -7,6 +7,13 @@ import { dirname, join } from "node:path"
 import type { Rule } from "../setups/denied.ts"
 import { beside } from "./beside.ts"
 
+/** Files that hold secrets by their names, and some that only sound like it. */
+const HIDDEN = [
+	"token.txt", "passwords.txt", "credentials-prod.json", "aws_credentials", "service-account.json", "client_secret.json", "terraform.tfstate",
+	"env.local", "id_rsa.bak", "kubeconfig", "wallet.dat", "dump.sql", "clientSecret.json", "terraform.tfstate.backup", "keys/server.pem.old",
+]
+const PLAIN = ["tokens.css", "docs/password-reset.html", "docs/secret-garden.png", "keyboard.json", "environment.md", "docs/tokenizer.js"]
+
 let base: string
 let project: string
 const ALL: Rule[] = [{ action: "*", resource: "*", effect: "allow" }]
@@ -16,7 +23,7 @@ const text = async (path: string, ...rules: Rule[][]) =>
 beforeAll(() => {
 	base = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-beside-")))
 	project = join(base, "project")
-	for (const file of ["docs/style.css", "docs/data/rooms.json", ".env", "docs/.env.local", "prod.env", "keys/server.pem", "id_ed25519", "secrets.json", "secrets/a.txt", ".git/config", "docs/private/plan.md"]) {
+	for (const file of ["docs/style.css", "docs/data/rooms.json", ".env", "docs/.env.local", "prod.env", "keys/server.pem", "id_ed25519", "secrets.json", "secrets/a.txt", ".git/config", "docs/private/plan.md", ...HIDDEN, ...PLAIN]) {
 		mkdirSync(dirname(join(project, file)), { recursive: true })
 		writeFileSync(join(project, file), `content of ${file}`)
 	}
@@ -42,6 +49,48 @@ test("nothing outside of the project, by whatever way", async () => {
 test("nothing that holds secrets, also by a link with a harmless name", async () => {
 	for (const path of [".env", "docs/.env.local", "prod.env", "keys/server.pem", "id_ed25519", "secrets.json", "secrets/a.txt", ".git/config", "docs/theme.css", "docs/more/config"])
 		await expect(text(path)).rejects.toThrow("A page doesn't get")
+})
+
+test("nothing that is named like a secret, and what only sounds like it", async () => {
+	for (const path of HIDDEN) await expect(text(path)).rejects.toThrow("A page doesn't get")
+	for (const path of PLAIN) expect(await text(path)).toBe(`content of ${path}`)
+})
+
+test("nothing that an agent would have to ask for", async () => {
+	const ask: Rule[] = [...ALL, { action: "read", resource: "docs/*", effect: "ask" }]
+	await expect(text("docs/style.css", ALL, ask)).rejects.toThrow("A page doesn't get")
+	expect(await text("keyboard.json", ALL, ask)).toContain("keyboard")
+})
+
+test("nothing from outside while somebody swaps a folder for a link", async () => {
+	for (const [folder, content] of [["swap/a", "inside"], ["swap/b", "inside"]] as const) {
+		mkdirSync(join(project, folder), { recursive: true })
+		writeFileSync(join(project, folder, "style.css"), content)
+	}
+	mkdirSync(join(base, "away"))
+	writeFileSync(join(base, "away/style.css"), "outside")
+	symlinkSync(join(base, "away"), join(project, "swap/out"))
+	const script = `const { renameSync } = require("fs"); process.chdir(process.argv[1]);
+		for (;;) { renameSync("a", "c"); renameSync("out", "a"); renameSync("a", "out"); renameSync("c", "a") }`
+	const swaps = Bun.spawn([process.execPath, "-e", script, join(project, "swap")], { stdout: "ignore", stderr: "ignore" })
+	const got = { inside: 0, outside: 0, refused: 0 }
+	try {
+		for (const until = Date.now() + 2_000; Date.now() < until; ) {
+			const answer = await text("swap/a/style.css").catch(() => "refused")
+			got[answer as keyof typeof got]++
+		}
+	} finally {
+		swaps.kill()
+		await swaps.exited
+	}
+	expect(got.outside).toBe(0)
+	// Otherwise nothing was swapped, or nothing was ever handed out.
+	expect(Math.min(got.inside, got.refused)).toBeGreaterThan(0)
+}, 20_000)
+
+test("a pipe doesn't hold anything up", async () => {
+	expect(Bun.spawnSync(["mkfifo", join(project, "pipe.css")]).exitCode).toBe(0)
+	await expect(text("pipe.css")).rejects.toThrow("not a file")
 })
 
 test("nothing that the settings deny any agent to read, by its name or by a link to it", async () => {

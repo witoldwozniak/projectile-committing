@@ -628,6 +628,7 @@ fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, word
     let (session, file) = (session.to_owned(), id.1.clone());
     let words = Markdown::new(words.shared.text())
         .key(format!("{key}-markdown"))
+        .scroll_wide(true)
         .on_link_tx(move |s: &mut H, link, tx: &mut Tx| {
             let other = tx.mods().ctrl || tx.mods().cmd;
             crate::follow(s, &session, link, Some(&file), other, tx);
@@ -653,6 +654,7 @@ fn table<H: DisplayHost>(s: &H, look: &Look, key: &str, id: &Id, words: &Words) 
         |_: &H, row| row.to_string().into(),
     )
     .key(format!("{key}-table"))
+    .scroll_wide(true)
     .cell(move |s: &H, row, column: &str| {
         let row = &s.display().files.words(&cell).rows[row + 1];
         let text = column.parse::<usize>().ok().and_then(|column| row.get(column)).cloned().unwrap_or_default();
