@@ -29,7 +29,9 @@ a change elsewhere asks the coordinator.
 | `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-The crates from `delivery` down don't exist yet. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
+`tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already. `delivery`,
+`phone-server`, `voice`, `pdf`, `editors`, `pointing` and `overview` don't exist yet. A program that runs beside the window
+also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.
 
@@ -93,6 +95,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
+The phone draws the same views with `Look::for_touch`. So whatever can be pressed gets `look.row` or `look.icon` as its
+height, and nothing is reachable only by hovering or a right click.
+
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
 `crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
 in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
@@ -133,8 +138,10 @@ What other parts fill or connect later:
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
+- Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
-  "Projects, channels and home" makes the page. `Place::Usage` and `Place::Settings` say that they aren't there yet.
+  "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
+  they aren't there yet.
 - `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
   `Settings::go_on` sends it, and the window sends it once at its start.
 
@@ -155,6 +162,8 @@ Two things that are known and left to a part:
 | The one question about a used-up limit | `Store::used_up()` gives each limit with the sessions it stopped. The answer is `Command::GoOn` for each session, with `at` to wait for the limit or with another `model` |
 | A session that stands still after a restart | `Session::halted`, and `Command::GoOn` |
 | The timeline, and which commits a task led to | The records `event` and `task` of the tracker |
+| What agents have to work with | `Setups`, with `Setups::of` for what holds in a project |
+| Rules out of corrections | The record `rule` of the tracker |
 | Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
 | Data for scenes about usage, limits, the queue and terminals | `recordings::usage()` |
 | Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |

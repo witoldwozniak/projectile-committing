@@ -25,7 +25,7 @@
     "status": 200,
     "body": {
       "id": "issue_1",
-      "revision": 15,
+      "revision": 16,
       "made": {
         "by": "user",
         "at": 1798468546000

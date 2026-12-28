@@ -37,7 +37,12 @@ export async function moveOldHome(home = HOME, old = OLD_HOME) {
 		const held = await hold(`command-center-${Bun.hash(join(old, "control.sock")).toString(36)}`)
 		if (!held) throw new Problem("The team still runs under the program's old name. Stop it with `bun start stop` in the `team` folder, then try again.")
 		try {
-			writeFileSync(join(old, MOVING), old)
+			try {
+				writeFileSync(join(old, MOVING), old)
+			} catch (error) {
+				rmSync(join(old, MOVING), { force: true })
+				throw new Problem(`The data in ${old} can't be moved to its new name, and nothing was changed: ${error instanceof Error ? error.message : error}`)
+			}
 			renameSync(old, home)
 			finish(home, old)
 		} finally {
@@ -87,6 +92,8 @@ function moveWorktrees(home: string, old: string) {
 	}
 	for (const name of readdirSync(known)) {
 		const note = join(known, name, "gitdir")
+		if (!existsSync(note))
+			throw new Problem(`${note} is missing, so Git has lost a worktree. In ${join(home, "project")}, run \`git worktree repair\` with the path of the worktree, then start again. Only when the worktree's folder is gone, run \`git worktree prune\` instead: it forgets the worktree and what was staged there.`)
 		move(note)
 		const back = readFileSync(note, "utf8").trim()
 		// Its folder can be gone without Git knowing of it yet.

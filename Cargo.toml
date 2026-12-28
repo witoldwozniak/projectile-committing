@@ -21,6 +21,10 @@ opencode = { path = "crates/opencode" }
 projects = { path = "crates/projects" }
 text-box = { path = "crates/text-box" }
 tracker = { path = "crates/tracker" }
+tools = { path = "crates/tools" }
+duel = { path = "crates/duel" }
+voice-view = { path = "crates/voice-view" }
+phone = { path = "crates/phone" }
 types = { path = "crates/types" }
 
 # OpenCode 2.6.7: its shared crates, and the Rune revision they were released with. Change both together: README.md,
