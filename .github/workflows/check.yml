@@ -32,7 +32,7 @@ jobs:
             target
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
       - run: cargo test --workspace --locked
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
@@ -55,7 +55,7 @@ jobs:
       # All but the window, the gallery, and programs that run beside the window.
       - run: >
           cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery
-          --exclude phone-server --locked -- -D warnings
+          --exclude delivery --exclude phone-server --locked -- -D warnings
 
   # A real OpenCode server with the stand-in model. It waits for the job above, to start from what that has built.
   live:
@@ -79,6 +79,7 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: team
       - run: cargo test --package opencode --features live --test live --locked
+      - run: cargo test --package delivery --features live --test live --locked
 
   # The app for the phone, used with touch in a browser: with a real OpenCode server, the stand-in model, and stand-ins for
   # the user's own server and the push service.

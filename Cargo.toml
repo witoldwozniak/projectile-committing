@@ -45,6 +45,8 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c1
 # Its clocks work in a browser too, where those of the standard library panic. Its default
 # feature `jspi` has to stay off for Safari.
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+# Talks to the desktop, without a window.
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["markdown", "math", "mermaid", "shell-layout", "syntax"] }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }

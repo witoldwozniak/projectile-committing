@@ -29,7 +29,7 @@ a change elsewhere asks the coordinator.
 | `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-`tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already. `delivery`,
+`tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already.
 `phone-server`, `voice`, `pdf`, `editors`, `pointing` and `overview` don't exist yet. A program that runs beside the window
 also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
@@ -80,7 +80,7 @@ The scenes have drawn in a browser once, the adapter hasn't run in one yet ("Run
 [docs/plan.md](../docs/plan.md)). The part "Phone" does the rest.
 
 ```sh
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude phone-server -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server -- -D warnings
 ```
 
 ## Building a part
