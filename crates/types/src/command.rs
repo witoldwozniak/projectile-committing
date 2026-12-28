@@ -21,7 +21,8 @@ const STEPS: usize = 1 << 20;
 /// How deep texts for programs may stand in each other's commands. OpenCode gives up at the same depth.
 const DEPTH: usize = 32;
 
-/// Compares `line` with `parts`, the commands that a harness read in it. It takes them from the line as they stand there.
+/// Compares `line` with `parts`, the commands that a harness read in it. It takes them from the line as they stand there, in
+/// the order in which they begin, and one that stands there twice comes twice.
 pub fn fits<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>) -> Fits {
     let mut steps = 0;
     compare(line, parts, &mut steps)
@@ -29,23 +30,22 @@ pub fn fits<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>) -> Fits {
 
 fn compare<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>, steps: &mut usize) -> Fits {
     let line = line.trim();
-    let mut begins = None;
-    // They come in about the order of the line, so the next one is looked for around the one before.
-    let mut near = 0;
+    let mut parts = parts.into_iter().map(str::trim).peekable();
+    let Some(only) = parts.next() else { return Fits::Yes };
+    // Also a line that the harness itself couldn't read.
+    if only == line && !only.is_empty() && parts.peek().is_none() {
+        return Fits::Yes;
+    }
+    let begins = begins_of(line);
+    let mut left = begins.iter();
+    // In backticks a shell takes a backslash away first, so words can differ although nobody changed them.
+    let escaped = line.contains('`') && line.contains('\\');
     let mut fits = Fits::Yes;
-    for part in parts {
-        let part = part.trim();
-        if part == line && !part.is_empty() {
-            continue;
-        }
-        let begins = begins.get_or_insert_with(|| begins_of(line));
-        match find(line, part, begins, near, steps) {
-            Some(at) => near = at + 1,
-            None => fits = Fits::Unsure,
+    for part in std::iter::once(only).chain(parts) {
+        if fits == Fits::Yes && !left.any(|begin| begin.is(part, line, steps)) {
+            fits = Fits::Unsure;
         }
         if fits == Fits::Unsure {
-            // In backticks a shell takes a backslash away first, so words can differ although nobody changed them.
-            let escaped = line.contains('`') && line.contains('\\');
             *steps += line.len() / 16;
             if !escaped && !line.contains(part) {
                 return Fits::No;
@@ -58,37 +58,21 @@ fn compare<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>, steps: &mut
     fits
 }
 
-/// Which of `begins` is the one of `part`, looking to both sides of `near`.
-fn find(line: &str, part: &str, begins: &[Begin], near: usize, steps: &mut usize) -> Option<usize> {
-    if part.is_empty() {
-        return None;
-    }
-    let (before, after) = (near.min(begins.len()), near.min(begins.len())..begins.len());
-    let (mut before, mut after) = ((0..before).rev(), after);
-    loop {
-        let (after, before) = (after.next(), before.next());
-        if after.is_none() && before.is_none() {
-            return None;
-        }
-        for at in after.into_iter().chain(before) {
-            *steps += 1 + part.len() / 64;
-            if *steps > STEPS {
-                return None;
-            }
-            let Begin { at: begin, closes } = begins[at];
-            if line[begin..].strip_prefix(part).is_some_and(|rest| ends(rest, closes, steps)) {
-                return Some(at);
-            }
-        }
-    }
-}
-
 /// Where a command can begin, and what ends it apart from what ends every command: a `)` or a backtick, when it stands
 /// between two of them.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Begin {
     at: usize,
     closes: Option<char>,
+}
+
+impl Begin {
+    /// Whether `part` is the command that begins here in `line`, to its end.
+    fn is(self, part: &str, line: &str, steps: &mut usize) -> bool {
+        *steps += 1 + part.len() / 64;
+        let rest = line[self.at..].strip_prefix(part);
+        !part.is_empty() && rest.is_some_and(|rest| ends(rest, self.closes, steps))
+    }
 }
 
 /// Whether a command ends before `rest`.
@@ -433,12 +417,17 @@ mod tests {
         let line = "cd docs && rm a | sort; echo 'rm b'";
         assert_eq!(fits(line, ["rm a", "sort", "echo 'rm b'"]), Fits::Yes);
         assert_eq!(fits(line, []), Fits::Yes);
-        for unsure in [["rm b", "rm a"], ["rm a", "rm b"], ["rm a", ""], ["rm a", "a | sort"]] {
+        // Another order, or one twice that stands there once, isn't what the harness reads in this line either.
+        for unsure in
+            [["rm b", "rm a"], ["rm a", "rm b"], ["rm a", ""], ["rm a", "a | sort"], ["sort", "rm a"], ["rm a", "rm a"]]
+        {
             assert_eq!(fits(line, unsure), Fits::Unsure, "{unsure:?}");
         }
         for other in [["rm c", "rm b"], ["rm b", "rm c"], ["rm a", "rm  a"]] {
             assert_eq!(fits(line, other), Fits::No, "{other:?}");
         }
+        assert_eq!(fits("rm a; rm a", ["rm a", "rm a"]), Fits::Yes);
+        assert_eq!(fits("rm a; rm a", ["rm a", "rm a", "rm a"]), Fits::Unsure);
         // The shell takes the backslashes in backticks away before it reads what stands there.
         assert_eq!(fits("echo `echo \\`pwd\\``", ["echo `pwd`"]), Fits::Unsure);
     }
@@ -459,7 +448,7 @@ mod tests {
             let (fits, taken) = steps(&line, &parts);
             assert_eq!(fits, Fits::Yes);
             assert!(taken <= 3 * parts.len(), "{taken} steps for {} commands", parts.len());
-            // The other way round, no next one stands beside the last.
+            // The other way round none but the first is found.
             let turned: Vec<&str> = parts.iter().rev().copied().collect();
             let (_, taken) = steps(&line, &turned);
             assert!(taken <= LIMIT, "{taken} steps");
