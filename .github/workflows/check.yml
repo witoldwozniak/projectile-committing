@@ -189,7 +189,11 @@ jobs:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
         working-directory: team
-      - run: bun test config/tasks/tasks.test.ts
+      # With the stand-ins it would test nothing new. In `bash`, a test that fails isn't hidden by the pipe.
+      - run: |
+          bun test config/tasks/tasks.test.ts 2>&1 | tee tests.log
+          grep -q "With the real tracker" tests.log
+        shell: bash
         working-directory: team
         env:
           PROJECTILE_COMMITTING_TRACKER: ${{ github.workspace }}/programs/projectile-committing-tracker

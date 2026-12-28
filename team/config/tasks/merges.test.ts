@@ -2,7 +2,7 @@
 // GitHub. The rules against a bad merge are tested one by one in ../pull-requests/rules.test.ts.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
 
@@ -191,7 +191,7 @@ test("undoing a task takes back exactly its commits, in a change that is reviewe
 	expect([file("a.txt"), file("d.txt")]).toEqual(["two", "later"])
 	expect(() => file("c.txt")).toThrow()
 	expect((await world.events(id)).at(-1)).toMatchObject({ what: "undone", who: { agent: coordinator } })
-	expect(await world.use(coordinator, "task_undo", { task: id, why: "Once more" })).toContain(`was taken back already, by the task ${taken}`)
+	expect(await world.use(coordinator, "task_undo", { task: id, why: "Once more" })).toContain(`was taken back already, by ${taken}`)
 	expect(await world.use(coordinator, "task_undo", { task: taken.replace(/.$/, "x"), why: "x" })).toContain("has no task")
 }, LIMIT)
 
@@ -213,4 +213,70 @@ test("what doesn't go back by itself is left to the Worker, and later work is na
 	// One that failed took nothing back, so it can be tried again.
 	await until("it to fail", async () => (await state(/Started (task_[0-9a-f]+)/.exec(said)![1]!)) === "failed")
 	expect(await world.use(coordinator, "task_undo", { task: first.id, why: "To see again" })).toContain("Started task_")
+}, LIMIT)
+
+test("new work of a task that was taken back can be taken back by itself", async () => {
+	const { id, pull, head } = await built("Paint it", "echo red > paint.txt")
+	await reviewed(pull, head)
+	await world.use(coordinator, "merge_pull", { pull })
+	const [first] = (await world.task(id)).fields.commits!
+
+	/** Has the task taken back, and merges that. */
+	const back = async (task: string) => {
+		const undo = ++number
+		world.answer("Take back the task", { tools: [{ name: "shell", input: { command: "git push -q origin HEAD", description: "Push it" } }] }, done(undo))
+		const said = await world.use(coordinator, "task_undo", { task, why: "The user wants it." })
+		const taken = /Started (task_[0-9a-f]+)/.exec(said)![1]!
+		await until("the change", async () => (await state(taken)) === "done")
+		const { directory } = (await world.info((await world.task(taken)).fields.session!)).location
+		open(undo, `Take back ${undo}`, world.git(directory, "branch", "--show-current"))
+		await reviewed(undo, world.git(directory, "rev-parse", "HEAD"))
+		expect(await world.use(coordinator, "merge_pull", { pull: undo })).toContain("Merged as")
+		return { taken, said }
+	}
+	const { taken } = await back(id)
+	expect(() => file("paint.txt")).toThrow()
+
+	const again = ++number
+	const command = `git fetch -q origin && git switch -q -c change-${again} origin/main && echo blue > paint.txt && git add -A && git commit -q -m "Paint it better" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin change-${again}`
+	world.answer("Paint it better", { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(again))
+	await world.use(coordinator, "task_go_on", { task: id, text: "Paint it better" })
+	await until("the new work", async () => (await state(id)) === "done")
+	open(again, "Paint it better", `change-${again}`)
+	await reviewed(again, world.git(join(world.home, "lamps.git"), "rev-parse", `change-${again}`))
+	await world.use(coordinator, "merge_pull", { pull: again })
+	expect(file("paint.txt")).toBe("blue")
+	const second = (await world.task(id)).fields.commits!.find((commit) => commit !== first)!
+
+	const more = await back(id)
+	expect(more.said).toContain(second)
+	expect(more.said).not.toContain(first!)
+	expect(() => file("paint.txt")).toThrow()
+	expect(await world.use(coordinator, "task_undo", { task: id, why: "x" })).toMatch(new RegExp(`was taken back already, by (${taken} and ${more.taken}|${more.taken} and ${taken})`))
+	// Taking back the taking back brings the new work back, and it can be taken back again.
+	await back(more.taken)
+	expect(file("paint.txt")).toBe("blue")
+	expect((await back(id)).said).toContain(second)
+	expect(() => file("paint.txt")).toThrow()
+}, 90_000)
+
+test("a restart doesn't have a task taken back twice", async () => {
+	const { id, pull, head } = await built("Hang it", "echo hung > hang.txt")
+	await reviewed(pull, head)
+	await world.use(coordinator, "merge_pull", { pull })
+	const [begun, go, setups] = [join(world.home, "begun"), join(world.home, "go"), join(world.home, ".config/projectile-committing/setups.json")]
+	writeFileSync(setups, JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	try {
+		await world.say(coordinator, { tools: [{ name: "task_undo", input: { task: id, why: "x" } }] })
+		await until("the worktree", () => existsSync(begun))
+		await world.kill()
+		await world.serve()
+		expect(await world.use(coordinator, "task_undo", { task: id, why: "x" })).toContain(`takes back ${id} already`)
+	} finally {
+		writeFileSync(go, "")
+		rmSync(setups)
+	}
+	const undos = async () => (await world.records<any>("task")).filter(({ fields }) => fields.goal.startsWith(`Take back the task ${id}`))
+	await until("the first one to begin", async () => (await undos()).length === 1 && (await world.events((await undos())[0]!.id)).some(({ what }) => what === "started"))
+	expect(await undos()).toHaveLength(1)
 }, LIMIT)

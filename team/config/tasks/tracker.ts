@@ -135,7 +135,8 @@ export class Tracker {
 		// The clock was set back, so what is new can be anywhere.
 		if (Date.now() < read) return undefined
 		const late = known.findIndex(({ fields }) => fields.at > read - LATE_MS)
-		const from = Math.max(0, Math.min(late < 0 ? known.length : late, known.length - OVERLAP))
+		// From the last one before those: what is put in right behind it has to move something that is known.
+		const from = Math.max(0, Math.min((late < 0 ? known.length : late) - 1, known.length - OVERLAP))
 		const end = await this.#read(kind, from)
 		const same = known.slice(from).every(({ id, revision }, at) => end[at]?.id === id && end[at].revision === revision)
 		return same ? [...known.slice(0, from), ...end] : undefined
