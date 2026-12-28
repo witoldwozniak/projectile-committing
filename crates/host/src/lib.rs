@@ -1,0 +1,126 @@
+//! What a part of the window can ask of the window around it ([`Host`]), and a window for scenes and tests that needs no
+//! server ([`Stage`]).
+//!
+//! Every part is built the same way:
+//!
+//! - its crate has a `State`, and a trait of its own on top of [`Host`] that hands the state out, such as
+//!   `ConversationHost`;
+//! - its functions are generic over that trait: `view` draws, `hear` takes in an update that isn't in the [`Store`],
+//!   `poll` runs before each frame, and `key` gets the keys that nothing with the focus took;
+//! - `scenes()` lists its scenes for the gallery;
+//! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
+
+mod scene;
+mod stage;
+
+pub use scene::Scene;
+pub use stage::{Done, Stage, click, draw, words};
+
+use look::Look;
+use rune::Tx;
+use types::{Command, Draft, Item, Store, Ticket, Time, tracker};
+
+/// The window, as each part sees it.
+pub trait Host: Sized + 'static {
+    // What there is to draw
+
+    fn look(&self) -> &Look;
+
+    /// Everything that the harness and the tracker said.
+    fn store(&self) -> &Store;
+
+    /// What the person wrote and hasn't sent. The text box keeps it.
+    fn drafts(&self) -> Vec<Draft>;
+
+    /// Where the window is.
+    fn place(&self) -> Place;
+
+    /// Seconds since the window opened, for motion.
+    fn clock(&self) -> f64;
+
+    /// The time of day.
+    fn now(&self) -> Time;
+
+    // What the person does
+
+    /// Asks the harness for something. Its answer comes to `hear` with the same ticket.
+    fn send(&mut self, command: Command) -> Ticket;
+
+    /// Asks the tracker for a change. Its answer comes to `hear_tracker` with the same ticket.
+    fn save(&mut self, change: tracker::Change) -> Ticket;
+
+    /// An id for a message, for [`types::Prompt::id`] and [`Command::Tell`].
+    fn message_id(&self) -> String;
+
+    /// Goes elsewhere in the window.
+    fn go(&mut self, place: Place, tx: &mut Tx);
+
+    /// Shows something on the display of the open session.
+    fn show(&mut self, item: Item, how: Beside, tx: &mut Tx);
+
+    /// Puts something into the text box of `session`, behind what is there.
+    fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
+
+    /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
+    /// opened. The link may be relative to the file `in_file`.
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, tx: &mut Tx);
+
+    /// Tells the person what went wrong. It stays until they close it.
+    fn say(&mut self, problem: String);
+
+    // Made of the above
+
+    /// What the person wrote for `session` and hasn't sent.
+    fn draft(&self, session: &str) -> Option<Draft> {
+        self.drafts().into_iter().find(|draft| draft.session == session)
+    }
+
+    /// The name of a conversation or a thread: its title, or the first words of one that the harness doesn't have yet.
+    fn name(&self, session: &str) -> String {
+        let title = match self.store().session(session) {
+            Some(session) => Some(session.title.trim().to_owned()).filter(|title| !title.is_empty()),
+            None => self.draft(session).and_then(|draft| draft.words),
+        };
+        title.unwrap_or_else(|| "New conversation".to_owned())
+    }
+}
+
+/// Somewhere in the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The start screen.
+    Home,
+    /// The project in this folder, as it was left.
+    Project(String),
+    /// A new conversation in the project in this folder.
+    New(String),
+    /// A conversation or a thread.
+    Session(String),
+    /// A message, which gets scrolled to.
+    Message(tracker::MessageRef),
+    /// The session where this request can be answered.
+    Request(String),
+}
+
+/// How something new gets its place on the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Beside {
+    /// As a tab, or where it is already.
+    #[default]
+    Tab,
+    /// Beside what is open, when both have room.
+    Side,
+}
+
+/// What another part of the window puts into the text box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Insert {
+    /// Words, such as those of a message that is quoted.
+    Text(String),
+    /// A file of the session's folder, as a chip.
+    File(String),
+    /// A picture or another file with its content.
+    Attachment(types::Attachment),
+    /// A comment on lines of a file or of a change. All of them go out as one message.
+    Comment { path: String, lines: (u32, u32), text: String },
+}

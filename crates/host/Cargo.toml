@@ -1,0 +1,11 @@
+[package]
+name = "host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+look.workspace = true
+rune.workspace = true
+types.workspace = true

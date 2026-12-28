@@ -1,0 +1,150 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Session;
+
+/// A repository that the harness knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    /// The root of its main checkout.
+    pub directory: String,
+    /// The color someone chose for it: orange, yellow, cyan, green, red, pink, blue, purple or gray.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Its picture, as the address of an image. Most are `data:` addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+/// The projects to show. A project is a folder that has conversations: a repository, or any other folder. The harness's
+/// own list also holds folders that were only opened once, and none that isn't a repository.
+#[derive(Clone, Debug, Default)]
+pub struct Projects {
+    known: Vec<Project>,
+    /// The folders of the projects to show. Each keeps its place while the window is open, so an icon doesn't move
+    /// away from under the pointer.
+    order: Vec<String>,
+}
+
+impl Projects {
+    pub fn listed(&mut self, known: Vec<Project>) {
+        self.known = known;
+    }
+
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    /// The folder of the project that `session` belongs to. A worktree belongs to its repository.
+    pub fn home<'a>(&'a self, session: &'a Session) -> &'a str {
+        let project = session.project.as_ref().and_then(|id| self.known.iter().find(|p| p.id == *id));
+        project.map_or(&session.directory, |p| &p.directory)
+    }
+
+    /// The folder of the project that `directory` is in, for a conversation the harness doesn't have yet.
+    pub fn around<'a>(&'a self, directory: &'a str) -> &'a str {
+        let inside = |p: &&Project| {
+            let rest = directory.strip_prefix(p.directory.trim_end_matches('/'));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        };
+        let nearest = self.known.iter().filter(inside).max_by_key(|p| p.directory.len());
+        nearest.map_or(directory, |p| &p.directory)
+    }
+
+    /// The project in the folder `home`, when the harness has one there.
+    pub fn at(&self, home: &str) -> Option<&Project> {
+        self.known.iter().find(|p| p.directory == home)
+    }
+
+    pub fn name<'a>(&'a self, home: &'a str) -> &'a str {
+        self.at(home).map_or_else(|| folder(home), |p| &p.name)
+    }
+
+    /// Shows the projects of `conversations` and the folders in `open`. A new one goes to the end, the latest used first.
+    pub fn arrange<'a>(&mut self, conversations: impl Iterator<Item = &'a Session>, open: &[String]) {
+        let mut conversations: Vec<&Session> = conversations.collect();
+        conversations.sort_by_key(|info| std::cmp::Reverse(info.active()));
+        let homes: Vec<String> =
+            conversations.iter().map(|info| self.home(info).to_owned()).chain(open.iter().cloned()).collect();
+        let present: HashSet<&String> = homes.iter().collect();
+        self.order.retain(|home| present.contains(home));
+        for home in homes {
+            if !self.order.contains(&home) {
+                self.order.push(home);
+            }
+        }
+    }
+}
+
+/// The last part of a path.
+fn folder(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|name| !name.is_empty()).unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, project: Option<&str>, directory: &str, created: i64) -> Session {
+        let (id, project) = (id.to_owned(), project.map(str::to_owned));
+        Session { title: id.clone(), id, project, directory: directory.into(), created, ..Session::default() }
+    }
+
+    fn project(id: &str, directory: &str) -> Project {
+        Project { id: id.into(), name: id.into(), directory: directory.into(), ..Project::default() }
+    }
+
+    fn arranged(projects: &mut Projects, sessions: &[Session]) -> Vec<String> {
+        projects.arrange(sessions.iter(), &[]);
+        projects.order().to_vec()
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_its_repository() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("p", "/work/app")]);
+        let sessions = [session("a", Some("p"), "/work/app", 1), session("b", Some("p"), "/trees/app-2", 2)];
+        assert_eq!(arranged(&mut projects, &sessions), ["/work/app"]);
+    }
+
+    #[test]
+    fn folders_outside_a_repository_stay_apart() {
+        let mut projects = Projects::default();
+        let sessions = [session("a", None, "/notes", 2), session("b", None, "/letters", 1)];
+        assert_eq!(arranged(&mut projects, &sessions), ["/notes", "/letters"]);
+        assert_eq!(projects.name("/notes"), "notes");
+    }
+
+    #[test]
+    fn a_folder_in_a_repository_belongs_to_it() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("p", "/work/app"), project("q", "/work/app/inner")]);
+        assert_eq!(projects.around("/work/app/src"), "/work/app");
+        assert_eq!(projects.around("/work/app/inner"), "/work/app/inner");
+        assert_eq!(projects.around("/work/app-2"), "/work/app-2");
+    }
+
+    #[test]
+    fn a_project_keeps_its_place() {
+        let mut projects = Projects::default();
+        assert_eq!(
+            arranged(&mut projects, &[session("a", Some("a"), "/a", 1), session("b", Some("b"), "/b", 2)]),
+            ["/b", "/a"]
+        );
+        let later =
+            [session("a", Some("a"), "/a", 9), session("b", Some("b"), "/b", 2), session("c", Some("c"), "/c", 10)];
+        assert_eq!(arranged(&mut projects, &later), ["/b", "/a", "/c"]);
+        assert_eq!(arranged(&mut projects, &later[1..]), ["/b", "/c"]);
+    }
+
+    #[test]
+    fn an_open_folder_without_conversations_is_shown() {
+        let mut projects = Projects::default();
+        projects.arrange([].into_iter(), &["/new".into()]);
+        assert_eq!(projects.order(), ["/new"]);
+    }
+}

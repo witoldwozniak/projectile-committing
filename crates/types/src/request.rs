@@ -1,0 +1,154 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Something that an agent waits on a person for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: String,
+    /// The session that asks. `None` when a tool asks on its own: then `directory` says where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    pub ask: Ask,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    Approval(Approval),
+    Questions(Questions),
+}
+
+/// A tool wants to run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Approval {
+    /// What it wants to do, such as `shell` or `edit`.
+    pub action: String,
+    /// To what: commands, files or addresses.
+    pub resources: Vec<String>,
+    /// The harness's own words for it, if it has any.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// What the tool was given, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<(String, String)>,
+    /// Whether [`Answer::Always`] is on offer.
+    pub can_always: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Questions {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// Empty when all of it is of a kind this app can't show, such as a link to open. It still waits.
+    pub questions: Vec<Question>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// Its name in [`Answer::Answers`].
+    pub key: String,
+    /// One or two words.
+    pub title: String,
+    pub text: String,
+    pub kind: QuestionKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Choice>,
+    /// Whether an answer of the person's own is allowed beside the options.
+    #[serde(default)]
+    pub own_answer: bool,
+    #[serde(default)]
+    pub required: bool,
+    /// The fewest and the most options, for [`QuestionKind::Many`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fewest: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<usize>,
+}
+
+/// What the answer in [`Answer::Answers`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    /// A string: the [`Choice::value`] of one option, or the person's own words.
+    Text,
+    Number,
+    YesNo,
+    /// A list of strings.
+    Many,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// Allows it this time.
+    Once,
+    /// Allows it from now on. What counts as the same is up to the harness.
+    Always,
+    Reject,
+    /// An object with an answer for each [`Question::key`].
+    Answers(Value),
+    /// Leaves the questions unanswered. The agent goes on without.
+    Dismiss,
+}
+
+impl Request {
+    /// What an agent waits for, in a line.
+    pub fn words(&self) -> String {
+        match &self.ask {
+            Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
+            Ask::Approval(Approval { action, resources, .. }) if resources.is_empty() => {
+                format!("Asks to use {action}")
+            }
+            Ask::Approval(Approval { action, resources, .. }) => {
+                format!("Asks to use {action}: {}", resources.join(", "))
+            }
+            Ask::Questions(Questions { title, questions }) => {
+                let words = questions.iter().flat_map(|question| [&question.text, &question.title]).chain([title]);
+                let first = words.into_iter().find(|words| !words.is_empty());
+                first.map_or_else(|| "Asks a question".to_owned(), |words| format!("Asks: {words}"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(ask: Ask) -> Request {
+        Request { id: "r".into(), session: Some("s".into()), directory: None, ask }
+    }
+
+    #[test]
+    fn a_request_says_what_it_is_about() {
+        let resources = vec!["ls".into(), "rm x".into()];
+        let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
+        assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        let color = Question {
+            key: "k".into(),
+            title: "Color".into(),
+            text: "Which color?".into(),
+            kind: QuestionKind::Text,
+            options: Vec::new(),
+            own_answer: true,
+            required: false,
+            fewest: None,
+            most: None,
+        };
+        let questions = Questions { title: String::new(), questions: vec![color] };
+        assert_eq!(request(Ask::Questions(questions)).words(), "Asks: Which color?");
+        assert_eq!(request(Ask::Questions(Questions::default())).words(), "Asks a question");
+    }
+}

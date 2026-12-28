@@ -1,0 +1,217 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{ModelChoice, Time};
+
+/// One entry of a conversation. Entries stand in the order they came, and their ids grow with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Message {
+    User(UserMessage),
+    /// One step of the model. A run with tools has several in a row, and together they are one turn.
+    Reply(Reply),
+    /// Something happened that nobody said.
+    Notice(Notice),
+    Compaction(Compaction),
+}
+
+/// What was said to the agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserMessage {
+    pub id: String,
+    /// `None` while it is on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<Time>,
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reply {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelChoice>,
+    pub created: Time,
+    /// `None` while it is being written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Time>,
+    pub parts: Vec<Part>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+    /// The harness waits to try it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
+    /// The files it changed, as paths in the session's folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Tokens>,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Part {
+    /// Markdown.
+    Text {
+        text: String,
+    },
+    /// What the model thought before it answered.
+    Reasoning {
+        text: String,
+        started: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed: Option<Time>,
+    },
+    Step(Box<Step>),
+}
+
+/// The use of a tool.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub id: String,
+    /// The tool's name, such as `shell`, `read`, `edit` or `canvas_show`.
+    pub tool: String,
+    /// What it does, in a few words.
+    pub title: String,
+    pub state: StepState,
+    /// What the agent gave the tool.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+    /// What came back. It can grow while the tool runs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The session of the thread that it started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Attachment>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    /// The agent is still writing what it gives the tool, or a person has to allow it.
+    #[default]
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+/// A file that a step changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub path: String,
+    pub change: ChangeKind,
+    pub added: u32,
+    pub removed: u32,
+    /// The change as a unified diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    /// The content as base64. `None` when only its name is here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Failure {
+    /// The harness's own name for it, such as `provider.free-limit`.
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Retry {
+    pub attempt: u32,
+    pub at: Time,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub reasoning: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notice {
+    pub id: String,
+    /// In a sentence, such as "The model is Haiku now."
+    pub text: String,
+    /// How the run before it ended. The entry closes a turn and has no text of its own then.
+    pub ends_turn: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+}
+
+/// The harness replaced what was said so far with a summary, to make room.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Compaction {
+    pub id: String,
+    pub created: Time,
+    pub state: StepState,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+}
+
+impl Message {
+    pub fn id(&self) -> &str {
+        match self {
+            Message::User(message) => &message.id,
+            Message::Reply(reply) => &reply.id,
+            Message::Notice(notice) => &notice.id,
+            Message::Compaction(compaction) => &compaction.id,
+        }
+    }
+}
+
+impl Reply {
+    /// Everything it says, without its thoughts and steps.
+    pub fn text(&self) -> String {
+        let texts = self.parts.iter().filter_map(|part| match part {
+            Part::Text { text } => Some(text.as_str()),
+            Part::Reasoning { .. } | Part::Step(_) => None,
+        });
+        texts.collect::<Vec<_>>().join("\n\n")
+    }
+
+    pub fn steps(&self) -> impl Iterator<Item = &Step> {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Step(step) => Some(&**step),
+            Part::Text { .. } | Part::Reasoning { .. } => None,
+        })
+    }
+}

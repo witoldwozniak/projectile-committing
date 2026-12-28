@@ -1,12 +1,32 @@
-[package]
-name = "command-center"
+# One crate for each part of docs/plan.md. Which files belong to whom is in crates/README.md.
+[workspace]
+members = ["crates/*"]
+default-members = ["crates/app"]
+exclude = ["crates/README.md", "crates/opencode-crates.json"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
+[workspace.dependencies]
+approvals = { path = "crates/approvals" }
+conversation = { path = "crates/conversation" }
+display = { path = "crates/display" }
+host = { path = "crates/host" }
+look = { path = "crates/look" }
+opencode = { path = "crates/opencode" }
+projects = { path = "crates/projects" }
+text-box = { path = "crates/text-box" }
+tracker = { path = "crates/tracker" }
+types = { path = "crates/types" }
+
 # OpenCode 2.6.7: its shared crates, and the Rune revision they were released with. Change both together: README.md,
-# "Updating OpenCode and Rune".
-[dependencies]
+# "Updating OpenCode and Rune". Which of our crates may use which of these is in crates/opencode-crates.json.
+browser-pane = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
+hex-client = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-feature-files = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-i18n = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-kernel = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
@@ -15,10 +35,12 @@ opencode-pickers = { git = "https://github.com/anomalyco/opencode", rev = "e7828
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 project-icon = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 session-view = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
+terminal = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "dbus", "devtools", "svg", "x11"] }
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["shell-layout"] }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Dependencies are optimized once and our own code is not, so a changed line rebuilds in seconds.
