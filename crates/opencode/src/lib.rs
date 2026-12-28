@@ -31,5 +31,4 @@ mod usage;
 
 pub use computer::Computer;
 pub use engine::Opencode;
-pub use raw::Answers;
 pub use server::{address, directory, find_server};

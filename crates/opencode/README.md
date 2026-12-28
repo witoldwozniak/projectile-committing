@@ -25,7 +25,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it |
-| `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
+| `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
 ## What it does
@@ -86,8 +86,8 @@ What to know about the rest:
   `AskedChange` reads the whole of it while the request waits. What is to be run is never cut.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
-  then `folder` is left out. A hook that changes only the folder can't be
-  noticed.
+  `folder` is left out unless they fit for sure. A hook that changes only the folder can't be noticed, and neither can one
+  that takes something out of a command, such as `cd docs &&`: OpenCode doesn't say what stood around what will run.
 - **A file that was changed since the agent asked** (`outdated.rs`): OpenCode works out what `write`, `edit` and `patch`
   put into a file before it asks, and writes that whatever the file holds by then. So the adapter reads the files when it
   first hears of the request, and again right before it is allowed. When one differs, nothing is allowed

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Step, command};
+use crate::Step;
+use crate::command::{self, Fits};
 
 /// How a [`Request`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +82,9 @@ pub struct Approval {
 }
 
 impl Approval {
-    /// Whether everything in `resources` stands in the command that is shown, where a command can begin and to its end. It
-    /// is also true when there is no command to compare with, and false when in doubt.
-    pub fn fits(&self) -> bool {
+    /// Whether `resources` are the commands of the call that is shown. [`Fits::Yes`] also when there is no command to
+    /// compare with. It reads the whole command, so ask once and keep the answer.
+    pub fn fits(&self) -> Fits {
         let runs = self.automation.as_ref().and_then(|automation| match &automation.runs {
             Some(Runs::Command(command)) => Some(command.as_str()),
             _ => None,
@@ -91,7 +92,8 @@ impl Approval {
         // Another action, such as the use of a folder outside, names something else than the command.
         let own = |step: &&Step| self.automation.is_some() || step.tool == self.action;
         let step = self.step.as_deref().filter(own).and_then(|step| step.input["command"].as_str());
-        runs.or(step).is_none_or(|command| self.resources.iter().all(|resource| command::has(command, resource)))
+        let compare = |command| command::fits(command, self.resources.iter().map(String::as_str));
+        runs.or(step).map_or(Fits::Yes, compare)
     }
 }
 
@@ -195,7 +197,11 @@ impl Request {
     pub fn words(&self) -> String {
         match &self.ask {
             Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
-            Ask::Approval(Approval { action, resources, .. }) if resources.is_empty() => {
+            Ask::Approval(Approval { automation: Some(automation), .. }) => {
+                format!("Asks to set up something that runs by itself: {}", automation.name)
+            }
+            // `*` says nothing about what it is for.
+            Ask::Approval(Approval { action, resources, .. }) if resources.iter().all(|resource| resource == "*") => {
                 format!("Asks to use {action}")
             }
             Ask::Approval(Approval { action, resources, .. }) => {
@@ -223,6 +229,11 @@ mod tests {
         let resources = vec!["ls".into(), "rm x".into()];
         let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
         assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        let approval = Approval { action: "execute".into(), resources: vec!["*".into()], ..Approval::default() };
+        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Asks to use execute");
+        let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });
+        let words = request(Ask::Approval(Approval { automation, ..approval })).words();
+        assert_eq!(words, "Asks to set up something that runs by itself: Lamp check");
         let color = Question {
             key: "k".into(),
             title: "Color".into(),
