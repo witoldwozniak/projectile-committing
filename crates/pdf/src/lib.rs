@@ -3,22 +3,25 @@
 //! The display keeps a [`Pdf`] for each file and hands it out through [`PdfHost`]. It gives a file's content to
 //! [`Pdf::read`], again when the file has changed, calls [`Pdf::poll`] before each frame and draws it with [`view`].
 
+// They wait for the pages, which a browser can't.
+#[cfg(not(target_arch = "wasm32"))]
 mod samples;
+#[cfg(not(target_arch = "wasm32"))]
 mod scenes;
 #[cfg(test)]
 mod tests;
 mod viewer;
 
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
 
-use host::{Host, Scene};
+use host::Host;
 use look::{Look, motion, size, space, text};
 use reader_core::{Document, Error, ErrorKind, LinkTarget, PageKind};
 use rune::{El, KeyEvent, TextEdit, Tx, Waker, col, el, row};
 use rune_kit::{FindBar, FindBarAppearance};
 use rune_theme_opencode::icons;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use scenes::scenes;
 use viewer::{Fit, Spot, Viewer};
 
@@ -46,7 +49,8 @@ pub trait PdfHost: Host {
 /// So many pages from the first on tell whether a document is a scan.
 const SAMPLE: usize = 5;
 
-type Opened = Result<(Document, bool), Error>;
+/// A document and whether it is a scan, or why it can't be shown.
+type Opened = Result<(Document, bool), String>;
 
 enum Content {
     /// Nothing came yet, or it is being read.
@@ -84,19 +88,13 @@ impl Pdf {
     /// The content of the file, or why it isn't there. A newer version takes the place of the one on screen as soon as
     /// it is open, at the same page.
     pub fn read(&mut self, content: Result<Vec<u8>, String>) {
-        let bytes = match content {
-            Ok(bytes) => bytes,
-            Err(problem) => {
-                self.opened = None;
-                return self.show(Content::Broken(problem));
-            }
-        };
         let (send, opened) = channel();
         self.opened = Some(opened);
         let waker = self.waker.clone();
         viewer::spawn("pdf-open", move || {
+            let opened = content.and_then(|bytes| open(bytes).map_err(|problem| why(&problem)));
             // The tab may be closed by now.
-            send.send(open(bytes)).ok();
+            send.send(opened).ok();
             waker();
         });
     }
@@ -123,11 +121,16 @@ impl Pdf {
 
     fn take(&mut self, opened: Opened) {
         self.opened = None;
+        let room = self.viewer_mut().and_then(|viewer| viewer.room());
         self.show(Content::Opening);
         self.content = match opened {
-            Err(problem) => Content::Broken(why(&problem)),
+            Err(problem) => Content::Broken(problem),
             Ok((doc, scan)) => {
                 let mut viewer = Box::new(Viewer::new(doc, self.spot, self.waker.clone()));
+                // Rune says how much room there is only when that changes.
+                if let Some((size, scale)) = room {
+                    viewer.resize(size, scale);
+                }
                 if self.finding {
                     viewer.search(&self.words.text);
                 }
@@ -137,8 +140,9 @@ impl Pdf {
     }
 
     /// Waits until the file is open and the pages for a view of this size are drawn, for pictures and tests.
+    #[cfg(not(target_arch = "wasm32"))]
     fn settle(&mut self, size: (f32, f32), scale: f32) {
-        const LONGEST: Duration = Duration::from_secs(60);
+        const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
         if let Some(opened) = &self.opened {
             let opened = opened.recv_timeout(LONGEST).expect("a file opens in time");
             self.take(opened);
@@ -170,7 +174,7 @@ impl Pdf {
 }
 
 /// Reads a file. It is somebody else's, so nothing in it may stop the app.
-fn open(bytes: Vec<u8>) -> Opened {
+fn open(bytes: Vec<u8>) -> Result<(Document, bool), Error> {
     let doc = Document::from_bytes(bytes, None)?;
     let pages = doc.page_count();
     if pages == 0 {
@@ -186,8 +190,7 @@ fn open(bytes: Vec<u8>) -> Opened {
 fn why(problem: &Error) -> String {
     match problem.kind {
         ErrorKind::Encrypted => {
-            "It is locked with a password, and there is no way to enter one here yet. Open it in another program."
-                .into()
+            "It is locked, and there is no way to enter a password here yet. Another program may open it.".into()
         }
         ErrorKind::Truncated => "There is no whole page in it. It may be cut short.".into(),
         ErrorKind::InvalidPdf => "It isn't a PDF, or it is damaged.".into(),

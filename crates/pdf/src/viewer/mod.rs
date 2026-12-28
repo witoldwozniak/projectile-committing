@@ -124,6 +124,7 @@ impl Viewer {
     }
 
     /// Waits until the pages on screen are drawn, for pictures and tests.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&mut self, longest: Duration) -> bool {
         let done = self.renderer.wait_idle(longest);
         while self.sync() {}
@@ -131,6 +132,7 @@ impl Viewer {
     }
 
     /// Waits until the search is done, for pictures and tests.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_search(&mut self) {
         let started = rune::time::Instant::now();
         while self.searching() {
@@ -146,6 +148,11 @@ impl Viewer {
 
     pub fn pages(&self) -> usize {
         self.doc.page_count()
+    }
+
+    /// The size it is drawn in and the scale of the screen, once they are known.
+    pub fn room(&self) -> Option<([f32; 2], f32)> {
+        self.size.map(|size| (size, self.scale))
     }
 
     /// The page in view, from 0 on.
@@ -286,6 +293,7 @@ impl Viewer {
     }
 
     /// Shows the end of the page in view and the beginning of the next, for a picture.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn scroll_to_gap(&mut self) {
         let height = self.view.layout.page_rect(self.page()).height();
         self.scroll_by(0.0, height * 0.6);
@@ -627,8 +635,12 @@ impl Viewer {
             LinkTarget::Named(NamedAction::PrevPage) => self.go_to(self.page().saturating_sub(1)),
             LinkTarget::Named(NamedAction::FirstPage) => self.go_to(0),
             LinkTarget::Named(NamedAction::LastPage) => self.go_to(self.pages() - 1),
-            LinkTarget::Named(NamedAction::GoBack) => drop(self.step_history(true)),
-            LinkTarget::Named(NamedAction::GoForward) => drop(self.step_history(false)),
+            LinkTarget::Named(NamedAction::GoBack) => {
+                self.step_history(true);
+            }
+            LinkTarget::Named(NamedAction::GoForward) => {
+                self.step_history(false);
+            }
             other => return Some(other),
         }
         None
@@ -761,7 +773,7 @@ pub fn view<S: 'static>(
         })
         .on_key(move |s: &mut S, e: &KeyEvent, _: &mut Tx| pressed(s).is_some_and(|viewer| viewer.on_key(e)))
         .child(world);
-    col().grow(1.0).w_full().min_h(0.0).child(pages).child(pages::bars(look, view))
+    col().key(format!("{key}-frame")).grow(1.0).w_full().min_h(0.0).child(pages).child(pages::bars(look, view))
 }
 
 /// Install the browser's shared time slice on a renderer. Each task takes the

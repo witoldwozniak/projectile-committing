@@ -43,7 +43,10 @@ impl<T: Send + 'static> Lane<T> {
         #[cfg(target_arch = "wasm32")]
         {
             let each = self.each.clone();
-            spawn("pdf-lane", move || drop(each.lock().expect("a browser has one thread")(job)));
+            spawn("pdf-lane", move || {
+                // What comes after the end only finds nobody who listens.
+                let _ = each.lock().expect("a browser has one thread")(job);
+            });
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Used like a person would, without a window.
 
+use std::time::Duration;
+
 use super::*;
 use crate::samples::{LAUNCH_LINK, PAGE_LINK, WEB_LINK};
 use crate::scenes::{KEY, SIZE, Window, draw, window};
@@ -42,11 +44,17 @@ fn viewer(drawn: &Drawn) -> &Viewer {
 fn until(drawn: &mut Drawn, what: &str, is: impl Fn(&Drawn) -> bool) {
     let started = std::time::Instant::now();
     while !is(drawn) {
-        assert!(started.elapsed() < Duration::from_secs(30), "waited too long until {what}");
+        assert!(started.elapsed() < Duration::from_secs(15), "waited too long until {what}");
         drawn.frame(FRAME);
         std::thread::sleep(Duration::from_millis(2));
     }
-    (0..3).for_each(|_| drop(drawn.frame(FRAME)));
+    frames(drawn, 3);
+}
+
+fn frames(drawn: &mut Drawn, count: usize) {
+    for _ in 0..count {
+        drawn.frame(FRAME);
+    }
 }
 
 fn press(drawn: &mut Drawn, key: Key, mods: Mods) {
@@ -88,10 +96,8 @@ fn a_long_pdf_goes_from_page_to_page() {
     host::click(&mut drawn, &format!("pdf-before-{KEY}"));
     host::click(&mut drawn, &format!("pdf-before-{KEY}"));
     assert_eq!(viewer(&drawn).page(), 0, "there is none before the first");
-    drawn.wheel(400.0, 500.0, -3000.0);
-    drawn.frame(FRAME);
-    let page = viewer(&drawn).page();
-    assert!(page >= 1, "the wheel scrolls");
+    drawn.wheel_xy(400.0, 500.0, 0.0, -3000.0);
+    until(&mut drawn, "the wheel scrolls", |drawn| viewer(drawn).page() >= 1);
     // The pages take the keys once they were clicked.
     click_at(&mut drawn, (400.0, 500.0));
     press(&mut drawn, Key::End, Mods::NONE);
@@ -166,8 +172,8 @@ fn a_broken_file_shows_a_message() {
     let cases: [(&str, Vec<u8>, &str); 4] = [
         ("nothing", Vec::new(), "It isn't a PDF, or it is damaged"),
         ("other bytes", b"<html>404 Not Found</html>".to_vec(), "It isn't a PDF, or it is damaged"),
-        ("only its beginning", whole[..40].to_vec(), "There is no whole page in it"),
-        ("locked", samples::locked(), "It is locked with a password"),
+        ("only its beginning", whole[..600].to_vec(), "There is no whole page in it"),
+        ("locked", samples::locked(), "It is locked"),
     ];
     for (what, bytes, words) in cases {
         let mut drawn = shown(bytes);
@@ -182,7 +188,7 @@ fn a_broken_file_shows_a_message() {
     }
     let mut drawn = shown(whole);
     drawn.state.pdf_mut(KEY).unwrap().read(Err("There is no file docs/handbook.pdf.".into()));
-    (0..3).for_each(|_| drop(drawn.frame(FRAME)));
+    until(&mut drawn, "the new one is there", |drawn| matches!(pdf_of(drawn).content, Content::Broken(_)));
     assert!(host::words(&mut drawn).contains("There is no file docs/handbook.pdf."));
 }
 
@@ -239,7 +245,7 @@ fn a_newer_version_of_the_file_keeps_the_page() {
     assert_eq!(viewer(&drawn).page(), 38);
     for (pages, there) in [(41, 38), (12, 11), (40, 11)] {
         drawn.state.pdf_mut(KEY).unwrap().read(Ok(samples::long(pages)));
-        until(&mut drawn, "the new one is there", |drawn| viewer(drawn).pages() == pages);
+        until(&mut drawn, "the new one is drawn", |drawn| viewer(drawn).pages() == pages && viewer(drawn).drawn() > 0);
         assert_eq!(viewer(&drawn).page(), there, "of {pages}");
     }
 }
@@ -294,7 +300,7 @@ fn a_click_while_the_search_opens_works_and_then_all_is_still() {
         let mut drawn = shown(samples::long(8));
         drawn.set_system_reduced_motion(less);
         host::click(&mut drawn, &format!("pdf-find-{KEY}"));
-        (0..3).for_each(|_| drop(drawn.frame(FRAME)));
+        frames(&mut drawn, 3);
         host::click(&mut drawn, &format!("pdf-find-{KEY}"));
         assert!(!pdf_of(&drawn).finding, "it closes again halfway, with less motion: {less}");
         // The scroll bars fade a moment after the last movement.
@@ -308,6 +314,21 @@ fn a_click_while_the_search_opens_works_and_then_all_is_still() {
     }
 }
 
+/// Rune fades out what is gone, so pages that it takes for new ones would be there twice for a moment.
+#[test]
+fn the_pages_stay_the_same_when_the_search_opens() {
+    let mut drawn = shown(samples::long(8));
+    let pages = |drawn: &mut Drawn| {
+        let tree = drawn.accessibility_tree();
+        let page = tree.nodes.iter().find(|(_, node)| node.label().as_deref() == Some("Page 1"));
+        page.expect("the first page is there").0
+    };
+    let before = pages(&mut drawn);
+    host::click(&mut drawn, &format!("pdf-find-{KEY}"));
+    frames(&mut drawn, 2);
+    assert_eq!(pages(&mut drawn), before);
+}
+
 #[test]
 fn nothing_happens_to_a_pdf_that_was_just_closed() {
     let mut drawn = shown(samples::long(2));
@@ -316,7 +337,7 @@ fn nothing_happens_to_a_pdf_that_was_just_closed() {
     drawn.pointer_down(400.0, 500.0);
     drawn.pointer_move(420.0, 500.0);
     drawn.pointer_up(420.0, 500.0);
-    drawn.wheel(400.0, 500.0, -100.0);
+    drawn.wheel_xy(400.0, 500.0, 0.0, -100.0);
     press(&mut drawn, Key::Down, Mods::NONE);
     command(&mut drawn, 'f');
     assert!(drawn.state.done.is_empty());

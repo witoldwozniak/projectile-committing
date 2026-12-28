@@ -44,7 +44,8 @@ impl Layout {
             tops.push(top);
             lefts.push(snap((width - size.w * zoom) * 0.5));
             bottoms.push(top + size.h * zoom);
-            y = top + size.h * zoom + GAP;
+            // Not from `top`: what is rounded there would add up over a long document.
+            y += size.h * zoom + GAP;
         }
         Self { zoom, sizes, tops, lefts, bottoms, width, height }
     }

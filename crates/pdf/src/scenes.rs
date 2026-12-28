@@ -1,5 +1,5 @@
 use super::*;
-use host::{Place, Stage};
+use host::{Place, Scene, Stage};
 use rune::Cx;
 
 /// The size of the pictures.
@@ -65,7 +65,7 @@ fn long() -> Pdf {
 
 fn searched() -> Pdf {
     let mut pdf = opened(samples::long(40));
-    pdf.words = TextEdit::new("lamp");
+    pdf.words = TextEdit::new("lens");
     pdf.find();
     pdf.settle(inside(true), SCALE);
     let viewer = pdf.viewer_mut().expect("it opens");

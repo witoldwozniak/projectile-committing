@@ -152,7 +152,9 @@ pub fn scanned(pages: usize) -> Vec<u8> {
             let mut grain = 0x2545_f491_u32;
             let gray: Vec<u8> = drawn
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| {
                     grain ^= grain << 13;
                     grain ^= grain >> 17;
