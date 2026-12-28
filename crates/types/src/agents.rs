@@ -88,6 +88,12 @@ pub enum Command {
         directory: String,
         path: String,
     },
+    /// Reads the whole change that an approval asks for, also where [`crate::Approval::cut`] names the file. Answered by
+    /// [`Update::AskedChange`]. Refused once the request is answered or gone.
+    AskedChange {
+        request: String,
+        path: String,
+    },
     /// Replaces a file, or makes it. Answered by [`Update::Written`], or by [`Refusal::Changed`] when the file isn't the
     /// one that it was changed from. Then nothing is written, and whoever asked reads it again and brings both together.
     Write {
@@ -525,6 +531,12 @@ pub enum Update {
         file: Attachment,
         /// Names this content, for [`Command::Write`]. Two contents that differ never have the same.
         version: String,
+    },
+    /// The whole change that `request` would make to `path`. It can be very large.
+    AskedChange {
+        request: String,
+        path: String,
+        patch: String,
     },
     /// The file was written.
     Written {

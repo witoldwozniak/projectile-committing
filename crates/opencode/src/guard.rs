@@ -12,8 +12,10 @@ use opencode_kit::integration::location_query;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune_core::time::Instant;
 use serde_json::{Value, json};
+use types::Author;
 use types::agents::{PermissionMode, Refusal};
 
+use crate::authors;
 use crate::calls::refusal;
 use crate::display;
 use crate::engine::plain;
@@ -353,10 +355,17 @@ pub async fn guard(
         }
         permissions::replaced_beside(&info, mode, &now)
     };
-    let metadata = permissions::keep(&info, mode, &rules);
-    let rules = Value::from(rules);
-    if rules != info["permissions"] || metadata != info["metadata"] {
-        server.write("PATCH", &path, Some(json!({"permissions": rules, "metadata": metadata}))).await?;
+    let mut change = json!({});
+    if info["permissions"].as_array() != Some(&rules) {
+        change["permissions"] = rules.into();
+    }
+    // The server takes the metadata only as a whole, so writing it could bring back what another window took out of it
+    // this moment, such as going on later.
+    if before != Some(mode) {
+        change["metadata"] = permissions::keep(&info, mode);
+    }
+    if change != json!({}) {
+        server.write("PATCH", &path, Some(change)).await?;
     }
     let full = mode == PermissionMode::FullAccess;
     Ok(Some(Looked { directory: directory.to_owned(), unreadable: facts.unreadable, full }))
@@ -372,15 +381,41 @@ pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &
     let rules = known.map(|known| permissions::replaced_beside(created, mode, &known));
     let mut change = json!({});
     if permissions::is_adopted(created) {
-        change["metadata"] = created["metadata"].clone();
+        // Neither is on the server yet.
+        change = json!({"metadata": created["metadata"], "permissions": created["permissions"]});
     }
     if let Some(rules) = rules.filter(|rules| created["permissions"].as_array() != Some(rules)) {
-        change["metadata"] = permissions::keep(created, mode, &rules);
         change["permissions"] = rules.into();
     }
     if change != json!({}) {
         server.write("PATCH", &format!("/api/session/{session}"), Some(change)).await?;
     }
+    Ok(())
+}
+
+/// `session` has no mode. When an agent made it, out of one that has a mode, it gets the one that its rules are from. That
+/// is needed when nobody listened as it began. OpenCode names the maker with its first message.
+pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Instant) -> Result<(), Stopped> {
+    let path = format!("/api/session/{session}");
+    let info = server.get(&path).await?["data"].take();
+    let Some(mode) = permissions::looks_inherited(&info) else { return Ok(()) };
+    let first = server.get(&format!("{path}/message?limit=1&order=asc")).await?;
+    let Author::Agent(maker) = authors::named(&first["data"][0]["metadata"]) else { return Ok(()) };
+    let maker = match server.get(&format!("/api/session/{maker}")).await {
+        Ok(maker) => maker,
+        Err(error) if error.is_session_not_found() => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if permissions::mode(&maker["data"]).is_none() {
+        return Ok(());
+    }
+    // The mode and what its own agent may not do in one: whoever sees the mode may rely on both.
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let facts = facts(server, shared, directory, since).await?;
+    let agents = permissions::of_agent(&facts.agents, info["agent"].as_str()).map_err(Stopped::Rules)?;
+    let adopted = permissions::adopted(&info, mode);
+    let rules = permissions::replaced_beside(&adopted, mode, &agents);
+    server.write("PATCH", &path, Some(json!({"metadata": adopted["metadata"], "permissions": rules}))).await?;
     Ok(())
 }
 
@@ -406,6 +441,24 @@ pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Overwrite" answers one question: about these files, in this session, for this step.
+    #[test]
+    fn overwriting_counts_for_the_step_that_was_asked_about_and_once() {
+        let (shared, lost) = (Shared::default(), Lost::one("a", "1"));
+        assert!(shared.may_overwrite("s", Some("m"), false, &Lost::default()), "nothing is lost");
+        assert!(!shared.may_overwrite("s", Some("m"), false, &lost));
+        assert!(!shared.may_overwrite("s", Some("m"), false, &lost), "nobody said yes");
+        assert!(shared.may_overwrite("s", Some("m"), true, &lost));
+        for (session, step) in [("s", Some("other")), ("s", None), ("t", Some("m"))] {
+            let shared = Shared::default();
+            assert!(!shared.may_overwrite("s", Some("m"), false, &lost));
+            assert!(!shared.may_overwrite(session, step, true, &lost), "{session} {step:?}");
+            assert!(shared.may_overwrite(session, step, true, &lost), "now it was named for this one");
+        }
+        shared.went("s");
+        assert!(!shared.may_overwrite("s", Some("m"), true, &lost), "the step was done");
+    }
 
     #[test]
     fn agents_are_ready_only_with_everything_that_the_settings_say() {

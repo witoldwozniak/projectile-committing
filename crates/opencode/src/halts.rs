@@ -12,6 +12,11 @@ use crate::usage::claudes_limit;
 /// Where the note stands in a session's metadata, which OpenCode keeps without looking inside.
 pub const NOTE: &str = "projectile-committing";
 
+/// Where a session's metadata names the one that it is shown under. OpenCode wakes the parent of a thread after each run,
+/// so who doesn't want that makes a session without one and names it here. An agent can write it, so it says where a session
+/// is shown and nothing else: no mode, no rights.
+const PARENT: &str = "projectile-committing-parent";
+
 /// The failures that mean a used-up limit, as OpenCode names them (`packages/core/src/session/to-session-error.ts`).
 /// `provider.rate-limit` isn't one: that is too many calls in a short time, and OpenCode tries again by itself.
 const USED_UP: [&str; 8] = [
@@ -134,11 +139,16 @@ fn choice(value: &Value) -> Option<ModelChoice> {
 pub struct Details {
     pub permissions: Option<PermissionMode>,
     pub note: Option<Note>,
+    /// The session under which a program wants it shown ([`PARENT`]).
+    pub under: Option<String>,
 }
 
 impl Details {
     pub fn of(info: &Value) -> Details {
-        Details { permissions: permissions::mode(info), note: Note::of(info) }
+        let under = info["metadata"][PARENT].as_str();
+        let is_id = |id: &&str| id.starts_with("ses_") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let under = under.filter(is_id).map(str::to_owned);
+        Details { permissions: permissions::mode(info), note: Note::of(info), under }
     }
 }
 
