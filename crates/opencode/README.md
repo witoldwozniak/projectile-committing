@@ -193,8 +193,13 @@ What to know about the rest:
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
   window has to be open at that time. Several send the same message id, so it arrives once. When it doesn't get through,
   it is tried again every minute for an hour, then every ten minutes, and the conversation says how many tries it took.
-  After a day the work waits for the person, and `Problem` says why. `Stop` ends it at any moment before the message is
-  sent.
+  After a day the work waits for the person, and `Problem` says why.
+- **A "no" holds in every window.** `Stop` leaves its moment in the session's note, unless the agent just works. Whoever is
+  about to tell the agent to go on, for whichever reason, reads the note as the last thing before that, and sends nothing
+  when the person stopped it meanwhile, when its time was taken off, or when the note can't be read. No window writes back
+  what another one took off. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
+  server has no way to write only when nothing changed: a stop within the few milliseconds between that look and the
+  message can come too late for the look, and then it stops the run only if the message arrives before it does.
 
 ### A server that has no model
 
