@@ -105,3 +105,19 @@ test("the frame around an object is where the picture has it", () => {
     expect(edge[1]).toBeCloseTo(0, 6);
   }
 });
+
+test("a change that is refused stays in its fields", async () => {
+  const program = baku();
+  const answer = (what) => {
+    if (what.ask === "change") throw new Error("a.blend can only be read.");
+    return program.answer(what);
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  await page.locator("li button").first().click();
+  await page.fill("[data-of=location] input:nth-of-type(3)", "3.5");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => editor.finish());
+  expect(await calls("say")).toEqual([["a.blend can only be read."]]);
+  expect(await page.inputValue("[data-of=location] input:nth-of-type(3)")).toBe("3.5");
+  await shut();
+});

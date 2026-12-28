@@ -233,6 +233,8 @@ export function builds(root, port) {
 
   // Changing
 
+  const round = (value) => Number(value.toFixed(4));
+
   function pick(name) {
     picked = objects.some((one) => one.name === name) ? name : undefined;
     list.querySelectorAll("button").forEach((one) => one.toggleAttribute("aria-current", one.textContent === picked));
@@ -240,7 +242,6 @@ export function builds(root, port) {
     outline();
   }
 
-  const round = (value) => Number(value.toFixed(4));
   function fill() {
     const one = objects.find((one) => one.name === picked);
     form.hidden = !one;
@@ -270,6 +271,14 @@ export function builds(root, port) {
       } catch (problem) {
         port.say(problem.message);
         await load();
+        // What was refused stays in its fields, to be sent again.
+        if (form.hidden || picked !== object) return;
+        if (what.name) form.name.value = what.name;
+        for (const set of form.querySelectorAll("fieldset")) {
+          const by = set.dataset.of === "rotation" ? 1 / RAD : 1;
+          const mine = what[set.dataset.of];
+          if (mine) set.querySelectorAll("input").forEach((field, axis) => (field.value = round(mine[axis] * by)));
+        }
       }
     });
     return last;

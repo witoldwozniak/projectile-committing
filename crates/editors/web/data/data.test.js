@@ -104,8 +104,10 @@ test("only what is on the screen is asked for, up to the last of ten million row
   await page.keyboard.press("ArrowUp");
   await page.locator(".picked", { hasText: "9999998" }).waitFor();
   await page.locator(".table").evaluate((table) => (table.scrollTop = table.scrollHeight / 2));
-  const middle = await page.locator(".row .at").first().textContent();
-  expect(Math.abs(Number(middle) - 5_000_000)).toBeLessThan(10_000);
+  await page.waitForFunction(() => {
+    const at = Number(document.querySelector(".row .at").textContent);
+    return Math.abs(at - 5_000_000) < 10_000;
+  });
   const rows = asked.filter((what) => what.ask === "rows").reduce((sum, what) => sum + what.count, 0);
   expect(rows).toBeLessThan(1500);
   await shut();
@@ -118,6 +120,12 @@ test("a change that is refused is said, and one that isn't allowed can't be made
   await refused.page.keyboard.press("Enter");
   await refused.page.waitForFunction(() => calls.some(([what]) => what === "say"));
   expect(await refused.calls("say")).toEqual([["Somebody else changed it."]]);
+  // What was typed is still there, also when the person goes elsewhere, until they forget it.
+  const field = refused.page.locator(".typed textarea");
+  await field.waitFor();
+  await refused.page.locator(".where").click();
+  expect(await field.inputValue()).toBe("7");
+  await field.press("Escape");
   expect(await cell(refused.page, 0, 0).textContent()).toBe("0");
   await refused.shut();
   const { answer, asked } = endless(false);

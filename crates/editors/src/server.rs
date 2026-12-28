@@ -10,6 +10,10 @@
 //!   none for a while.
 //! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
 //!   when it opened it, and what the user has made of that since.
+//! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]).
+//! - `POST ask?viewer=2` takes a question to the [`Answers`] of a file that isn't read whole, and gives `{"ok": …}` or
+//!   `{"error": "…"}`. It is answered on the thread of its connection, so it may take a while.
+//! - `GET kept` gives what the page had the window keep for this file, or `null`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,10 +22,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use types::agents::Waker;
 
-use crate::Asset;
+use crate::{Answers, Asset};
 
 /// How long a question for the next turn stays open.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -29,6 +33,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const SLOW: Duration = Duration::from_secs(20);
 const MOST_HEAD: u64 = 16 * 1024;
 const MOST_BODY: usize = 256 * 1024 * 1024;
+/// The same for a question and for what the window is told.
+const MOST_WORDS: usize = 1024 * 1024;
+/// More than this isn't kept for the window while it doesn't take it.
+const MOST_TOLD: usize = 100;
 
 /// What a page may do: run what comes from here, and reach nothing else.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: \
@@ -53,6 +61,9 @@ struct Desk {
     given: Vec<(u64, String)>,
     /// What pages sent, with the text it was made from.
     sent: Vec<(Sent, String)>,
+    /// What pages told the window.
+    told: Vec<Value>,
+    kept: Value,
     /// The file was closed.
     gone: bool,
 }
@@ -62,6 +73,23 @@ struct Open {
     desk: Mutex<Desk>,
     turned: Condvar,
     waker: Waker,
+    answers: Mutex<Option<Answering>>,
+}
+
+struct Answering {
+    answers: Box<dyn Answers>,
+    /// The file has to be made first.
+    new: bool,
+}
+
+impl Answering {
+    fn answer(&mut self, ask: Value) -> Result<Value, String> {
+        if self.new {
+            self.answers.create()?;
+            self.new = false;
+        }
+        self.answers.answer(ask)
+    }
 }
 
 impl Open {
@@ -102,7 +130,7 @@ impl Server {
         getrandom::fill(&mut secret).expect("the system has random numbers");
         let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
         let desk = Mutex::new(Desk { turn, text: text.to_owned(), ..Desk::default() });
-        let open = Arc::new(Open { assets, desk, turned: Condvar::new(), waker });
+        let open = Arc::new(Open { assets, desk, turned: Condvar::new(), waker, answers: Mutex::default() });
         self.pages.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), open.clone());
         let address = format!("http://{}/{token}/", self.at);
         Page { address, token, open, pages: self.pages.clone() }
@@ -117,6 +145,22 @@ pub struct Page {
 }
 
 impl Page {
+    /// `answers` has the file from now on. `new`: it makes the file first, if there is none.
+    pub fn answered_by(self, answers: Box<dyn Answers>, new: bool) -> Page {
+        *self.open.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some(Answering { answers, new });
+        self
+    }
+
+    /// The page finds `kept` when it is loaded.
+    pub fn keep(&self, kept: Value) {
+        self.open.desk().kept = kept;
+    }
+
+    /// What pages told the window since the last call.
+    pub fn told(&self) -> Vec<Value> {
+        std::mem::take(&mut self.open.desk().told)
+    }
+
     /// What pages sent since the last call, each with the text it was made from.
     pub fn sent(&self) -> Vec<(Sent, String)> {
         std::mem::take(&mut self.open.desk().sent)
@@ -140,6 +184,10 @@ impl Drop for Page {
         self.pages.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.token);
         self.open.desk().gone = true;
         self.open.turned.notify_all();
+        // An answer may still be on its way, and ending a program takes time. Neither holds up the window.
+        let open = self.open.clone();
+        let ends = move || drop(open.answers.lock().unwrap_or_else(PoisonError::into_inner).take());
+        std::thread::Builder::new().name("editor ends".into()).spawn(ends).ok();
     }
 }
 
@@ -193,6 +241,8 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
     };
     let first = next(&mut head)?;
     let (method, target) = first.strip_suffix(" HTTP/1.1")?.split_once(' ')?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let most = if path.ends_with("/ask") || path.ends_with("/tell") { MOST_WORDS } else { MOST_BODY };
     let mut length = 0;
     let mut host = false;
     loop {
@@ -203,7 +253,7 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
             // Another name for this computer means that somebody else's page is asking.
             "host" => host = value == at.to_string(),
             "origin" if value != format!("http://{at}") => return None,
-            "content-length" => length = value.parse().ok().filter(|length| *length <= MOST_BODY)?,
+            "content-length" => length = value.parse().ok().filter(|length| *length <= most)?,
             _ => {}
         }
     }
@@ -213,7 +263,6 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
     let mut body = vec![0; length];
     head.set_limit(length as u64);
     head.read_exact(&mut body).ok()?;
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
     let query = pairs.filter_map(|(name, value)| Some((name.to_owned(), value.parse().ok()?))).collect();
     Some(Asked { post: method == "POST", path: path.to_owned(), query, body })
@@ -265,6 +314,39 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
             (open.waker)();
             NOTHING
         }
+        (true, "tell") => {
+            let Ok(told) = serde_json::from_slice(&asked.body) else { return ODD };
+            let mut desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
+                return GONE;
+            }
+            if desk.told.len() == MOST_TOLD {
+                return ODD;
+            }
+            desk.told.push(told);
+            drop(desk);
+            (open.waker)();
+            NOTHING
+        }
+        (true, "ask") => {
+            let Ok(ask) = serde_json::from_slice(&asked.body) else { return ODD };
+            let old = || {
+                let desk = open.desk();
+                desk.gone || number("viewer") != Some(desk.viewer)
+            };
+            if old() {
+                return GONE;
+            }
+            // One after the other: each answer may change what the next one is about.
+            let mut answers = open.answers.lock().unwrap_or_else(PoisonError::into_inner);
+            // It may have been closed while this waited.
+            if old() {
+                return GONE;
+            }
+            let Some(answers) = answers.as_mut() else { return UNKNOWN };
+            Reply::Json(answers.answer(ask).map_or_else(|why| json!({"error": why}), |ok| json!({"ok": ok})))
+        }
+        (false, "kept") => Reply::Json(open.desk().kept.clone()),
         (false, path) => {
             let path = if path.is_empty() { "index.html" } else { path };
             open.assets.iter().find(|asset| asset.path == path).map_or(UNKNOWN, Reply::Asset)
@@ -357,6 +439,67 @@ mod tests {
         drop(page);
         assert_eq!(ask(&server, "GET", &format!("{at}next?viewer=2"), "", "").0, 410);
         assert_eq!(ask(&server, "GET", &at, "", "").0, 410);
+    }
+
+    /// Says which file it has, and what was asked.
+    struct Echo(&'static str, bool);
+
+    impl Answers for Echo {
+        fn create(&mut self) -> Result<(), String> {
+            self.1 = true;
+            Ok(())
+        }
+        fn answer(&mut self, ask: Value) -> Result<Value, String> {
+            if ask == "fail" { Err("no".into()) } else { Ok(json!([self.0, self.1, ask])) }
+        }
+    }
+
+    #[test]
+    fn a_page_asks_about_its_own_file_only() {
+        let server = Server::start().unwrap();
+        let page =
+            |name, new| server.page(ASSETS, 1, "", Arc::new(|| {})).answered_by(Box::new(Echo(name, false)), new);
+        let (one, two) = (page("one", true), page("two", false));
+        let text = server.page(ASSETS, 1, "a text", Arc::new(|| {}));
+        for page in [&one, &two, &text] {
+            ask(&server, "POST", &format!("/{}/open", page.token), "", "");
+        }
+        let to = |page: &Page, call: &str, body: &str| {
+            ask(&server, "POST", &format!("/{}/{call}?viewer=1", page.token), "", body)
+        };
+        assert_eq!(to(&one, "ask", "7"), (200, r#"{"ok":["one",true,7]}"#.into()), "made first");
+        assert_eq!(to(&two, "ask", "7"), (200, r#"{"ok":["two",false,7]}"#.into()));
+        assert_eq!(to(&two, "ask", "\"fail\""), (200, r#"{"error":"no"}"#.into()));
+        assert_eq!(to(&text, "ask", "7").0, 404, "a file that is read whole has nobody to ask");
+        for odd in ["../", "%2e%2e/"] {
+            let across = format!("/{}/{odd}{}/ask?viewer=1", text.token, one.token);
+            assert_eq!(ask(&server, "POST", &across, "", "7").0, 404);
+        }
+        let first = format!("/{}/ask?viewer=1", one.token);
+        ask(&server, "POST", &format!("/{}/open", one.token), "", "");
+        assert_eq!(ask(&server, "POST", &first, "", "7").0, 410, "another page has the file now");
+        for call in ["ask", "tell"] {
+            let long = format!("Content-Length: {}\r\n", MOST_WORDS + 1);
+            assert_eq!(ask_carelessly(&server, "POST", &format!("/{}/{call}?viewer=1", two.token), &long), 400);
+            assert_eq!(to(&two, call, "{").0, 400);
+        }
+    }
+
+    #[test]
+    fn the_window_is_told_and_keeps_something() {
+        let (server, page, woken) = page("one");
+        let at = format!("/{}/", page.token);
+        assert_eq!(ask(&server, "GET", &format!("{at}kept"), "", ""), (200, "null".into()));
+        page.keep(json!({"width": 390}));
+        assert_eq!(ask(&server, "GET", &format!("{at}kept"), "", ""), (200, r#"{"width":390}"#.into()));
+        assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 410, "it isn't open yet");
+        ask(&server, "POST", &format!("{at}open"), "", "");
+        assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", r#"{"say":"hi"}"#).0, 204);
+        assert_eq!((page.told(), woken.load(Ordering::Relaxed)), (vec![json!({"say": "hi"})], 1));
+        for _ in 0..MOST_TOLD {
+            assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 204);
+        }
+        assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 400, "nobody listens");
     }
 
     #[test]

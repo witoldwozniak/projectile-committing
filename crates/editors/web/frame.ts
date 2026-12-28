@@ -13,6 +13,38 @@ export interface Editor {
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
+// The number that the window gave this page, once it did.
+let opened = (_: number) => {}
+let refused = (_: Error) => {}
+const viewing = new Promise<number>((done, fail) => ([opened, refused] = [done, fail]))
+viewing.catch(() => {})
+const closed = "This file was closed, or it is open in another place."
+
+/** Has the window do something: see `Told` in ../src/lib.rs. */
+export async function tell(what: object) {
+  const answer = await fetch(`tell?viewer=${await viewing}`, { method: "POST", body: JSON.stringify(what) }).catch(() => {})
+  if (answer?.status !== 204) say("The window didn't take this. Please try again.")
+}
+
+/** Asks the `Answers` of a file that isn't read whole. Throws what they say went wrong. */
+export async function ask(what: object) {
+  const answer = await fetch(`ask?viewer=${await viewing}`, { method: "POST", body: JSON.stringify(what) }).catch(() => {
+    throw new Error("The window doesn't answer.")
+  })
+  if (answer.status === 410) throw new Error(closed)
+  if (answer.status === 400) throw new Error("This is too long.")
+  if (!answer.ok) throw new Error(`The window said ${answer.status}.`)
+  const { ok, error } = await answer.json()
+  if (error !== undefined) throw new Error(error)
+  return ok
+}
+
+/** What this page last had the window keep for this file, or `null`. */
+export async function kept(): Promise<any> {
+  const answer = await fetch("kept").catch(() => {})
+  return answer?.ok ? answer.json() : null
+}
+
 /** Runs `editor`. Call what it returns whenever something may have changed. */
 export function connect(editor: Editor): () => void {
   // 0 until the window knows this page.
@@ -56,11 +88,13 @@ export function connect(editor: Editor): () => void {
 
   function end() {
     over = true
-    say("This file was closed, or it is open in another place.", { "Use it here": () => location.reload() })
+    refused(new Error(closed))
+    say(closed, { "Use it here": () => location.reload() })
   }
 
   async function listen() {
     if (!viewer) viewer = (await answered(post("open", ""))).viewer
+    opened(viewer)
     while (!over) {
       const next: { turn: number; text: string } | undefined = await answered(
         fetch(`next?viewer=${viewer}&after=${turn}`),

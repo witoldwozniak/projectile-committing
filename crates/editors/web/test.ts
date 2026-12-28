@@ -20,9 +20,10 @@ export async function open(name: string, text?: string) {
   const folder = mkdtempSync(join(tmpdir(), "editors-"))
   const path = join(folder, name)
   if (text !== undefined) writeFileSync(path, text)
-  const child = Bun.spawn([program, folder, name], { stdin: "pipe", stdout: "pipe", stderr: "inherit" })
+  const child = Bun.spawn([program, folder, name], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env } })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
+  const heard: any[] = []
   const listening = (async () => {
     let rest = ""
     const decoder = new TextDecoder()
@@ -32,6 +33,7 @@ export async function open(name: string, text?: string) {
       for (const line of lines.map((line) => JSON.parse(line))) {
         if (process.env.LOUD) console.log(line)
         if (line.file) ({ file, address } = line)
+        else heard.push(line)
       }
     }
   })()
@@ -60,6 +62,8 @@ export async function open(name: string, text?: string) {
     problems,
     /** What the page asked of anything but the window. */
     outside,
+    /** What was said to the user, put into the text box, or followed. */
+    heard,
     page: undefined as unknown as Page,
     view,
     stands: () => file,

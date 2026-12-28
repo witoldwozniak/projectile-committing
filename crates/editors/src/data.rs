@@ -2,8 +2,8 @@
 //! [`Reader`] beside it gives the page the rows it shows. A file is never read as a whole to look at it: the reader keeps
 //! where every 256th row starts and reads from there, and a chart is counted up while the file passes by.
 //!
-//! A change to a CSV or JSON file comes back as the new text, which goes the way of every other change
-//! ([`types::Command::Write`]). A database can only be looked at: it comes from an agent, so it is never opened for
+//! A change to a CSV or JSON file is written by the reader, in one step and only when the file is still the one the user
+//! saw ([`crate::replace`]). README.md says why it doesn't go through [`types::Command::Write`]. A database can only be looked at: it comes from an agent, so it is never opened for
 //! writing. The user comments on it instead.
 
 mod chart;
@@ -12,7 +12,6 @@ mod sqlite;
 mod text;
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,14 +19,72 @@ use serde_json::{Value, json};
 use sqlite::Database;
 use text::Text;
 
-/// The names of the files that this editor opens.
-pub const ENDINGS: &[&str] = &["csv", "tsv", "json", "jsonl", "ndjson", "sqlite", "sqlite3", "db"];
-/// What a new one holds.
-pub const NEW: &str = "Name,Value\nFirst,1\n";
+use crate::replace::{self, real, replace};
+use crate::{Answers, Asset, Editor};
+
+const PAGE: &[Asset] = include!("../web/data/dist/assets.rs");
+
+pub struct Data;
+
+impl Editor for Data {
+    fn name(&self) -> &'static str {
+        "table of data"
+    }
+    fn endings(&self) -> &'static [&'static str] {
+        &[".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".sqlite", ".sqlite3", ".db"]
+    }
+    fn blank(&self) -> String {
+        "Name,Value\nFirst,1\n".to_owned()
+    }
+    fn check(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn merge(&self, base: &str, mine: &str, theirs: &str) -> Result<String, String> {
+        crate::merge::lines(base, mine, theirs)
+    }
+    fn page(&self) -> Option<&'static [Asset]> {
+        Some(PAGE)
+    }
+    fn answers(&self, path: &Path) -> Option<Box<dyn Answers>> {
+        Some(Box::new(Table { path: real(path), reader: None }))
+    }
+}
+
+/// A file with its reader, once it could be opened.
+struct Table {
+    path: PathBuf,
+    reader: Option<Reader>,
+}
+
+impl Answers for Table {
+    /// What is in a new file depends on what it is called.
+    fn create(&mut self) -> Result<(), String> {
+        if self.path.exists() {
+            return Ok(());
+        }
+        let blank = match ending(&self.path).as_str() {
+            "csv" => Data.blank(),
+            "tsv" => Data.blank().replace(',', "\t"),
+            "json" => "[\n  {\"name\": \"First\", \"value\": 1}\n]\n".to_owned(),
+            "jsonl" | "ndjson" => "{\"name\": \"First\", \"value\": 1}\n".to_owned(),
+            _ => return Err("A new database is made by the agent.".to_owned()),
+        };
+        replace(&self.path, None, |beside| std::fs::write(beside, blank).map_err(|error| error.to_string()))
+    }
+
+    fn answer(&mut self, ask: Value) -> Result<Value, String> {
+        let ask = serde_json::from_value(ask).map_err(|odd| odd.to_string())?;
+        let reader = match &mut self.reader {
+            Some(reader) => reader,
+            none => none.insert(Reader::open(&self.path)?),
+        };
+        reader.answer(&ask)
+    }
+}
 /// A larger CSV or JSON file can be looked at and not changed, because a change replaces all of its text.
 const WRITABLE: u64 = 8 << 20;
 /// The most rows of one answer.
-const PAGE: usize = 500;
+const MOST_ROWS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,11 +228,11 @@ impl Reader {
                 )
             }
             (Ask::Rows { first, count, .. }, Kind::Text(text)) => {
-                Ok(json!({ "rows": text.rows(path, *first, (*count).min(PAGE))?, "stamp": self.stamp }))
+                Ok(json!({ "rows": text.rows(path, *first, (*count).min(MOST_ROWS))?, "stamp": self.stamp }))
             }
             (Ask::Rows { table, first, count }, Kind::Database(database)) => {
                 let columns = database.shown(path, table)?.columns;
-                let rows = database.rows(path, table, &columns, *first, (*count).min(PAGE))?;
+                let rows = database.rows(path, table, &columns, *first, (*count).min(MOST_ROWS))?;
                 Ok(json!({ "rows": rows, "stamp": self.stamp }))
             }
             (Ask::Chart { chart, .. }, Kind::Text(text)) => {
@@ -199,7 +256,15 @@ impl Reader {
             (Ask::Change { stamp, .. }, Kind::Text(_)) if *stamp != self.stamp => {
                 Err("The file was changed by somebody else meanwhile. Look at it as it is now, and try again.".into())
             }
-            (Ask::Change { change, .. }, Kind::Text(text)) => Ok(json!({ "text": text.changed(path, change)? })),
+            (Ask::Change { change, .. }, Kind::Text(text)) => {
+                let new = text.changed(path, change)?;
+                let seen = replace::stamp(path)?;
+                if *self.stamp != stamp(path)? {
+                    return Err("The file was changed by somebody else meanwhile.".into());
+                }
+                replace(path, Some(&seen), |beside| std::fs::write(beside, new).map_err(|error| error.to_string()))?;
+                Ok(json!({ "stamp": stamp(path)? }))
+            }
             (Ask::Change { .. }, Kind::Database(_)) => {
                 Err("A database can only be looked at here. Ask the agent to change it.".into())
             }
@@ -207,9 +272,12 @@ impl Reader {
     }
 }
 
+fn ending(path: &Path) -> String {
+    path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
 fn kind(path: &Path) -> Result<Kind, String> {
-    let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    if matches!(ending.as_str(), "sqlite" | "sqlite3" | "db") {
+    if matches!(ending(path).as_str(), "sqlite" | "sqlite3" | "db") {
         Database::open(path).map(Kind::Database)
     } else {
         Text::open(path).map(Kind::Text)
@@ -218,15 +286,9 @@ fn kind(path: &Path) -> Result<Kind, String> {
 
 /// Differs whenever the file does. A database that is being written keeps what is new in a file beside it.
 fn stamp(path: &Path) -> Result<String, String> {
-    let one = |path: &Path| {
-        let about = std::fs::metadata(path).ok()?;
-        let at = about.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Some(format!("{at}-{}", about.len()))
-    };
-    let own = one(path).ok_or_else(|| format!("{} can't be read.", path.display()))?;
     let mut beside = path.as_os_str().to_owned();
     beside.push("-wal");
-    Ok([own, one(Path::new(&beside)).unwrap_or_default()].join("-"))
+    Ok([replace::stamp(path)?, replace::stamp(Path::new(&beside)).unwrap_or_default()].join("+"))
 }
 
 #[cfg(test)]

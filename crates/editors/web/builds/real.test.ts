@@ -1,0 +1,32 @@
+// 3D Builds with the real program behind the page, and a stand-in for Baku behind that.
+import { afterAll, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { open, stop, until } from "../test"
+
+const folder = mkdtempSync(join(tmpdir(), "editors-baku-"))
+symlinkSync(join(import.meta.dir, "../../src/builds/stand-in.py"), join(folder, "ba"))
+process.env.PROJECTILE_BAKU = join(folder, "ba")
+afterAll(async () => {
+  await stop()
+  rmSync(folder, { recursive: true })
+})
+
+test("a new build is made, changed by both, and opens again as it was", async () => {
+  const it = await open("new.blend")
+  await it.page.locator("li", { hasText: "Cube" }).click()
+  await it.page.locator("img[src^=data]").waitFor()
+  await it.page.fill("[name=name]", "Plinth")
+  await it.page.keyboard.press("Enter")
+  await until(() => it.text().includes("Plinth"), "the change is on disk")
+  // The agent saves it with its own Baku.
+  it.write(it.text().replace("Sun", "Moon"))
+  await it.page.locator("li", { hasText: "Moon" }).waitFor()
+  await it.page.close()
+  const again = await it.view()
+  await again.locator("li", { hasText: "Plinth" }).waitFor()
+  expect(it.json().map((one: { name: string }) => one.name)).toEqual(["Plinth", "Moon"])
+  expect([it.heard, it.problems, it.outside]).toEqual([[], [], []])
+  await it.close()
+})

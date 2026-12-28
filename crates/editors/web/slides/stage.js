@@ -2,7 +2,7 @@
 // editor asks for, and answers with what the test gives it.
 
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright";
+import { chromium } from "playwright-core";
 
 const web = new URL("..", import.meta.url).pathname;
 const COLORS = `:root { --side: #121214; --chat: #1a1a1e; --selected: #2c2c30; --raised: #222327; --line: #28282d;
@@ -12,7 +12,7 @@ const COLORS = `:root { --side: #121214; --chat: #1a1a1e; --selected: #2c2c30; -
   padding: 4px 10px; height: 28px; box-sizing: border-box; white-space: nowrap } textarea { height: auto; white-space: pre-wrap }`;
 
 let running;
-export const browser = () => (running ??= chromium.launch());
+export const browser = () => (running ??= chromium.launch({ executablePath: process.env.CHROMIUM }));
 export async function stop() {
   await (await running)?.close();
   running = undefined;

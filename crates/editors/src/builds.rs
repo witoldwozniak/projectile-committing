@@ -9,13 +9,55 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const ENDINGS: &[&str] = &["blend"];
+use crate::replace::{real, replace, stamp};
+use crate::{Answers, Asset, Editor};
+
+const PAGE: &[Asset] = include!("../web/builds/dist/assets.rs");
+
+pub struct Builds;
+
+impl Editor for Builds {
+    fn name(&self) -> &'static str {
+        "3D build"
+    }
+    fn endings(&self) -> &'static [&'static str] {
+        &[".blend"]
+    }
+    /// It isn't text: Baku makes it ([`Answers::create`]).
+    fn blank(&self) -> String {
+        String::new()
+    }
+    fn check(&self, _: &str) -> Result<(), String> {
+        Err("a build isn't text.".to_owned())
+    }
+    fn merge(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("a build isn't text.".to_owned())
+    }
+    fn page(&self) -> Option<&'static [Asset]> {
+        Some(PAGE)
+    }
+    fn answers(&self, path: &Path) -> Option<Box<dyn Answers>> {
+        // Another one than the installed Baku is for tests.
+        let program = std::env::var_os("PROJECTILE_BAKU").map_or_else(|| PathBuf::from("ba"), PathBuf::from);
+        Some(Box::new(Build::new(&program, path)))
+    }
+}
+
+impl Answers for Build {
+    fn create(&mut self) -> Result<(), String> {
+        Build::create(self)
+    }
+    fn answer(&mut self, ask: Value) -> Result<Value, String> {
+        let ask = serde_json::from_value(ask).map_err(|odd| odd.to_string())?;
+        Build::answer(self, &ask)
+    }
+}
 
 /// A picture without a graphics card takes seconds. Beyond this, something hangs.
 const LONGEST: Duration = Duration::from_secs(120);
@@ -106,11 +148,12 @@ pub struct Build {
 impl Build {
     /// `program` is Baku's command, `ba` when it is installed. Nothing is asked of it yet.
     pub fn new(program: &Path, path: &Path) -> Build {
+        let path = real(path);
         let sum = path.as_os_str().as_encoded_bytes().iter();
         let sum =
             sum.fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
         let session = format!("projectile-{}-{sum:x}", std::process::id());
-        Build { program: program.to_owned(), session, path: path.to_owned(), stamp: None, slow: false }
+        Build { program: program.to_owned(), session, path, stamp: None, slow: false }
     }
 
     /// Makes a new file with a cube and a light. One that is there already stays as it is.
@@ -215,20 +258,9 @@ impl Build {
 
     /// Writes what the session has in place of the file, which still has to be the one with the stamp `from`.
     fn save(&mut self, from: Option<&str>) -> Result<(), String> {
-        // Beside the file, so that it can take its place in one step.
-        let name = self.path.file_name().ok_or("The build has no name.")?.to_string_lossy();
-        let beside = self.path.with_file_name(format!(".{name}.{}.blend", std::process::id()));
-        let saved = self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).and_then(|_| {
-            if stamp(&self.path).ok().as_deref() != from {
-                return Err("Somebody else saved this build meanwhile, so your change was left out.".to_owned());
-            }
-            std::fs::rename(&beside, &self.path).map_err(|error| format!("The build couldn't be saved: {error}"))
-        });
-        if saved.is_err() {
-            // There may be none, when Baku couldn't write it.
-            let _ = std::fs::remove_file(&beside);
-        }
-        saved?;
+        replace(&self.path, from, |beside| {
+            self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).map(drop)
+        })?;
         self.stamp = from.map(|_| stamp(&self.path)).transpose()?;
         Ok(())
     }
@@ -305,12 +337,6 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn stamp(path: &Path) -> Result<String, String> {
-    let about = std::fs::metadata(path).and_then(|about| Ok((about.len(), about.modified()?)));
-    let (size, at) = about.map_err(|error| format!("{} can't be read: {error}", path.display()))?;
-    Ok(format!("{}-{size}", at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos()))
 }
 
 #[cfg(test)]

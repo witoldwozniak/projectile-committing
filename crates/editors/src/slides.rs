@@ -2,7 +2,12 @@
 //! texts, adds and removes slides, comments on them, and exports them as a PDF. The view is a page (`web/slides/`), which
 //! shows the file without anything in it that runs or loads.
 
-use crate::{Editor, merge};
+use crate::{Asset, Editor, merge};
+
+#[cfg(not(target_arch = "wasm32"))]
+const PAGE: &[Asset] = include!("../web/slides/dist/assets.rs");
+#[cfg(target_arch = "wasm32")]
+const PAGE: &[Asset] = &[];
 
 pub struct Slides;
 
@@ -23,6 +28,9 @@ impl Editor for Slides {
     }
     fn merge(&self, base: &str, mine: &str, theirs: &str) -> Result<String, String> {
         merge::lines(base, mine, theirs)
+    }
+    fn page(&self) -> Option<&'static [Asset]> {
+        Some(PAGE)
     }
 }
 

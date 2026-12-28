@@ -6,11 +6,17 @@
 //! [`File`] does the rest for every editor: it reads, saves, notices what others change, and asks when both changed the
 //! same. To add one, write its module and name it in [`EDITORS`]. One that is drawn here gets a line in [`view`] too, and
 //! one that runs in a browser has [`Editor::page`]: `server.rs` and `web/README.md` say how the two talk.
+//!
+//! A file that isn't read whole, because it is large or isn't text, has no [`File`]. Its page asks the [`Answers`] of its
+//! editor instead. README.md says why.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use host::Host;
 use rune::{El, KeyEvent, Tx};
+use serde::Deserialize;
+use serde_json::Value;
 use types::agents::Waker;
 use types::{Update, tracker};
 
@@ -22,6 +28,10 @@ pub mod design;
 pub mod docs;
 mod frame;
 pub mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod parts;
+#[cfg(not(target_arch = "wasm32"))]
+mod replace;
 mod scenes;
 pub mod slides;
 pub mod whiteboard;
@@ -33,7 +43,17 @@ pub use frame::{File, Keep, Stands};
 pub use scenes::scenes;
 
 /// Every editor there is.
-pub const EDITORS: &[&dyn Editor] = &[&docs::Docs, &whiteboard::Whiteboard, &slides::Slides, &design::Design];
+pub const EDITORS: &[&dyn Editor] = &[
+    &docs::Docs,
+    &whiteboard::Whiteboard,
+    &slides::Slides,
+    &design::Design,
+    #[cfg(not(target_arch = "wasm32"))]
+    &builds::Builds,
+    // Last, because any other editor's ending can have ".json" behind it.
+    #[cfg(not(target_arch = "wasm32"))]
+    &data::Data,
+];
 
 /// One kind of file that can be changed on the display.
 pub trait Editor: Sync {
@@ -66,6 +86,38 @@ pub trait Editor: Sync {
         let _ = (text, before);
         Ok(after.to_owned())
     }
+
+    /// Who answers the page about the file at `path`, for an editor whose files aren't read whole. Nothing is read yet.
+    fn answers(&self, path: &Path) -> Option<Box<dyn Answers>> {
+        let _ = path;
+        None
+    }
+}
+
+/// Has a file that isn't read whole, on this computer. It works on a thread of its own, so it may take a while.
+pub trait Answers: Send {
+    /// Makes the file when there is none. One that is there stays as it is.
+    fn create(&mut self) -> Result<(), String>;
+
+    /// Answers the page. What is asked is between the two.
+    fn answer(&mut self, ask: Value) -> Result<Value, String>;
+}
+
+/// What a page has the window do.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Told {
+    /// Goes into the text box. `about` is what it is on, in words, and `lines` are those of the file.
+    Comment {
+        lines: Option<(u32, u32)>,
+        about: String,
+        text: String,
+    },
+    /// Somebody wants to follow a link in the file.
+    Link(String),
+    Say(String),
+    /// Something small that the page gets back the next time that this file is opened.
+    Keep(Value),
 }
 
 /// A file of a page, compressed with gzip.
@@ -91,6 +143,9 @@ pub struct State {
     server: Option<server::Server>,
     #[cfg(not(target_arch = "wasm32"))]
     pages: BTreeMap<(String, String), server::Page>,
+    /// The files that aren't read whole.
+    #[cfg(not(target_arch = "wasm32"))]
+    parts: BTreeMap<(String, String), parts::Part>,
 }
 
 impl State {
@@ -101,7 +156,11 @@ impl State {
     /// Where the page of an editor that runs in a browser is, once the file is open.
     pub fn address(&self, directory: &str, path: &str) -> Option<&str> {
         #[cfg(not(target_arch = "wasm32"))]
-        return self.pages.get(&(directory.to_owned(), path.to_owned())).map(|page| &*page.address);
+        {
+            let place = (directory.to_owned(), path.to_owned());
+            let page = self.pages.get(&place).or(self.parts.get(&place).and_then(|part| part.page.as_ref()));
+            page.map(|page| &*page.address)
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (directory, path);
@@ -139,6 +198,11 @@ pub trait EditorsHost: Host {
 pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
     let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
+    #[cfg(not(target_arch = "wasm32"))]
+    if parts::open(s, editor, &place, false) {
+        poll(s, tx);
+        return;
+    }
     s.editors_mut().files.entry(place).or_insert_with(|| File::open(editor, directory, path)).keep_open();
     poll(s, tx);
 }
@@ -147,6 +211,11 @@ pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx)
 pub fn create<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
     let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
+    #[cfg(not(target_arch = "wasm32"))]
+    if parts::open(s, editor, &place, true) {
+        poll(s, tx);
+        return;
+    }
     s.editors_mut().files.entry(place).or_insert_with(|| File::create(editor, directory, path)).keep_open();
     poll(s, tx);
 }
@@ -154,6 +223,8 @@ pub fn create<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut T
 /// The file isn't on the display any more. What wasn't saved is saved, and then it is forgotten. `Err` says why it has
 /// to stay: something would be lost.
 pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    s.editors_mut().parts.remove(&(directory.to_owned(), path.to_owned()));
     let Some(file) = s.editors_mut().file_mut(directory, path) else { return Ok(()) };
     file.close()?;
     poll(s, tx);
@@ -162,6 +233,10 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
 
 /// The editor with the file, which [`open`] was called for. `session` is whose display it is on.
 pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(part) = s.editors().parts.get(&(directory.to_owned(), path.to_owned())) {
+        return parts::view(s, session, part);
+    }
     let Some(file) = s.editors().file(directory, path) else { panic!("{path} isn't open") };
     frame::view(s, file, |_| match (file.editor().name(), s.editors().address(directory, path)) {
         ("document", _) => docs::view(s, session, file),
@@ -178,6 +253,8 @@ pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -
 /// Takes in answers about files, and that one changed.
 pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     s.editors_mut().files.values_mut().for_each(|file| file.hear(update));
+    #[cfg(not(target_arch = "wasm32"))]
+    s.editors_mut().parts.iter_mut().for_each(|(place, part)| part.hear(place, update));
     poll(s, tx);
 }
 
@@ -188,6 +265,10 @@ pub fn hear_tracker<H: EditorsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
     let mut changed = follow(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        changed |= parts::poll(s, tx);
+    }
     let (mut due, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {
@@ -227,6 +308,9 @@ fn follow<H: EditorsHost>(s: &mut H) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
     let (now, waker) = (s.clock(), s.waker());
+    let fresh = |place: &&(String, String)| !s.editors().pages.contains_key(*place);
+    let kept: BTreeMap<_, _> =
+        s.editors().files.keys().filter(fresh).map(|place| (place.clone(), parts::kept(s, place))).collect();
     let State { files, server, pages, .. } = s.editors_mut();
     pages.retain(|place, _| files.contains_key(place));
     let (mut changed, mut problems) = (false, Vec::new());
@@ -253,8 +337,12 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         }
         let server = server.as_ref().expect("started above");
         let page = pages.entry(place.clone());
-        page.or_insert_with(|| server.page(assets, file.turn(), file.text(), waker.clone()))
-            .show(file.turn(), file.text());
+        page.or_insert_with(|| {
+            let page = server.page(assets, file.turn(), file.text(), waker.clone());
+            kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
+            page
+        })
+        .show(file.turn(), file.text());
     }
     problems.into_iter().for_each(|problem| s.say(problem));
     changed

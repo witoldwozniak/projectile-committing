@@ -34,8 +34,12 @@ impl Temp {
             *was = serde_json::from_value(rows["rows"][0][*column].clone()).unwrap();
         }
         let stamp = reader.stamp.clone();
-        let answer = reader.answer(&Ask::Change { change, stamp })?;
-        Ok(answer["text"].as_str().unwrap().to_owned())
+        // The file is as before after this, so that a test can go on from there.
+        let before = fs::read(&self.0).unwrap();
+        reader.answer(&Ask::Change { change, stamp })?;
+        let after = fs::read_to_string(&self.0).unwrap();
+        fs::write(&self.0, before).unwrap();
+        Ok(after)
     }
 }
 
@@ -283,8 +287,7 @@ fn the_reader_answers_as_the_page_expects() {
         if !state["change"].is_null() {
             let mut change = state["change"].clone();
             change["stamp"] = json!(reader.stamp);
-            let answer = reader.answer(&serde_json::from_value(change).unwrap()).unwrap();
-            fs::write(&file.0, answer["text"].as_str().unwrap()).unwrap();
+            reader.answer(&serde_json::from_value(change).unwrap()).unwrap();
         }
     }
 }

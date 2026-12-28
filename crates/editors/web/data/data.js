@@ -217,8 +217,11 @@ export function data(root, port) {
     paint();
   }
 
-  /** Opens a field over the cell that is picked. `typed` replaces what is in it. */
-  function edit(typed) {
+  /**
+   * Opens a field over the cell that is picked. `typed` replaces what is in it. `refused`: it couldn't be saved, so it
+   * stays there until it is sent again with Enter, or forgotten with Escape.
+   */
+  function edit(typed, refused = false) {
     const cell = picked.row < 0 ? { text: open.columns[picked.column].name } : cellAt(picked.row, picked.column);
     if (!open.changes || cell === undefined) return;
     if (kindOf(cell) === "odd") return port.say("This cell can't be changed here. Ask the agent.");
@@ -247,7 +250,9 @@ export function data(root, port) {
         change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp);
       } else paint();
     };
-    now.addEventListener("blur", () => done(true));
+    now.addEventListener("blur", () => {
+      if (!refused || now.value !== typed) done(true);
+    });
     now.addEventListener("keydown", (event) => {
       event.stopPropagation();
       if (event.isComposing) return;
@@ -268,14 +273,20 @@ export function data(root, port) {
   function change(what, stamp = open.stamp) {
     last = last.then(async () => {
       let from = stamp;
+      let refused = false;
       while (ours.has(from)) from = ours.get(from);
       try {
         const answer = await port.ask({ ask: "change", change: what, stamp: from });
         if (answer.stamp !== from) ours.set(from, answer.stamp);
       } catch (problem) {
-        port.say(problem.message);
+        refused = true;
+        // Somebody who is typing in another cell by now isn't taken out of it.
+        port.say(field && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
       }
       await load();
+      if (!refused || !what.set || field) return;
+      pick(what.set.row ?? -1, what.set.column);
+      edit(what.set.to, true);
     });
     return last;
   }

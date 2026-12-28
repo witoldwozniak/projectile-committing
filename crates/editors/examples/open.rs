@@ -5,7 +5,7 @@
 //! ```
 //!
 //! It reads and writes the files on disk as the adapter does on the server, and says one JSON object a line: where the
-//! page of each file is, how each file stands, and what is said to the user. `keep mine PATH`, `keep theirs PATH` and
+//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` and
 //! `close PATH` are taken from its input.
 
 use std::io::BufRead;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use editors::{Keep, Stands, State};
-use host::{Done, Place, Stage};
+use host::{Done, Insert, Place, Stage};
 use rune::Tx;
 use serde_json::json;
 use types::{Attachment, Command, Refusal, Ticket, Update};
@@ -65,7 +65,7 @@ fn main() {
         // Whoever started this is gone.
         std::process::exit(0);
     });
-    let mut s = Stage::new(State::default(), look::Look::dark(), &[], Place::Home);
+    let mut s = Stage::new(State::default(), look::Look::dark(), &[], Place::Session("ses_try".into()));
     let (start, mut tx) = (Instant::now(), Tx::default());
     for path in &paths {
         if Path::new(&directory).join(path).exists() {
@@ -96,6 +96,11 @@ fn main() {
                     answer.into_iter().for_each(|answer| editors::hear(&mut s, &answer, &mut tx));
                 }
                 Done::Said(words) => println!("{}", json!({"said": words})),
+                Done::Inserted(_, Insert::Comment { path, lines, text }) => {
+                    println!("{}", json!({"comment": {"path": path, "lines": lines, "text": text}}));
+                }
+                Done::Inserted(_, Insert::Text(text)) => println!("{}", json!({"comment": {"text": text}})),
+                Done::Followed(link, _) => println!("{}", json!({"followed": link})),
                 _ => {}
             }
         }
