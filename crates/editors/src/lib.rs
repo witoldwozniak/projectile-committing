@@ -139,6 +139,7 @@ pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx)
     let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
     s.editors_mut().files.entry(place).or_insert_with(|| File::open(editor, directory, path)).keep_open();
+    stay(s, directory, path);
     poll(s, tx);
 }
 
@@ -147,14 +148,36 @@ pub fn create<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut T
     let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
     s.editors_mut().files.entry(place).or_insert_with(|| File::create(editor, directory, path)).keep_open();
+    stay(s, directory, path);
     poll(s, tx);
 }
 
-/// The file isn't on the display any more. What wasn't saved is saved, and then it is forgotten. `Err` says why it has
-/// to stay: something would be lost.
+/// A page that was asked to finish may go on.
+fn stay<H: EditorsHost>(s: &mut H, directory: &str, path: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(page) = s.editors_mut().pages.get(&(directory.to_owned(), path.to_owned())) {
+        page.ask_to_finish(false);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, directory, path);
+}
+
+/// The file isn't on the display any more. What wasn't saved is saved, and then it is forgotten. A page is first asked
+/// to finish and send what the user is in the middle of, such as an open cell. So the page has to live on, out of sight,
+/// until [`State::file`] is `None`: that takes seconds at most. `Err` says why the file has to stay on the display:
+/// something would be lost.
 pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) -> Result<(), String> {
-    let Some(file) = s.editors_mut().file_mut(directory, path) else { return Ok(()) };
-    file.close()?;
+    let now = s.clock();
+    let state = s.editors_mut();
+    let place = (directory.to_owned(), path.to_owned());
+    let Some(file) = state.files.get_mut(&place) else { return Ok(()) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let page = state.pages.get(&place).filter(|page| page.is_seen());
+    #[cfg(target_arch = "wasm32")]
+    let page = None::<()>;
+    file.close(page.is_some(), now)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    page.into_iter().for_each(|page| page.ask_to_finish(true));
     poll(s, tx);
     Ok(())
 }
@@ -187,18 +210,22 @@ pub fn hear_tracker<H: EditorsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
     let mut changed = follow(s);
-    let (mut due, mut back) = (Vec::new(), Vec::new());
+    let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {
-            due.push((place.clone(), command));
+            commands.push((place.clone(), command));
         }
-        if let Some(at) = file.due() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let due = file.last_words().or(file.due());
+        #[cfg(target_arch = "wasm32")]
+        let due = file.due();
+        if let Some(at) = due {
             tx.wake_after(std::time::Duration::from_secs_f64((at - now).max(0.0)));
         }
         back.extend(file.comes_back().map(|why| (place.1.clone(), why)));
     }
-    changed |= !due.is_empty();
-    for ((directory, path), command) in due {
+    changed |= !commands.is_empty();
+    for ((directory, path), command) in commands {
         let ticket = s.send(command.clone());
         s.editors_mut().file_mut(&directory, &path).expect("it was there a moment ago").sent(&command, ticket);
     }
@@ -231,12 +258,18 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
     let (mut changed, mut problems) = (false, Vec::new());
     for (place, file) in files {
         let Some(assets) = file.editor().page() else { continue };
+        // Asked first: what a page sends comes before its word that this was all.
+        let (busy, finished) = pages.get(place).map(server::Page::is_busy).unwrap_or_default();
+        file.set_busy(busy);
         for (sent, text) in pages.get(place).map(server::Page::sent).unwrap_or_default() {
             match file.editor().write(&text, &sent.before, &sent.after) {
                 Ok(text) => file.change(text, sent.turn, now),
                 Err(why) => problems.push(format!("{} didn't take a change in: {why}", file.path)),
             }
             changed = true;
+        }
+        if file.last_words().is_some_and(|until| finished || now >= until) {
+            file.heard_out();
         }
         if !file.is_open() {
             continue;
@@ -255,7 +288,7 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         page.or_insert_with(|| server.page(assets, file.turn(), file.text(), waker.clone())).show(
             file.turn(),
             file.text(),
-            !file.is_saved(),
+            !file.is_on_disk(),
         );
     }
     problems.into_iter().for_each(|problem| s.say(problem));

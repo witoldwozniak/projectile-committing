@@ -31,3 +31,7 @@ tries.
 2. In its Rust module, return `include!("../web/<editor>/dist/assets.rs")` from `Editor::page`, as `whiteboard.rs` does.
 3. Find out what the editor does to fields that it doesn't know. When it writes the file anew, `Editor::write` with
    `merge::onto` takes over only what the user changed.
+4. Give `connect` a `busy` for what is open and in no change yet, such as a cell, and a `finish` that takes it in. A file
+   that is closed waits for that. Call what `connect` returns when something opens or ends, too.
+5. Call `stay()`, so that nothing in an editor from outside leads to its makers' pages. The page's address is a secret:
+   look for links that name it.

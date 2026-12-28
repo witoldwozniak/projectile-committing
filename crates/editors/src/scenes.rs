@@ -30,6 +30,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc", "A document while it is written", size, |look| opened(look, DOC, DOC_TEXT), doc),
         Scene::new("editors/doc-reading", "The same document as it reads", size, reading, doc),
         Scene::new("editors/doc-torn", "The user and an agent changed the same lines", size, torn, doc),
+        Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
     ]
@@ -37,6 +38,19 @@ pub fn scenes() -> Vec<Scene> {
 
 fn doc(s: &Window, _: &mut Cx<Window>) -> El {
     view(s, LIGHTHOUSE_COORDINATOR, FOLDER, DOC)
+}
+
+fn unsaved(look: Look) -> Window {
+    let mut stage = opened(look, DOC, DOC_TEXT);
+    let place = (FOLDER.to_owned(), DOC.to_owned());
+    docs::replace(&mut stage.part.docs.get_mut(&place).expect("it was opened").edit, 0..0, "Draft\n\n");
+    docs::wrote(&mut stage, &place, &mut Tx::default());
+    stage.clock = 60.0;
+    poll(&mut stage, &mut Tx::default());
+    let ticket = types::Ticket(stage.done.len() as u64);
+    let why = types::Refusal::Failed("the disk is full".into());
+    hear(&mut stage, &Update::Refused { ticket, why }, &mut Tx::default());
+    stage
 }
 
 const BOARD: &str = "docs/rooms.excalidraw";
@@ -189,6 +203,17 @@ mod tests {
             assert!(drawn.state.part.docs.values().all(|doc| doc.edit.text.contains(day)));
             assert_eq!(written(&drawn.state).len(), usize::from(button == "mine"));
         }
+    }
+
+    #[test]
+    fn what_wasn_t_saved_can_be_discarded() {
+        let mut drawn = host::draw(unsaved(Look::dark()), SIZE, doc);
+        assert!(host::words(&mut drawn).contains("the disk is full"));
+        assert!(close(&mut drawn.state, FOLDER, DOC, &mut Tx::default()).is_err());
+        host::click(&mut drawn, &format!("discard-{FOLDER}/{DOC}"));
+        assert_eq!(text(&drawn), DOC_TEXT);
+        assert_eq!(close(&mut drawn.state, FOLDER, DOC, &mut Tx::default()), Ok(()));
+        assert!(drawn.state.part.file(FOLDER, DOC).is_none());
     }
 
     #[test]

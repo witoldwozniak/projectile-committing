@@ -12,11 +12,32 @@ export interface Editor {
   /** What counts in `text`, when the editor also changes it by itself later, such as by calculating. As long as that stays
    * the same after a turn was shown, nothing is sent. */
   counts?(text: string): string
+  /** The file is about to be closed: take in what is still open, such as a cell that somebody types in. What `text` says
+   * after that is sent. */
+  finish?(): void | Promise<void>
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
-/** Runs `editor`. Call what it returns whenever something may have changed. */
+/** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
+ * file goes through `follow`. */
+export function stay() {
+  const outside = (event: Event) => {
+    const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
+    if (link && link.origin !== location.origin) event.preventDefault()
+  }
+  for (const kind of ["click", "auxclick"]) document.addEventListener(kind, outside, true)
+  document.addEventListener("submit", (event) => event.preventDefault(), true)
+  window.open = () => null
+}
+const opens = globalThis.window?.open?.bind(window)
+
+/** Opens a link of the user's in a new window that learns nothing about this one. */
+export function follow(link: string) {
+  if (/^(https?|mailto):/i.test(link)) opens?.(link, "_blank", "noopener,noreferrer")
+}
+
+/** Runs `editor`. Call what it returns whenever something may have changed, or a cell or the like opens or ends. */
 export function connect(editor: Editor): () => void {
   // 0 until the window knows this page.
   let viewer = 0
@@ -30,6 +51,7 @@ export function connect(editor: Editor): () => void {
   let shows = false
   let sending: Promise<void> | undefined
   let over = false
+  let told = false
 
   const post = (path: string, body: string) => fetch(path, { method: "POST", body })
 
@@ -57,8 +79,20 @@ export function connect(editor: Editor): () => void {
     }
   }
 
+  /** Tells the window whether the user is in the middle of something. */
+  function tellBusy() {
+    const busy = editor.busy()
+    if (busy === told || !viewer || over) return
+    told = busy
+    post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {
+      // Told anew with the next change.
+      told = !busy
+    })
+  }
+
   function changed() {
     if (shows) return
+    tellBusy()
     touched = true
     sending ??= send().finally(() => {
       sending = undefined
@@ -98,6 +132,23 @@ export function connect(editor: Editor): () => void {
     }
   }
 
+  /** Waits until the file is about to be closed, and sends everything then. */
+  async function last() {
+    while (!viewer) await wait(50)
+    while (!over) {
+      const asked = await fetch(`finish?viewer=${viewer}`).catch(() => undefined)
+      if (asked?.status === 410) return
+      if (asked?.status !== 200) {
+        if (asked?.status !== 204) await wait(1000)
+        continue
+      }
+      await editor.finish?.()
+      changed()
+      while ((touched || sending) && !over) await wait(10)
+      await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
+    }
+  }
+
   /** `undefined` when there is nothing to say. */
   async function answered(asked: Promise<Response>) {
     const answer = await asked
@@ -115,6 +166,7 @@ export function connect(editor: Editor): () => void {
     }
   }
   run()
+  last()
   return changed
 }
 

@@ -11,6 +11,10 @@
 //!   editor calculates from it belongs into the file.
 //! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
 //!   when it opened it, and what the user has made of that since.
+//! - `POST busy?viewer=2&now=1` says that the user is in the middle of something that isn't in any change yet, such as an
+//!   open cell, and `now=0` that they aren't any more.
+//! - `GET finish?viewer=2` is answered with 200 once the file is about to be closed, and with 204 when it wasn't for a
+//!   while. The page then ends what the user is in the middle of, sends it, and says `POST finished?viewer=2`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -57,6 +61,10 @@ struct Desk {
     sent: Vec<(Sent, String)>,
     /// The file was closed.
     gone: bool,
+    busy: bool,
+    /// The page is asked to finish, and has done so.
+    finish: bool,
+    finished: bool,
 }
 
 struct Open {
@@ -119,6 +127,24 @@ pub struct Page {
 }
 
 impl Page {
+    /// Whether anybody ever opened it.
+    pub fn is_seen(&self) -> bool {
+        self.open.desk().viewer > 0
+    }
+
+    /// Whether the user is in the middle of something, and whether the page has finished since it was asked to.
+    pub fn is_busy(&self) -> (bool, bool) {
+        let desk = self.open.desk();
+        (desk.busy, desk.finished)
+    }
+
+    /// Asks the page to end and send what the user is in the middle of, or takes that back.
+    pub fn ask_to_finish(&self, finish: bool) {
+        let mut desk = self.open.desk();
+        (desk.finish, desk.finished) = (finish, false);
+        self.open.turned.notify_all();
+    }
+
     /// What pages sent since the last call, each with the text it was made from.
     pub fn sent(&self) -> Vec<(Sent, String)> {
         std::mem::take(&mut self.open.desk().sent)
@@ -231,6 +257,8 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
             let mut desk = open.desk();
             desk.viewer += 1;
             desk.given.clear();
+            // What another page was in the middle of is lost with it.
+            desk.busy = false;
             open.turned.notify_all();
             Reply::Json(json!({"viewer": desk.viewer}))
         }
@@ -266,6 +294,31 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
             drop(desk);
             (open.waker)();
             NOTHING
+        }
+        (true, "busy" | "finished") => {
+            let mut desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
+                return GONE;
+            }
+            if path == "busy" {
+                desk.busy = number("now") == Some(1);
+            } else {
+                desk.finished = desk.finish;
+            }
+            drop(desk);
+            (open.waker)();
+            NOTHING
+        }
+        (false, "finish") => {
+            let viewer = number("viewer");
+            let waits = |desk: &mut Desk| !desk.gone && viewer == Some(desk.viewer) && (!desk.finish || desk.finished);
+            let waited = open.turned.wait_timeout_while(open.desk(), PATIENCE, waits);
+            let (desk, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+            match () {
+                () if desk.gone || viewer != Some(desk.viewer) => GONE,
+                () if waited.timed_out() => NOTHING,
+                () => Reply::Json(json!({})),
+            }
         }
         (false, path) => {
             let path = if path.is_empty() { "index.html" } else { path };
@@ -350,6 +403,35 @@ mod tests {
             page.show(2, "two", true);
             assert_eq!(waits.join().unwrap().1, r#"{"turn":2,"text":"two","mixed":true}"#);
         });
+    }
+
+    #[test]
+    fn a_page_is_asked_to_finish_and_heard_until_it_has() {
+        let (server, page, woken) = page("one");
+        let at = format!("/{}/", page.token);
+        let to = |method: &str, path: &str, body: &str| ask(&server, method, &format!("{at}{path}"), "", body).0;
+        assert!(!page.is_seen());
+        to("POST", "open", "");
+        to("GET", "next?viewer=1", "");
+        assert!(page.is_seen());
+        assert_eq!(to("POST", "busy?viewer=1&now=1", ""), 204);
+        assert_eq!((page.is_busy(), woken.load(Ordering::Relaxed)), ((true, false), 1));
+        assert_eq!(to("POST", "finished?viewer=1", ""), 204);
+        assert_eq!(page.is_busy(), (true, false), "nobody asked it to");
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| to("GET", "finish?viewer=1", ""));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waits.is_finished());
+            page.ask_to_finish(true);
+            assert_eq!(waits.join().unwrap(), 200);
+        });
+        assert_eq!(to("POST", "change?viewer=1", &change(1)), 204, "it is still heard");
+        assert_eq!(to("POST", "finished?viewer=1", ""), 204);
+        assert!(page.is_busy().1);
+        assert_eq!(page.sent().len(), 1);
+        page.ask_to_finish(false);
+        assert!(!page.is_busy().1, "it goes on when the file is opened again");
+        assert_eq!(to("POST", "busy?viewer=2&now=1", ""), 410);
     }
 
     #[test]
