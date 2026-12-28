@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
 
@@ -39,10 +40,10 @@ let port: number
 let script: string
 const started: Bun.Subprocess[] = []
 
-beforeEach(() => {
+beforeEach(async () => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-start-"))
 	script = join(import.meta.dir, "start.ts")
-	port = 20_000 + Math.floor(Math.random() * 20_000)
+	port = await testPort()
 	mkdirSync(join(home, "bin"))
 	mkdirSync(join(home, ".local/share/projectile-committing/project"), { recursive: true })
 	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
@@ -317,8 +318,10 @@ test("a missing window program becomes a notification", async () => {
 
 test("a window that crashes says why, and the team ends without other windows", async () => {
 	writeFileSync(join(home, "crash"), "")
-	expect(await start("--desktop").exited).toBe(0)
+	const code = await start("--desktop").exited
+	// First, because it says what else went wrong.
 	expect(written("problems")).toContain("the reason")
+	expect(code).toBe(0)
 	expect(await serverRuns()).toBe(false)
 })
 

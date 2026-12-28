@@ -3,6 +3,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { testPort } from "../test-port.ts"
 
 const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups"]
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
@@ -16,7 +17,7 @@ export class TestServer {
 
 	static async start(): Promise<TestServer> {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
-		const port = 20_000 + Math.floor(Math.random() * 20_000)
+		const port = await testPort()
 		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: home,
 			env: {

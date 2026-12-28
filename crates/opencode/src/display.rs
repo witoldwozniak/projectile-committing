@@ -22,8 +22,8 @@ pub const RPC: &str = "command-center.canvas";
 /// The event that brings what changed.
 pub const CHANGED: &str = "rpc.command-center.canvas.changed";
 /// How long the server gets to load the plugins of a folder, and how often it's asked meanwhile.
-const LOADING: Duration = Duration::from_secs(3);
-const AGAIN: Duration = Duration::from_millis(200);
+pub const LOADING: Duration = Duration::from_secs(3);
+pub const AGAIN: Duration = Duration::from_millis(200);
 
 pub struct Question {
     pub ticket: Ticket,
@@ -71,7 +71,7 @@ async fn put(server: &Server, question: &Question) -> Result<Value, WireError> {
 
 /// Whether nobody in the folder knows the plugin. The question loads the folder's plugins when they weren't, and the
 /// server answers this until they are there.
-fn is_unavailable(error: &WireError) -> bool {
+pub fn is_unavailable(error: &WireError) -> bool {
     let WireKind::Status { status: 400, message: Some(message), .. } = &error.kind else { return false };
     message.starts_with("RPC is unavailable")
 }
