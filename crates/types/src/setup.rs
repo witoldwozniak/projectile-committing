@@ -1,0 +1,182 @@
+//! What agents have to work with: the setup for all projects, and what each project changes in it. The window keeps both
+//! in `~/.config/projectile-committing/setups.json` (`format/setups.json`), so nothing private gets into a repository.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// The general setup, and each project's own lines by the project's folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setups {
+    pub general: Setup,
+    pub projects: BTreeMap<String, Setup>,
+}
+
+/// Each entry of a map is a line, and so is each list. In a project's setup only its own lines stand: they win over the
+/// general ones, and taking one out puts the general one back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    /// How far agents may go with a tool, by its command.
+    pub tools: BTreeMap<String, Reach>,
+    /// By name. Not for secrets: these are shown and stored as they are.
+    pub variables: BTreeMap<String, String>,
+    /// By the name of the variable that gets the value when a thread starts.
+    pub secrets: BTreeMap<String, Secret>,
+    /// The commands that are set here, by the name after the slash. Those of a `justfile` are read from it instead.
+    pub commands: BTreeMap<String, ProjectCommand>,
+    /// What runs in a new worktree before its agent starts, one command after the other. `None` in a project's setup:
+    /// the general ones. An empty list: nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_made: Option<Vec<String>>,
+    /// What runs before a worktree is removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_removed: Option<Vec<String>>,
+    /// Whether an MCP server is on. One that isn't here is as the harness has it.
+    pub servers: BTreeMap<String, bool>,
+    /// The same for skills.
+    pub skills: BTreeMap<String, bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    Freely,
+    /// Looks, and asks for the rest. What counts as looking comes with each known tool.
+    LookOnly,
+    AlwaysAsk,
+    Never,
+}
+
+/// Where a secret is, such as `pass://vault/item/field`. Anything else is refused, so that a secret itself can't be stored
+/// by mistake.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Secret(String);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCommand {
+    /// What the list of commands says about it.
+    pub about: String,
+    pub run: String,
+}
+
+/// What was found out about a tool on this computer. It isn't stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tool {
+    /// Its command, such as `gh`.
+    pub name: String,
+    /// `None`: it isn't installed.
+    pub installed: Option<Installed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// `None`: it doesn't tell.
+    pub version: Option<String>,
+    /// `None`: it has no sign-in, or this app doesn't know how to ask.
+    pub signed_in: Option<bool>,
+}
+
+impl TryFrom<String> for Secret {
+    type Error = String;
+
+    /// The error doesn't repeat what was given, because that may be the secret.
+    fn try_from(reference: String) -> Result<Secret, String> {
+        let path = reference.strip_prefix("pass://");
+        let whole =
+            path.is_some_and(|path| path.split('/').count() == 3 && path.split('/').all(|part| !part.is_empty()));
+        if whole {
+            Ok(Secret(reference))
+        } else {
+            Err("a secret has to be a reference: pass://vault/item/field".into())
+        }
+    }
+}
+
+impl From<Secret> for String {
+    fn from(secret: Secret) -> String {
+        secret.0
+    }
+}
+
+impl Secret {
+    pub fn reference(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Setups {
+    /// What holds in the project in the folder `home`.
+    pub fn of(&self, home: &str) -> Setup {
+        let Some(own) = self.projects.get(home) else { return self.general.clone() };
+        fn over<T: Clone>(general: &BTreeMap<String, T>, own: &BTreeMap<String, T>) -> BTreeMap<String, T> {
+            general.iter().chain(own).map(|(name, line)| (name.clone(), line.clone())).collect()
+        }
+        let general = &self.general;
+        let mut setup = Setup {
+            tools: over(&general.tools, &own.tools),
+            variables: over(&general.variables, &own.variables),
+            secrets: over(&general.secrets, &own.secrets),
+            commands: over(&general.commands, &own.commands),
+            worktree_made: own.worktree_made.clone().or_else(|| general.worktree_made.clone()),
+            worktree_removed: own.worktree_removed.clone().or_else(|| general.worktree_removed.clone()),
+            servers: over(&general.servers, &own.servers),
+            skills: over(&general.skills, &own.skills),
+        };
+        // One variable has one source: the project's own, whichever kind it is.
+        setup.variables.retain(|name, _| !own.secrets.contains_key(name));
+        setup.secrets.retain(|name, _| !own.variables.contains_key(name));
+        setup
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret(reference: &str) -> Result<Secret, String> {
+        Secret::try_from(reference.to_owned())
+    }
+
+    #[test]
+    fn a_secret_itself_is_refused_and_not_repeated() {
+        assert_eq!(secret("pass://work/mail/password").unwrap().reference(), "pass://work/mail/password");
+        for wrong in ["hunter2", "pass://", "pass://work/mail", "pass://work//password", "https://a/b/c"] {
+            // The same words for each, so nothing of what was given is in them.
+            assert_eq!(
+                secret(wrong).unwrap_err(),
+                "a secret has to be a reference: pass://vault/item/field",
+                "{wrong}"
+            );
+        }
+        let read = serde_json::from_str::<Setup>(r#"{"secrets": {"TOKEN": "hunter2"}}"#).unwrap_err().to_string();
+        assert!(!read.contains("hunter2"), "{read}");
+    }
+
+    #[test]
+    fn a_projects_own_line_wins_and_can_be_put_back() {
+        let line = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        let general = Setup {
+            tools: BTreeMap::from([("gh".into(), Reach::AlwaysAsk), ("just".into(), Reach::Freely)]),
+            secrets: BTreeMap::from([("TOKEN".into(), secret("pass://a/b/c").unwrap())]),
+            worktree_made: Some(vec!["just setup".into()]),
+            ..Setup::default()
+        };
+        let own = Setup {
+            tools: BTreeMap::from([("gh".into(), Reach::Never)]),
+            variables: line("TOKEN", "none"),
+            worktree_made: Some(Vec::new()),
+            ..Setup::default()
+        };
+        let mut setups = Setups { general: general.clone(), projects: BTreeMap::from([("/a".into(), own)]) };
+        let found = setups.of("/a");
+        assert_eq!((found.tools["gh"], found.tools["just"]), (Reach::Never, Reach::Freely));
+        assert_eq!((&found.variables, found.secrets.len()), (&line("TOKEN", "none"), 0));
+        assert_eq!(found.worktree_made, Some(Vec::new()));
+        assert_eq!(setups.of("/b"), general);
+        setups.projects.insert("/a".into(), Setup::default());
+        assert_eq!(setups.of("/a"), general);
+    }
+}
