@@ -867,7 +867,7 @@ impl Service {
             let by = Mark { by: Author::Program(NAME.into()), at: self.wall };
             // No record of the tracker, but told in the same way.
             let id = types::tracker::new_id(&content);
-            let record = Record { id, revision: 0, made: by.clone(), changed: by, content };
+            let record = Record { id, revision: 0, changed_from: Some(0), made: by.clone(), changed: by, content };
             let history = self.memory.now.history.clone();
             self.known().waiting.push(Waiting { record, history, to: None, sent: None });
         }
