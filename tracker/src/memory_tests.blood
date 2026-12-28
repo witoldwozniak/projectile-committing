@@ -32,6 +32,10 @@ priv fn Kept.put(mut kept: Kept, id: str, move record: Option<Record>) -> u64 {
 layer Store.Memory: Store {
     let state: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept { entries: [], latest: 0 })
 
+    fn history() -> str fails { StoreError } { "a-history" }
+
+    fn settle() fails { StoreError } {}
+
     fn latest() -> u64 fails { StoreError } { state.with { kept => kept.latest } }
 
     fn find(id: str) -> Option<Entry> fails { StoreError } {

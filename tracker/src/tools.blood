@@ -30,7 +30,9 @@ priv const SAVE_SCHEMA: str = """
     """
 
 priv const REMOVE_SCHEMA: str = """
-    {"type":"object","required":["id"],"properties":{"id":{"type":"string","description":"The id of the record"}}}
+    {"type":"object","required":["id","revision"],"properties":{
+    "id":{"type":"string","description":"The id of the record"},
+    "revision":{"type":"integer","description":"The revision of it that you read"}}}
     """
 
 priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
@@ -42,10 +44,10 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "save",
-            "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts, winner and against hold the ids of records. You can suggest a rule, and only the user can switch it on. The kinds and their fields:\n${explained()}",
+            "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts, winner and against hold the ids of records. You can change issues and tasks of everybody, and of the rest only what you made yourself. You can suggest a rule, and only the user can switch it on. Projects are made by the user, and so is the choice in a duel. The kinds and their fields:\n${explained()}",
             mcp.Schema.parse(SAVE_SCHEMA)?,
         ),
-        mcp.Tool.new("remove", "Removes a record from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),
+        mcp.Tool.new("remove", "Removes a record that you made from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),
     ]
 }
 
@@ -104,7 +106,10 @@ priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { 
             "save" => save_tool(arguments, agent)?
             "remove" => {
                 let .Some(id) = text_in(arguments, "id") else { fail Problem.Invalid { message: "Name the id of the record." } }
-                remove(id, agent)?
+                let .Some(revision) = revision_in(arguments)? else {
+                    fail Problem.Invalid { message: "Name the revision of the record that you read." }
+                }
+                remove(id, revision, agent)?
                 "$id is removed."
             }
             _ => fail Problem.Unknown { message: "There is no tool ${call.name}." }
@@ -113,8 +118,8 @@ priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { 
     } catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("The arguments aren't JSON.")
         Problem.Conflict { message, record } => mcp.Tool.Result.error(
-            if record is .Some(now) { "$message Nothing was saved. This is how it is now: ${now.as_json()}" }
-            else { "$message Nothing was saved." },
+            if record is .Some(now) { "$message Nothing was changed. This is how it is now: ${now.as_json()}" }
+            else { "$message Nothing was changed." },
         )
         problem => mcp.Tool.Result.error(problem.words())
     }
@@ -144,7 +149,8 @@ priv fn list_tool(arguments: std.json.Value) -> str needs { Store } fails { Prob
     let start = std.num.min(skip, total)
     let end = start + std.num.min(limit, total - start)
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"revision\":${all.revision},\"total\":$total,")
+    push_head(all, mut out)
+    out.push_str("\"total\":$total,")
     if end < total { out.push_str("\"next\":{\"skip\":$end},") }
     out.push_str("\"records\":[")
     for i in start..end {

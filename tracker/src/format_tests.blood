@@ -53,7 +53,7 @@ fn replay(server: http.TestServer, name: str, example: std.json.Value) -> (std.j
     let request = http.TestReq.new(
         match method { "PUT" => .Put, "DELETE" => .Delete, "POST" => .Post, _ => .Get },
         text_at(asked, "path"),
-    )
+    ).host("127.0.0.1:4098")
     let headers = at(asked, "headers")
     if headers is .Object { keys, .. } {
         for i in 0..keys.len() { request = request.header(keys.get(i), text_at(headers, keys.get(i))) }
@@ -77,7 +77,7 @@ layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestC
         let step = http.Exchange.pull(meta, flight, mut out)
         if step != .Wait { return step }
         match waits.fetch_add(1, .AcqRel) {
-            0 => { assert (try remove("reaction_2", .User)) is .Ok(_) }
+            0 => { assert (try remove("reaction_2", 15, .User)) is .Ok(_) }
             1 => std.sys.Clock.TestControl.advance(std.time.millis(15_000))
             _ => return .Done
         }
@@ -90,7 +90,7 @@ layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestC
 test "every example is answered as the format says" {
     let names = [
         "health", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
-        "not-allowed", "create", "changes", "remove", "conflict-removed", "change", "conflict", "tool-list", "tool-list-more", "tool-nobody",
+        "not-allowed", "create", "changes", "remove", "conflict-used", "conflict-removed", "change", "conflict", "conflict-remove", "tool-list", "tool-list-more", "tool-nobody",
         "tool-rule", "tool-save", "tool-remove", "create-again", "create-against",
     ]
     let (samples, examples, files) = provide { std.sys.Host } {
@@ -100,7 +100,7 @@ test "every example is answered as the format says" {
     // `access.json` is the file with the tokens, and no call.
     assert files == names.len() + 1
     provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens()), Meanwhile } {
-        prepare()?
+        prepare(.None, "history_1")?
         fill(samples)?
         let server = http.TestServer.new()?
         let chosen = ""

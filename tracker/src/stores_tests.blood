@@ -4,14 +4,14 @@ namespace tracker
 @derive(Copy, Show)
 enum Step {
     Save { which: u64, position: u64, from: u64, by_agent: bool }
-    Remove { which: u64 }
+    Remove { which: u64, from: u64 }
     List { in_order: bool }
     Changes { after: u64 }
 }
 
 fn draw_step(mut dice: std.rand.Rng) -> Step {
     match dice.below(6) {
-        0 => .Remove { which: dice.below(3) }
+        0 => .Remove { which: dice.below(3), from: dice.below(8) }
         1 => .List { in_order: dice.below(2) == 0 }
         2 => .Changes { after: dice.below(12) }
         _ => .Save { which: dice.below(3), position: dice.below(3), from: dice.below(8), by_agent: dice.below(2) == 0 }
@@ -31,7 +31,9 @@ fn carry_out(steps: Vec<Step>) -> Vec<str> needs { Store, std.sys.Clock, std.sys
                     .Err(problem) => problem.words()
                 }
             }
-            .Remove { which } => if (try remove("issue_$which", .User)) is .Ok(_) { "removed" } else { "not removed" }
+            .Remove { which, from } => {
+                match (try remove("issue_$which", from, .User)) { .Ok(_) => "removed", .Err(problem) => problem.words() }
+            }
             .List { in_order } => {
                 match (try list(Question { kind: if in_order { .Some("issue") } else { .None } })) {
                     .Ok(list) => list.as_json()
@@ -59,7 +61,7 @@ test "both stores answer the same, whatever is asked in whatever order" (seed: u
     for _ in 0..ROUNDS {
         let steps = [draw_step(mut dice) for _ in 0..STEPS]
         let ours = provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
-            prepare()?
+            prepare(.None, "a-history")?
             carry_out(steps)
         }
         let other = provide { std.sys.Clock.Test, Store.Memory } { carry_out(steps) }

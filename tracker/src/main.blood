@@ -6,8 +6,12 @@ namespace tracker
 priv const TICK_MS: u64 = 100
 /// How long answers may still take to arrive once the tracker stops. Streams of changes end then.
 priv const DRAIN_MS: u64 = 1_000
-/// The longest body of a call.
-priv const LONGEST_BODY: u64 = 4 * 1024 * 1024
+/// The most connections at once. There are a few programs, each with one or two.
+priv const MOST_CONNECTIONS: u64 = 256
+/// How long a connection may take to send a whole call, and how long it may stay open without one.
+priv const PATIENCE_MS: u64 = 10_000
+/// How long a port may stay taken. After a crash the system holds on to it for a moment.
+priv const PORT_WAIT_NS: u64 = 2_000_000_000
 
 /// The work tracker of Projectile Committing.
 @derive(cli.Command)
@@ -41,12 +45,54 @@ pub fn read_access(text: str) -> (u16, Tokens) fails { Stop } {
     (port.to_u16(), Tokens { window, delivery, agents })
 }
 
-/// Makes the file for the records if it isn't there, for the user's eyes only. SQLite's files beside it follow its rights.
+/// Takes away the rights of everybody but the user.
 priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(path)? { return }
     let file = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move file)
     std.sys.set_file_mode(file, 0o600)?
+}
+
+/// Makes the file with the records if there is none, and refuses one that can't be what this program left there.
+///
+/// A new one is made under another name and gets its own when it is complete. So a file without anything in it is never
+/// one that was just begun: something emptied it.
+priv fn ready_records(records: str, note: Option<Note>, fresh: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, StoreError, sql.Error }
+{
+    if std.sys.Fs.exists(records)? {
+        if std.sys.Fs.stat(records)?.len == 0 {
+            fail StoreError { message: "$records is empty, so something has deleted what was in it. Put a backup in its place, or remove the file to start with no records." }
+        }
+        for path in [records.clone(), "$records-wal", "$records-shm"] {
+            if std.sys.Fs.exists(path)? { make_private(path)? }
+        }
+        return
+    }
+    if std.sys.Fs.exists("$records-wal")? {
+        fail StoreError { message: "$records is gone, but the last changes to it are still in $records-wal. Put the file or a backup back. For a backup, or to start with no records, remove $records-wal too." }
+    }
+    let new = "$records.new"
+    for path in [new.clone(), "$new-wal", "$new-shm"] {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    }
+    make_private(new)?
+    provide { sql.sqlite.Open(new, .{}) } { prepare(note, fresh)? }
+    std.sys.Fs.rename(new, records)?
+}
+
+priv fn listen(port: u16) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { StoreError } {
+    let start = std.sys.Clock.now()
+    loop {
+        match (try http.listen(port)) {
+            .Ok(listener) => return move listener
+            .Err(std.sys.IoError { kind, .. }) => {
+                if std.sys.Clock.now() > start + PORT_WAIT_NS {
+                    fail StoreError { message: "It can't listen at port $port: $kind." }
+                }
+            }
+        }
+        std.time.sleep(std.time.millis(20))
+    }
 }
 
 /// The file with the address and the tokens is for the user's eyes only.
@@ -74,7 +120,12 @@ priv fn serve(listener: std.os.Fd)
     }
     fails { std.sys.IoError }
 {
-    let options = http.ServeOptions { config: http.Config { max_body: LONGEST_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    let options = http.ServeOptions { 
+        config: http.Config { max_body: LONGEST_BODY + 1, idle_ms: PATIENCE_MS }
+        max_conns: MOST_CONNECTIONS
+        tick_ms: .Some(TICK_MS)
+        drain_ms: DRAIN_MS
+    }
     http.serve_exchange_on(listener, options) catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         // The addresses stand in this program, so only a mistake in it leads here.
@@ -99,25 +150,27 @@ pub fn main() -> u8 {
                 fail StoreError { message: "Another tracker already uses $records." }
             }
             defer lock.release()
-            let listener = http.listen(port) catch {
-                std.sys.IoError { kind, .. } => fail StoreError { message: "It can't listen at port $port: $kind." }
-            }
+            let listener = listen(port)?
             defer std.sys.Net.close_quiet(move listener)
-            make_private(records)?
+            let beside = "$records.note"
+            let note = read_note(beside)
+            let fresh = new_id("history") catch { problem => fail StoreError { message: problem.words() } }
+            ready_records(records, note, fresh)?
             provide {
-                sql.sqlite.Open(records, .{}), Store.Sqlite, Server(tokens), Stopping(signals),
+                sql.sqlite.Open(records, .{}), Store.Sqlite, Store.Noted(beside), Server(tokens), Stopping(signals),
                 http.WorkerLane.None, http.PipeLane.None, http.SseHub.None,
             } {
-                prepare()?
+                prepare(note, fresh)?
+                write_note(beside, Note { history: Store.history()?, revision: Store.latest()? })
                 serve(listener)?
             }
             0
         } catch {
             Stop { message } => report("$access can't be used: $message.")
-            StoreError { message } => report(message)
+            StoreError { message, .. } => report(message)
             std.sys.IoError { path, kind } => report("$path: $kind.")
             std.Malformed { .. } => report("$access isn't text.")
-            error => report("The records in $records couldn't be opened: $error.")
+            error => report("$records is damaged or is no SQLite file ($error). Put a backup in its place, or move it away to start with no records.")
         }
     }
 }

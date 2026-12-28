@@ -628,23 +628,78 @@ fn a_reaction() -> types::tracker::Change {
 
 #[test]
 fn what_could_not_be_saved_when_the_window_closed_is_sent_by_the_next_one() {
-    use types::tracker::Change;
+    use types::tracker::{Change, Update};
     let mut app = app();
     app.quit();
     assert_eq!(app.kept.part(UNSAVED), None, "nothing was left");
     // `Nowhere` refuses all of it.
     app.save(a_reaction());
-    app.save(Change::Remove { id: "issue_1".into() });
+    app.save(Change::Remove { id: "issue_1".into(), revision: 1 });
     app.quit();
     let left = app.kept.part(UNSAVED).expect("it is kept").clone();
-    assert_eq!(unsaved::kept(&left).unwrap(), [a_reaction(), Change::Remove { id: "issue_1".into() }]);
+    assert_eq!(unsaved::kept(&left).unwrap(), [a_reaction(), Change::Remove { id: "issue_1".into(), revision: 1 }]);
 
+    // The tracker isn't there yet when the next window starts, so nothing is sent and nothing lost.
     let mut next = self::app();
-    next.keep(UNSAVED, left);
+    let (tracker, told) = Told::new();
+    next.tracker = Box::new(tracker);
+    next.keep(UNSAVED, left.clone());
     next.save_what_was_left();
-    assert!(next.unsaved.waits() && next.kept.part(UNSAVED).unwrap().is_null(), "sent once");
     next.listen(&mut Tx::default());
-    assert!(!next.unsaved.waits() && next.problem.is_some(), "now somebody can read why it was refused");
+    assert!(told.borrow().sent.is_empty());
+    assert_eq!(next.kept.part(UNSAVED), Some(&left));
+
+    // It is there, and goes away before it has answered.
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    next.listen(&mut Tx::default());
+    assert_eq!(told.borrow().sent.len(), 2);
+    assert_eq!(next.kept.part(UNSAVED), Some(&left), "until there is an answer");
+    let gone = types::Refusal::Failed("nobody".into());
+    told.borrow_mut().news.extend([
+        Update::Offline("gone".into()),
+        Update::Refused { ticket: Ticket(1), why: gone.clone() },
+        Update::Refused { ticket: Ticket(2), why: gone },
+    ]);
+    next.listen(&mut Tx::default());
+    assert_eq!(next.kept.part(UNSAVED), Some(&left));
+
+    // It is back, makes one and refuses the other for good.
+    told.borrow_mut().news.extend([
+        Update::All(Vec::new()),
+        Update::Done(Ticket(3)),
+        Update::Refused { ticket: Ticket(4), why: types::Refusal::Changed("issue_1 was changed since.".into()) },
+    ]);
+    next.listen(&mut Tx::default());
+    assert_eq!(told.borrow().sent[2..], [a_reaction(), Change::Remove { id: "issue_1".into(), revision: 1 }]);
+    assert!(next.kept.part(UNSAVED).unwrap().is_null() && !next.unsaved.waits());
+    assert_eq!(next.problem.as_deref(), Some("Not saved: the removal of an issue. issue_1 was changed since."));
+}
+
+/// A tracker that says what the test tells it to.
+struct Told(std::rc::Rc<std::cell::RefCell<Script>>);
+
+#[derive(Default)]
+struct Script {
+    sent: Vec<types::tracker::Change>,
+    news: Vec<types::tracker::Update>,
+}
+
+impl Told {
+    fn new() -> (Told, std::rc::Rc<std::cell::RefCell<Script>>) {
+        let script = std::rc::Rc::<std::cell::RefCell<Script>>::default();
+        (Told(script.clone()), script)
+    }
+}
+
+impl Tracker for Told {
+    fn connect(&mut self, _: types::Waker) {}
+    fn send(&mut self, change: types::tracker::Change) -> Ticket {
+        self.0.borrow_mut().sent.push(change);
+        Ticket(self.0.borrow().sent.len() as u64)
+    }
+    fn poll(&mut self) -> Vec<types::tracker::Update> {
+        std::mem::take(&mut self.0.borrow_mut().news)
+    }
 }
 
 #[test]

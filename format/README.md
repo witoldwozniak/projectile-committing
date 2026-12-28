@@ -44,8 +44,8 @@ The program that delivers to agents starts the tracker, and starts it again when
    folder as the only argument. It writes the tracker's standard error to `tracker.log` there, also what Blood says when it
    ends the process. The tracker never writes a token there.
 3. The tracker reads `tracker.json`, listens at that address only, and keeps the records in `tracker.sqlite` in the same
-   folder. If the file is missing, isn't in the format or has wider rights, if the port is taken, or if another tracker uses
-   the same records, it says so and ends with status 1.
+   folder. If the file is missing, isn't in the format or has wider rights, if the port is taken, if another tracker uses
+   the same records, or if the records are damaged, empty or changed by a newer tracker, it says so and ends with status 1.
 4. `SIGTERM` ends it after the call that it is answering, with status 0. Streams of changes end then, within about a second.
    After that `tracker.json` is removed. After a crash the tracker is started again with the same file, because OpenCode
    got the token for agents when it started.
@@ -62,8 +62,9 @@ who made a change, so nobody can sign a change with somebody else's name:
 | `agents` | OpenCode, for the tools of agents | `/mcp` only | `{"agent": "<session>"}` |
 
 The tokens keep out web pages and other users of the computer. They don't keep out an agent whose commands run as the
-user, because that agent can read the file. The tracker refuses any call with an `Origin` header, which only a browser
-sends.
+user, because that agent can read the file. The tracker refuses any call with an `Origin` header, which only a
+browser sends, and any that is sent to another `Host` than `127.0.0.1` or `localhost`. It looks at all of this before it
+reads a body.
 
 ### Records
 
@@ -86,15 +87,17 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `post` | What an agent wrote to another agent, or to a project's main channel |
 | `rule` | What agents keep to from now on, for a project or for all, and the message it came from. Agents only suggest one |
 
-- Whoever makes a record chooses its `id`: the kind, `_`, and at least 16 random letters or digits. The ids in the
-  examples are shorter, to be read. The tracker refuses other characters.
+- Whoever makes a record chooses its `id`: the kind, `_`, and letters or digits, at most 128 characters in all. They
+  should be at least 16 random ones, so that no two are the same. The tracker doesn't check that, and the examples are
+  shorter.
+- `made.by` is the author of the words, and `changed.by` whoever touched them last. What agents may change is under
+  [The tools of agents](#the-tools-of-agents), and it keeps `made.by` true.
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
-- A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or
-  a rule of a project that isn't there. When a project's own record is removed, the others stay.
-  A rule can name one that it contradicts in `against` (`tracker/create-against.json`). That one has to be there when it is
-  named, and the name stays when it is removed later. The tracker doesn't check
-  sessions and messages, because it knows nothing of the harness.
+- A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
+  project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
+  one has to be there too. Both are checked when they are named. When what was named is removed later, the record stays and
+  can still be changed. The tracker doesn't check sessions and messages, because it knows nothing of the harness.
 
 ### Calls
 
@@ -102,8 +105,8 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 |---|---|---|
 | `GET /v1/records` | All records, with the number of the last change. `kind`, `project`, `session` and `message` narrow it down | `tracker/list.json`, `tracker/list-some.json`, `tracker/list-project.json`, `tracker/list-session.json` |
 | `GET /v1/records/{id}` | One record | `tracker/get.json`, `tracker/unknown.json` |
-| `PUT /v1/records/{id}` | Makes or changes a record, and answers with it | `tracker/create.json`, `tracker/change.json`, `tracker/conflict.json`, `tracker/conflict-removed.json`, `tracker/invalid.json` |
-| `DELETE /v1/records/{id}` | Nothing (204) | `tracker/remove.json` |
+| `PUT /v1/records/{id}` | Makes or changes a record, and answers with it | `tracker/create.json`, `tracker/change.json`, `tracker/conflict.json`, `tracker/conflict-removed.json`, `tracker/conflict-used.json`, `tracker/create-again.json`, `tracker/invalid.json` |
+| `DELETE /v1/records/{id}?revision={number}` | Nothing (204) | `tracker/remove.json`, `tracker/conflict-remove.json` |
 | `GET /v1/changes?after={number}` | Changes as they happen | `tracker/changes.json` |
 
 What narrows a list down:
@@ -116,56 +119,92 @@ What narrows a list down:
 - Several at once give what fits all of them. The tracker refuses anything else after the `?`, and a kind that it doesn't
   know.
 
-With `kind=issue` or `kind=task`, a list is sorted by `position`, and with `kind=event` by `at`. Every other list is sorted
-by the time that the records were made, whatever kinds are in it. Two that are equal in that are sorted by `id`.
+With `kind=issue` or `kind=task`, a list is sorted by `position`, and with `kind=event` by `at`. Every other list is
+sorted by the time that the records were made, whatever kinds are in it. Two that are equal in that are sorted by `id`.
 
-`PUT` names the `revision` that the change was made from, or 0 for a new record. When the record has changed since, the
-answer is 409 with the record as it is, and nothing is saved. When it was removed since, the answer is 409 too, with
-`null` as the record. Of a removed record the tracker keeps the id and
-the number of the removal, for `/v1/changes` and for good. That doesn't stop a `PUT` with revision 0 from making the record
-again (`tracker/create-again.json`). A `PUT` that repeats the last one (the same fields, by the
-same author, from the same revision) answers like the first, so a caller that got no answer can send it again. An answer
-comes only after the change is safely on disk.
+`PUT` names the `revision` that the change was made from, or 0 for a new record, and `DELETE` the one that the removal was
+made from. When the record has changed since, the answer is 409 with the record as it is, and nothing is done. So a change
+that is sent late undoes nothing newer.
 
-What goes wrong is said with a status, a name for the program and a message for the person: 400 `invalid`, 401
-`signed_out` (`tracker/signed-out.json`), 403 `not_allowed` (`tracker/not-allowed.json`), 404 `unknown`, 409 `conflict`,
-and 500 `failed` when the tracker itself couldn't, such as on a full disk. A body can have at most 4 MiB.
+Of a removed record the tracker keeps the id and the number of the removal, for `/v1/changes` and for good:
+
+- `PUT` answers 409 with `null` as the record, also with revision 0 (`tracker/conflict-used.json`): the id was used. Whoever
+  wants to make the record again names the number of its removal as the revision, and shows with it that they know of the
+  removal (`tracker/create-again.json`).
+- `DELETE` answers 204, because it is gone. For an id that never was, the answer is 404.
+
+Both can be sent again when the answer got lost. A `PUT` that repeats the last one (the same fields, by the same author,
+from the same revision) answers like the first. An answer comes only after the change is safely on disk.
+
+What goes wrong is said with a status, and a body with the name of the problem for a program and a message for a person:
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid` | The request isn't in the format (`tracker/invalid.json`) |
+| 405, 411, 413 | `invalid` | The address doesn't take this method, the body doesn't say how long it is, or it is longer than 4 MiB |
+| 401 | `signed_out` | No token, or a wrong one (`tracker/signed-out.json`) |
+| 403 | `not_allowed` | The token isn't for this (`tracker/not-allowed.json`), or the call comes from a web page or for another host |
+| 404 | `unknown` | No such record or address (`tracker/unknown.json`) |
+| 409 | `conflict` | It has changed since. `record` has it as it is, or `null` |
+| 500 | `failed` | The tracker couldn't, such as on a full disk, and nothing is saved |
+| 500 | `unsure` | It may be saved, but the disk didn't confirm it. Sending the same change again is safe, and is confirmed only when all is on disk |
+
+What isn't HTTP at all, or has a head of more than 8 KiB, gets a status and no such body.
+
+### When the records are replaced
+
+`history` in `GET /v1/health` and in a list names the row of changes that the numbers count. It stays the same when the
+tracker is started again, and becomes another one when an older file took the place of the records, such as a backup. The
+same numbers are used a second time then. So a reader that keeps a number while it is away keeps `history` too, and lists
+everything again when it is another one.
 
 ### Changes as they happen
 
-`GET /v1/changes?after=N` first sends every change after number N, then each new one, as
-[server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html). A reader lists the records, then
-listens from the list's `revision`, and misses nothing. After a break it goes on from the last id it saw, also with the
-`Last-Event-ID` header. A number that the tracker hasn't reached is `invalid`: its file is
-another one, such as an older backup, and the reader lists everything again. A record that changed twice may come once, as it
-is now. A removed one comes with `null`. A
-comment line comes every 15 seconds, so a reader that hears nothing for 30 connects again.
+`GET /v1/changes?after=N` first sends every change after number N, then each new one, as [server-sent
+events](https://html.spec.whatwg.org/multipage/server-sent-events.html). A reader lists the records, then listens from
+the list's `revision`, and misses nothing. After a break it goes on from the last id it saw, also with the
+`Last-Event-ID` header. A number that the tracker hasn't reached is `invalid`, and the reader lists everything again. A
+record that changed twice may come once, as it is now. A removed one comes with `null`. A comment line comes every 15
+seconds, so a reader that hears nothing for 30 connects again.
 
-The program that delivers to agents keeps the last number it is done with, and builds the id of the message for the agent
-from the record's id and revision. OpenCode adds a message with the same id only once, so doing a change again after a
-crash delivers nothing twice.
+The program that delivers to agents keeps the last number it is done with, and builds the id of the message for the
+agent from `history` and the record's id and revision. OpenCode adds a message with the same id only once, so doing a
+change again after a crash delivers nothing twice.
 
 ### The tools of agents
 
 OpenCode reaches the tracker as an MCP server at `/mcp` ("streamable HTTP", with the protocol versions `2025-06-18` to
-`2026-07-28`), with the `agents` token as a header in its settings. It puts the session that calls a tool into the call's `_meta`, under
-`ai.opencode/sessionID`. That is how the tracker knows which agent it is. It refuses a call without it
-(`tracker/tool-nobody.json`). It doesn't know the agent's role: whoever needs that asks the harness about the session.
+`2026-07-28`), with the `agents` token as a header in its settings. It puts the session that calls a tool into the
+call's `_meta`, under `ai.opencode/sessionID`. That is how the tracker knows which agent it is. It refuses a call
+without it (`tracker/tool-nobody.json`). It doesn't know the agent's role: whoever needs that asks the harness about the
+session.
 
 | Tool | Arguments | Example |
 |---|---|---|
 | `list` | Those of `GET /v1/records`, `limit` and `skip` | `tracker/tool-list.json`, `tracker/tool-list-more.json` |
 | `save` | `kind`, `fields`, and `id` with `revision` to change one | `tracker/tool-save.json` |
-| `remove` | `id` | `tracker/tool-remove.json` |
+| `remove` | `id`, and the `revision` that was read | `tracker/tool-remove.json` |
 
-An agent can suggest a rule, and change or remove one that is still suggested. The tracker refuses it a rule in any other
-state (`tracker/tool-rule.json`), so nothing becomes a rule without the user.
+What agents may do is less than what the user may, so that nobody's words are changed under their name. The user and our
+own programs may do everything.
+
+| Kind | Make | Change | Remove |
+|---|---|---|---|
+| `event`, `report`, `reaction`, `reply`, `bookmark`, `reminder`, `edit`, `forward`, `post` | Yes | Their own | Their own |
+| `issue`, `task` | Yes | Everybody's | Their own |
+| `duel` | Without a `choice` | Their own, until the user has chosen, and never the `choice` | Their own, until the user has chosen |
+| `rule` | Only as `suggested` | Their own while it is suggested | Their own while it is suggested |
+| `project` | No | No | No |
+
+Their own is what the same session made. The rest is refused (`tracker/tool-rule.json`), so nothing becomes a rule without
+the user.
 
 The names are short, because a harness puts the server's name in front: `tracker_list` in OpenCode, with a server named
 `tracker`. `list` gives at most 100 records at once. When it leaves any out, `total` says how many there are, and
 `next` which `skip` gives the next ones. If `revision` is another one then, the list has changed in between.
 
-They answer with the same JSON as the HTTP calls, as text. A refusal comes as a text with `isError`.
+`list` answers with a list and `save` with the record, in the same JSON as the HTTP calls, as text. `remove` answers
+with a sentence. A refusal is a sentence too, with `isError`. After a conflict it has the record as it is now behind it.
 
 ## The display
 
@@ -197,10 +236,10 @@ the agents' own. An editor's file and a PDF are files too.
 ## The settings
 
 What the user chose for the whole app is in `~/.config/projectile-committing/settings.json`, or where `XDG_CONFIG_HOME`
-puts that folder: `settings.json`. The window writes the file, always whole, by putting a new one in its place. The program
-that delivers to agents reads it at its start and when it changes, and never writes it. A field that isn't there has the
-value it starts with, and those are in `crates/types/src/settings.rs`. A file with a mistake in it is an error that the
-user is told of, because the next change would overwrite it.
+puts that folder: `settings.json`. The window writes the file, always whole, by putting a new one in its place. The
+program that delivers to agents reads it at its start and when it changes, and never writes it. A field that isn't there
+has the value it starts with, and those are in `crates/types/src/settings.rs`. A file with a mistake in it is an error
+that the user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
 differ, and they win over the general ones. A secret is always a reference and never a value, and a reader refuses

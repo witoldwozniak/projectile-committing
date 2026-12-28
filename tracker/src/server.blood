@@ -12,6 +12,9 @@ priv const REMOVE: u32 = 5
 priv const CHANGES: u32 = 6
 priv const TOOLS: u32 = 7
 
+/// The longest body of a call.
+pub const LONGEST_BODY: u64 = 4 * 1024 * 1024
+
 /// How long nothing is said on `/v1/changes` before a comment shows that the tracker is still there.
 priv const QUIET_MS: u64 = 15_000
 /// How many changes are written at once. The rest follows.
@@ -34,7 +37,7 @@ priv struct Listener {
 
 pub fn Problem.words(problem: Problem) -> str {
     match problem {
-        .Invalid { message } | .NotAllowed { message } | .Unknown { message } | .Failed { message } => message.clone()
+        .Invalid { message } | .NotAllowed { message } | .Unknown { message } | .Failed { message } | .Unsure { message } => message.clone()
         .Conflict { message, .. } => message.clone()
         .SignedOut => "Sign in with the token from tracker.json."
     }
@@ -48,7 +51,12 @@ priv fn Problem.response(problem: Problem) -> http.Response {
         .Unknown { .. } => (404, "unknown")
         .Conflict { .. } => (409, "conflict")
         .Failed { .. } => (500, "failed")
+        .Unsure { .. } => (500, "unsure")
     }
+    refusal(status, name, problem)
+}
+
+priv fn refusal(status: u16, name: str, problem: Problem) -> http.Response {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"error\":\"$name\",\"message\":")
     std.json.push_str(mut out, problem.words())
@@ -73,6 +81,39 @@ priv fn signed_in(req: http.Request, tokens: Tokens) -> Option<Author> fails { P
     if same(token, tokens.delivery) { return .Some(.Program { name: "delivery" }) }
     if same(token, tokens.agents) { return .None }
     fail Problem.SignedOut
+}
+
+/// Whether the call was sent to this computer. A web page that gives its own address ours can't hide its name here.
+priv fn meant_for_us(host: str) -> bool {
+    let end = host.find(":") ?? host.len()
+    let name = host[..end]
+    name == "127.0.0.1" || name == "localhost"
+}
+
+/// Everything that is known before the body of a call is read. Nobody without a token gets the tracker to keep one.
+/// `None` stands for a call that needs no sign-in, or for the agents.
+priv fn admit(meta: http.RequestMeta, req: http.Request, tokens: Tokens) -> Option<Author> fails { Problem } {
+    if req.header("origin") is .Some(_) { fail Problem.NotAllowed { message: "Web pages can't use the tracker." } }
+    if !meant_for_us(req.header("host") ?? "") { fail Problem.NotAllowed { message: "The tracker is only at 127.0.0.1." } }
+    if meta.route_id == HEALTH { return .None }
+    let author = signed_in(req, tokens)?
+    if author is .None && meta.route_id != TOOLS && meta.match_status != 405 {
+        fail Problem.NotAllowed { message: "This token is for the tools of agents only." }
+    }
+    if author is .Some(_) && meta.route_id == TOOLS {
+        fail Problem.NotAllowed { message: "This token isn't for the tools of agents." }
+    }
+    author
+}
+
+/// A body that is too long or that doesn't say how long it is.
+priv fn wrong_length(req: http.Request) -> Option<http.Response> {
+    if req.header("transfer-encoding") is .Some(_) {
+        return .Some(refusal(411, "invalid", .Invalid { message: "Say with Content-Length how long the body is." }))
+    }
+    let length = std.num.parse_u64(req.header("content-length") ?? "0") ?? 0
+    if length <= LONGEST_BODY { return .None }
+    .Some(refusal(413, "invalid", .Invalid { message: "The body is longer than $LONGEST_BODY bytes." }))
 }
 
 priv fn question_of(req: http.Request) -> Question fails { Problem } {
@@ -100,6 +141,14 @@ priv fn save_call(req: http.Request, author: Author) -> http.Response needs { St
     json(200, save(id, kind, fields, revision, author)?.as_json())
 }
 
+/// The revision that a removal is made from.
+priv fn revision_of(req: http.Request) -> u64 fails { Problem } {
+    let query = query_of(req)?
+    let wrong: Problem = .Invalid { message: "Name the revision that the removal is made from, with ?revision=." }
+    if query.len() != 1 || query[0].0 != "revision" { fail wrong }
+    std.num.parse_u64(query[0].1) catch { _ => fail wrong }
+}
+
 /// The number after which the changes are wanted. A reader that lost the connection says it in a header.
 priv fn after_of(req: http.Request) -> u64 needs { Store } fails { Problem } {
     let wanted = req.header("last-event-id")
@@ -111,7 +160,7 @@ priv fn after_of(req: http.Request) -> u64 needs { Store } fails { Problem } {
     }
     let .Some(text) = wanted else { fail Problem.Invalid { message: "Say after which number, with ?after=." } }
     let after = std.num.parse_u64(text) catch { _ => fail Problem.Invalid { message: "\"$text\" is no number of a change." } }
-    let latest = Store.latest() catch { StoreError { message } => fail Problem.Failed { message } }
+    let latest = Store.latest() catch { error => fail problem_of(error) }
     // Its numbers are from another file, such as one from before a backup came back. It has to list everything again.
     if after > latest { fail Problem.Invalid { message: "There is no change number $after yet, the last one is $latest." } }
     after
@@ -140,31 +189,36 @@ pub layer Server(tokens: Tokens): http.Exchange needs { Store, std.sys.Clock, st
         b.add(.Post, "/mcp", TOOLS)?
     }
 
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let admitted = try admit(meta, req, tokens)
+        if move admitted is .Err(problem) { return .Reply(problem.response()) }
+        if wrong_length(req) is .Some(answer) { .Reply(answer) } else { .Proceed }
+    }
+
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         try {
-            if req.header("origin") is .Some(_) {
-                fail Problem.NotAllowed { message: "Web pages can't use the tracker." }
+            let signed_in = admit(meta, req, tokens)?
+            // An MCP client asks with GET whether there is a stream for it, and takes only 405 for a no.
+            if meta.match_status == 405 {
+                let allowed = (http.unmatched_response(req) ?? http.Response.status(405)).header("allow") ?? ""
+                let answer = refusal(405, "invalid", .Invalid { message: "This address takes only $allowed." })
+                return .Reply(answer.with_header("Allow", allowed))
             }
             if meta.route_id == HEALTH {
-                return .Reply(json(200, "{\"program\":\"projectile-committing-tracker\",\"format\":$FORMAT}"))
-            }
-            let author = signed_in(req, tokens)?
-            // An MCP client asks with GET whether there is a stream for it, and takes only 405 for a no.
-            if meta.match_status == 405 { return .Reply(http.unmatched_response(req) ?? http.Response.status(405)) }
-            if author is .None && meta.route_id != TOOLS {
-                fail Problem.NotAllowed { message: "This token is for the tools of agents only." }
+                let history = Store.history() catch { error => fail problem_of(error) }
+                let body = "{\"program\":\"projectile-committing-tracker\",\"format\":$FORMAT,\"history\":${std.json.encode(history)}}"
+                return .Reply(json(200, body))
             }
             if meta.route_id == TOOLS {
-                if author is .Some(_) { fail Problem.NotAllowed { message: "This token isn't for the tools of agents." } }
                 let answer = answer_tools(req.body_bytes()) catch { error => fail Problem.Failed { message: error.message } }
                 return .Reply(if answer is .Some(text) { json(200, text) } else { http.Response.empty(202) })
             }
-            let author = author ?? fail Problem.SignedOut
+            let author = signed_in ?? fail Problem.SignedOut
             match meta.route_id {
                 LIST => .Reply(json(200, list(question_of(req)?)?.as_json()))
                 SAVE => .Reply(save_call(req, author)?)
                 REMOVE => {
-                    remove(req.param(0) ?? "", author)?
+                    remove(req.param(0) ?? "", revision_of(req)?, author)?
                     .Reply(http.Response.no_content())
                 }
                 GET => .Reply(json(200, get(req.param(0) ?? "")?.as_json()))

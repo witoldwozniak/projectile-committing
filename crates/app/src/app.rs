@@ -18,7 +18,7 @@ use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, S
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
-use crate::unsaved::{self, Unsaved};
+use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
 pub const NAME: &str = "Projectile Committing";
@@ -136,18 +136,31 @@ impl App {
         self.attach(waker);
     }
 
-    /// Sends again what the last window couldn't save.
+    /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until
+    /// then.
     fn save_what_was_left(&mut self) {
-        let Some(left) = self.kept.part(UNSAVED).filter(|left| !left.is_null()) else { return };
-        match unsaved::kept(left) {
-            Ok(changes) => {
-                for change in changes {
-                    self.save(change);
-                }
-                self.keep(UNSAVED, Value::Null);
-            }
-            // It stays there, because nobody else has it.
+        match self.kept.part(UNSAVED).map_or(Ok(Vec::new()), unsaved::kept) {
+            Ok(changes) => self.unsaved.take_over(changes),
             Err(problem) => self.say(problem),
+        }
+    }
+
+    /// Takes in what became of the window's own changes.
+    fn answered(&mut self, update: &types::tracker::Update) {
+        if let types::tracker::Update::All(_) = update {
+            self.unsaved.send_left(|change| self.tracker.send(change));
+        }
+        let offline = self.store.records.offline.is_some();
+        let told = match self.unsaved.heard(update, offline) {
+            None => return,
+            Some(Answered::New(told)) => told,
+            Some(Answered::Kept(told)) => {
+                self.keep(UNSAVED, self.unsaved.still_kept());
+                told
+            }
+        };
+        if let Some(told) = told {
+            self.problem = Some(told);
         }
     }
 
@@ -212,11 +225,8 @@ impl App {
         news.iter().for_each(|update| self.hear(update, tx));
         for update in self.tracker.poll() {
             changed = true;
-            self.unsaved.heard(&update);
-            if let types::tracker::Update::Refused { why, .. } = &update {
-                self.problem = Some(why.words().to_owned());
-            }
             self.store.records.apply(update.clone());
+            self.answered(&update);
             conversation::hear_tracker(self, &update, tx);
             text_box_part::hear_tracker(self, &update, tx);
             approvals::hear_tracker(self, &update, tx);

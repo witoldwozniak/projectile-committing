@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn nothing_looks_saved() {
         let mut tracker = Nowhere::default();
-        let ticket = tracker.send(Change::Remove { id: "issue_1".into() });
+        let ticket = tracker.send(Change::Remove { id: "issue_1".into(), revision: 1 });
         let news = tracker.poll();
         assert!(matches!(&news[..], [Update::Refused { ticket: about, .. }] if *about == ticket));
         assert!(tracker.poll().is_empty());

@@ -25,11 +25,27 @@ pub struct Field {
     pub needed: bool = true
 }
 
+/// What agents may do with the records of a kind. The user and our own programs may do everything.
+@derive(Copy, Eq, Show)
+pub enum Agents {
+    /// Make some, and change and remove their own.
+    Own
+    /// Make some, change anybody's, and remove their own.
+    Share
+    /// Make some and change and remove their own, until the user has chosen. The choice is the user's.
+    Prepare
+    /// Suggest some, and change and remove their own while they are only suggested.
+    Suggest
+    /// Only read them.
+    Read
+}
+
 pub struct Kind {
     pub name: str
     pub fields: Vec<Field>
     /// The field that a list of this kind is sorted by, instead of the time that the records were made.
     pub sorted_by: Option<str> = .None
+    pub agents: Agents = .Own
 }
 
 /// What was wrong with a body, for a person to read.
@@ -71,6 +87,7 @@ pub fn kinds() -> Vec<Kind> {
         Kind {
             name: "project"
             fields: [must("name", .Text), must("directory", .Text), must("state", word(["active", "paused", "finished"]))]
+            agents: .Read
         },
         Kind {
             name: "issue"
@@ -84,6 +101,7 @@ pub fn kinds() -> Vec<Kind> {
                 must("position", .Number),
             ]
             sorted_by: .Some("position")
+            agents: .Share
         },
         Kind {
             name: "task"
@@ -103,6 +121,7 @@ pub fn kinds() -> Vec<Kind> {
                 must("position", .Number),
             ]
             sorted_by: .Some("position")
+            agents: .Share
         },
         Kind {
             name: "event"
@@ -129,6 +148,7 @@ pub fn kinds() -> Vec<Kind> {
                 must("kind_of_work", .Text),
                 may("choice", .Either { words: ["tie", "none"], fields: [must("winner", .Text)] }),
             ]
+            agents: .Prepare
         },
         Kind {
             name: "report"
@@ -159,6 +179,7 @@ pub fn kinds() -> Vec<Kind> {
                 may("project", .Text), must("text", .Text), must("state", word(["suggested", "on", "off"])), must("from", message()),
                 may("against", .Text),
             ]
+            agents: .Suggest
         },
     ]
 }

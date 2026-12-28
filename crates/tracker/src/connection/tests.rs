@@ -7,11 +7,15 @@ use types::tracker::Tokens;
 
 use super::*;
 
+fn tokens() -> Tokens {
+    Tokens { window: "w".into(), agents: "a".into(), delivery: "d".into() }
+}
+
 /// A tracker that gives each caller the next answer, and then stops.
 fn answering(answers: Vec<String>) -> (tempfile::Folder, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let tokens = Tokens { window: "w".into(), agents: "a".into(), delivery: "d".into() };
+    let tokens = tokens();
     let folder = tempfile::Folder::new();
     std::fs::write(folder.access(), serde_json::to_string(&Access { url, tokens }).unwrap()).unwrap();
     let asked = thread::spawn(move || {
@@ -89,7 +93,7 @@ fn connected(folder: &tempfile::Folder) -> Connection {
 
 #[test]
 fn a_kind_from_a_newer_tracker_is_left_out_and_the_rest_arrives() {
-    let list = json!({"revision": 2, "records": [record("lamp_1", 1, "lamp"), record("reaction_1", 2, "reaction")]});
+    let list = json!({"history": "h", "revision": 2, "records": [record("lamp_1", 1, "lamp"), record("reaction_1", 2, "reaction")]});
     let change = |revision: u64, record: Value| {
         let id = record["id"].clone();
         format!(
@@ -110,18 +114,32 @@ fn a_kind_from_a_newer_tracker_is_left_out_and_the_rest_arrives() {
     assert_eq!(asked.join().unwrap()[2], "GET /v1/changes?after=2 HTTP/1.1");
 }
 
+/// What a connection hears that can't read its tracker, and makes sure that a change is refused and never sent.
+fn refused_at_once(folder: &tempfile::Folder) -> Vec<Update> {
+    let mut connection = connected(folder);
+    let mut all = heard(&mut connection, |heard| !heard.is_empty());
+    let (start, ticket) = (Instant::now(), connection.send(Change::Remove { id: "issue_1".into(), revision: 1 }));
+    all.extend(heard(&mut connection, |heard| heard.iter().any(|update| matches!(update, Update::Refused { .. }))));
+    assert!(start.elapsed() < PATIENCE, "nobody waits for what doesn't end by itself");
+    assert!(
+        all.iter().any(|u| matches!(u, Update::Refused { ticket: about, why: Refusal::Failed(_) } if *about == ticket))
+    );
+    all
+}
+
 #[test]
 fn a_known_kind_that_cannot_be_read_is_said() {
-    let list = json!({"revision": 1, "records": [record("issue_1", 1, "issue")]});
-    let (folder, _asked) = answering(vec![health(FORMAT), whole(200, &list)]);
-    let heard = heard(&mut connected(&folder), |heard| !heard.is_empty());
+    let list = json!({"history": "h", "revision": 1, "records": [record("issue_1", 1, "issue")]});
+    let (folder, asked) = answering(vec![health(FORMAT), whole(200, &list)]);
+    let heard = refused_at_once(&folder);
+    assert_eq!(asked.join().unwrap().len(), 2, "and no change");
     assert!(matches!(&heard[0], Update::Offline(why) if why.contains("issue_1")), "{heard:?}");
 }
 
 #[test]
 fn a_tracker_with_another_format_is_not_listened_to() {
     let (folder, _asked) = answering(vec![health(FORMAT + 1)]);
-    let heard = heard(&mut connected(&folder), |heard| !heard.is_empty());
+    let heard = refused_at_once(&folder);
     assert!(matches!(&heard[0], Update::Offline(why) if why.contains("Update the older one")), "{heard:?}");
 }
 
@@ -129,7 +147,7 @@ fn a_tracker_with_another_format_is_not_listened_to() {
 fn without_a_tracker_a_change_is_refused_at_once() {
     let folder = tempfile::Folder::new();
     let mut connection = connected(&folder);
-    let ticket = connection.send(Change::Remove { id: "issue_1".into() });
+    let ticket = connection.send(Change::Remove { id: "issue_1".into(), revision: 1 });
     let heard = heard(&mut connection, |heard| heard.len() == 2);
     let refused = heard.iter().find_map(|update| match update {
         Update::Refused { ticket: about, why } if *about == ticket => Some(why),
@@ -138,15 +156,52 @@ fn without_a_tracker_a_change_is_refused_at_once() {
     assert!(matches!(refused, Some(Refusal::Failed(why)) if why.contains("isn't running")), "{heard:?}");
 }
 
+/// Makes a change at a tracker that the window can read, and gives the answers one after the other.
+fn made(answers: Vec<String>) -> (Result<Until, Refusal>, Vec<String>) {
+    let nobody = answers.is_empty();
+    let (folder, asked) = answering(answers);
+    while nobody && !asked.is_finished() {
+        thread::yield_now();
+    }
+    let mut connection = Connection::new(folder.access());
+    let (shared, _to_send) = connection.start.take().unwrap();
+    shared.seen().reach = Reach::There(read(&folder.access()).unwrap());
+    let content = serde_json::from_value(json!({"kind": "reaction", "fields": record("", 0, "")["fields"]})).unwrap();
+    let made = make(&shared, Change::Save { id: "reaction_1".into(), content, revision: 0 });
+    (made, asked.join().unwrap())
+}
+
 #[test]
 fn a_change_whose_answer_got_lost_is_sent_again() {
-    let folder = tempfile::Folder::new();
-    let (other, asked) = answering(vec![String::new(), whole(200, &record("reaction_1", 7, "reaction"))]);
-    std::fs::rename(other.access(), folder.access()).unwrap();
-    let content = serde_json::from_value(json!({"kind": "reaction", "fields": record("", 0, "")["fields"]})).unwrap();
-    let made = make(&folder.access(), Change::Save { id: "reaction_1".into(), content, revision: 0 });
+    let unsure = whole(500, &json!({"error": "unsure", "message": "the disk"}));
+    let (made, asked) = made(vec![String::new(), unsure, whole(200, &record("reaction_1", 7, "reaction"))]);
     assert!(matches!(made, Ok(Until::Revision(7))));
-    assert_eq!(asked.join().unwrap(), ["PUT /v1/records/reaction_1 HTTP/1.1"; 2]);
+    assert_eq!(asked, ["PUT /v1/records/reaction_1 HTTP/1.1"; 3]);
+}
+
+#[test]
+fn what_may_have_been_saved_is_never_said_to_have_failed() {
+    // The first call arrived, and after that nobody is there any more.
+    let (lost, _) = made(vec![String::new()]);
+    assert!(matches!(&lost, Err(Refusal::Unsure(_))), "{:?}", lost.err());
+    let (refused, _) = made(vec![whole(400, &json!({"error": "invalid", "message": "no"}))]);
+    assert_eq!(refused.err(), Some(Refusal::Failed("no".into())));
+    let (nobody, _) = made(Vec::new());
+    assert!(matches!(&nobody, Err(Refusal::Failed(_))), "{:?}", nobody.err());
+}
+
+#[test]
+fn what_was_confirmed_is_done_also_when_the_connection_breaks_before_the_window_hears_of_it() {
+    let mut connection = Connection::new("nowhere".into());
+    let (shared, _to_send) = connection.start.take().unwrap();
+    shared.pass_on(1, Update::All(Vec::new()));
+    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens() });
+    shared.wait(Ticket(1), Until::Revision(2));
+    assert_eq!(connection.poll().len(), 1);
+    shared.lost(for_now("gone".into()), true);
+    shared.wait(Ticket(2), Until::Revision(3));
+    let done = [Update::Offline("gone".into()), Update::Done(Ticket(1)), Update::Done(Ticket(2))];
+    assert_eq!(connection.poll(), done);
 }
 
 #[test]
@@ -155,6 +210,7 @@ fn a_change_is_done_when_the_window_has_seen_it() {
     let (shared, _to_send) = connection.start.take().unwrap();
     let read = |id: &str, revision| Box::new(serde_json::from_value(record(id, revision, "reaction")).unwrap());
     shared.pass_on(4, Update::All(vec![*read("reaction_1", 4)]));
+    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens() });
     shared.wait(Ticket(1), Until::Revision(6));
     shared.wait(Ticket(2), Until::Gone("reaction_1".into()));
     shared.wait(Ticket(3), Until::Revision(4));

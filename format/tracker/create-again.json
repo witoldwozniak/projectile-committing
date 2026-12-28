@@ -1,5 +1,5 @@
 {
-  "about": "Makes a record again that was removed. The tracker keeps no more of it than its id and the number of the removal, so this is a new one.",
+  "about": "Makes a record again that was removed. The revision is the number of its removal, so whoever does it knows of that.",
   "request": {
     "method": "PUT",
     "path": "/v1/records/reaction_2",
@@ -8,7 +8,7 @@
       "content-type": "application/json"
     },
     "body": {
-      "revision": 0,
+      "revision": 16,
       "kind": "reaction",
       "fields": {
         "on": {

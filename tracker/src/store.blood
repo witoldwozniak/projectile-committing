@@ -58,9 +58,15 @@ pub struct Wanted {
 @derive(Show)
 pub struct StoreError {
     pub message: str
+    /// It may have been done all the same.
+    pub unsure: bool = false
 }
 
 pub service Store {
+    /// Names the row of changes that the numbers count. It is another one when an older file took the place of this one.
+    fn history() -> str fails { StoreError }
+    /// Makes sure that everything there is safe, after a change of which that isn't known.
+    fn settle() fails { StoreError }
     /// The number of the last change.
     fn latest() -> u64 fails { StoreError }
     fn find(id: str) -> Option<Entry> fails { StoreError }

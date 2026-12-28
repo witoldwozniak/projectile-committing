@@ -29,6 +29,7 @@ priv fn migrations() -> Vec<sql.Migration> {
                 CREATE INDEX records_by_kind ON records(kind);
                 CREATE INDEX records_by_project ON records(project);
                 CREATE INDEX records_by_message ON records(session, message);
+                CREATE TABLE history(id TEXT NOT NULL);
                 """
         },
     ]
@@ -75,20 +76,92 @@ priv fn broken(doing: str, error: sql.Error) -> StoreError {
     StoreError { message: "The tracker's file couldn't be $doing: $error." }
 }
 
-/// Makes the table in a new file. Runs before anything else.
-pub fn prepare() needs { sql.Db } fails { StoreError } {
-    let _ = sql.migrate(migrations()) catch { error => fail broken("opened", error) }
+/// What stands beside the file: how far its changes had come.
+@derive(std.Json, Eq, Show)
+pub struct Note {
+    pub history: str
+    pub revision: u64
+}
+
+/// Refuses a file that a newer tracker has changed. This one would write rows without what it doesn't know of.
+priv fn refuse_newer() needs { sql.Db } fails { sql.Error, StoreError } {
+    let tables = sql"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()?
+    if tables == 0 { return }
+    let theirs = sql"SELECT coalesce(max(version), 0) FROM schema_migrations".scalar<i64>()?
+    let known = migrations()
+    let ours = known[known.len() - 1].version
+    if theirs > ours {
+        fail StoreError {
+            message: "A newer version of Projectile Committing has changed the records (theirs is version $theirs, this one knows $ours). Update Projectile Committing and start it again. Nothing was changed."
+        }
+    }
+}
+
+/// Makes the tables in a new file, or checks an old one. Runs before anything else.
+///
+/// `note` is what stood beside the file, and `fresh` names a new history. The history goes on only if the file has come
+/// at least as far as the note says. Otherwise an older one took its place, and its numbers will be used a second time.
+pub fn prepare(note: Option<Note>, fresh: str) needs { sql.Db } fails { StoreError } {
+    try {
+        refuse_newer()?
+        let _ = sql.migrate(migrations())?
+        let history = sql"SELECT id FROM history".scalar_opt<str>()?
+        let revision = sql"SELECT coalesce(max(revision), 0) FROM records".scalar<u64>()?
+        let goes_on = match (history, note) {
+            (.Some(id), .Some(said)) => said.history == id && said.revision <= revision
+            _ => false
+        }
+        if !goes_on {
+            sql.tx_write(|mut tx: sql.Tx| -> () {
+                let _ = tx.exec(sql"DELETE FROM history")?
+                let _ = tx.exec(sql"INSERT INTO history(id) VALUES($fresh)")?
+            })?
+        }
+    } catch {
+        StoreError { message, unsure } => fail StoreError { message, unsure }
+        error => fail StoreError {
+            message: "The records are damaged or are no SQLite file ($error). Put a backup in their place, or move them away to start with none."
+        }
+    }
 }
 
 /// Each commit is on disk before it is confirmed. The package opens a file with less than that, and does it again when
 /// it replaces a connection that broke, so this comes before every change.
 priv fn safely() needs { sql.sqlite.Sqlite } fails { sql.Error } { sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")? }
 
+/// A change broke. If it broke while it was brought to disk, it may be there all the same.
+priv fn broke(error: sql.Error, was_committing: bool, doubt: std.sync.Atomic<bool>) -> StoreError {
+    if !was_committing { return broken("written", error) }
+    doubt.store(true, .Release)
+    StoreError { message: "It isn't known whether this was saved: the disk didn't confirm it ($error).", unsure: true }
+}
+
+/// After a doubt, writes everything into the main file and waits for the disk, so that nothing depends on what failed.
+priv fn settle(doubt: std.sync.Atomic<bool>) needs { sql.sqlite.Sqlite } fails { StoreError } {
+    if !doubt.load(.Acquire) { return }
+    let still = "It isn't known whether the last changes are saved"
+    let status = try {
+        safely()?
+        sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+    } catch { error => fail StoreError { message: "$still: the disk doesn't confirm them ($error).", unsure: true } }
+    if status.busy != 0 { fail StoreError { message: "$still: another program reads the file. Try again.", unsure: true } }
+    doubt.store(false, .Release)
+}
+
 priv fn next_revision(tx: sql.Tx) -> i64 needs { sql.Db } fails { sql.Error } {
     tx.scalar<i64>(sql"SELECT coalesce(max(revision), 0) + 1 FROM records")?
 }
 
 pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite } {
+    /// Whether a change may stand in the file without being safe on disk.
+    let doubt: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn history() -> str fails { StoreError } {
+        sql"SELECT id FROM history".scalar<str>() catch { error => fail broken("read", error) }
+    }
+
+    fn settle() fails { StoreError } { settle(doubt)? }
+
     fn latest() -> u64 fails { StoreError } {
         sql"SELECT coalesce(max(revision), 0) FROM records".scalar<u64>() catch { error => fail broken("read", error) }
     }
@@ -128,6 +201,8 @@ pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite } {
     }
 
     fn write(record: Record) -> u64 fails { StoreError } {
+        settle(doubt)?
+        let committing = false
         try {
             safely()?
             sql.tx_write(|mut tx: sql.Tx| -> u64 {
@@ -135,19 +210,23 @@ pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite } {
                 let about = record.about
                 let _ = tx.exec(sql"DELETE FROM records WHERE id = ${record.id}")?
                 let _ = tx.exec(sql"INSERT INTO records(${sql.frag(COLUMNS)}) VALUES(${record.id}, $revision, ${record.from}, ${record.made.by}, ${record.made.at}, ${record.changed.by}, ${record.changed.at}, ${record.kind}, ${record.fields}, ${about.project}, ${about.session}, ${about.message}, ${about.order})")?
+                committing = true
                 revision.to_u64()
             })?
-        } catch { error => fail broken("written", error) }
+        } catch { error => fail broke(error, committing, doubt) }
     }
 
     fn remove(id: str) -> u64 fails { StoreError } {
+        settle(doubt)?
+        let committing = false
         try {
             safely()?
             sql.tx_write(|mut tx: sql.Tx| -> u64 {
                 let revision = next_revision(tx)?
                 let _ = tx.exec(sql"UPDATE records SET revision = $revision, from_revision = 0, made_by = '', made_at = 0, changed_by = '', changed_at = 0, kind = NULL, fields = NULL, project = NULL, session = NULL, message = NULL, place = NULL WHERE id = $id")?
+                committing = true
                 revision.to_u64()
             })?
-        } catch { error => fail broken("written", error) }
+        } catch { error => fail broke(error, committing, doubt) }
     }
 }

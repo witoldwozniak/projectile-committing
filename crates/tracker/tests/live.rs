@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::fs::Permissions;
-use std::net::TcpListener;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -189,7 +190,8 @@ fn every_kind_of_record_goes_there_and_back() {
     late.until("the list", |late| late.records.iter().count() == list.records.len());
 
     for record in list.records.iter().rev() {
-        let ticket = window.connection.send(Change::Remove { id: record.id.clone() });
+        let revision = window.records.get(&record.id).unwrap().revision;
+        let ticket = window.connection.send(Change::Remove { id: record.id.clone(), revision });
         window.until("the removal", |window| window.done(ticket));
         assert!(window.records.get(&record.id).is_none());
         other.until("the removal", |other| other.records.get(&record.id).is_none());
@@ -204,6 +206,8 @@ fn a_change_from_an_old_revision_is_refused() {
     window.save("issue_1", issue("First"), 0);
     window.save("issue_1", issue("Second"), 2);
     let late = Change::Save { id: "issue_1".into(), content: issue("Late"), revision: 2 };
+    assert!(matches!(window.refused(late), Refusal::Changed(_)));
+    let late = Change::Remove { id: "issue_1".into(), revision: 2 };
     assert!(matches!(window.refused(late), Refusal::Changed(_)));
     let lost = Change::Save { id: "reaction_1".into(), content: issue("Lost"), revision: 0 };
     assert!(matches!(window.refused(lost), Refusal::Failed(why) if why.contains("issue_")));
@@ -315,6 +319,165 @@ fn it_says_why_it_cannot_start() {
     let whole = std::fs::read_to_string(other.join("tracker.json")).unwrap();
     std::fs::write(other.join("tracker.json"), &whole[..whole.len() - 2]).unwrap();
     refused(&other, "isn't in the format");
+}
+
+/// Sends bytes to the tracker, and gives back what it answers until it ends the connection.
+fn raw(tracker: &Running, bytes: &str) -> String {
+    let access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();
+    let start = Instant::now();
+    // It may just be starting.
+    let mut stream = loop {
+        match TcpStream::connect(access.url.strip_prefix("http://").unwrap()) {
+            Ok(stream) => break stream,
+            Err(e) => assert!(start.elapsed() < Duration::from_secs(10), "{e}"),
+        }
+        sleep(Duration::from_millis(20));
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let bytes = bytes.replace("TOKEN", &access.tokens.window).replace("AGENTS", &access.tokens.agents);
+    stream.write_all(bytes.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    // It may close while bytes are still under way, which ends in an error after the answer.
+    stream.read_to_end(&mut answer).ok();
+    String::from_utf8(answer).unwrap()
+}
+
+/// Its status, and the name of the problem.
+fn refusal(answer: &str) -> (u16, String) {
+    let status = answer.split(' ').nth(1).unwrap_or_else(|| panic!("{answer:?}")).parse().unwrap();
+    let body = answer.split_once("\r\n\r\n").unwrap().1;
+    let body: serde_json::Value = serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {answer}"));
+    (status, body["error"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn nobody_without_a_token_gets_it_to_wait_for_a_body() {
+    let tracker = Running::start();
+    let host = "Host: 127.0.0.1\r\n";
+    let long = "Content-Length: 4000000\r\n\r\n{";
+    // Each of them promises a body that never comes, and gets its answer all the same.
+    let start = Instant::now();
+    for (head, wanted) in [
+        ("PUT /v1/records/issue_1", (401, "signed_out")),
+        ("PUT /v1/nothing", (401, "signed_out")),
+        ("POST /v1/records", (401, "signed_out")),
+        ("POST /mcp", (401, "signed_out")),
+    ] {
+        let (status, error) = refusal(&raw(&tracker, &format!("{head} HTTP/1.1\r\n{host}{long}")));
+        assert_eq!((status, &*error), wanted, "{head}");
+    }
+    let signed_in = format!("PUT /v1/records/issue_1 HTTP/1.1\r\n{host}Authorization: Bearer TOKEN\r\n");
+    let too_long = raw(&tracker, &format!("{signed_in}Content-Length: 5000000\r\n\r\n"));
+    assert_eq!(refusal(&too_long), (413, "invalid".into()));
+    let no_length = raw(&tracker, &format!("{signed_in}Transfer-Encoding: chunked\r\n\r\n"));
+    assert_eq!(refusal(&no_length), (411, "invalid".into()));
+    let elsewhere = raw(
+        &tracker,
+        "GET /v1/records HTTP/1.1\r\nHost: tracker.example\r\nAuthorization: Bearer TOKEN\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(refusal(&elsewhere), (403, "not_allowed".into()));
+    assert!(start.elapsed() < Duration::from_secs(9), "it waited for a body");
+}
+
+#[test]
+fn idle_connections_do_not_keep_others_out_for_long() {
+    let tracker = Running::start();
+    let access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();
+    let mut window = tracker.window();
+    window.save("project_1", project(), 0);
+    let address = access.url.strip_prefix("http://").unwrap();
+    let idle: Vec<_> = (0..600).filter_map(|_| TcpStream::connect(address).ok()).collect();
+    assert!(idle.len() > 256);
+    // A window that hears nothing new for longer than a connection may be idle keeps its stream of changes.
+    sleep(Duration::from_secs(17));
+    window.listen();
+    window.save("issue_1", issue("Light a room"), 0);
+    assert!(!window.heard.iter().any(|update| matches!(update, Update::Offline(_))), "{:?}", window.heard);
+    drop(idle);
+}
+
+#[test]
+fn it_starts_again_at_once_at_the_same_port_after_a_crash() {
+    let mut tracker = Running::start();
+    let mut window = tracker.window();
+    window.save("project_1", project(), 0);
+    for round in 0..15 {
+        tracker.kill();
+        tracker.start_again();
+        window.save(&format!("issue_{round}"), issue("Light a room"), 0);
+        assert!(tracker.program.try_wait().unwrap().is_none(), "it gave up");
+    }
+}
+
+/// What `GET /v1/health` says about the history of the records.
+fn history(tracker: &Running) -> String {
+    let start = Instant::now();
+    let mut answer = String::new();
+    // For a moment after a crash, the system still takes calls for the program that is gone.
+    while answer.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no answer");
+        answer = raw(tracker, "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    }
+    let body = answer.split_once("\r\n\r\n").unwrap().1;
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    body["history"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn readers_can_tell_that_an_older_file_took_the_place_of_the_records() {
+    let mut tracker = Running::start();
+    let mut window = tracker.window();
+    window.save("project_1", project(), 0);
+    let backup = tracker.folder.join("backup.sqlite");
+    sqlite(&tracker.records(), &format!(".backup '{}'", backup.display()));
+    window.save("issue_1", issue("Later"), 0);
+    let first = history(&tracker);
+    tracker.kill();
+    tracker.start_again();
+    assert_eq!(history(&tracker), first, "a crash changes nothing");
+
+    tracker.kill();
+    for end in ["-wal", "-shm"] {
+        std::fs::remove_file(tracker.folder.join(format!("tracker.sqlite{end}"))).ok();
+    }
+    std::fs::copy(&backup, tracker.records()).unwrap();
+    tracker.start_again();
+    assert_ne!(history(&tracker), first);
+}
+
+#[test]
+fn records_that_cannot_be_its_own_are_left_alone_and_said() {
+    let mut tracker = Running::start();
+    tracker.window().save("project_1", project(), 0);
+    // Rights that somebody widened are narrowed again.
+    let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(rights(&tracker.records()), 0o600);
+    tracker.kill();
+    std::fs::set_permissions(tracker.records(), Permissions::from_mode(0o644)).unwrap();
+    tracker.start_again();
+    history(&tracker);
+    assert_eq!(rights(&tracker.records()), 0o600);
+    tracker.kill();
+
+    let refused = |what: &str, why: &str| {
+        let (well, said) = ended(run(&tracker.folder));
+        assert!(!well && said.contains(why) && said.contains("backup"), "{what}: {said}");
+    };
+    let whole = std::fs::read(tracker.records()).unwrap();
+    std::fs::remove_file(tracker.records()).unwrap();
+    refused("gone, but not its last changes", "is gone");
+    for end in ["-wal", "-shm"] {
+        std::fs::remove_file(tracker.folder.join(format!("tracker.sqlite{end}"))).ok();
+    }
+    for (what, bytes, why) in [
+        ("empty", Vec::new(), "is empty"),
+        ("another file", b"Not a database. ".repeat(500), "damaged"),
+        ("cut off", whole[..whole.len().min(3000)].to_vec(), "damaged"),
+    ] {
+        std::fs::write(tracker.records(), &bytes).unwrap();
+        refused(what, why);
+        assert_eq!(std::fs::read(tracker.records()).unwrap(), bytes, "{what}: it was left alone");
+    }
 }
 
 /// Runs the original SQLite's own command.

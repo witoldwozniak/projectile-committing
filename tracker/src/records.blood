@@ -12,6 +12,8 @@ pub enum Problem {
     Conflict { message: str, record: Option<Record> }
     /// The tracker itself couldn't.
     Failed { message: str }
+    /// It may be saved, but isn't known to be safe.
+    Unsure { message: str }
 }
 
 /// Makes the changes of one author.
@@ -28,6 +30,10 @@ priv fn Author.as_json(author: Author) -> str {
         .Agent { session } => "{\"agent\":${std.json.encode(session)}}"
         .Program { name } => "{\"program\":${std.json.encode(name)}}"
     }
+}
+
+priv fn problem_of(error: StoreError) -> Problem {
+    if error.unsure { .Unsure { message: error.message.clone() } } else { .Failed { message: error.message.clone() } }
 }
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
@@ -53,6 +59,7 @@ pub fn Question.set(mut question: Question, name: str, value: str) fails { Probl
 }
 
 pub struct List {
+    pub history: str
     pub revision: u64
     pub records: Vec<Record>
 }
@@ -73,20 +80,13 @@ pub fn list(question: Question) -> List needs { Store } fails { Problem } {
         message: question.message.clone()
         in_order
     }
-    try { List { revision: Store.latest()?, records: Store.list(wanted)? } } catch {
-        StoreError { message } => fail Problem.Failed { message }
+    try { List { history: Store.history()?, revision: Store.latest()?, records: Store.list(wanted)? } } catch {
+        error => fail problem_of(error)
     }
 }
 
 priv fn entry(id: str) -> Option<Entry> needs { Store } fails { Problem } {
-    Store.find(id) catch { StoreError { message } => fail Problem.Failed { message } }
-}
-
-/// Nothing becomes a rule for agents without the user, so an agent only gets to suggested ones.
-priv fn only_suggested(kind: str, fields: std.json.Value, author: Author, move refusal: str) fails { Problem } {
-    if author is .Agent { .. } && kind == "rule" && text_in(fields, "state") != Option.Some("suggested") {
-        fail Problem.NotAllowed { message: refusal }
-    }
+    Store.find(id) catch { error => fail problem_of(error) }
 }
 
 priv fn fields_of(record: Record) -> std.json.Value fails { Problem } {
@@ -95,12 +95,55 @@ priv fn fields_of(record: Record) -> std.json.Value fails { Problem } {
     }
 }
 
-/// The rule that this one contradicts.
-priv fn against_of(record: Record) -> Option<str> fails { Problem } { text_in(fields_of(record)?, "against") }
+priv fn refuse(move message: str) -> Problem { .NotAllowed { message } }
 
-/// The same for a record that is there.
-priv fn still_suggested(record: Record, author: Author) fails { Problem } {
-    only_suggested(record.kind, fields_of(record)?, author, "Only the user can change or remove a rule that was accepted.")?
+/// Whose words a record holds must stay certain, and some things only the user decides. `kinds.blood` says what agents may
+/// do with each kind. `fields` is what the record would hold.
+priv fn may_save(kind: Kind, fields: std.json.Value, there: Option<Record>, author: Author) fails { Problem } {
+    if !(author is .Agent { .. }) { return }
+    let own = if there is .Some(record) { record.made.by == author.as_json() } else { true }
+    let name = one(kind.name)
+    match kind.agents {
+        .Read => fail refuse("Only the user can make or change $name.")
+        .Share => ()
+        .Own => if !own { fail refuse("An agent can only change $name that it made itself.") }
+        .Suggest => {
+            if text_in(fields, "state") != Option.Some("suggested") {
+                fail refuse("Only the user can switch a rule on or off. Suggest it instead.")
+            }
+            if there is .Some(record) { only_suggested(record, own)? }
+        }
+        .Prepare => {
+            if !own { fail refuse("An agent can only change $name that it made itself.") }
+            if there is .Some(record) { not_chosen(record)? }
+            if fields.get_view("choice") is .Some(choice) && !choice.is_null() { fail refuse("Only the user can choose in a duel.") }
+        }
+    }
+}
+
+priv fn only_suggested(record: Record, own: bool) fails { Problem } {
+    if !own || text_in(fields_of(record)?, "state") != Option.Some("suggested") {
+        fail refuse("An agent can only change or remove a rule that it suggested itself and that the user hasn't accepted yet.")
+    }
+}
+
+priv fn not_chosen(record: Record) fails { Problem } {
+    if fields_of(record)?.get_view("choice") is .Some(_) { fail refuse("The user has chosen in this duel, so only they can change or remove it.") }
+}
+
+priv fn may_remove(record: Record, author: Author) fails { Problem } {
+    if !(author is .Agent { .. }) { return }
+    let kind = kind_named(record.kind) catch { Wrong { message } => fail Problem.Failed { message } }
+    let own = record.made.by == author.as_json()
+    let name = one(kind.name)
+    match kind.agents {
+        .Read => fail refuse("Only the user can remove $name.")
+        .Suggest => only_suggested(record, own)?
+        .Share | .Own | .Prepare => {
+            if !own { fail refuse("An agent can only remove $name that it made itself.") }
+            if kind.agents == .Prepare { not_chosen(record)? }
+        }
+    }
 }
 
 /// Whether `id` is a record of this kind.
@@ -167,26 +210,33 @@ pub fn save(id: str, kind_name: str, fields: std.json.Value, from: u64, author: 
     if !fits(id, kind_name) {
         fail Problem.Invalid { message: "The id of ${one(kind_name)} is \"${kind_name}_\" and letters or digits." }
     }
-    only_suggested(kind_name, fields, author, "Only the user can switch a rule on or off. Suggest it instead.")?
     let by = author.as_json()
-    let there: Option<Record> = match entry(id)? { .Some(found) => found.record.clone(), .None => .None }
+    let found = entry(id)?
+    let there: Option<Record> = match found { .Some(entry) => entry.record.clone(), .None => .None }
+    // What a removed record leaves behind counts like a record: whoever makes it again has to know that it was removed.
+    let revision: u64 = match found { .Some(entry) => entry.revision, .None => 0 }
     if there is .Some(record) {
         // The same change again: its author never got the answer.
-        if record.from == from && record.changed.by == by && record.fields == kept { return record.clone() }
-        if record.revision != from {
-            fail Problem.Conflict { message: "$id was changed since.", record: .Some(record.clone()) }
+        if record.from == from && record.changed.by == by && record.fields == kept {
+            Store.settle() catch { error => fail problem_of(error) }
+            return record.clone()
         }
-        still_suggested(record, author)?
-    } else if from != 0 {
-        fail Problem.Conflict { message: "The record was removed.", record: .None }
+    }
+    may_save(kind, fields, there, author)?
+    if revision != from {
+        let message = if there is .Some(_) { "$id was changed since." }
+            else if from == 0 { "There was a record $id, and it was removed." }
+            else { "The record was removed." }
+        fail Problem.Conflict { message, record: there.clone() }
     }
     let about = about(kind, fields)
+    // What a record names is checked when it is named. It may go later, and the record can still be changed then.
     if about.project is .Some(project) {
-        if !is_there(project, "project")? { fail Problem.Invalid { message: "There is no project $project." } }
+        let named_before = if there is .Some(record) { record.about.project == about.project } else { false }
+        if !named_before && !is_there(project, "project")? { fail Problem.Invalid { message: "There is no project $project." } }
     }
     if kind_name == "rule" && text_in(fields, "against") is .Some(other) {
-        // It is checked when it is named, and stays when the other rule is removed later.
-        let named_before = if there is .Some(record) { against_of(record)? == Option.Some(other.clone()) } else { false }
+        let named_before = if there is .Some(record) { text_in(fields_of(record)?, "against") == Option.Some(other.clone()) } else { false }
         if !named_before && !is_there(other, "rule")? { fail Problem.Invalid { message: "There is no rule $other." } }
     }
     let changed = Mark { by, at: now_ms() }
@@ -199,16 +249,20 @@ pub fn save(id: str, kind_name: str, fields: std.json.Value, from: u64, author: 
         fields: kept
         about
     }
-    record.revision = Store.write(record) catch { StoreError { message } => fail Problem.Failed { message } }
+    record.revision = Store.write(record) catch { error => fail problem_of(error) }
     record
 }
 
-/// Removes the record. One that is gone already stays so.
-pub fn remove(id: str, author: Author) needs { Store } fails { Problem } {
-    if entry(id)? is .Some(found) && found.record is .Some(record) {
-        still_suggested(record, author)?
-        let _ = Store.remove(id) catch { StoreError { message } => fail Problem.Failed { message } }
+/// Removes the record `id` as it was at revision `from`. One that is gone already stays so.
+pub fn remove(id: str, from: u64, author: Author) needs { Store } fails { Problem } {
+    let .Some(found) = entry(id)? else { fail Problem.Unknown { message: "There is no record $id." } }
+    let .Some(record) = found.record else {
+        Store.settle() catch { error => fail problem_of(error) }
+        return
     }
+    may_remove(record, author)?
+    if record.revision != from { fail Problem.Conflict { message: "$id was changed since.", record: .Some(record.clone()) } }
+    let _ = Store.remove(id) catch { error => fail problem_of(error) }
 }
 
 // How they are written
@@ -243,11 +297,17 @@ pub fn Record.as_json(record: Record) -> str {
     out.into_str_lossy()
 }
 
+/// Begins a list, up to its records.
+priv fn push_head(list: List, mut out: std.bytes.Bytes) {
+    out.push_str("{\"history\":")
+    std.json.push_str(mut out, list.history)
+    out.push_str(",\"revision\":${list.revision},")
+}
+
 pub fn List.as_json(list: List) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"revision\":")
-    out.push_u64(list.revision)
-    out.push_str(",\"records\":[")
+    push_head(list, mut out)
+    out.push_str("\"records\":[")
     for i in 0..list.records.len() {
         if i > 0 { out.push_byte(',') }
         push_record(list.records[i], mut out)
