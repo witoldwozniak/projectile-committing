@@ -313,6 +313,30 @@ fn below_a_short_text_is_still_the_text() {
     assert_eq!(text, "use lamp;x");
 }
 
+#[test]
+fn undo_goes_back_to_the_file_as_it_was_opened_and_no_further() {
+    let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let key = |page: &mut Runtime<Window>, key: rune::Key, mods| {
+        page.key(KeyEvent { key, mods });
+        page.frame(1.0 / 60.0);
+    };
+    let text =
+        |page: &Runtime<Window>| page.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0.to_owned();
+    let undo = |page: &mut Runtime<Window>| {
+        key(page, rune::Key::Text("z".into()), rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE })
+    };
+    let opened = text(&page);
+    page.pointer_down(300.0, 300.0);
+    page.pointer_up(300.0, 300.0);
+    page.frame(1.0 / 60.0);
+    undo(&mut page);
+    assert_eq!(text(&page), opened, "nobody changed it");
+    key(&mut page, rune::Key::Text("x".into()), rune::Mods::NONE);
+    assert_ne!(text(&page), opened);
+    (0..3).for_each(|_| undo(&mut page));
+    assert_eq!(text(&page), opened);
+}
+
 /// Every view of something long gets to its end, by the wheel alone.
 #[test]
 fn each_kind_of_long_thing_scrolls_to_its_end() {
