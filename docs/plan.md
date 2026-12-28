@@ -65,7 +65,13 @@ The style follows Discord. The picture shows it.
 - Typing `/` in the text box opens a searchable list that says what each command does. The arrow keys and Enter pick one.
 - **The app's own:** `/task` and `/remind`, `/model` and `/effort`, `/usage`, `/compact`, `/clear`, `/rewind`, `/fork`, `/stop`, and `/open` with anything the display can show, such as `/open terminal`. Each does the same as its button, so nothing exists only as a command.
 - **The user's and the project's:** commands and skills that OpenCode finds in the project and in the user's settings, with the names they have there. When two share a name, the list shows both and where they come from.
-- The command palette offers the same commands.
+- The command palette, on Ctrl+K, offers the same commands.
+
+### Writing while an agent works
+
+- A setting says what Enter does: **steer** sends the message into the work that is going on, and **queue** keeps it until that work is finished. It starts with steer. Ctrl+Enter does the opposite for one message.
+- The text box says which of the two will happen.
+- Queued messages stand below the conversation in their order. Each can be sent now, edited, moved or taken back. When the user stops the agent, the queue waits until they go on.
 
 ### Notifications
 
@@ -251,7 +257,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Text box**
 
 - Problem: the text box is OpenCode Desktop's, and has no attachments, mentions or commands.
-- Check: scenes and input tests for live Markdown, chips for files, threads and models, every command under "Slash commands" and two with the same name, attachments, queue or send now, putting a draft aside, recalling earlier messages, and picking the provider, model, effort and permission mode, with one model reached through two providers, and changing them in the middle of a thread. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
+- Check: scenes and input tests for live Markdown, chips for files, threads and models, every command under "Slash commands" and two with the same name, attachments, steering and queuing with both settings and with Ctrl+Enter, the list of queued messages, putting a draft aside, recalling earlier messages, and picking the provider, model, effort and permission mode, with one model reached through two providers, and changing them in the middle of a thread. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
 - Scope: dictation goes through Hex and OpenCode's `hex-client` crate behind a wrapper. No suggested next message.
 - Pointers: `rune-kit`'s `TextArea`; `src/chat.rs` for drafts; T3 Code's `docs/user/composer.md` and `docs/user/permission-modes.md`.
 - Carries out: whose chat view the app uses.
