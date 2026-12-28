@@ -56,36 +56,46 @@ class PushService {
 	stop = () => this.server.stop(true)
 }
 
-/** Keeps records as `format/README.md` says, in memory. The real tracker is a program in another language, which needs a
- * compiler of its own. */
-class Tracker {
-	readonly records = new Map<string, any>()
+const TOKENS = { window: "window-token-for-the-tests", agents: "agents-token-for-the-tests", delivery: "delivery-token-for-tests" }
+/** The tracker's own program. The tests run with it when this says where it is, and with a stand-in otherwise, because it
+ * is written in a language that needs a compiler of its own. */
+const REAL = process.env.PROJECTILE_COMMITTING_TRACKER
+
+/** Keeps records as `format/README.md` says, in memory. */
+class StandInTracker {
+	private readonly records = new Map<string, any>()
+	/** The revision of what was removed, by its id. */
+	private readonly removed = new Map<string, number>()
 	private revision = 0
-	private readonly listeners = new Set<(id: string) => void>()
+	private readonly listeners = new Set<() => void>()
 	private readonly server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (request) => this.answer(request) })
 	readonly url = `http://127.0.0.1:${this.server.port}`
 	stop = () => this.server.stop(true)
 
-	/** Makes a record, as another program does. */
-	save(id: string, kind: string, fields: unknown, by: unknown = "user") {
-		const mark = { by, at: Date.now() }
-		const record = { id, kind, fields, revision: ++this.revision, made: this.records.get(id)?.made ?? mark, changed: mark }
-		this.records.set(id, record)
-		for (const tell of this.listeners) tell(id)
-		return record
-	}
-
 	private async answer(request: Request): Promise<Response> {
-		const { pathname } = new URL(request.url)
-		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1 })
-		if (request.headers.get("authorization") !== "Bearer window-token" || request.headers.has("origin")) return Response.json({ error: "signed_out", message: "No" }, { status: 401 })
+		const { pathname, searchParams } = new URL(request.url)
+		const history = "history_1"
+		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1, history })
+		const problem = (status: number, error: string, message: string, more = {}) => Response.json({ error, message, ...more }, { status })
+		if (request.headers.has("origin")) return problem(403, "not_allowed", "This is a web page.")
+		const signed = request.headers.get("authorization")
+		if (signed !== `Bearer ${TOKENS.window}` && signed !== `Bearer ${TOKENS.delivery}`) return problem(401, "signed_out", "No token.")
 		if (pathname === "/v1/changes") {
 			let end = () => {}
+			let told = Number(searchParams.get("after"))
+			if (told > this.revision) return problem(400, "invalid", "There is no such change yet.")
 			const stream = new ReadableStream<Uint8Array>({
 				start: (controller) => {
 					const send = (text: string) => controller.enqueue(new TextEncoder().encode(text))
 					send(": here\n\n")
-					const tell = (id: string) => send(`id: ${this.revision}\ndata: ${JSON.stringify({ revision: this.revision, id, record: this.records.get(id) ?? null })}\n\n`)
+					const tell = () => {
+						const gone = [...this.removed].map(([id, revision]) => ({ revision, id, record: null }))
+						const there = [...this.records.values()].map((record) => ({ revision: record.revision, id: record.id, record }))
+						const news = [...gone, ...there].filter(({ revision }) => revision > told).sort((a, b) => a.revision - b.revision)
+						for (const change of news) send(`id: ${change.revision}\ndata: ${JSON.stringify(change)}\n\n`)
+						told = this.revision
+					}
+					tell()
 					this.listeners.add(tell)
 					end = () => this.listeners.delete(tell)
 				},
@@ -95,16 +105,25 @@ class Tracker {
 			return new Response(stream, { headers: { "content-type": "text/event-stream" } })
 		}
 		const id = pathname.slice("/v1/records/".length)
-		if (!id) return Response.json({ revision: this.revision, records: [...this.records.values()] })
+		if (!id) return Response.json({ revision: this.revision, history, records: [...this.records.values()] })
+		const known = this.records.get(id)
+		const changed = () => problem(409, "conflict", `${id} was changed since.`, { record: known ?? null })
 		if (request.method === "PUT") {
 			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
-			const known = this.records.get(id)
-			if ((known?.revision ?? 0) !== revision) return Response.json({ error: "conflict", message: "It has changed since.", record: known ?? null }, { status: 409 })
-			return Response.json(this.save(id, kind, fields))
+			if ((known?.revision ?? this.removed.get(id) ?? 0) !== revision) return changed()
+			const mark = { by: signed.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
+			const record = { id, kind, fields, revision: ++this.revision, made: known?.made ?? mark, changed: mark }
+			this.records.set(id, record)
+			this.removed.delete(id)
+			for (const tell of this.listeners) tell()
+			return Response.json(record)
 		}
+		if (!searchParams.has("revision")) return problem(400, "invalid", "The revision is missing.")
+		if (!known) return this.removed.has(id) ? new Response(null, { status: 204 }) : problem(404, "unknown", `There is no ${id}.`)
+		if (known.revision !== Number(searchParams.get("revision"))) return changed()
 		this.records.delete(id)
-		this.revision++
-		for (const tell of this.listeners) tell(id)
+		this.removed.set(id, ++this.revision)
+		for (const tell of this.listeners) tell()
 		return new Response(null, { status: 204 })
 	}
 }
@@ -144,7 +163,8 @@ class Front {
 
 export class World {
 	readonly push = new PushService()
-	readonly tracker = new Tracker()
+	private standInTracker?: StandInTracker
+	private trackerUrl = ""
 	readonly home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-phone-")))
 	readonly project = join(this.home, "lighthouse")
 	readonly model: StandIn
@@ -265,12 +285,25 @@ export class World {
 		return fetch(`http://127.0.0.1:${this.opencodePort}${path}`, { method, headers, body: JSON.stringify(body) })
 	}
 
-	/** Lets the program find the tracker, which knows the project. */
-	track() {
-		const access = { url: this.tracker.url, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }
-		writeFileSync(join(this.home, ".local/share/projectile-committing/tracker.json"), JSON.stringify(access))
-		this.tracker.save("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
+	/** Starts the tracker, which knows the project, and lets the program find it. */
+	async track() {
+		const folder = join(this.home, ".local/share/projectile-committing")
+		if (!REAL) this.standInTracker = new StandInTracker()
+		this.trackerUrl = this.standInTracker?.url ?? `http://127.0.0.1:${await freePort()}`
+		writeFileSync(join(folder, "tracker.json"), JSON.stringify({ url: this.trackerUrl, tokens: TOKENS }), { mode: 0o600 })
+		if (REAL) this.spawn("tracker", [REAL, folder])
+		await until("the tracker", () => fetch(`${this.trackerUrl}/v1/health`).then((health) => health.ok, () => false))
+		await this.record("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
 	}
+	private async ask(path: string, init?: RequestInit) {
+		const answer = await fetch(`${this.trackerUrl}/v1/records${path}`, { ...init, headers: { authorization: `Bearer ${TOKENS.delivery}` } })
+		if (!answer.ok) throw new Error(`The tracker said ${answer.status}: ${await answer.text()}`)
+		return (await answer.json()) as any
+	}
+	/** The tracker's records of one kind. */
+	records = async (kind: string): Promise<any[]> => (await this.ask("")).records.filter((record: any) => record.kind === kind)
+	/** Makes or changes a record, as the program that delivers to agents does. */
+	record = (id: string, kind: string, fields: unknown, revision = 0) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision }) })
 
 	/** Starts a conversation on the computer. Returns its id. */
 	async say(text: string) {
@@ -313,7 +346,7 @@ export class World {
 		this.front?.stop()
 		await Promise.all([...this.running.keys()].map((name) => this.end(name)))
 		this.push.stop()
-		this.tracker.stop()
+		this.standInTracker?.stop()
 		await this.model.stop()
 		rmSync(this.home, { recursive: true, force: true })
 	}

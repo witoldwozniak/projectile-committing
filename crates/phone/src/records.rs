@@ -25,8 +25,9 @@ pub enum Heard {
 pub trait Fetcher {
     /// Lists all records and then listens to what changes, again after each break.
     fn listen(&mut self, heard: Sender<Heard>, waker: Waker);
-    /// Asks for a change of the record `id`. Those of one page go out one after the other.
-    fn change(&mut self, ticket: Ticket, method: &'static str, id: &str, body: String);
+    /// Asks for a change of `record`, its id and what follows it in the address. Those of one page go out one after the
+    /// other.
+    fn change(&mut self, ticket: Ticket, method: &'static str, record: &str, body: String);
 }
 
 /// When a change is done: after the app has heard of it, so that it is drawn already.
@@ -43,6 +44,8 @@ pub struct Records<F> {
     removes: Vec<(Ticket, String)>,
     ids: HashSet<String>,
     revision: u64,
+    /// Nothing is heard until all records are listed again.
+    offline: bool,
     waiting: Vec<(Ticket, Until)>,
     refused: Vec<Update>,
 }
@@ -70,6 +73,12 @@ fn known(record: Value) -> Result<Option<Record>, String> {
     read.map(Some).map_err(|e| format!("The work tracker has a record that this version can't read: {e}."))
 }
 
+/// The name of the problem in an answer, for a program.
+fn problem(text: &str) -> String {
+    let said = serde_json::from_str::<Value>(text).unwrap_or_default();
+    said["error"].as_str().unwrap_or_default().to_owned()
+}
+
 /// What an answer other than a good one says.
 fn message(status: u16, text: &str) -> String {
     let said = serde_json::from_str::<Value>(text).ok();
@@ -89,6 +98,7 @@ impl<F: Fetcher> Records<F> {
             removes: Vec::new(),
             ids: HashSet::new(),
             revision: 0,
+            offline: true,
             waiting: Vec::new(),
             refused: Vec::new(),
         }
@@ -103,6 +113,7 @@ impl<F: Fetcher> Records<F> {
                 for record in list.records {
                     records.extend(known(record)?);
                 }
+                self.offline = false;
                 self.ids = records.iter().map(|record| record.id.clone()).collect();
                 news.push(Update::All(records));
                 self.done(list.revision, None, news);
@@ -145,9 +156,12 @@ impl<F: Fetcher> Records<F> {
             (409, _) => return news.push(refuse(Refusal::Changed(message(status, text)))),
             // It may have arrived before the connection broke.
             (0, _) => return news.push(refuse(Refusal::Unsure(message(status, text)))),
+            _ if problem(text) == "unsure" => return news.push(refuse(Refusal::Unsure(message(status, text)))),
             _ => return news.push(refuse(Refusal::Failed(message(status, text)))),
         };
         let seen = match &until {
+            // The tracker has it, and nobody can say when the app will hear of it.
+            _ if self.offline => true,
             Until::Revision(revision) => *revision <= self.revision,
             Until::Gone(id) => !self.ids.contains(id),
         };
@@ -186,11 +200,12 @@ impl<F: Fetcher> Tracker for Records<F> {
     fn send(&mut self, change: Change) -> Ticket {
         self.tickets += 1;
         let ticket = Ticket(self.tickets);
-        let (id, method, body) = match change {
+        let (id, method, from, body) = match change {
             Change::Save { id, content, revision } => {
-                (id, "PUT", serde_json::to_string(&Save { revision, content }).expect("a record can be written"))
+                let body = serde_json::to_string(&Save { revision, content }).expect("a record can be written");
+                (id, "PUT", String::new(), body)
             }
-            Change::Remove { id } => (id, "DELETE", String::new()),
+            Change::Remove { id, revision } => (id, "DELETE", format!("?revision={revision}"), String::new()),
         };
         if !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
             let why = Refusal::Failed(format!("\"{id}\" is no id of a record."));
@@ -200,7 +215,7 @@ impl<F: Fetcher> Tracker for Records<F> {
         if method == "DELETE" {
             self.removes.push((ticket, id.clone()));
         }
-        self.fetcher.change(ticket, method, &id, body);
+        self.fetcher.change(ticket, method, &format!("{id}{from}"), body);
         ticket
     }
 
@@ -210,6 +225,10 @@ impl<F: Fetcher> Tracker for Records<F> {
         for heard in heard {
             if let Err(why) = self.take(heard, &mut news) {
                 news.push(Update::Offline(why));
+                // What the tracker had confirmed until then is done, whether the app heard of it or not. The numbers can
+                // start again when an older file took the place of the records.
+                self.offline = true;
+                news.extend(self.waiting.drain(..).map(|(ticket, _)| Update::Done(ticket)));
             }
         }
         news
@@ -288,7 +307,8 @@ mod tests {
         let news = records.poll();
         assert!(matches!(&news[..], [Update::Record(_), Update::Done(done)] if *done == ticket), "{news:?}");
 
-        let ticket = records.send(Change::Remove { id: id.clone() });
+        let ticket = records.send(Change::Remove { id: id.clone(), revision: 7 });
+        assert_eq!(played.borrow().asked.last(), Some(&(ticket, "DELETE", format!("{id}?revision=7"))));
         hear(&played, Heard::Answer(ticket, 204, String::new()));
         assert!(records.poll().is_empty());
         let gone = serde_json::json!({ "revision": revision + 2, "id": id, "record": null }).to_string();
@@ -301,12 +321,15 @@ mod tests {
         let (mut records, played) = connected();
         hear(&played, Heard::Lost);
         assert!(matches!(&records.poll()[..], [Update::Offline(_)]));
-        let odd = records.send(Change::Remove { id: "../mcp".into() });
+        let odd = records.send(Change::Remove { id: "../mcp".into(), revision: 1 });
         assert!(matches!(&records.poll()[..], [Update::Refused { ticket, .. }] if *ticket == odd));
         assert!(played.borrow().asked.is_empty());
-        for (status, name) in [(0, "unsure"), (409, "changed"), (403, "failed")] {
-            let ticket = records.send(Change::Remove { id: "issue_1".into() });
-            hear(&played, Heard::Answer(ticket, status, String::new()));
+        let unsure = r#"{"error": "unsure", "message": "The disk didn't confirm it."}"#;
+        for (status, text, name) in
+            [(0, "", "unsure"), (409, "", "changed"), (403, "", "failed"), (500, "", "failed"), (500, unsure, "unsure")]
+        {
+            let ticket = records.send(Change::Remove { id: "issue_1".into(), revision: 1 });
+            hear(&played, Heard::Answer(ticket, status, text.into()));
             let news = records.poll();
             let [Update::Refused { why, .. }] = &news[..] else { panic!("{news:?}") };
             let found = match why {
@@ -316,5 +339,23 @@ mod tests {
             };
             assert_eq!(found, name);
         }
+    }
+
+    /// Otherwise a button would wait for a number that never comes, because an older file took the place of the records.
+    #[test]
+    fn what_was_confirmed_is_done_when_the_connection_breaks() {
+        let (mut records, played) = connected();
+        hear(&played, Heard::List(200, r#"{"revision": 5, "records": []}"#.into()));
+        records.poll();
+        let remove = || Change::Remove { id: "issue_1".into(), revision: 1 };
+        let content = serde_json::from_value::<Record>(example("list.json")["records"][0].clone()).unwrap().content;
+        let before = records.send(Change::Save { id: "issue_1".into(), content, revision: 0 });
+        hear(&played, Heard::Answer(before, 200, r#"{"revision": 9}"#.into()));
+        assert!(records.poll().is_empty());
+        hear(&played, Heard::Lost);
+        assert!(matches!(&records.poll()[..], [Update::Offline(_), Update::Done(done)] if *done == before));
+        let after = records.send(remove());
+        hear(&played, Heard::Answer(after, 204, String::new()));
+        assert_eq!(records.poll(), [Update::Done(after)]);
     }
 }

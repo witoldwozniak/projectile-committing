@@ -45,7 +45,7 @@ looked at, so a mistake there isn't enough to get in.
 | A lost phone | `remove` counts from the next request on, and ends the streams that are open |
 | Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
 | A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
-| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Keys are taken out of the lists of providers and settings |
+| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
 | Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
 
 A paired phone can answer approvals and write to agents, so whoever holds it unlocked can do that too. What the phone last
@@ -76,4 +76,9 @@ bun crates/phone/build.ts --quick                                               
 ```
 
 `crates/phone/tests/world.ts` starts all that the phone needs: a real OpenCode server, the stand-in model, a stand-in for the
-user's own server and one for the push service.
+user's own server, one for the push service and one for the tracker. With the tracker's own program (`tracker/README.md` says how
+to build it) they run like this:
+
+```sh
+cd crates/phone && PROJECTILE_COMMITTING_TRACKER=$PWD/../../tracker/build/projectile-committing-tracker bun test tests/phone.test.ts
+```

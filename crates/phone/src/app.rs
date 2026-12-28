@@ -477,16 +477,26 @@ impl App {
     }
 
     /// Refuses `command` without asking anybody.
-    fn refuse(&mut self, command: Command) -> Ticket {
+    fn refuse(&mut self, command: Command, why: Refusal) -> Ticket {
         self.refused -= 1;
         let ticket = Ticket(self.refused);
-        let why = Refusal::Failed("There is no connection to the computer yet. Try again when it is back.".into());
         if let Command::Send { session, prompt, .. } = command {
             let (message, text, why) = (prompt.id, prompt.text, why.clone());
             self.news.push(Update::NotSent { session, message, text, why });
         }
         self.news.push(Update::Refused { ticket, why });
         ticket
+    }
+}
+
+/// Why the phone doesn't do it at all. The program on the computer refuses these calls too (`crates/phone-server`).
+fn never(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
+        Command::StartTerminal { .. } | Command::EndTerminal { .. } => {
+            Some("Terminals can't be used from the phone. Do it on the computer.")
+        }
+        _ => None,
     }
 }
 
@@ -524,7 +534,14 @@ impl Host for App {
     fn send(&mut self, command: Command) -> Ticket {
         // Without a connection the adapter knows less than what is on screen, and would answer for things it never saw.
         let reads = matches!(command, Command::Open { .. } | Command::Close { .. } | Command::Catalog { .. });
-        let ticket = if self.before.is_some() && !reads { self.refuse(command) } else { self.agents.send(command) };
+        let ticket = if let Some(why) = never(&command) {
+            self.refuse(command, Refusal::NotSupported(why.into()))
+        } else if self.before.is_some() && !reads {
+            let why = "There is no connection to the computer yet. Try again when it is back.";
+            self.refuse(command, Refusal::Failed(why.into()))
+        } else {
+            self.agents.send(command)
+        };
         self.take_in();
         // The rest is heard before the next frame.
         self.waker.iter().for_each(|wake| wake());

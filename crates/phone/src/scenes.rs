@@ -234,4 +234,18 @@ mod tests {
         assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
         assert!(app.problem.is_some());
     }
+
+    #[test]
+    fn what_only_the_computer_can_do_is_refused_with_the_reason() {
+        let (mut app, asked) = hears(vec![Update::Connected], Memory::default());
+        let write = Command::Write { directory: "/p".into(), path: "new.md".into(), text: "New".into(), from: None };
+        let start = Command::StartTerminal { session: "ses_1".into(), name: "Sign in".into(), command: None };
+        for (command, word) in [(write, "Files can't"), (start, "Terminals can't")] {
+            app.send(command);
+            app.poll(0.0, &mut Tx::default());
+            assert!(app.problem.take().is_some_and(|why| why.starts_with(word)), "{word}");
+        }
+        let gone_out = |command: &Command| matches!(command, Command::Write { .. } | Command::StartTerminal { .. });
+        assert!(!asked.borrow().iter().any(gone_out), "{:?}", asked.borrow());
+    }
 }

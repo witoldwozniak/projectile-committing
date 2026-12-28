@@ -15,7 +15,7 @@ beforeAll(async () => {
 		{ said: "Zażółć", turns: [{ text: "Gęślą jaźń." }] },
 	]
 	world = await World.start({ rules, otherwise: "words", title: "Lamps" })
-	world.track()
+	await world.track()
 })
 afterAll(() => world?.stop())
 
@@ -84,20 +84,24 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	await says(page, "it works")
 	await touch(page, "button", /Hello from the stand-in/)
 	await touch(page, "button", "Give a thumbs up")
-	const kept = (kind: string) => [...world.tracker.records.values()].filter((record) => record.kind === kind)
-	const reaction = await until("the reaction", () => kept("reaction")[0])
+	const kept = async (kind: string) => (await world.records(kind))[0]
+	const reaction = await until("the reaction", () => kept("reaction"))
 	expect([reaction.fields.emoji, reaction.fields.on.session]).toEqual(["👍", session])
+
+	// It is taken back with another touch, and the tracker is told which version of it the phone knew.
+	await touch(page, "button", /^👍/)
+	await until("the end of the reaction", async () => !(await kept("reaction")))
 
 	await write(page, "/task Light the lamp")
 	await touch(page, "option", /Add the task/)
-	const task = await until("the task", () => kept("task")[0])
+	const task = await until("the task", () => kept("task"))
 	expect([task.fields.goal, task.fields.project]).toEqual(["Light the lamp", "project_lighthouse"])
 	await touch(page, "tab", /Home/)
 	await says(page, "Light the lamp, next")
 
 	// The Coordinator gives it to a Worker.
 	const worker = await world.say("slow")
-	world.tracker.save(task.id, "task", { ...task.fields, state: "working", session: worker }, { agent: session })
+	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
 	await says(page, "Light the lamp, works")
 	await touch(page, "button", "Light the lamp, works")
 	await touch(page, "button", "Stop")
