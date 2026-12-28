@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use host::Place;
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
@@ -271,6 +272,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let works = section(
         "While agents work",
         vec![
+            line(
+                s,
+                "What agents have to work with",
+                "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
+                look::button(look, "open-setup", "Open")
+                    .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Setup(None), tx)),
+            ),
             turns(
                 s,
                 "stay-awake",

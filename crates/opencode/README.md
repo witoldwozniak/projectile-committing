@@ -30,12 +30,11 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 
 ## What it does
 
-Every command but `Setups` is carried out. What the server can't do is refused with a reason:
+Every command is carried out. What the server can't do is refused with a reason:
 
 - A message that waits can't bring another model, agent or permission mode. The server changes those at once, in the middle
   of the work before it. Such a message comes back (`NotSent`).
 - `GoOn` with a time needs a session that is `halted`.
-- `Setups` is left to "Tools and project setups", which brings the plugin.
 - A session with a permission mode doesn't start, and a message to it isn't sent, when the server doesn't say for sure what
   its settings forbid.
 - Nothing new gets full access while a file of the settings can't be read.

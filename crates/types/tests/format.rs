@@ -74,6 +74,14 @@ fn changes_and_their_answers_are_read() {
 }
 
 #[test]
+fn a_record_from_an_older_tracker_is_read_too() {
+    let mut record = example("tracker/get.json")["response"]["body"].clone();
+    assert_eq!(same::<Record>("get", &record).changed_from, Some(0));
+    record.as_object_mut().unwrap().remove("changed_from");
+    assert_eq!(same::<Record>("older", &record).changed_from, None);
+}
+
+#[test]
 fn every_problem_has_its_status() {
     for name in [
         "conflict",
@@ -153,6 +161,7 @@ fn the_sign_in_and_the_items_are_read() {
 #[test]
 fn setups_are_read() {
     let setups: Setups = same("setups", &example("setups.json"));
+    assert_eq!(setups.agents_token.as_ref().unwrap().reference(), "pass://agents/lighthouse/token");
     let setup = setups.of("/work/lighthouse");
     assert_eq!((setup.tools.len(), setup.variables.len(), setup.secrets.len()), (3, 2, 1));
     assert_eq!(setup.commands.keys().collect::<Vec<_>>(), ["light"]);

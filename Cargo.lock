@@ -376,6 +376,7 @@ name = "display"
 version = "0.1.0"
 dependencies = [
  "browser-pane",
+ "getrandom 0.4.3",
  "host",
  "look",
  "rune",
@@ -429,6 +430,8 @@ dependencies = [
  "look",
  "rune",
  "rune-kit-core",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "types",
@@ -1498,6 +1501,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kit",
  "opencode-ui",
+ "pdf",
  "projects",
  "rune",
  "rune-kit-core",
@@ -1507,6 +1511,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "text-box",
+ "tools",
  "tracker",
  "types",
 ]

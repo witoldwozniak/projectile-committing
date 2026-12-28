@@ -1,0 +1,886 @@
+[
+  {
+    "what": "a new session",
+    "call": "session.info",
+    "answer": {
+      "blender_version": "5.3.0",
+      "build": {
+        "commit": "9664773",
+        "date": "2026-12-18",
+        "version": "0.7.5",
+        "lib_patch": "528f44c3fb0a"
+      },
+      "command_count": 0,
+      "uptime_s": 0.017,
+      "current_snapshot": null,
+      "dirty": false,
+      "filepath": "",
+      "gpu": {
+        "authoring_enabled": false,
+        "backend": "NONE",
+        "cycles_device": "CPU",
+        "enabled": false,
+        "reason": "config gpu=auto: no usable GPU device",
+        "worker_pid": null
+      },
+      "idle_seconds": 0.016,
+      "pid": 20484,
+      "registered_commands": 55,
+      "session_id": "session",
+      "snapshots": [],
+      "snapshots_count": 0
+    }
+  },
+  {
+    "what": "what it starts with",
+    "call": "scene.inspect",
+    "answer": {
+      "camera": "Camera",
+      "engine": "BLENDER_EEVEE",
+      "fps": 24,
+      "frame_current": 1,
+      "frame_end": 250,
+      "frame_start": 1,
+      "materials": [
+        "Dots Stroke",
+        "Material"
+      ],
+      "objects": [
+        {
+          "constraints": [],
+          "custom_props": {},
+          "data": {
+            "clip_end": 100.0,
+            "clip_start": 0.1,
+            "lens": 50.0,
+            "sensor_fit": "AUTO",
+            "sensor_width": 36.0,
+            "shift_x": 0.0,
+            "shift_y": 0.0,
+            "type": "PERSP"
+          },
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            7.35889,
+            -6.92579,
+            4.95831
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Camera",
+          "parent": null,
+          "rotation_euler": [
+            1.10932,
+            0.0,
+            0.81493
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "CAMERA"
+        },
+        {
+          "constraints": [],
+          "custom_props": {},
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "materials": [
+            "Material"
+          ],
+          "modifiers": [],
+          "name": "Cube",
+          "parent": null,
+          "rotation_euler": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "MESH",
+          "world_bbox": {
+            "max": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "min": [
+              -1.0,
+              -1.0,
+              -1.0
+            ]
+          }
+        },
+        {
+          "constraints": [],
+          "custom_props": {},
+          "data": {
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "energy": 1000.0,
+            "shadow_soft_size": 0.1,
+            "type": "POINT"
+          },
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            4.07625,
+            1.00545,
+            5.90386
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Light",
+          "parent": null,
+          "rotation_euler": [
+            0.65033,
+            0.05522,
+            1.86639
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "LIGHT"
+        }
+      ],
+      "objects_total": 3,
+      "resolution": [
+        1920,
+        1080,
+        100
+      ],
+      "samples": 64,
+      "scene_name": "Scene",
+      "world": {
+        "color": [
+          0.05088,
+          0.05088,
+          0.05088,
+          1.0
+        ],
+        "name": "World",
+        "strength": 1.0
+      }
+    }
+  },
+  {
+    "what": "nothing in it",
+    "call": "session.reset",
+    "answer": {
+      "engine": "BLENDER_EEVEE",
+      "fps": 24,
+      "object_count": 0,
+      "resolution": [
+        1920,
+        1080,
+        100
+      ]
+    }
+  },
+  {
+    "what": "a new build",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "datablocks": {
+          "lights": {
+            "added": 1,
+            "added_names": [
+              "Sun"
+            ],
+            "changed": 0,
+            "removed": 0
+          },
+          "meshes": {
+            "added": 1,
+            "added_names": [
+              "Cube"
+            ],
+            "changed": 0,
+            "removed": 0
+          },
+          "scenes": {
+            "added": 0,
+            "changed": 1,
+            "changed_names": [
+              "Scene"
+            ],
+            "removed": 0
+          }
+        },
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 2,
+          "added_names": [
+            "Cube",
+            "Sun"
+          ],
+          "changed": 0,
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Cube' is visible in renders but has no material, so it renders with the default material",
+            "object": "Cube",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": 3,
+      "summary": {
+        "calls": 2,
+        "elapsed_ms": 12.485,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.818
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "saved",
+    "call": "session.save",
+    "answer": {
+      "bytes": 438095,
+      "path": "/folder/a.blend"
+    }
+  },
+  {
+    "what": "opened",
+    "call": "session.open",
+    "answer": {
+      "dirty": false,
+      "object_count": 2,
+      "path": "/folder/a.blend"
+    }
+  },
+  {
+    "what": "with a file",
+    "call": "session.info",
+    "answer": {
+      "blender_version": "5.3.0",
+      "build": {
+        "commit": "9664773",
+        "date": "2026-12-18",
+        "version": "0.7.5",
+        "lib_patch": "528f44c3fb0a"
+      },
+      "command_count": 6,
+      "uptime_s": 0.163,
+      "current_snapshot": null,
+      "dirty": false,
+      "file": {
+        "mtime": 1798492894.437008,
+        "size": 438095
+      },
+      "filepath": "/folder/a.blend",
+      "gpu": {
+        "authoring_enabled": false,
+        "backend": "NONE",
+        "cycles_device": "CPU",
+        "enabled": false,
+        "reason": "config gpu=auto: no usable GPU device",
+        "worker_pid": null
+      },
+      "idle_seconds": 0.009,
+      "pid": 20484,
+      "registered_commands": 55,
+      "session_id": "session",
+      "snapshots": [],
+      "snapshots_count": 0
+    }
+  },
+  {
+    "what": "as it is at this moment",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Cube' is visible in renders but has no material, so it renders with the default material",
+            "object": "Cube",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 10.118,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.024
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "turns that aren't said otherwise",
+    "call": "script.run",
+    "answer": {
+      "result": [],
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.174,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.343
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "its objects",
+    "call": "scene.inspect",
+    "answer": {
+      "camera": null,
+      "engine": "BLENDER_EEVEE",
+      "fps": 24,
+      "frame_current": 1,
+      "frame_end": 250,
+      "frame_start": 1,
+      "materials": [],
+      "objects": [
+        {
+          "constraints": [],
+          "custom_props": {},
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Cube",
+          "parent": null,
+          "rotation_euler": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "MESH",
+          "world_bbox": {
+            "max": [
+              1.0,
+              1.0,
+              2.0
+            ],
+            "min": [
+              -1.0,
+              -1.0,
+              0.0
+            ]
+          }
+        },
+        {
+          "constraints": [],
+          "custom_props": {},
+          "data": {
+            "angle": 0.00918,
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "energy": 3.0,
+            "type": "SUN"
+          },
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            4.0,
+            -4.0,
+            6.0
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Sun",
+          "parent": null,
+          "rotation_euler": [
+            0.7,
+            0.3,
+            0.6
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "LIGHT"
+        }
+      ],
+      "objects_total": 2,
+      "resolution": [
+        1920,
+        1080,
+        100
+      ],
+      "samples": 16,
+      "scene_name": "Scene",
+      "world": null
+    }
+  },
+  {
+    "what": "a change",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "datablocks": {
+          "scenes": {
+            "added": 0,
+            "changed": 1,
+            "changed_names": [
+              "Scene"
+            ],
+            "removed": 0
+          }
+        },
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 1,
+          "added_names": [
+            "Plinth"
+          ],
+          "changed": 0,
+          "removed": 1,
+          "removed_names": [
+            "Cube"
+          ]
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Plinth' is visible in renders but has no material, so it renders with the default material",
+            "object": "Plinth",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": {
+        "location": [
+          7,
+          0,
+          1
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 10.046,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.522
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "a change to what isn't there",
+    "call": "script.run",
+    "answer": {
+      "error": {
+        "code": "SCRIPT_ERROR",
+        "details": null,
+        "fix_hint": "Fix the program at the reported line and column; details carry its logs and calls.",
+        "message": "<program>: Error: This object is not there any more.",
+        "retryable": false
+      },
+      "id": "cli",
+      "ms": 7.614,
+      "ok": false
+    }
+  },
+  {
+    "what": "the objects after that",
+    "call": "scene.inspect",
+    "answer": {
+      "camera": null,
+      "engine": "BLENDER_EEVEE",
+      "fps": 24,
+      "frame_current": 1,
+      "frame_end": 250,
+      "frame_start": 1,
+      "materials": [],
+      "objects": [
+        {
+          "constraints": [],
+          "custom_props": {},
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            7.0,
+            0.0,
+            1.0
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Plinth",
+          "parent": null,
+          "rotation_euler": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "MESH",
+          "world_bbox": {
+            "max": [
+              8.0,
+              1.0,
+              2.0
+            ],
+            "min": [
+              6.0,
+              -1.0,
+              0.0
+            ]
+          }
+        },
+        {
+          "constraints": [],
+          "custom_props": {},
+          "data": {
+            "angle": 0.00918,
+            "color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "energy": 3.0,
+            "type": "SUN"
+          },
+          "hide_render": false,
+          "hide_viewport": false,
+          "location": [
+            4.0,
+            -4.0,
+            6.0
+          ],
+          "materials": [],
+          "modifiers": [],
+          "name": "Sun",
+          "parent": null,
+          "rotation_euler": [
+            0.7,
+            0.3,
+            0.6
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "type": "LIGHT"
+        }
+      ],
+      "objects_total": 2,
+      "resolution": [
+        1920,
+        1080,
+        100
+      ],
+      "samples": 16,
+      "scene_name": "Scene",
+      "world": null
+    }
+  },
+  {
+    "what": "one is turned otherwise",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 1,
+          "changed_names": [
+            "Plinth"
+          ],
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Plinth' is visible in renders but has no material, so it renders with the default material",
+            "object": "Plinth",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.237,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.928
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "its turn",
+    "call": "script.run",
+    "answer": {
+      "result": [
+        [
+          "Plinth",
+          [
+            1.5707963267948963,
+            0,
+            0
+          ]
+        ]
+      ],
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 8.822,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.212
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "one is held",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 1,
+          "changed_names": [
+            "Plinth"
+          ],
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Plinth' is visible in renders but has no material, so it renders with the default material",
+            "object": "Plinth",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.72,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.843
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "a change to that",
+    "call": "script.run",
+    "answer": {
+      "error": {
+        "code": "SCRIPT_ERROR",
+        "details": null,
+        "fix_hint": "The scene was rolled back to before the run.",
+        "message": "<program>: Error: Something else in this build, such as an animation or a driver, says where this object is, so it wasn't changed. Ask the agent to change it.",
+        "retryable": false
+      },
+      "id": "cli",
+      "ms": 15.099,
+      "ok": false
+    }
+  },
+  {
+    "what": "an answer that is long",
+    "call": "script.run",
+    "answer": {
+      "result": null,
+      "result_bytes": 40002,
+      "result_file": "/a/file",
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 5.43,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.779
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "a quick picture without a graphics card",
+    "call": "render.frame",
+    "answer": {
+      "error": {
+        "code": "INVALID_STATE",
+        "fix_hint": "Retry this call with {\"engine\": \"CYCLES\"} and no preview preset: it renders on the CPU in this session and leaves the scene's engine as it is. Or: This session runs GPU-free (session.info gpu.reason says why) and never takes VRAM. Restart it with the GPU when the card is free: BAKU_GPU=1 ba --session <name> daemon restart (ba-daemon --gpu when launching the daemon directly). GPU-free sessions can still render with Cycles on the CPU (engine CYCLES).",
+        "message": "BLENDER_WORKBENCH renders need the GPU, but this daemon was started without GPU init (gpu = false)",
+        "retryable": false
+      },
+      "id": "cli",
+      "ms": 1.436,
+      "ok": false
+    }
+  },
+  {
+    "what": "a slow picture",
+    "call": "render.frame",
+    "answer": {
+      "bytes": 1701,
+      "camera": null,
+      "camera_source": "view",
+      "device": "CPU",
+      "elapsed_ms": 211.05,
+      "engine": "CYCLES",
+      "file_format": "PNG",
+      "first_render_in_session": true,
+      "frame": 1,
+      "height": 64,
+      "path": "/folder/a.png",
+      "preset": "scene",
+      "render_ms": 131.15,
+      "samples": 1,
+      "stats": {
+        "clipped_pct": 0.0,
+        "height": 64,
+        "is_blank": false,
+        "max_luma": 0.0038999998942017555,
+        "mean_luma": 0.0003000000142492354,
+        "min_luma": 0.0,
+        "std_luma": 0.0010999999940395355,
+        "width": 64
+      },
+      "warnings": [],
+      "width": 64
+    }
+  },
+  {
+    "what": "a file that is no build",
+    "call": "session.open",
+    "answer": {
+      "error": {
+        "code": "BLENDER_ERROR",
+        "fix_hint": "Inspect the daemon log and retry; simplify the scene if Blender reports a crash or OOM.",
+        "message": "Error: File format is not supported in file \"/folder/no.blend\"\n",
+        "retryable": true
+      },
+      "id": "cli",
+      "ms": 1.694,
+      "ok": false
+    }
+  },
+  {
+    "what": "the end",
+    "call": "session.shutdown",
+    "answer": {
+      "bye": true,
+      "exited": true,
+      "pid": 20484,
+      "session_id": "session"
+    }
+  }
+]
