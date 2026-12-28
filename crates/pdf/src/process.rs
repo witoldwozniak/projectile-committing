@@ -490,6 +490,11 @@ pub mod tests {
                     assert_eq!(font.expect("a font can be a link"), b"font");
                 }
                 std::fs::read_dir(format!("{home}/.fonts/folder/deep")).expect("a folder can be one");
+                for file in ["linked.conf", "backup.gz"] {
+                    refused(file, std::fs::read(format!("{home}/.fonts/{file}")).map(drop));
+                }
+                // As XDG_DATA_HOME says, this is one of the folders for fonts. It leads to all of the home folder.
+                refused("a file of the home folder", std::fs::read(format!("{home}/data/fonts/secret")).map(drop));
                 refused("no font behind a link", std::fs::read(format!("{home}/.fonts/folder/key")).map(drop));
                 refused("no font beside one", std::fs::read(format!("{home}/dotfiles/key")).map(drop));
                 let file = std::fs::File::open(&font).unwrap();
@@ -590,10 +595,21 @@ pub mod tests {
         std::fs::write(home.join(".fonts/a.ttf"), "font").unwrap();
         // As a manager of dotfiles makes them.
         std::fs::create_dir_all(home.join("dotfiles/fonts/deep")).unwrap();
-        for (file, content) in [("a.ttf", "font"), ("key", "key"), ("fonts/key", "key"), ("fonts/deep/b.otf", "font")] {
+        for (file, content) in [
+            ("a.ttf", "font"),
+            ("key", "key"),
+            ("key.conf", "key"),
+            ("key.gz", "key"),
+            ("fonts/key", "key"),
+            ("fonts/deep/b.otf", "font"),
+        ] {
             std::fs::write(home.join("dotfiles").join(file), content).unwrap();
         }
         std::os::unix::fs::symlink("../dotfiles/a.ttf", home.join(".fonts/linked.ttf")).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/key.conf", home.join(".fonts/linked.conf")).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/key.gz", home.join(".fonts/backup.gz")).unwrap();
+        std::fs::create_dir(home.join("data")).unwrap();
+        std::os::unix::fs::symlink(&home, home.join("data/fonts")).unwrap();
         std::os::unix::fs::symlink(home.join("dotfiles/fonts"), home.join(".fonts/folder")).unwrap();
         std::os::unix::fs::symlink(".", home.join("dotfiles/fonts/deep/around")).unwrap();
         let secret = home.join("secret");
@@ -602,6 +618,7 @@ pub mod tests {
         probe
             .env(BECOMES, "probe")
             .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("data"))
             .env("SECRET", &secret)
             .env("WINDOW", std::process::id().to_string());
         let probed = probe.output().unwrap();

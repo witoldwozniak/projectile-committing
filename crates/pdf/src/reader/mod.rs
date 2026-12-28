@@ -425,7 +425,8 @@ fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, key: &str) -> E
         bar.status_text("Searching …")
     } else if viewer.unsearched() > 0 {
         let (nth, without) = (nth.map_or(0, |nth| nth + 1), viewer.unsearched());
-        bar.status_text(format!("{nth} of {count}. {without} pages couldn't be searched"))
+        let pages = if without == 1 { "page" } else { "pages" };
+        bar.status_text(format!("{nth} of {count}. {without} {pages} couldn't be searched"))
     } else {
         bar.matches(nth, count)
     };
@@ -503,10 +504,14 @@ fn follow<H: PdfHost>(s: &mut H, key: &str, address: &str, other: bool, tx: &mut
     s.follow(&session, address, Some(&path), other, tx);
 }
 
+/// So much of an address is shown under the question about it.
+const ADDRESS: usize = 300;
+
 /// The question about a link that may not lead where it seems to.
 fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
     let doubt = pdf.doubt.as_ref()?;
-    let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color);
+    // All of it has to be read, however narrow the display is, and a host can be one long word.
+    let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color).wrap_anywhere();
     let (open, stay) = (key.to_owned(), key.to_owned());
     let open = look::button(look, &format!("pdf-follow-{key}"), "Open it").fill(look.selected).on_press(
         move |s: &mut H, tx: &mut Tx| {
@@ -519,14 +524,19 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
             s.pdf_mut(&stay).into_iter().for_each(|pdf| pdf.doubt = None);
         },
     );
-    let words = rune::col()
-        .grow(1.0)
-        .min_w(0.0)
+    // The question names the host, so a very long address needn't fill the display.
+    let mut address: String = doubt.address.escape_debug().take(ADDRESS + 1).collect();
+    if address.chars().count() > ADDRESS {
+        address.pop();
+        address.push('…');
+    }
+    let bar = rune::col().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
+    let bar = bar.w_full().shrink_by(0.0).gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    let bar = bar
         .child(words(&doubt.question, look.text))
-        .child(words(&doubt.address.escape_debug().to_string(), look.muted));
-    let bar = row().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
-    let bar = bar.w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
-    Some(bar.child(words).child(open).child(stay).transition(motion::arrive()))
+        .child(words(&address, look.muted))
+        .child(row().w_full().gap(space::S).child(el().grow(1.0)).child(open).child(stay));
+    Some(bar.transition(motion::arrive()))
 }
 
 /// Opens the document in the user's own program: the file itself when it is on this computer, or else a copy.

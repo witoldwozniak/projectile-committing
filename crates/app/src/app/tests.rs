@@ -1194,6 +1194,16 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
         let version = u64::from(matches!(content, Raw::Bytes(_)));
         app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &file, content, version, from: "" });
         crate::parts::display::poll(&mut app, &mut Tx::default());
-        assert!(app.pdf("tab-1").is_some() && app.pdf_mut("tab-2").is_none());
+        let key = |tab: &str| pdf::key_of(tab, ROOT, "/work", "docs/guide.pdf");
+        assert!(app.pdf(&key("tab-1")).is_some() && app.pdf_mut(&key("tab-2")).is_none());
     }
+
+    // The first tab of another project has a file with the same path.
+    let two = ("/two".to_owned(), file.1.clone());
+    let key = |folder: &str| pdf::key_of("tab-1", ROOT, folder, "docs/guide.pdf");
+    let content = Raw::Bytes(&bytes);
+    app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &two, content, version: 1, from: "" });
+    assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
+    crate::parts::display::poll(&mut app, &mut Tx::default());
+    assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
 }

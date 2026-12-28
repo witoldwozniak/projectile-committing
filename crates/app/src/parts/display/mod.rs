@@ -45,8 +45,9 @@ impl DisplayHost for App {
             Raw::Text(text) => text.as_bytes(),
             Raw::Bytes(bytes) => bytes,
         };
-        let (key, path) = (file.key.as_str(), file.file.1.as_str());
-        let file = pdf::File { key, session: file.session, path, bytes, version: file.version };
+        let (key, (folder, path)) = (file.key.as_str(), file.file);
+        let file =
+            pdf::File { key, session: file.session, folder, path, bytes, version: file.version, from: file.from };
         pdf::draw(self, &self.display.pdfs, file, &App::waker(self))
     }
 }
