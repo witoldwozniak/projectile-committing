@@ -49,9 +49,16 @@ The style follows Discord. The picture shows it.
 ### How agents work together
 
 - A project has one Coordinator. It hands out the work and merges what a reviewer approved. Work never waits for the user, and a release always does.
-- Work is given as tasks. A task names its goal and the model that does it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
+- Work is given as tasks. A task names its goal and the provider and model that do it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
 - Workers of one project write to each other directly. The Coordinator is told of it afterwards and doesn't have to approve it. A Worker's result goes to its Coordinator.
 - Agents of other projects may post on a project's main channel when they need to.
+
+### Provider, model and effort
+
+- All three are picked beside the text box, and each task can have its own. The provider is who the model is reached through, so the same model can run on a subscription or on an API key.
+- The picker can be searched, keeps favorites, and offers only what is signed in and only the efforts that a model has. A provider that is signed out is shown as such.
+- They can be changed in the middle of a thread. The next message uses the new choice, and the conversation goes on. The picker warns when the new model can hold less than the thread already has.
+- A thread remembers its choice. New ones start with the project's default, or else with the app's.
 
 ### Notifications
 
@@ -74,7 +81,7 @@ The style follows Discord. The picture shows it.
 |---|---|
 | Project | Name, state |
 | Issue | Project, title, description, size, priority, status |
-| Task | Project, issue, goal, model, effort, permission mode, folder, check, state, session |
+| Task | Project, issue, goal, provider, model, effort, permission mode, folder, check, state, session |
 | Report | Project, time, what happens now, what waits for the user, what is next |
 | Reaction, reply thread, bookmark, reminder, edit | The message it belongs to, who made it, when |
 
@@ -237,7 +244,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Text box**
 
 - Problem: the text box is OpenCode Desktop's, and has no attachments, mentions or commands.
-- Check: scenes and input tests for live Markdown, chips for files, threads and models, `/` commands and skills, attachments, queue or send now, putting a draft aside, recalling earlier messages, and picking the model, effort and permission mode. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
+- Check: scenes and input tests for live Markdown, chips for files, threads and models, `/` commands and skills, attachments, queue or send now, putting a draft aside, recalling earlier messages, and picking the provider, model, effort and permission mode, with one model reached through two providers, and changing them in the middle of a thread. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
 - Scope: dictation goes through Hex and OpenCode's `hex-client` crate behind a wrapper. No suggested next message.
 - Pointers: `rune-kit`'s `TextArea`; `src/chat.rs` for drafts; T3 Code's `docs/user/composer.md` and `docs/user/permission-modes.md`.
 - Carries out: whose chat view the app uses.
@@ -318,7 +325,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tasks and messages between agents**
 
 - Problem: the three roles are fixed, all use the coordinator's model, and a coordinator exists only for this repository.
-- Check: with the stand-in model, a task that names a goal, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
+- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.
