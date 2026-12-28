@@ -18,6 +18,7 @@ look.workspace = true
 ring = "0.17"
 opencode.workspace = true
 pdf.workspace = true
+pointing.workspace = true
 projects.workspace = true
 text-box.workspace = true
 tools.workspace = true

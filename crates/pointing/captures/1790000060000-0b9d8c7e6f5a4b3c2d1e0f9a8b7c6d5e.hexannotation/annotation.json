@@ -1,0 +1,108 @@
+{
+ "formatVersion": 1,
+ "annotation": {
+  "version": 1,
+  "id": "1790000060000-0b9d8c7e6f5a4b3c2d1e0f9a8b7c6d5e",
+  "createdAtMs": 1790000073250,
+  "durationMs": 12400,
+  "target": {
+   "mode": "display",
+   "displayId": 0,
+   "frame": {
+    "x": 0,
+    "y": 0,
+    "width": 1600,
+    "height": 1000,
+    "scale": 1
+   }
+  },
+  "transcript": {
+   "source": "hex",
+   "text": "The turn takes too long, make it ten seconds. The boots have to be dry, say why. And I don't understand this line.",
+   "segments": [
+    {
+     "t0": 300,
+     "t1": 10800,
+     "text": "The turn takes too long, make it ten seconds. The boots have to be dry, say why. And I don't understand this line."
+    }
+   ]
+  },
+  "strokes": [],
+  "marks": [
+   {
+    "id": "m1",
+    "strokes": [
+     0
+    ],
+    "t0": 2100,
+    "t1": 2900,
+    "boxNorm": [
+     0.685,
+     0.2955,
+     0.7625,
+     0.3215
+    ],
+    "shape": "circle",
+    "description": "circle",
+    "frame": "frames/frame-01.png"
+   },
+   {
+    "id": "m2",
+    "strokes": [
+     1
+    ],
+    "t0": 5200,
+    "t1": 5700,
+    "boxNorm": [
+     0.1906,
+     0.368,
+     0.2687,
+     0.41
+    ],
+    "shape": "arrow",
+    "description": "arrow",
+    "frame": "frames/frame-01.png",
+    "from": [
+     0.2687,
+     0.41
+    ],
+    "to": [
+     0.1906,
+     0.373
+    ]
+   },
+   {
+    "id": "m3",
+    "strokes": [
+     2
+    ],
+    "t0": 9100,
+    "t1": 9600,
+    "boxNorm": [
+     0.6412,
+     0.563,
+     0.7344,
+     0.564
+    ],
+    "shape": "underline",
+    "description": "underline",
+    "frame": "frames/frame-01.png"
+   }
+  ],
+  "events": [],
+  "keyframes": [
+   {
+    "index": 1,
+    "t": 9700,
+    "reason": "mark",
+    "file": "frames/frame-01.png",
+    "event": "underline",
+    "markId": "m3"
+   }
+  ],
+  "contactSheet": "contact-sheet.png",
+  "video": "recording.mp4",
+  "videoOffsetMs": 120,
+  "audio": "audio.wav"
+ }
+}
