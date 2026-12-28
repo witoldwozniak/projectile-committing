@@ -675,6 +675,15 @@ impl conversation::ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut conversation::State {
         &mut self.conversation
     }
+    fn tab_name(&self, item: &Item) -> String {
+        display::name_of(item)
+    }
+    fn has_tab(&self, session: &str, item: &Item) -> bool {
+        // The phone knows a display only once the user looked at it.
+        let name = display::name_of(item);
+        let canvas = self.display.canvases.get(session);
+        canvas.is_some_and(|canvas| canvas.tabs().any(|tab| display::name_of(&tab.item) == name))
+    }
 }
 
 impl text_box::TextBoxHost for App {
