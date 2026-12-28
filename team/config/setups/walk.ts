@@ -90,6 +90,9 @@ function within({ words, input, redirects, assigns }: Simple, reading: Reading, 
 		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [], values: [] }, reading, depth))]
 	}
 	const asks = name === "command" && /^-p?[vV]/.test(rest[0]?.text ?? "")
+	// The command that is started stands behind these.
+	const behind = name === "corepack" ? 0 : name === "git" && /\bbisect run\b/.test(rest.map(({ text }) => text).join(" ")) ? rest.findIndex(({ text }, index) => text === "run" && rest[index - 1]?.text === "bisect") + 1 : undefined
+	if (behind !== undefined) return [{ ...step, speaks: true }, ...within({ words: rest.slice(behind), input, redirects, assigns, targets: [], values: [] }, reading, depth)]
 	if (reading.itself(name) || SPEAK.has(name) || asks) return [{ ...step, speaks: true }]
 	const steps: Step[] = [{ ...step, more: MORE.has(name) }]
 

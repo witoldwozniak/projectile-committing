@@ -2,8 +2,10 @@
 // commands, with nothing secret in it and no end, because a command can wait for the user's yes for hours.
 //
 // Whoever starts that script can ask for secrets, an agent of another project too. So the plugin looks at the process that
-// asks: OpenCode itself has to have started it, which it does only after the yes, for a command that was announced here, of
-// the same session and in the same folder, and not twice. The values go into a pipe of that very process, so a process that
+// asks: OpenCode itself has to have started it, for a command that was announced here, of the same session and in the same
+// folder, and not twice. And it has to have the key of that call among its variables. OpenCode gets the key before it asks the
+// user, keeps it in its memory, and hands it to the command that it starts after the yes. So before the yes nobody has it, also
+// no automation that runs the same command, which OpenCode starts too. The values go into a pipe of that very process, so a process that
 // claims to be another one gets nothing.
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -33,6 +35,8 @@ export interface Announced {
 export const PREFIX = "projectile-committing-shells-"
 /** The same for the folders in which mask.ts makes its pipes. */
 export const PIPE = "projectile-committing-pipe-"
+/** The variable for the key of a call. */
+export const KEY = "PROJECTILE_COMMITTING_CALL"
 /** After its call ended well, a command that runs in the background may still be starting. */
 const STARTING_MS = 30_000
 /** A command that nobody has to say yes to starts at once. */
@@ -43,23 +47,24 @@ export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 export class Shells {
 	#folder: string | undefined
 	#server: ReturnType<typeof Bun.serve> | undefined
-	readonly #waiting = new Set<Announced & { handed: Handed }>()
+	readonly #waiting = new Set<Announced & { key: string; handed: Handed }>()
 	readonly #served = new Set<string>()
 
 	/** `log` hears of each process that asked and got nothing. */
 	constructor(readonly log: (said: string) => void = (said) => console.error(`setups: ${said}`)) {}
 
 	/** The path of a shell that behaves like `shell`, adds the secrets to the variables, and hides them in what comes out.
-	 * `ended` has to be called when the call ended or was refused. */
-	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; ended: (well: boolean) => void } {
-		const waiting = { ...about, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
+	 * The command needs `key` in the variable `KEY`. `ended` has to be called when the call ended or was refused. */
+	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; key: string; ended: (well: boolean) => void } {
+		const key = crypto.randomUUID()
+		const waiting = { ...about, key, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)
 		const forget = () => this.#waiting.delete(waiting)
 		const later = (ms: number) => void setTimeout(forget, ms).unref()
 		if (about.session === undefined) later(AT_ONCE_MS)
 		const mask = join(import.meta.dir, "mask.ts")
 		const path = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
-		return { path, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
+		return { path, key, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
 	}
 
 	/** A small program in the folder `set`. */
@@ -74,7 +79,7 @@ export class Shells {
 
 	/** Only the user can open it. The system may clean it up while the server runs. */
 	get folder() {
-		if (!this.#folder || !existsSync(this.#folder)) this.#folder = mkdtempSync(join(tmpdir(), PREFIX))
+		if (!this.#folder || !existsSync(this.#folder)) this.#folder = mkdtempSync(join(tmpdir(), `${PREFIX}${process.pid}-`))
 		return this.#folder
 	}
 
@@ -123,8 +128,8 @@ export class Shells {
 			if (this.#served.has(which)) return "it had them already"
 			const session = variables.find((one) => one.startsWith("OPENCODE_SESSION_ID="))?.slice("OPENCODE_SESSION_ID=".length)
 			const cwd = readlinkSync(`/proc/${pid}/cwd`)
-			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.session === session && one.cwd === cwd)
-			if (!found) return "no command of its session was announced that is the same, or it ran already"
+			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.session === session && one.cwd === cwd && variables.includes(`${KEY}=${one.key}`))
+			if (!found) return "it isn't the command that was announced, or that ran already"
 			this.#waiting.delete(found)
 			this.#served.add(which)
 			return found.handed
@@ -157,13 +162,13 @@ function keepers(): number[] {
 
 /** One for the whole server. OpenCode starts the plugin once for each folder, and again when its settings change, and the
  * commands that wait or run meanwhile need what is in the folder. */
-const KEY = Symbol.for("projectile-committing.shells")
+const SHARED = Symbol.for("projectile-committing.shells")
 export function shells(): Shells {
-	const all = globalThis as { [KEY]?: Shells }
-	if (!all[KEY]) {
+	const all = globalThis as { [SHARED]?: Shells }
+	if (!all[SHARED]) {
 		const made = new Shells()
-		all[KEY] = made
+		all[SHARED] = made
 		process.on("exit", () => made.clear())
 	}
-	return all[KEY]
+	return all[SHARED]
 }
