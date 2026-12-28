@@ -203,7 +203,7 @@ fn goes_first<H: ConversationHost>(s: &H, on: &On) -> Option<(String, Option<Str
 fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
     let Some((to, words)) = goes_first(s, on) else { return };
     let session = on.0.session.clone();
-    let ticket = s.send(Command::Rewind { session: session.clone(), to, files });
+    let ticket = s.send(Command::Rewind { session: session.clone(), to, files, overwrite: false });
     if let Some(words) = words {
         s.conversation_mut().wait_for_rewind(ticket, session, words);
     }
@@ -583,7 +583,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
 
 /// Brings back what is hidden after going back to a message.
 pub(crate) fn undo_rewind<H: ConversationHost>(s: &mut H, session: &str) {
-    s.send(Command::UndoRewind { session: session.to_owned() });
+    s.send(Command::UndoRewind { session: session.to_owned(), overwrite: false });
 }
 
 /// Puts the words of a deleted message back.

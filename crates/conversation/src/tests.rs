@@ -270,7 +270,7 @@ fn an_edited_message_says_so_and_a_deleted_one_comes_back() {
     click(&mut drawn, "undelete-m03");
     assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "e2".into(), revision: 1 })]);
     click(&mut drawn, &format!("undo-rewind-{ROOM}"));
-    assert_eq!(drawn.state.done[1], Done::Sent(Command::UndoRewind { session: ROOM.into() }));
+    assert_eq!(drawn.state.done[1], Done::Sent(Command::UndoRewind { session: ROOM.into(), overwrite: false }));
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn a_reply_that_a_stop_overtakes_comes_back_until_the_agent_has_read_it() {
         let answer = Box::new(reply(id, 16, 1, vec![text("The old one.")]));
         tell(&mut s, Update::Message { session: session.clone(), message: answer }, tx);
         let why = Refusal::Failed("it was stopped".into());
-        tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), why }, tx);
+        tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), files: Vec::new(), why }, tx);
         draft(&s, "m08")
     };
     assert_eq!(sent(false), "Which map?", "what the agent said was older");
@@ -628,7 +628,7 @@ fn a_queued_reply_comes_back_although_the_agent_goes_on_before_it_reads_it() {
     let more = Box::new(reply("msg_1", 16, 1, vec![text("The old one is done.")]));
     tell(&mut s, Update::Message { session: session.clone(), message: more }, tx);
     let why = Refusal::Failed("it was stopped".into());
-    tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), why }, tx);
+    tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), files: Vec::new(), why }, tx);
     assert_eq!(draft(&s, "m08"), "Which map?");
 }
 
@@ -1010,7 +1010,13 @@ fn half_sent() -> (Window, tracker::Update) {
 
 fn not_sent(s: &mut Window) {
     let why = Refusal::Failed("no connection".into());
-    let update = Update::NotSent { session: ROOM.into(), message: "msg_0".into(), text: "Which map?".into(), why };
+    let update = Update::NotSent {
+        session: ROOM.into(),
+        message: "msg_0".into(),
+        text: "Which map?".into(),
+        files: Vec::new(),
+        why,
+    };
     tell(s, update, &mut Tx::default());
 }
 
@@ -1318,7 +1324,8 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
     click(&mut drawn, "do-rewind-m08");
     run(&mut drawn, 60);
     click(&mut drawn, "rewind-files");
-    let rewind = |to: &str, files| Done::Sent(Command::Rewind { session: ROOM.into(), to: to.into(), files });
+    let rewind =
+        |to: &str, files| Done::Sent(Command::Rewind { session: ROOM.into(), to: to.into(), files, overwrite: false });
     assert_eq!(drawn.state.done, [rewind("m08", true)]);
     drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
     let words = host::Insert::Text("We changed the map format today. Your map view reads the old one.".into());
