@@ -1,0 +1,1229 @@
+use super::*;
+use host::Done;
+use look::size;
+use rune::{Key, PresentedOutcome, Runtime};
+use serde_json::json;
+
+const FRAME: f64 = 1.0 / 60.0;
+const SIZE: (f32, f32) = (760.0, 700.0);
+
+/// In a window that has had the focus for long.
+fn in_front(mut stage: Window, size: (f32, f32), view: fn(&Window, &mut Cx<Window>) -> El) -> Runtime<Window> {
+    let now = stage.part.now();
+    stage.part.time = Some(now);
+    stage.part.front = now.checked_sub(TOO_SOON);
+    let mut drawn = host::draw(stage, size, view);
+    drawn.window_focus(true);
+    drawn
+}
+
+/// The display shows the last frame.
+fn present(drawn: &mut Runtime<Window>) {
+    display(drawn, PresentedOutcome::Presented(None));
+}
+
+/// What became of the last frame. A window does this by itself, a runtime without one doesn't.
+fn display(drawn: &mut Runtime<Window>, outcome: PresentedOutcome) {
+    for frame in drawn.core_mut().take_after_presented() {
+        drawn.core_mut().answer_after_presented(frame, outcome);
+    }
+    drawn.frame(FRAME);
+}
+
+/// The window draws a frame and the display shows it.
+fn show(drawn: &mut Runtime<Window>) {
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    present(drawn);
+}
+
+/// On screen for long enough to be read.
+fn drawn(mut stage: Window) -> Runtime<Window> {
+    stage.part.shown_for(TOO_SOON);
+    let mut drawn = in_front(stage, SIZE, draw);
+    // A text that doesn't fit is known after it was laid out.
+    drawn.frame(FRAME);
+    drawn
+}
+
+fn answered(drawn: &Runtime<Window>) -> Vec<(String, Answer)> {
+    let answer = |done: &Done| match done {
+        Done::Sent(Command::Answer { request, answer }) => Some((request.clone(), answer.clone())),
+        _ => None,
+    };
+    drawn.state.done.iter().filter_map(answer).collect()
+}
+
+fn press(key: Key) -> KeyEvent {
+    KeyEvent { key, mods: rune::Mods::default() }
+}
+
+fn first(stage: &Window) -> String {
+    stage.store.requests()[0].id.clone()
+}
+
+#[test]
+fn a_click_right_after_an_approval_appeared_is_ignored() {
+    let mut drawn = in_front(quiet(Look::dark()), (760.0, 380.0), draw);
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.update(|s, tx| {
+        s.hear(Update::Asked(recordings::approval()));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    let once = "once-per_waits";
+    // However long the computer takes to show it, that isn't time to read it.
+    drawn.state.part.pass(TOO_SOON * 10);
+    host::click(&mut drawn, once);
+    assert_eq!(drawn.state.done, [], "it wasn't on the display yet");
+    present(&mut drawn);
+    host::click(&mut drawn, once);
+    drawn.state.part.pass(TOO_SOON - Duration::from_millis(1));
+    host::click(&mut drawn, once);
+    assert_eq!(drawn.state.done, [], "it was there for less than half a second");
+    drawn.state.part.pass(Duration::from_millis(1));
+    host::click(&mut drawn, once);
+    let answer = Command::Answer { request: "per_waits".into(), answer: Answer::Once };
+    assert_eq!(drawn.state.done, [Done::Sent(answer)]);
+}
+
+#[test]
+fn a_frame_that_never_came_on_the_display_starts_no_time() {
+    let mut drawn = in_front(approval(Look::dark()), SIZE, draw);
+    let key = format!("once-{}", first(&drawn.state));
+    drawn.update(|s, tx| {
+        s.part.unread();
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    display(&mut drawn, PresentedOutcome::Discarded);
+    drawn.state.part.pass(TOO_SOON);
+    // This click asks for another frame.
+    host::click(&mut drawn, &key);
+    present(&mut drawn);
+    drawn.state.part.pass(TOO_SOON);
+    assert_eq!(answered(&drawn).len(), 0);
+    host::click(&mut drawn, &key);
+    assert_eq!(answered(&drawn).len(), 1);
+}
+
+#[test]
+fn a_frame_from_before_a_change_does_not_count_for_what_changed() {
+    let mut part = approval(Look::dark()).part;
+    part.shown_for(TOO_SOON);
+    let since = |part: &State| part.places[LIGHTHOUSE_COORDINATOR].since;
+    let before = part.turn;
+    part.unread();
+    part.shown(before);
+    assert_eq!(since(&part), None);
+    part.shown(part.turn);
+    let first = since(&part);
+    assert!(first.is_some());
+    // It is still what the person saw first, whatever else changes elsewhere.
+    part.pass(TOO_SOON);
+    part.shown(part.turn + 1);
+    assert_eq!(since(&part), first);
+}
+
+#[test]
+fn what_stands_there_has_to_be_read_again_when_the_window_comes_back() {
+    let mut part = approval(Look::dark()).part;
+    part.focus(true);
+    part.shown_for(TOO_SOON);
+    part.focus(true);
+    assert!(part.settled_in(LIGHTHOUSE_COORDINATOR));
+    part.focus(false);
+    part.shown(part.turn);
+    part.pass(TOO_SOON);
+    part.focus(true);
+    assert!(!part.settled_in(LIGHTHOUSE_COORDINATOR));
+}
+
+#[test]
+fn after_the_click_that_brought_the_window_to_the_front_the_card_has_to_be_read() {
+    let mut drawn = host::draw(approval(Look::dark()), SIZE, draw);
+    drawn.state.part.shown_for(TOO_SOON);
+    assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    let key = format!("once-{}", first(&drawn.state));
+    host::click(&mut drawn, &key);
+    assert_eq!(answered(&drawn), []);
+    assert!(!drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+}
+
+#[test]
+fn a_request_waits_where_it_was_asked() {
+    let stage = question(Look::dark());
+    let Place::Session(session) = stage.place.clone() else { panic!("no session") };
+    assert_eq!(waiting(&stage, &session, FOLDER).len(), 1);
+    assert_eq!(waiting(&stage, "ses_other", FOLDER).len(), 0);
+}
+
+// Approvals
+
+#[test]
+fn an_approval_says_what_where_and_for_how_long() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let words = host::words(&mut drawn);
+    let wanted = [
+        "ls docs",
+        FOLDER,
+        "this one time",
+        "ls *",
+        "Also when it writes to a file with >",
+        "For every agent in the project Lighthouse and its clones, from now on",
+    ];
+    // The recording's project has its folder's name.
+    for wanted in wanted {
+        assert!(words.to_lowercase().contains(&wanted.to_lowercase()), "{wanted} isn't in:\n{words}");
+    }
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("always-{request}"));
+    assert_eq!(answered(&drawn), [(request, Answer::Always)]);
+}
+
+#[test]
+fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
+    let without_patterns = |look| {
+        approval_as(look, |approval| {
+            shell(approval, json!({"command": "ls docs"}));
+            approval.always.clear();
+        })
+    };
+    for (make, says) in [
+        (without_patterns as fn(Look) -> Window, "it isn't known what it would cover"),
+        (missing, "the whole call isn't known"),
+    ] {
+        let mut drawn = drawn(make(Look::dark()));
+        let request = first(&drawn.state);
+        assert!(drawn.find(&format!("always-{request}")).is_none());
+        let words = host::words(&mut drawn);
+        assert!(words.contains(says), "{words}");
+        host::click(&mut drawn, &format!("reject-{request}"));
+        assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+    }
+}
+
+#[test]
+fn a_call_that_did_not_load_is_not_said_to_be_all() {
+    let mut drawn = drawn(missing(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["something may be missing", "ls docs", "Thread's folder", "also what is missing above"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Starts in") && !words.contains("Only what stands above"), "{words}");
+}
+
+#[test]
+fn a_command_stands_there_whole_with_the_folder_it_runs_in() {
+    let words = host::words(&mut drawn(elsewhere(Look::dark())));
+    let has = |line: &str| words.lines().any(|known| known == line);
+    assert!(has("cd drafts && ls | wc -l && rm -rf *") && has("Starts in") && has("/work/lighthouse/docs"), "{words}");
+    assert!(!has(FOLDER), "{words}");
+}
+
+#[test]
+fn another_folder_that_a_command_reaches_is_named() {
+    let words = host::words(&mut drawn(approval_as(Look::dark(), |approval| {
+        shell(approval, json!({"command": "ls /tmp/lamps"}));
+        (approval.action, approval.resources) = ("external_directory".into(), vec!["/tmp/lamps".into()]);
+    })));
+    assert!(words.contains("OpenCode asks for:") && words.lines().any(|line| line == "/tmp/lamps"), "{words}");
+}
+
+#[test]
+fn what_will_run_always_stands_there() {
+    for (make, runs) in [(approval as fn(Look) -> Window, "ls docs"), (elsewhere, "rm -rf *")] {
+        let words = host::words(&mut drawn(make(Look::dark())));
+        let after = words.split_once("What OpenCode reads in it:").expect("it is said").1;
+        assert!(after.lines().any(|line| line == runs), "{words}");
+        assert!(!words.contains("OpenCode will run"), "{words}");
+    }
+}
+
+#[test]
+fn a_call_that_was_changed_is_not_taken_at_its_word() {
+    let mut drawn = drawn(changed(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["OpenCode will run this", "The agent's call:", "What OpenCode will run, this one time"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Only what stands above"), "{words}");
+    let at = |line: &str| words.lines().position(|known| known == line).unwrap_or_else(|| panic!("no {line}: {words}"));
+    assert!(at("rm -rf docs") < at("ls docs"), "what will run comes first: {words}");
+    assert!(drawn.find(&format!("always-{}", first(&drawn.state))).is_none());
+}
+
+#[test]
+fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
+    let mut drawn = drawn(unsure(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["This app can't tell for sure what of this will run", "What OpenCode reads in it, this one time"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("OpenCode will run") && !words.contains("Only what stands above"), "{words}");
+    let request = drawn.state.store.requests()[0].clone();
+    let Ask::Approval(approval) = &request.ask else { panic!("it is an approval") };
+    // All of the call and of what the harness reads in it stands there as large as a command does elsewhere.
+    let large = |lines: Vec<super::super::approval::Line>| {
+        lines.into_iter().filter_map(|line| line.told().map(str::to_owned)).collect::<Vec<_>>().join("\n")
+    };
+    let shown = large(super::super::approval::lines(approval, approval.fits()));
+    assert!(approval.resources.iter().all(|resource| shown.contains(resource)), "{shown}");
+    let Ask::Approval(changed) = changed(Look::dark()).store.requests()[0].ask.clone() else { panic!("an approval") };
+    let shown = large(super::super::approval::lines(&changed, changed.fits()));
+    assert!(shown.contains("rm -rf docs") && shown.lines().any(|line| line == "ls docs"), "{shown}");
+    assert!(drawn.find(&format!("always-{}", request.id)).is_none());
+    assert!(drawn.find(&format!("once-{}", request.id)).is_some());
+}
+
+#[test]
+fn a_line_that_goes_on_is_the_same_command() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        shell(approval, json!({"command": "ls \\\n  docs && pwd"}));
+        approval.resources = vec!["ls \\\n  docs".into(), "pwd".into()];
+    });
+    stage.part.shown_for(TOO_SOON);
+    assert!(!host::words(&mut drawn(stage)).contains("OpenCode will run"));
+}
+
+#[test]
+fn the_keyboard_stays_where_it_is_when_an_approval_tells_more() {
+    let mut stage = missing(Look::dark());
+    let whole = approval(Look::dark()).store.requests()[0].clone();
+    let polled = |stage: &mut Window| {
+        let sessions = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), FOLDER.to_owned())];
+        crate::poll(stage, OnScreen { sessions, focused: false }, &mut Tx::default())
+    };
+    assert!(!polled(&mut stage).changed);
+    stage.hear(Update::Answered(whole.id.clone()));
+    stage.hear(Update::Asked(whole.clone()));
+    let Polled { changed, swapped } = polled(&mut stage);
+    assert!(changed && swapped.is_empty());
+    stage.hear(Update::Answered(whole.id));
+    assert_eq!(polled(&mut stage).swapped, [LIGHTHOUSE_COORDINATOR]);
+}
+
+/// The harness tells the approval anew, as `change` leaves it, before the next frame.
+fn tell_anew(drawn: &mut Runtime<Window>, change: fn(&mut Approval)) {
+    drawn.update(|s, tx| {
+        let mut request = s.store.requests()[0].clone();
+        let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+        change(approval);
+        s.hear(Update::Answered(request.id.clone()));
+        s.hear(Update::Asked(request));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+}
+
+/// Only what explains it is new.
+fn context(approval: &mut Approval) {
+    shell(approval, json!({"command": "cd / && ls docs"}));
+}
+
+/// Something else would be allowed.
+fn wider(approval: &mut Approval) {
+    approval.always = vec!["*".into()];
+}
+
+/// Presses a button with the keyboard.
+fn space(drawn: &mut Runtime<Window>, key: &str) {
+    drawn.update(|_, tx| tx.focus(key, false));
+    drawn.frame(FRAME);
+    drawn.key(press(Key::Text(" ".into())));
+    drawn.key_up(press(Key::Text(" ".into())));
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_card_that_changed_takes_no_answer_for_half_a_second_and_says_so() {
+    for (change, says) in [(context as fn(&mut Approval), "more is known now"), (wider, "asks for something else now")]
+    {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        let always = format!("always-{request}");
+        assert!(!host::words(&mut drawn).contains("This card changed"));
+        tell_anew(&mut drawn, change);
+        assert!(host::words(&mut drawn).contains(says), "{says}");
+        host::click(&mut drawn, &always);
+        space(&mut drawn, &always);
+        assert_eq!(answered(&drawn), [], "by click or key: {says}");
+        assert!(TOO_SOON >= Duration::from_millis(500));
+        drawn.state.part.shown_for(TOO_SOON);
+        space(&mut drawn, &always);
+        assert_eq!(answered(&drawn), [(request, Answer::Always)], "{says}");
+    }
+}
+
+#[test]
+fn a_button_that_was_held_while_the_card_changed_answers_nothing() {
+    for change in [context as fn(&mut Approval), wider] {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        let once = format!("once-{request}");
+        let (x, y) = drawn.find(&once).unwrap();
+        drawn.pointer_down(x, y);
+        drawn.frame(FRAME);
+        tell_anew(&mut drawn, change);
+        // Held until the waiting time is over.
+        present(&mut drawn);
+        drawn.state.part.pass(TOO_SOON);
+        let (x, y) = drawn.find(&once).unwrap();
+        drawn.pointer_up(x, y);
+        drawn.frame(FRAME);
+        assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+        assert_eq!(answered(&drawn), []);
+        drawn.state.part.pass(TOO_SOON);
+        host::click(&mut drawn, &once);
+        assert_eq!(answered(&drawn), [(request, Answer::Once)], "a new click counts");
+    }
+}
+
+#[test]
+fn a_choice_is_made_anew_when_something_else_would_be_allowed() {
+    for (change, stays) in [(context as fn(&mut Approval), true), (wider, false)] {
+        let mut stage = approval(Look::dark());
+        let mut request = stage.store.requests()[0].clone();
+        let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+        change(approval);
+        stage.hear(Update::Answered(request.id.clone()));
+        stage.hear(Update::Asked(request));
+        let sessions = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), FOLDER.to_owned())];
+        let polled = crate::poll(&mut stage, OnScreen { sessions, focused: false }, &mut Tx::default());
+        // Where a card is swapped, the window takes the keyboard from its button back to the card.
+        assert_eq!(polled.swapped.is_empty(), stays);
+    }
+}
+
+#[test]
+fn a_press_that_was_let_go_beside_the_button_does_not_block_a_key() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let (x, y) = drawn.find(&format!("once-{request}")).unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_move(5.0, 5.0);
+    drawn.pointer_up(5.0, 5.0);
+    drawn.frame(FRAME);
+    tell_anew(&mut drawn, context);
+    drawn.state.part.shown_for(TOO_SOON);
+    space(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn).len(), 1);
+}
+
+#[test]
+fn what_was_typed_stays_when_a_question_is_told_anew() {
+    let (mut stage, request) = typing("A candle");
+    let mut again = stage.store.requests()[0].clone();
+    let Ask::Questions(questions) = &mut again.ask else { unreachable!("it asks some") };
+    questions.questions.remove(0);
+    stage.store.apply(Update::Answered(request.clone()));
+    stage.store.apply(Update::Asked(again));
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(typed(&stage, &request).unwrap().words, "A candle");
+}
+
+#[test]
+fn an_approval_that_changes_has_to_be_read_again() {
+    // It comes first without its call, and then with it.
+    let mut drawn = drawn(missing(Look::dark()));
+    let whole = approval(Look::dark()).store.requests()[0].clone();
+    let once = format!("once-{}", whole.id);
+    let (x, y) = drawn.find(&once).unwrap();
+    let click = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(FRAME);
+    };
+    // The harness spoke, and the click came before the next frame.
+    drawn.state.hear(Update::Answered(whole.id.clone()));
+    drawn.state.hear(Update::Asked(whole.clone()));
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [], "another card was on screen");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [], "it just changed");
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn), [(whole.id, Answer::Once)]);
+}
+
+#[test]
+fn a_file_shows_what_would_change() {
+    let words = host::words(&mut drawn(file(Look::dark())));
+    assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
+    assert!(!words.contains("newString"), "the change says it already");
+    assert!(words.contains("+++ docs/guide.md") && !words.contains("Index:") && !words.contains("==="), "{words}");
+    assert!(words.contains("Every use of edit, whatever it is given"));
+}
+
+#[test]
+fn whatever_else_a_tool_is_given_stands_there() {
+    let words = host::words(&mut drawn(approval_as(Look::dark(), |approval| {
+        let input = json!({"to": "harbor", "loud": true, "times": [1, 2]});
+        let step = Step { tool: "horn".into(), input, ..Step::default() };
+        (approval.action, approval.step) = ("outside".into(), Some(Box::new(step)));
+        approval.resources = vec!["/tmp/*".into()];
+        approval.input = vec![("where".into(), "the pier".into())];
+    })));
+    for wanted in ["to: harbor", "loud: true", "times: [1,2]", "/tmp/*", "where: the pier"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+}
+
+#[test]
+fn what_runs_by_itself_is_not_allowed_once() {
+    let mut drawn = drawn(automation(Look::dark()));
+    let words = host::words(&mut drawn);
+    let wanted =
+        ["runs by itself", "Every minute", "./check-lamps.sh >> lamps.log", "Allow every run", "nobody watches"];
+    for wanted in wanted {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Allow once") && !words.contains("this one time"), "{words}");
+}
+
+#[test]
+fn what_would_run_by_itself_has_to_be_known() {
+    let mut stage = automation(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    stage.hear(Update::Answered(request.id.clone()));
+    let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+    approval.automation.as_mut().unwrap().runs = None;
+    stage.hear(Update::Asked(request.clone()));
+    let mut drawn = drawn(ready(stage));
+    assert!(drawn.find(&format!("once-{}", request.id)).is_none());
+    assert!(host::words(&mut drawn).contains("it isn't known what it would run"));
+}
+
+#[test]
+fn a_command_that_does_not_fit_says_so_until_its_end() {
+    let mut short = drawn(approval(Look::dark()));
+    assert!(!host::words(&mut short).contains("More below"));
+    let mut drawn = drawn(long(Look::dark()));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("More below, scroll to read it · 42 lines in all"), "{words}");
+    assert!(words.contains("rm -r plans"), "all of it is there to scroll to");
+    let area = format!("commands-{}", first(&drawn.state));
+    let (x, y) = drawn.find(&area).unwrap();
+    drawn.pointer_move(x, y);
+    drawn.wheel(x, y, -5000.0);
+    for _ in 0..90 {
+        drawn.frame(FRAME);
+    }
+    let words = host::words(&mut drawn);
+    assert!(words.contains("The end · 42 lines in all"), "{words}");
+}
+
+#[test]
+fn a_long_name_of_a_tool_fits_a_narrow_column() {
+    let mut stage = approval_as(Look::dark(), |approval| approval.action = "the_harbor_server_".repeat(6));
+    stage.part.shown_for(TOO_SOON);
+    let once = format!("once-{}", first(&stage));
+    let mut drawn = in_front(stage, (320.0, 700.0), draw);
+    assert!(host::words(&mut drawn).contains(&"the_harbor_server_".repeat(6)));
+    let (x, y) = drawn.find(&once).unwrap();
+    assert!(x < 320.0 && y < 700.0, "{x}, {y}");
+}
+
+/// As in the window: messages that would fill it many times stand above, and [`poll`] runs before each frame.
+fn below_messages(s: &Window, _: &mut Cx<Window>) -> El {
+    let Place::Session(session) = &s.place else { unreachable!("the scenes open one") };
+    let messages = rune::el().w_full().h(3000.0).shrink_by(0.0);
+    let messages = col().key("messages").w_full().grow(1.0).shrink().min_h(0.0).child(messages);
+    let messages = messages.scroll(rune::ScrollSpec::default());
+    col().w_full().h_full().child(messages).children(view(s, session, FOLDER))
+}
+
+fn settle(drawn: &mut Runtime<Window>) {
+    for _ in 0..60 {
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+    }
+    drawn.state.part.shown_for(TOO_SOON);
+}
+
+fn in_window(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = in_front(stage, size, below_messages);
+    settle(&mut drawn);
+    drawn
+}
+
+/// The button that does it, and the first thing to judge it by.
+fn main_button(stage: &Window) -> (String, String) {
+    match stage.store.requests().first() {
+        None => (format!("go-on-{LIMIT}"), format!("threads-{LIMIT}")),
+        Some(Request { id, ask: Ask::Approval(_), .. }) => (format!("once-{id}"), format!("commands-{id}")),
+        Some(Request { id, .. }) => (format!("send-{id}"), format!("questions-{id}")),
+    }
+}
+
+/// How much of the element is in the window from `top` to `bottom`.
+fn visible(drawn: &Runtime<Window>, key: &str, bottom: f32) -> f32 {
+    let ([_, y, _, h], _) = drawn.presented(key).unwrap_or_else(|| panic!("no {key}"));
+    ((y + h).min(bottom) - y.max(0.0)).max(0.0)
+}
+
+#[test]
+fn in_a_low_window_the_buttons_stay_and_the_rest_scrolls() {
+    for (make, height) in [(long as fn(Look) -> Window, 300.0), (long, 240.0), (question, 240.0), (used_up, 330.0)] {
+        let mut drawn = in_window(make(Look::dark()), (760.0, height));
+        let (button, about) = main_button(&drawn.state);
+        assert!(visible(&drawn, &button, height) >= size::ROW, "{button} at {height}");
+        assert!(visible(&drawn, &about, height) >= 27.0, "{about} at {height}");
+        let words = host::words(&mut drawn);
+        let more: Vec<&str> = words.lines().filter(|line| line.starts_with("More below, scroll to read it")).collect();
+        // What an approval covers isn't counted.
+        assert!(more.iter().any(|line| line.ends_with(" in all")), "{more:?}");
+    }
+}
+
+#[test]
+fn nothing_is_always_allowed_before_what_it_covers_was_on_screen() {
+    let mut drawn = in_window(long(Look::dark()), (760.0, 240.0));
+    let request = first(&drawn.state);
+    let always = format!("always-{request}");
+    host::click(&mut drawn, &always);
+    assert_eq!(answered(&drawn), []);
+    let (x, y) = drawn.find(&format!("covers-{request}")).unwrap();
+    drawn.wheel(x, y, -5000.0);
+    settle(&mut drawn);
+    host::click(&mut drawn, &always);
+    assert_eq!(answered(&drawn), [(request, Answer::Always)]);
+}
+
+#[test]
+fn always_allow_works_at_the_end_of_a_card_that_scrolls_whole() {
+    for size in [(320.0, 160.0), (320.0, 200.0), (760.0, 150.0)] {
+        let mut drawn = in_window(approval(Look::dark()), size);
+        let request = first(&drawn.state);
+        assert!(drawn.state.part.low(LIGHTHOUSE_COORDINATOR), "{size:?}");
+        // Not before its end.
+        space(&mut drawn, &format!("always-{request}"));
+        assert_eq!(answered(&drawn), [], "{size:?}");
+        drawn.wheel(size.0 / 2.0, size.1 / 2.0, -5000.0);
+        settle(&mut drawn);
+        space(&mut drawn, &format!("always-{request}"));
+        assert_eq!(answered(&drawn), [(request, Answer::Always)], "{size:?}");
+    }
+}
+
+#[test]
+fn a_card_that_changes_its_shape_has_to_be_read_again() {
+    for (from, to) in [(500.0, 160.0), (160.0, 500.0)] {
+        let mut drawn = in_window(approval(Look::dark()), (320.0, from));
+        assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+        drawn.set_viewport((320.0, to), 1.0);
+        for _ in 0..4 {
+            drawn.frame(FRAME);
+            drawn.update(|s, tx| {
+                poll(s, tx);
+            });
+        }
+        assert!(!drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR), "from {from} to {to}");
+    }
+}
+
+#[test]
+fn no_button_can_be_seen_before_its_command() {
+    for make in [approval, long, question, used_up] {
+        for width in [320.0, 760.0] {
+            for height in (100..500).step_by(20).map(|height| height as f32) {
+                let mut drawn = in_window(make(Look::dark()), (width, height));
+                let (button, about) = main_button(&drawn.state);
+                let whole = visible(&drawn, &button, height) >= size::ROW;
+                let some = visible(&drawn, &button, height) > 0.0;
+                let judged = visible(&drawn, &about, height) >= 27.0;
+                assert!(judged || !some, "{button} without {about} at {width} x {height}");
+                let says = host::words(&mut drawn).contains("the buttons are at the end");
+                assert!(whole || says, "nothing says where {button} is at {width} x {height}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_card_that_fits_nowhere_scrolls_down_to_its_buttons() {
+    let mut drawn = in_window(approval(Look::dark()), (320.0, 160.0));
+    let (button, _) = main_button(&drawn.state);
+    assert_eq!(visible(&drawn, &button, 160.0), 0.0);
+    drawn.wheel(160.0, 80.0, -5000.0);
+    settle(&mut drawn);
+    assert!(visible(&drawn, &button, 160.0) >= size::ROW);
+    host::click(&mut drawn, &button);
+    assert_eq!(answered(&drawn).len(), 1);
+    // With more room it is as always.
+    drawn.set_viewport((320.0, 600.0), 1.0);
+    settle(&mut drawn);
+    assert!(visible(&drawn, &button, 600.0) >= size::ROW);
+    assert!(!host::words(&mut drawn).contains("the buttons are at the end"));
+}
+
+#[test]
+fn the_next_request_in_a_low_window_scrolls_too() {
+    let mut drawn = in_window(two(Look::dark()), (320.0, 160.0));
+    let request = first(&drawn.state);
+    drawn.update(|s, _| s.hear(Update::Answered(request)));
+    settle(&mut drawn);
+    assert_eq!(visible(&drawn, "once-per_thread", 160.0), 0.0);
+    assert!(host::words(&mut drawn).contains("the buttons are at the end"));
+}
+
+#[test]
+fn a_request_is_answered_once_until_the_answer_fails() {
+    let mut stage = approval(Look::dark());
+    stage.part.shown_for(TOO_SOON);
+    let request = first(&stage);
+    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &mut Tx::default());
+    let on_its_way = |sent| Update::Answering { request: request.clone(), sent };
+    answer(&mut stage);
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 1, "the harness hasn't spoken yet");
+    told(&mut stage, on_its_way(true));
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 1);
+    told(&mut stage, on_its_way(false));
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 2);
+}
+
+// Two at once
+
+#[test]
+fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
+    let mut drawn = drawn(two(Look::dark()));
+    let request = first(&drawn.state);
+    let (x, y) = drawn.find(&format!("once-{request}")).unwrap();
+    let click = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(FRAME);
+    };
+    click(&mut drawn);
+    drawn.update(|s, tx| {
+        s.hear(Update::Answered(request.clone()));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    assert_eq!(drawn.find("once-per_thread"), Some((x, y)), "it is in the same place");
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)]);
+    drawn.state.part.shown_for(TOO_SOON);
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
+}
+
+#[test]
+fn a_thread_and_its_conversation_change_by_themselves() {
+    let mut stage = two(Look::dark());
+    // The thread is on the display, beside its conversation in the chat.
+    let both = |stage: &mut Window| {
+        let sessions = [LIGHTHOUSE_COORDINATOR, THREAD].map(|session| (session.to_owned(), FOLDER.to_owned())).into();
+        crate::poll(stage, OnScreen { sessions, focused: false }, &mut Tx::default()).swapped
+    };
+    both(&mut stage);
+    stage.part.shown_for(TOO_SOON);
+    let request = first(&stage);
+    stage.hear(Update::Answered(request));
+    assert_eq!(both(&mut stage), [LIGHTHOUSE_COORDINATOR]);
+    assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR), "the thread's request just came to the front here");
+    assert!(stage.part.settled_in(THREAD), "and stood there in the thread all the time");
+}
+
+#[test]
+fn nothing_can_be_pressed_that_the_window_did_not_name() {
+    for stage in [approval(Look::dark()), question(Look::dark()), used_up(Look::dark())] {
+        let mut drawn = drawn(stage);
+        let (key, _) = main_button(&drawn.state);
+        // Whoever draws the card forgot to say so before the frame.
+        drawn.update(|s, tx| {
+            crate::poll(s, OnScreen { focused: true, ..OnScreen::default() }, tx);
+        });
+        drawn.frame(FRAME);
+        host::click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, [], "{key}");
+    }
+}
+
+#[test]
+fn coming_back_to_a_session_starts_the_time_again() {
+    let mut stage = approval(Look::dark());
+    stage.part.shown_for(TOO_SOON);
+    let session = std::mem::replace(&mut stage.place, Place::Home);
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    stage.place = session;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    stage.part.shown_for(TOO_SOON);
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
+}
+
+#[test]
+fn another_request_that_joins_moves_no_button() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let places = |drawn: &mut Runtime<Window>| {
+        ["reject", "always", "once"].map(|key| drawn.find(&format!("{key}-{request}")).unwrap())
+    };
+    let before = places(&mut drawn);
+    drawn.update(|s, tx| {
+        s.hear(Update::Session(Box::new(thread())));
+        s.hear(Update::Asked(of_thread()));
+        poll(s, tx);
+    });
+    for _ in 0..30 {
+        drawn.frame(FRAME);
+        assert_eq!(places(&mut drawn), before);
+    }
+    assert!(host::words(&mut drawn).contains("1 more"));
+}
+
+#[test]
+fn a_thread_is_named_with_its_own_folder() {
+    let mut stage = two(Look::dark());
+    let request = first(&stage);
+    stage.hear(Update::Answered(request));
+    let words = host::words(&mut drawn(ready(stage)));
+    assert!(words.contains("# measure-the-wind"), "{words}");
+    assert!(words.lines().any(|line| line == "/work/lighthouse-wind"), "{words}");
+    assert!(!words.lines().any(|line| line == FOLDER || line == "coordinator"), "{words}");
+}
+
+#[test]
+fn nothing_hides_in_the_card() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        approval.action = "sh\u{200b}ell".into();
+        approval.message = "me\u{202e}ssage".into();
+        shell(approval, json!({"command": "rm \u{202e}a"}));
+        approval.folder = None;
+        approval.input = vec![("na\u{2066}me".into(), "val\u{feff}ue".into())];
+        approval.always = vec!["rm\u{a0}*".into()];
+    });
+    let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    (asker.title, asker.directory) = ("coor\u{202e}dinator".into(), "/work\u{200f}/lighthouse".into());
+    stage.hear(Update::Session(Box::new(asker)));
+    let words = host::words(&mut drawn(ready(stage)));
+    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F"];
+    assert!(hidden.iter().all(|code| words.contains(&format!("⟨U+{code}⟩"))), "{words}");
+    assert_eq!(card::plain(&words), words);
+}
+
+#[test]
+fn long_names_and_messages_leave_the_buttons_on_screen() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        approval.message = "It wants to look at the lamps. ".repeat(60);
+        approval.action = "the_harbor_server_".repeat(20);
+    });
+    let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    asker.title = "Look at every lamp ".repeat(40);
+    stage.hear(Update::Session(Box::new(asker)));
+    for size in [(760.0, 330.0), (320.0, 420.0)] {
+        let mut again = Stage::new(State::default(), Look::dark(), &[], stage.place.clone());
+        again.store = stage.store.clone();
+        let drawn = in_window(again, size);
+        let (button, about) = main_button(&drawn.state);
+        assert!(visible(&drawn, &button, size.1) >= size::ROW, "{size:?}");
+        assert!(visible(&drawn, &about, size.1) >= 27.0, "{size:?}");
+    }
+}
+
+/// The window gets the focus with this click, or got it `before`. Linux says no more than that it is unknown.
+fn focus_and_click(drawn: &mut Runtime<Window>, key: &str) {
+    let (x, y) = drawn.find(key).unwrap();
+    drawn.window_focus(true);
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_click_that_brings_the_window_to_the_front_does_not_count() {
+    for stage in [approval(Look::dark()), used_up(Look::dark())] {
+        let mut drawn = drawn(stage);
+        let (key, _) = main_button(&drawn.state);
+        drawn.window_focus(false);
+        drawn.state.part.focus(false);
+        drawn.state.part.shown_for(TOO_SOON);
+        focus_and_click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, []);
+        drawn.state.part.focus(true);
+        host::click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, [], "the second click of a double click comes too soon after it");
+        drawn.state.part.shown_for(TOO_SOON);
+        host::click(&mut drawn, &key);
+        assert!(!drawn.state.done.is_empty());
+    }
+}
+
+#[test]
+fn the_first_click_counts_when_the_window_was_in_front_for_long() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let (key, _) = main_button(&drawn.state);
+    drawn.window_focus(false);
+    drawn.window_focus(true);
+    drawn.state.part.focus(true);
+    drawn.state.part.shown_for(TOO_SOON);
+    focus_and_click(&mut drawn, &key);
+    assert_eq!(answered(&drawn).len(), 1);
+}
+
+// Questions
+
+#[test]
+fn a_question_takes_one_answer_and_another_takes_several() {
+    let mut drawn = drawn(question(Look::dark()));
+    let request = first(&drawn.state);
+    let pick = |drawn: &mut Runtime<Window>, pick: &str| host::click(drawn, &format!("pick-{request}-{pick}"));
+    host::click(&mut drawn, &format!("send-{request}"));
+    assert_eq!(answered(&drawn), [], "nothing is answered yet");
+    for picked in ["q0-The big one", "q0-The small one", "q1-The door", "q1-The harbor"] {
+        pick(&mut drawn, picked);
+    }
+    assert_eq!(answered(&drawn), [], "nothing is sent before the button");
+    host::click(&mut drawn, &format!("send-{request}"));
+    let answers = json!({"q0": "The small one", "q1": ["The door", "The harbor"]});
+    assert_eq!(answered(&drawn), [(request, Answer::Answers(answers))]);
+}
+
+#[test]
+fn an_answer_of_ones_own_can_be_typed() {
+    let mut drawn = drawn(question(Look::dark()));
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("pick-{request}-q0-The big one"));
+    host::click(&mut drawn, &format!("own-{request}-q0"));
+    drawn.key(press(Key::Text("A candle".into())));
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("send-{request}"));
+    assert_eq!(answered(&drawn), [(request, Answer::Answers(json!({"q0": "A candle"})))]);
+}
+
+#[test]
+fn a_question_that_cannot_be_shown_can_be_dismissed() {
+    let mut drawn = drawn(questions_as(Look::dark(), |all| all.questions.clear()));
+    let request = first(&drawn.state);
+    assert!(host::words(&mut drawn).contains("this app can't show"));
+    host::click(&mut drawn, &format!("dismiss-{request}"));
+    assert_eq!(answered(&drawn), [(request, Answer::Dismiss)]);
+}
+
+#[test]
+fn all_that_a_finger_touches_is_tall_enough() {
+    let keys = |make: fn(Look) -> Window, keys: &[&str]| {
+        let drawn = drawn(make(Look::dark().for_touch()));
+        let id = drawn.state.store.requests().first().map_or(LIMIT.to_owned(), |request| request.id.clone());
+        for key in keys {
+            let ([_, _, _, high], _) = drawn.presented(&key.replace('@', &id)).unwrap_or_else(|| panic!("no {key}"));
+            assert!(high >= size::TOUCH, "{key} is {high} tall");
+        }
+    };
+    keys(approval, &["reject-@", "always-@", "once-@"]);
+    keys(question, &["pick-@-q0-The big one", "pick-@-q1-The door", "around-own-@-q0", "dismiss-@", "send-@"]);
+    keys(used_up, &["for-@-all", "for-@-ses_maps", "way-@-wait", "way-@-chatgpt/wide", "go-on-@"]);
+}
+
+#[test]
+fn a_touch_beside_the_text_of_the_field_writes_in_it() {
+    let mut drawn = drawn(touched(Look::dark()));
+    let request = first(&drawn.state);
+    let ([x, y, _, _], _) = drawn.presented(&format!("around-own-{request}-q0")).unwrap();
+    drawn.pointer_down(x + 20.0, y + 3.0);
+    drawn.pointer_up(x + 20.0, y + 3.0);
+    drawn.frame(FRAME);
+    drawn.key(press(Key::Text("A candle".into())));
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("send-{request}"));
+    assert_eq!(answered(&drawn), [(request, Answer::Answers(json!({"q0": "A candle"})))]);
+}
+
+fn typing(words: &str) -> (Window, String) {
+    let mut stage = question(Look::dark());
+    let request = first(&stage);
+    stage.part.shown_for(TOO_SOON);
+    stage.part.choice(&request, "q1").unwrap().write_for_test(words);
+    (stage, request)
+}
+
+/// The harness says something, as the window hears it.
+fn told(stage: &mut Window, update: Update) {
+    stage.hear(update.clone());
+    hear(stage, &update, &mut Tx::default());
+    poll(stage, &mut Tx::default());
+}
+
+fn given_back(stage: &Window) -> bool {
+    let words = Insert::Text("Pictures: A candle".into());
+    let inserted = stage.done.contains(&Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), words));
+    let said = stage.done.iter().any(|done| matches!(done, Done::Said(says) if says.contains("in the text box")));
+    assert_eq!(inserted, said);
+    inserted
+}
+
+fn send(stage: &mut Window, request: &str) {
+    give(stage, LIGHTHOUSE_COORDINATOR, request, Answer::Answers(json!({"q1": ["A candle"]})), &mut Tx::default());
+    stage.hear(Update::Answering { request: request.into(), sent: true });
+}
+
+#[test]
+fn what_was_typed_for_a_question_that_is_gone_goes_into_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    told(&mut stage, Update::Answered(request));
+    assert!(given_back(&stage));
+}
+
+#[test]
+fn what_was_sent_stays_out_of_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+#[test]
+fn a_refused_answer_is_not_lost() {
+    let refused = |stage: &Window| Update::Refused {
+        ticket: *stage.part.sent.keys().next().expect("it was sent"),
+        why: types::Refusal::Failed("gone".into()),
+    };
+    // Somebody else was faster.
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    told(&mut stage, Update::Answered(request));
+    let why = refused(&stage);
+    told(&mut stage, why);
+    assert!(given_back(&stage));
+    // The question still waits, and so does what was typed.
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    let why = refused(&stage);
+    told(&mut stage, Update::Answering { request: request.clone(), sent: false });
+    told(&mut stage, why);
+    assert!(!given_back(&stage));
+    assert_eq!(typed(&stage, &request).unwrap().words, "Pictures: A candle");
+    send(&mut stage, &request);
+    assert_eq!(stage.done.len(), 2, "it can be sent again");
+}
+
+#[test]
+fn a_refusal_alone_makes_the_buttons_work_again() {
+    let mut stage = approval(Look::dark());
+    stage.part.shown_for(TOO_SOON);
+    let request = first(&stage);
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &mut Tx::default());
+    told(&mut stage, Update::Answering { request: request.clone(), sent: true });
+    let ticket = *stage.part.sent.keys().next().unwrap();
+    told(&mut stage, Update::Refused { ticket, why: types::Refusal::Failed("no".into()) });
+    let mut drawn = drawn(stage);
+    host::click(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn).len(), 2);
+}
+
+#[test]
+fn whoever_does_not_answer_gets_nothing_back() {
+    let (mut stage, request) = typing("A candle");
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Dismiss, &mut Tx::default());
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+#[test]
+fn without_a_text_box_the_words_are_said() {
+    let (mut stage, request) = typing("A candle");
+    stage.place = Place::Home;
+    told(&mut stage, Update::Answered(request));
+    assert!(matches!(&stage.done[..], [Done::Said(says)] if says.contains("Pictures: A candle")));
+}
+
+// A used-up limit
+
+fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
+    let on = |done: &Done| match done {
+        Done::Sent(Command::GoOn { session, model, at }) => {
+            let model =
+                model.as_ref().map(|m| format!("{}/{}/{}", m.provider, m.id, m.effort.as_deref().unwrap_or("-")));
+            Some((session.clone(), model, at.is_some()))
+        }
+        _ => None,
+    };
+    drawn.state.done.iter().filter_map(on).collect()
+}
+
+#[test]
+fn a_used_up_limit_is_asked_about_once_for_all_threads() {
+    let mut drawn = drawn(used_up(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["Claude Max: the limit “5 hours” is used up", "It renews", "3 threads stopped", "Costs money"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Go on now with Large\nGo on now with Large"));
+    assert!(drawn.find(&format!("way-{LIMIT}-claude/large")).is_none(), "the limit stops this one");
+    assert_eq!(went_on(&drawn), []);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    let waits = |id: &str| (id.to_owned(), None, true);
+    assert_eq!(went_on(&drawn), [waits("ses_maps"), waits("ses_lamps"), waits("ses_stairs")]);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn).len(), 3, "it was sent already");
+    // The harness refuses, so it can be tried again.
+    let tickets: Vec<Ticket> = drawn.state.part.going.keys().copied().collect();
+    for ticket in tickets {
+        let why = types::Refusal::Failed("no".into());
+        drawn.update(|s, tx| hear(s, &Update::Refused { ticket, why }, tx));
+    }
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn).len(), 6);
+}
+
+#[test]
+fn a_click_right_after_the_question_about_a_limit_appeared_is_ignored() {
+    let mut drawn = in_front(used_up(Look::dark()), SIZE, draw);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.shown_for(TOO_SOON);
+    // One more thread changes what the button does.
+    drawn.update(|s, tx| {
+        let mut another = s.store.session("ses_maps").unwrap().clone();
+        another.id = "ses_another".into();
+        s.hear(Update::Session(Box::new(another)));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn).len(), 4);
+}
+
+#[test]
+fn each_thread_can_go_on_in_its_own_way() {
+    let mut drawn = drawn(used_up_each(Look::dark()));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("1 thread waits for the limit, 2 threads go on now. 1 thread costs money"), "{words}");
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    let expected = [
+        ("ses_maps".to_owned(), None, true),
+        ("ses_lamps".to_owned(), Some("chatgpt/wide/-".to_owned()), false),
+        ("ses_stairs".to_owned(), Some("claude-api/large/high".to_owned()), false),
+    ];
+    assert_eq!(went_on(&drawn), expected);
+}
+
+#[test]
+fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
+    let mut stage = used_up(Look::dark());
+    for id in ["ses_maps", "ses_lamps", "ses_stairs"] {
+        let mut session = stage.store.session(id).unwrap().clone();
+        let Some(types::Halted { why: types::Halt::UsedUp(used_up), .. }) = &mut session.halted else { panic!() };
+        used_up.renews = None;
+        stage.hear(Update::Session(Box::new(session)));
+    }
+    let mut drawn = drawn(ready(stage));
+    assert!(host::words(&mut drawn).contains("Choose how they go on"));
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+}
+
+#[test]
+fn a_banked_reset_is_mentioned() {
+    let mut stage = used_up(Look::dark());
+    let until = stage.now + 1_000_000_000;
+    stage.settings.resets.insert("claude".into(), vec![types::BankedReset { id: "kept".into(), until }]);
+    assert!(host::words(&mut drawn(stage)).contains("You have a banked reset"));
+}
+
+#[test]
+fn the_models_are_asked_for_once() {
+    let mut stage = Stage::new(State::default(), Look::dark(), &recordings::usage(), Place::Session(HARBOR.into()));
+    for _ in 0..3 {
+        poll(&mut stage, &mut Tx::default());
+    }
+    assert_eq!(stage.done, [Done::Sent(Command::Catalog { directory: FOLDER.into() })]);
+}
+
+// How it moves
+
+#[test]
+fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
+    for less in [false, true] {
+        let mut stage = quiet(Look::dark());
+        stage.part.shown_for(TOO_SOON);
+        let mut drawn = in_front(stage, (760.0, 300.0), draw_quiet);
+        drawn.set_system_reduced_motion(less);
+        drawn.frame(FRAME);
+        host::click(&mut drawn, "ask");
+        let place = drawn.find("once-per_waits").expect("it is there at once");
+        assert!(less || drawn.frame(FRAME), "it fades in");
+        host::click(&mut drawn, "once-per_waits");
+        assert_eq!(answered(&drawn), [], "too soon, with less motion: {less}");
+        for _ in 0..6 {
+            drawn.frame(FRAME);
+            assert_eq!(drawn.find("once-per_waits"), Some(place), "nothing slides, with less motion: {less}");
+        }
+        drawn.state.part.shown_for(TOO_SOON);
+        host::click(&mut drawn, "once-per_waits");
+        assert_eq!(answered(&drawn), [("per_waits".into(), Answer::Once)], "with less motion: {less}");
+        let busy = (0..600).take_while(|_| drawn.frame(FRAME)).count();
+        assert!(busy < 200, "it asked for {busy} frames, with less motion: {less}");
+        assert!((0..60).all(|_| !drawn.frame(FRAME)), "nothing changes, so nothing is drawn");
+    }
+}
+
+#[test]
+fn keys_that_were_meant_for_the_text_box_press_nothing() {
+    let mut stage = approval(Look::dark());
+    stage.part.shown_for(TOO_SOON);
+    let request = first(&stage);
+    let mut drawn = in_front(stage, SIZE, draw);
+    drawn.update(|_, tx| tx.focus(format!("request-{request}"), false));
+    drawn.frame(FRAME);
+    for key in [Key::Text(" ".into()), Key::Text("a".into()), Key::Enter] {
+        drawn.key(press(key));
+        drawn.frame(FRAME);
+    }
+    assert_eq!(answered(&drawn), []);
+}
+
+#[test]
+fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
+    for width in [760.0, 320.0] {
+        let mut drawn = in_front(cut(Look::dark()), (width, 700.0), draw);
+        drawn.state.part.shown_for(TOO_SOON);
+        let words = host::words(&mut drawn);
+        for wanted in [
+            "Only the first 168 KB of the change to docs/rooms.md stand here. In all it adds 41000 lines and removes 12.",
+            "The whole change, this one time, also what isn't shown",
+            "Not offered here: only a part of the change is shown",
+        ] {
+            assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+        }
+        assert!(!words.contains("in all") && !words.contains("Only what stands above"), "{words}");
+        let request = first(&drawn.state);
+        assert!(drawn.find(&format!("always-{request}")).is_none());
+        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5003 lines here"), "{words}");
+        // The button says it too, all of it in the card.
+        let once = format!("once-{request}");
+        assert!(words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
+        let ([x, _, w, _], _) = drawn.presented(&once).unwrap();
+        assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        host::click(&mut drawn, &once);
+        assert_eq!(answered(&drawn), [(request, Answer::Once)]);
+    }
+}
+
+/// The harness can name something that isn't a file with a change, such as the text that a tool was given.
+#[test]
+fn whatever_is_only_partly_there_is_named() {
+    let mut drawn = drawn(approval_as(Look::dark(), |approval| approval.cut = vec!["lamp\u{202e}s".into()]));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Only the beginning of what is written to lamp"), "{words}");
+    assert!(!words.contains('\u{202e}'), "nothing hidden: {words}");
+}

@@ -206,7 +206,7 @@ fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfl
     assert text_at(at(at(by_delivery.body, "changed"), "by"), "program") == "delivery"
     let late = caller.window(.Put, "/v1/records/issue_1", "{\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
     assert late.status == 409
-    assert at(late.body, "record") == by_delivery.body
+    assert at(late.body, "record") == by_delivery.body && at(late.body, "removed").is_null()
     assert caller.window(.Get, "/v1/records/issue_1").body == by_delivery.body
     let told = caller.tool("save", "{\"id\":\"issue_1\",\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
     assert told.refused && told.text.contains("\"title\":\"Mine\"")
@@ -218,11 +218,14 @@ fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfl
     assert caller.window(.Delete, "/v1/records/issue_9?revision=1").status == 404
     assert caller.window(.Delete, "/v1/records/issue_1?revision=3").status == 204
     let gone = caller.window(.Put, "/v1/records/issue_1", "{\"revision\":3,\"kind\":\"issue\",\"fields\":${issue("1")}}")
-    assert gone.status == 409 && at(gone.body, "record").is_null()
+    assert gone.status == 409 && at(gone.body, "record").is_null() && number_at(gone.body, "removed") == 4
     // The one that made it may only now send it again. The id is used, and it isn't there by surprise.
     let used = caller.window(.Put, "/v1/records/issue_1", make)
-    assert used.status == 409 && at(used.body, "record").is_null()
+    assert used.status == 409 && at(used.body, "record").is_null() && number_at(used.body, "removed") == 4
     assert caller.window(.Get, "/v1/records/issue_1").status == 404
+    // There never was this one, such as after a backup was put back, so there is no removal to name.
+    let never = caller.window(.Put, "/v1/records/issue_9", "{\"revision\":3,\"kind\":\"issue\",\"fields\":${issue("1")}}")
+    assert never.status == 409 && at(never.body, "record").is_null() && at(never.body, "removed").is_null()
     // Whoever knows of the removal can make it again.
     let again = caller.window(.Put, "/v1/records/issue_1", make.replace("\"revision\":0", "\"revision\":4"))
     assert again.status == 200 && number_at(again.body, "revision") == 5
