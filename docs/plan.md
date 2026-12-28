@@ -25,6 +25,20 @@ The style follows Discord. The picture shows it.
 - Dark by default: `#121214` for the icons and channels, `#1A1A1E` for the chat, `#2C2C30` for what is selected, `#222327` for the text box and buttons, `#28282D` for lines. A lighter dark set comes with it: `#2C2D31`, `#323339`, `#414248`, `#393A40`, `#3C3D43`.
 - Discord's logo, font, icons and sounds aren't used. The font is an open one.
 
+### How the window moves
+
+The window should feel alive. Motion shows where something came from, where it went and who is at work.
+
+- **Things turn into each other.** A file's card in the chat grows into its tab on the display and shrinks back into it. A thread opens out of its message, a menu out of its button. When chat and display swap, both glide across.
+- **Messages arrive.** A sent message flies from the text box to its place. A streamed answer grows smoothly and not line by line. A finished turn folds itself into its one line.
+- **Agents look present.** One that thinks, runs a command or waits for the user moves in a way of its own, small enough to ignore and clear enough to read from the channel list.
+- **What the user touches answers.** Icons, buttons and rows give way under the pointer. Reactions pop, a dragged icon pushes the others aside, and a merged change or a finished task gets a small celebration.
+- **It never costs time.** Clicks and keys work while something still moves, a movement can be caught and turned around halfway, and nothing waits for one to end. What happens all the time is short and quiet, and what is rare may be big.
+- **It costs no power for nothing.** When nothing changes, the window draws nothing. A window that isn't visible stops moving.
+- When the system asks for less motion, movement becomes a short fade. A setting in the app does the same.
+
+All springs, times and distances are values in one place, like the colors, and every part uses those.
+
 ### What the display shows
 
 - Each channel has its own display, so switching channels switches the display too.
@@ -32,10 +46,24 @@ The style follows Discord. The picture shows it.
 - The user and the agents can both open things. A pane that the user types in is locked for agents, until the text is saved and nothing was typed for a few minutes.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
+### Where links open
+
+- **Web links** open in the built-in browser, as a tab on the display. A setting changes that to the user's own browser. Ctrl and a click does the opposite once.
+- **File links** open in a dialog over the window, so the display stays as it is. A setting changes that to a tab on the display, and the dialog has a button that moves the file there.
+- The built-in browser has two profiles, the user's and the agents', so agents never get the user's sign-ins. A link that the user clicks opens in the user's.
+- Only web, mail and project file links open at all. Mail goes to the user's mail program.
+
 ### Files made on the display
 
 - They are plain files in open formats, so no program or company is needed to read them.
 - A new one is temporary: it lives outside Git and goes to a trash folder for a week when its thread has ended. The user or the Coordinator can keep it, which moves it into the project folder. A link to it from an issue or a report keeps it too.
+
+### What happened while the user was away
+
+- Home has a timeline of what all agents did: tasks started, finished and failed, merges, decisions and why they were made, messages between agents, questions and approvals, and what the user did about them.
+- It opens where the user left off, with a line at that place and a short count on top, such as "4 merged, 1 failed, 2 wait for you". What waits for the user stays on top until it's dealt with.
+- What belongs together is one entry that can be opened: a task from its start to its merge, and not twenty steps. A click goes to the message, the change or the thread.
+- It can be narrowed to a project, an agent or a kind of event, and searched.
 
 ### What can be done with a message
 
@@ -44,14 +72,113 @@ The style follows Discord. The picture shows it.
 - **Forward** to another channel. The agent there gets it like an emoji: at once, and it decides whether to act.
 - **Edit and delete** correct a message. Everything after it stays, and the agent is told what changed.
 - **Rewind to here** is a separate button. The messages after that point go, and the agent carries on as if they never happened. The user chooses whether files go back too.
-- **Bookmark, set a reminder, copy.**
+- **Bookmark, copy, set a reminder.** A reminder is for the user: it brings the message back at the chosen time.
 
 ### How agents work together
 
 - A project has one Coordinator. It hands out the work and merges what a reviewer approved. Work never waits for the user, and a release always does.
-- Work is given as tasks. A task names its goal and the model that does it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
+- Work is given as tasks. A task names its goal and the provider and model that do it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
 - Workers of one project write to each other directly. The Coordinator is told of it afterwards and doesn't have to approve it. A Worker's result goes to its Coordinator.
 - Agents of other projects may post on a project's main channel when they need to.
+- **Undoing a task** is asked of the Coordinator in plain words. The tracker knows which commits and pull requests belong to each task, so the Coordinator can take back all of it in a new change, which is reviewed like any other. It first says what later work builds on it and what can't be taken back, such as a sent message or a deployment.
+
+### Corrections that stick
+
+- When the user corrects an agent in a way that should hold later too, the agent suggests a rule. It stands as a small note below the message and interrupts nothing.
+- The user accepts it for this project or for all, changes the wording or waves it away. Nothing becomes a rule without that.
+- Accepted rules are told to every agent they are for, from its next message on. When one contradicts another, both are shown and the user picks.
+- They stand in a list, where each can be changed, switched off or deleted and leads back to the message it came from. A button writes a project's rules into its `AGENTS.md`.
+
+### Duel
+
+- One task goes to two or more models at once, each in a worktree of its own. The app says beforehand that this uses the limits that many times.
+- The results stand side by side on the display: what each one changed, whether its check passed and what it said. They are called A, B and so on. Model, provider, time and cost stay hidden everywhere until the user has chosen.
+- The user picks a winner, a tie or none. The winner's work goes on to review, and the others are kept for a week.
+- The choices add up to a table: which model wins how often at which kind of work, and with how many duels behind it. The model picker shows it. With few duels it says that this means little.
+
+### What agents have to work with
+
+Everything runs on the user's computer, so agents could use whatever is installed there. The setup says what they get. There is one for all projects, and each project can change any line of it. A project's page shows which lines are its own, and each can go back to the general one.
+
+- **Command-line tools,** such as `just`, `direnv`, `chezmoi`, `gh`, `cf`, `pass-cli`, `proton-drive` and `protonvpn`. The app knows common ones, and any other can be added. For each it shows whether it is installed, its version and whether it is signed in. When a sign-in is missing, a button opens a terminal with the right command, and a task that needs the tool says so before it starts.
+- **How far agents may go with each:** freely, look only and ask for the rest, always ask, or not at all. What counts as looking is a list that comes with each known tool. A tool that the app doesn't know starts with "always ask". So does whatever changes the whole computer, such as a VPN connection or the user's dotfiles.
+- **Variables:** those from the project's `.envrc`, once the user has allowed that file in `direnv`, and others that are set here.
+- **Secrets** are references, such as `pass://vault/item/field`. The app reads them when a thread starts and never stores or shows their values. For Proton Pass, agents get a token of their own that opens only the vaults the user picked, never the user's own sign-in.
+- **The project's own commands:** recipes from its `justfile` and any others that are set here stand in the slash commands and the command palette, for the user and for agents.
+- **New worktrees:** what to run when one is made, such as installing packages, and what to run before one is removed.
+- **MCP servers and skills** can be switched on and off for a project.
+- **Agents are told** at the start of a thread which tools there are, how far they may go and how this project does things, so they don't have to guess.
+- The setup is kept with the app's data and not in the project. So nothing private gets into a repository, and an agent can't give itself more rights by editing a file. A button writes the harmless lines into the project for others to use.
+
+These limits stop accidents. They are not a wall: they look at the command's text, and an agent with full access can get around them. An agent can also read every secret that its thread was given.
+
+### Provider, model and effort
+
+- All three are picked beside the text box, and each task can have its own. The provider is who the model is reached through, so the same model can run on a subscription or on an API key.
+- The picker can be searched, keeps favorites, and offers only what is signed in and only the efforts that a model has. A provider that is signed out is shown as such.
+- They can be changed in the middle of a thread. The next message uses the new choice, and the conversation goes on. The picker warns when the new model can hold less than the thread already has.
+- A thread remembers its choice. New ones start with the project's default, or else with the app's.
+
+### Slash commands
+
+- Typing `/` in the text box opens a searchable list that says what each command does. The arrow keys and Enter pick one.
+- **The app's own:** `/task` and `/remind`, `/model` and `/effort`, `/usage`, `/compact`, `/clear`, `/rewind`, `/fork`, `/stop`, and `/open` with anything the display can show, such as `/open terminal`. Each does the same as its button, so nothing exists only as a command.
+- **The user's and the project's:** commands and skills that OpenCode finds in the project and in the user's settings, with the names they have there. When two share a name, the list shows both and where they come from.
+- The command palette, on Ctrl+K, offers the same commands.
+
+### Writing while an agent works
+
+- A setting says what Enter does: **steer** sends the message into the work that is going on, and **queue** keeps it until that work is finished. It starts with steer. Ctrl+Enter does the opposite for one message.
+- The text box says which of the two will happen.
+- Queued messages stand below the conversation in their order. Each can be sent now, edited, moved or taken back. When the user stops the agent, the queue waits until they go on.
+
+### Talking with an agent
+
+Besides dictation, a thread can be switched to voice: the user talks and the agent answers out loud.
+
+- Everything runs on the user's computer with free models. No sound leaves it, and it works with every agent, because the agent only sees text.
+- The app listens until the user has really finished. A pause to think isn't the end: a small model judges from the sound whether the sentence is over. How patient it is can be set, and a key can be held instead.
+- Talking over the agent stops its voice at once. The agent is told how much of its answer was heard. The app's own voice from the speakers must not count as the user talking.
+- The agent is told that it's being listened to. It says the point in a few sentences, and code, tables and long lists stay on the screen.
+- What was said stands in the chat as text, on both sides.
+- While the agent works, it says now and then what it is doing, and otherwise stays quiet.
+- The voice is chosen in the settings for each language, with a sample to listen to. It starts with several, so that they can be compared in real use: Phonon, Kokoro and ZONOS3-Mini for English, and VoxCPM2, Reverb and Supertonic 3, with its male and female voice, for Polish.
+- The voice can also be changed in the middle of a conversation, from the next sentence on. The settings show how long each one takes to begin on this computer, and say so when one can't keep up.
+- Voices can be added and removed, because the good ones change every few months.
+- An approval is read out but never given by voice.
+
+### Notifications
+
+- A system notification tells the user that a thread waits for them, failed or finished, or that a reminder is due. A click opens that message.
+- Settings: off, only when a thread needs the user (approvals, questions and failures), or everything. It starts with "only when a thread needs the user". Reminders come through unless notifications are off.
+- They also arrive when the window is closed. While the window has focus, a small note inside it takes their place, which can be turned off, and nothing is said about the thread that is on screen.
+- A project can be muted.
+
+### Sounds
+
+- A few small ones go with what happens: a merge, a question, a failure, a finished task, a message from an agent. Each is short, quiet and easy to tell from the others.
+- They follow the settings for notifications, so a muted project is silent. While the user or an agent talks, and while the system asks not to be disturbed, there are none. Several at once become one.
+- One click in the user panel turns them off, and each can be turned off by itself.
+- They are made for this app or have a license that allows them here.
+
+### Usage
+
+- **Limits:** how much of each subscription is left and when it renews. Where a provider doesn't tell, the app says "unknown" and never guesses.
+- **Tokens and cost:** for each project, thread, task and model, over a day, a week, a month or three. With a subscription the cost is what the same work would have cost through the API, and it says so.
+- **How full a thread's context is,** beside the model in the text box.
+- The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
+- A notification comes when a limit is nearly used up, and when one is used up and the app asks what to do.
+- When a limit is used up, the app asks the user once for all threads that hit it: wait until it renews, with the time, or go on with another provider and model, which can be chosen for all of them or thread by thread. It says when a choice costs money. Until there is an answer the threads wait, and they go on by themselves once the limit renews. The app never switches on its own.
+
+- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude the user enters it, because no official way to read it was found.
+
+### While agents work
+
+- **The computer stays awake** while an agent works and for a minute after, and then may sleep as usual. The screen may still turn off. A thread that only waits for the user doesn't keep it awake. Closing a laptop's lid still puts it to sleep.
+- **Threads go on after a restart** of the app, the server or the computer, from where they were. One that fails again and again stops and says so.
+- **Updates:** the app looks for new versions of OpenCode, Claude Code and Codex and for new models, and says so in the settings. It installs nothing by itself.
+- **When the screen is locked or the computer saves power,** the app stops looking for things that can wait, such as updates, limits and changes on the Git server. Agents go on.
+- Each of the four has a switch in the settings, and all start switched on.
 
 ### What the tracker holds
 
@@ -59,7 +186,9 @@ The style follows Discord. The picture shows it.
 |---|---|
 | Project | Name, state |
 | Issue | Project, title, description, size, priority, status |
-| Task | Project, issue, goal, model, effort, permission mode, folder, check, state, session |
+| Task | Project, issue, goal, provider, model, effort, permission mode, folder, check, state, session, commits and pull requests |
+| Event | Project, task, who, what happened, why, the message or change it leads to, time |
+| Duel | Task, its attempts, the user's choice, kind of work |
 | Report | Project, time, what happens now, what waits for the user, what is next |
 | Reaction, reply thread, bookmark, reminder, edit | The message it belongs to, who made it, when |
 
@@ -103,9 +232,39 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 - going back to an earlier message, in two steps so that it can be undone;
 - answering approvals and questions, and terminals.
 
+For usage, the server has `experimental.session.stats` (`packages/protocol/src/groups/session.ts:167`), `contextUsage` for one session (`:578`) and `experimental.usage.limits` (`groups/usage.ts`). The last one knows only OpenCode Console. For a Claude subscription, OpenCode's Claude Agent provider sees the plan's limit events (`packages/core/src/plugin/provider/claude-agent/`), and Claude Code itself can be asked before a limit is hit, as below. Reading another program's stored sign-in to ask for them is out.
+
 For messages that the user didn't type, such as a reaction, the server has `session.synthetic`: it adds a message for the agent and either starts it or waits for its next run (`packages/protocol/src/groups/session.ts:460`). Sending the same ID twice adds it only once.
 
 Gaps in the client: it can't send such a message, it never says whether going back should restore files, although the server takes that choice, it asks only for the newest 80 messages of a conversation, and starting a session sends no permission rules, although the server accepts them (`packages/protocol/src/groups/session.ts:214`). OpenCode has no counterpart to T3 Code's "Auto" permission mode.
+
+**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
+
+**After a restart.** OpenCode's own server program goes on with interrupted sessions when it starts, at most ten times for one turn (`packages/core/src/session/execution/restart.ts`, called in `packages/server/src/process.ts`). A command that was running can run twice. No switch for it was found.
+
+**Staying awake.** On Linux `systemd-inhibit --what=sleep` holds the computer awake for as long as the program under it runs. T3 Code's `apps/server/src/background/KeepAwake.ts` does it for Linux, macOS and Windows.
+
+### Tools and project setups
+
+- OpenCode's plugins have a hook that runs before each command and can change its variables: `shell`, `create.before`, with `command`, `cwd` and `env` (`packages/plugin/src/promise/shell.ts`). This is where a project's variables and secrets go in.
+- Its permission rules match a command's text, such as `cf deploy *` (`team/config/opencode.json` has examples). The four levels of "How far agents may go" become such rules.
+- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself.
+- `pass-cli run --env-file` fills in `pass://` references and hides them in the output ([documentation](https://protonpass.github.io/pass-cli/commands/contents/run/)). Tokens for agents exist as `pass-cli agent`. How they are used has to be read from its `--help`, because no official page was found.
+- Command names: Proton Drive's is `proton-drive`, Proton VPN's is `protonvpn`. The VPN is one connection for the whole computer, the agents' own included.
+- T3 Code's `docs/user/project-settings.md`, `t3-json.md`, `tools.md` and `secrets.md` describe how a project's settings follow the general ones, scripts for new worktrees, and a private card on which an agent asks for a secret.
+
+### Speech
+
+- **Hearing:** Hex turns a finished recording into text over its local interface (`transcribe` in OpenCode's `hex-client` crate), so the app can record by itself and leave the models to Hex.
+- **Knowing when the user has finished:** [Smart Turn](https://github.com/pipecat-ai/smart-turn) (BSD 2-Clause) judges from the sound, knows 23 languages, Polish among them, and runs on a processor. It is asked at each pause.
+- **Voices for English:** [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (Apache 2.0) has a Rust crate, `ptts`. On 4 processor cores it began to speak after 0.04 s and made 15.7 s of speech in 1.9 s. [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) made 16.7 s in 5.4 s there.
+- **A voice for Polish and 29 more:** [VoxCPM2](https://github.com/OpenBMB/VoxCPM) (Apache 2.0). It needs a graphics card. Through [llama.cpp](https://huggingface.co/ggml-org/VoxCPM2-GGUF) or llama.cpp-omni, which names Vulkan, it doesn't depend on NVIDIA. Its makers give no speed for an AMD card. [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (OpenRAIL) runs on a processor. In one sample each, VoxCPM2 said "pull request" in a Polish sentence so that speech recognition understood it, and Supertonic didn't.
+- **Also used:** [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) (Apache 2.0) has no Polish voice of its own, so it is for English only. [Reverb](https://huggingface.co/software-mansion/Reverb-TTS) has a Polish one. Its code is Apache 2.0 and its weights are CC BY-NC 4.0, so they may not be used commercially. Both were slower than speech on 4 processor cores and probably need the graphics card.
+- **Other languages** depend much on the voice. A voice recorded in another language gives a strong accent, so each language needs one of its own.
+
+### Rune: motion
+
+At the pinned release Rune has springs that can be interrupted (`crates/rune-motion`, with named ones in `tokens.rs`), elements that turn into each other (`El::matched`), rows that grow and fold (`El::animate_layout`, `El::fold_glide`), delayed entrances (`El::enter_delay`) and the system's wish for less motion (`Cx::is_reduced_motion`). Its examples `motion-bento`, `matched` and `showreel` show them.
 
 ### T3 Code: what its interface does well
 
@@ -124,6 +283,7 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 
 - **Web editors run well in OpenCode's browser pane** inside our window, on Linux with Wayland. Unchecked, and a machine without a desktop and graphics card can't settle it. Check: a short trial on a real desktop when Display is ready and before Editors starts. The build has to name where the pane gets its Chromium. If typing, copy and paste or resizing doesn't work, the editors open in the user's own browser.
 - **Hex's Annotate and Baku work on Linux with KDE and Wayland,** and Hex can record this app's window alone. Unchecked. Check: the same trial. If only whole screens can be recorded, marks come without their place.
+- **VoxCPM2 speaks fast enough on an AMD card through Vulkan** for a conversation. Unchecked. Check: the same trial, with the time until it begins to speak. If it is too slow, Polish gets a smaller voice.
 - **An agent told of an edited or deleted message behaves as if it had been written that way.** Unchecked: the original stays in what the model has read. Check: try it with a few models.
 
 ## The swarm
@@ -141,7 +301,7 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 - Shared types live in `crates/types`, and nobody but the coordinator has them changed. A builder who needs a change there asks the coordinator, who has it made in a pull request of its own that every branch then takes in.
 - OpenCode and Rune stay at the pinned release until every part is merged.
 - A part is merged when its check passes, `check.yml` is green and the reviewer approves. After three rounds without approval the coordinator decides, and asks the user only if the plan doesn't answer it.
-- Each part brings its own scene: a picture drawn without a screen from recorded conversations. The reviewer looks at it.
+- Each part brings its own scene: a picture drawn without a screen from recorded conversations. The reviewer looks at it. What moves in a part is shown as a row of pictures from start to end, once as designed and once with less motion, and a test shows that a click in the middle still works.
 - Everything runs against the stand-in model in `dev/model.ts`, so building costs no model calls inside the app.
 
 ### Order
@@ -160,6 +320,17 @@ flowchart LR
   p --> i
   v --> h["Pointing at the display"]
   t --> h
+  j --> w["Duel"]
+  v --> w
+  w --> i
+  e --> u["Tools and project setups"]
+  t --> u
+  n --> u
+  u --> j
+  t --> x["Voice"]
+  c --> x
+  e --> x
+  x --> i
   k --> d["Delivery to agents"]
   e --> d
   d --> j["Tasks and messages between agents"]
@@ -173,7 +344,7 @@ flowchart LR
   o --> i
 ```
 
-First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Delivery to agents when Tracker and the adapter are, and Tasks after that. Then the Overview assistant, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
+First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Then the Overview assistant and Duel, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
 
 ### The parts
 
@@ -183,7 +354,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: everything meets in `src/app.rs` (2,381 lines) and leans on OpenCode's view types, so agents can't work side by side.
 - Check: the app does what it does today and all existing tests pass. A new test compares each crate's OpenCode dependencies with a list. Nothing may be added to it later. GitHub runs the tests of every crate, and a job with a real OpenCode server and the stand-in model.
-- Scope: a Cargo workspace with one crate per part; our own types and the interface to whatever runs the agents; recorded conversations as test data; colors, corners, type and spacing, as under "What the window looks like"; a gallery of scenes; places on the home screen that other parts fill. No new features.
+- Scope: a Cargo workspace with one crate per part; our own types and the interface to whatever runs the agents; recorded conversations as test data; colors, corners, type and spacing, as under "What the window looks like", and in the same place the springs, times and distances for "How the window moves", with one scene that shows each of them; a gallery of scenes; places on the home screen that other parts fill. No new features.
     - The list of OpenCode crates says for each who replaces it, or that it stays behind a wrapper: `session-view` (Conversation, Text box, Approvals), `opencode-feature-files` (Display), `opencode-pickers` (Text box), `opencode-ui` and `project-icon` (Projects, channels and home), `opencode-i18n` (each part for its own words), `opencode-kit` and `opencode-kernel` (stay, in the adapter). `browser-pane`, `terminal` and `hex-client` are on the list from the start as entries that stay, each behind a wrapper.
     - `dev/model.ts` becomes scriptable: several model names, any tool call and any reply from a test's script. Only this part changes it.
     - `check.yml` gets `--workspace` for clippy and tests.
@@ -200,7 +371,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **OpenCode adapter**
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
-- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, and survive a server restart.
+- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, read the limits of a Claude and a ChatGPT subscription and the banked resets of the second from recorded answers, list new versions, and go on with an interrupted conversation after a server restart, also when that is switched off, in which case it waits for the user.
 - Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
 - Pointers: `opencode-kit`'s `client/wire.rs`; `crates/types/src/agents.rs` for the interface; `crates/opencode/README.md` for what is still refused; `crates/opencode/tests/live.rs`.
 - Carries out: OpenCode Server runs the agents.
@@ -220,7 +391,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Text box**
 
 - Problem: the text box is OpenCode Desktop's, and has no attachments, mentions or commands.
-- Check: scenes and input tests for live Markdown, chips for files, threads and models, `/` commands and skills, attachments, queue or send now, putting a draft aside, recalling earlier messages, and picking the model, effort and permission mode. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
+- Check: scenes and input tests for live Markdown, chips for files, threads and models, every command under "Slash commands" and two with the same name, attachments, steering and queuing with both settings and with Ctrl+Enter, the list of queued messages, putting a draft aside, recalling earlier messages, and picking the provider, model, effort and permission mode, with one model reached through two providers, and changing them in the middle of a thread. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
 - Scope: dictation goes through Hex and OpenCode's `hex-client` crate behind a wrapper. No suggested next message.
 - Pointers: `rune-kit`'s `TextArea`; `crates/text-box/src/draft.rs` for drafts; T3 Code's `docs/user/composer.md` and `docs/user/permission-modes.md`.
 - Carries out: whose chat view the app uses.
@@ -230,7 +401,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Approvals and questions**
 
 - Problem: approvals and questions are drawn by OpenCode Desktop's code.
-- Check: scenes for an approval, a question with one and with several answers, and two that wait at once; the existing test that a click right after an approval appears is ignored still passes.
+- Check: scenes for an approval, a question with one and with several answers, two that wait at once, and the question about a used-up limit with three threads behind it; the existing test that a click right after an approval appears is ignored still passes.
 - Scope: in the conversation and in its threads. The home screen only links to them.
 - Pointers: `crates/app/src/parts/approvals.rs`, `crates/types/src/family.rs`. `crates/opencode/src/requests.rs`, which keeps the list of what waits, belongs to the adapter.
 - Carries out: work never waits for the user, except where a permission mode says so.
@@ -240,8 +411,8 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Projects, channels and home**
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
-- Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the settings page.
+- Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, home with what waits and a card per project, and the timeline after a night with 200 events in three projects; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
+- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `crates/app/src/parts/projects/`, `crates/types/src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
@@ -250,7 +421,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Display**
 
 - Problem: the canvas shows files with OpenCode Desktop's viewer. It has no tabs, changes, terminal, browser or chat, and nothing can be written in it.
-- Check: scenes for tabs, a split, the same split in a window that is too narrow, code, Markdown, a table, a picture, a tree of files, changes in the code, a terminal, a web page and the place for a thread's chat. Tests that an agent can open each kind of thing, a thread included, that an agent can't replace a pane the user types in, that comments on lines arrive in the text box as one message, and that a page an agent wrote can't reach files or sign-ins. One file changed by the user and an agent at the same moment keeps both changes or asks.
+- Check: scenes for tabs, a split, the same split in a window that is too narrow, code, Markdown, a table, a picture, a tree of files, changes in the code, a terminal, a web page and the place for a thread's chat. Tests that links go where "Where links open" says, that an agent can't reach the user's browser profile, that an agent can open each kind of thing, a thread included, that an agent can't replace a pane the user types in, that comments on lines arrive in the text box as one message, and that a page an agent wrote can't reach files or sign-ins. One file changed by the user and an agent at the same moment keeps both changes or asks.
 - Scope: the frame, and everything in the list except the seven editors. First of all, a web page in the browser pane on Wayland, with typing, copy and paste and resizing. Web pages use OpenCode's `browser-pane` crate and the terminal its `terminal` crate, each behind a wrapper: this part's two lasting entries on the list of OpenCode crates. It also builds the one way in which the user and an agent edit the same file.
 - Pointers: `crates/display/src/canvas.rs`, `crates/app/src/parts/display/`, `team/config/canvas/`, `format/README.md`; OpenCode's `browser-pane` crate.
 - Carries out: what the display shows.
@@ -280,7 +451,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tracker**
 
 - Problem: there is no place for issues, tasks and reports that outlives a conversation.
-- Check: tests create, change, order and list projects, issues, tasks, reports, reactions, reply threads, bookmarks and reminders through its interface and through its tools for agents; a second storage used only in tests passes the same tests, which proves that the interface doesn't depend on ours; a backup taken with the original SQLite's own backup command during a write opens cleanly and passes its integrity check; after the program is killed during a write, nothing that was confirmed is missing.
+- Check: tests create, change, order and list projects, issues, tasks, events, duels, reports, reactions, reply threads, bookmarks and reminders through its interface and through its tools for agents; a second storage used only in tests passes the same tests, which proves that the interface doesn't depend on ours; a backup taken with the original SQLite's own backup command during a write opens cleanly and passes its integrity check; after the program is killed during a write, nothing that was confirmed is missing.
 - Scope: our own storage only. GitHub Issues and Linear come later behind the same interface. Agents reach it with MCP over HTTP, one tracker for all projects. Blood's `mcp` package only speaks over standard input and output, so this part adds HTTP to it with Blood's `http` package. A tool call has to show which agent makes it, and one that doesn't is refused.
 - Pointers: `format/README.md` for the calls, the events, the sign-in and the tools; `docs/decisions/0002-work-tracker-as-its-own-program.md`; "What the tracker holds"; Blood's packages `http`, `mcp`, `sql` and `bsqlite`, at Blood 0.0.25.
 - Adds a job to `check.yml` that installs Blood and runs its tests.
@@ -290,22 +461,22 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 **Delivery to agents**
 
-- Problem: reactions, replies, forwards, edits and reminders are only stored. Nothing tells the agent.
-- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. A reminder arrives when it is due.
-- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react.
+- Problem: reactions, replies, forwards and edits are only stored. Nothing tells the agent, and nothing tells the user what waits for them while the window is closed.
+- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due. With stand-ins for the system, everything under "While agents work" happens with its switch on and not with it off, and each banked reset is announced twice before it expires and never used. Each event under "Sounds" plays its sound once, and none plays where that section says so.
+- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications, and it keeps the computer awake. It also owns the sounds.
 - Pointers: OpenCode's `session.synthetic`; `team/start.ts`, which starts this program.
-- Carries out: what can be done with a message.
+- Carries out: what can be done with a message, notifications.
 - Order: after Tracker and OpenCode adapter.
 - Open questions: none.
 
 **Tasks and messages between agents**
 
 - Problem: the three roles are fixed, all use the coordinator's model, and a coordinator exists only for this repository.
-- Check: with the stand-in model, a task that names a goal, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
+- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.
-- Order: after Delivery to agents.
+- Order: after Delivery to agents, and Tools and project setups.
 - Open questions: none.
 
 **Pointing at the display**
@@ -317,6 +488,36 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Carries out: how Hex and Bloodshot fit in.
 - Order: after Text box and Display.
 - Open questions: none.
+
+**Tools and project setups**
+
+- Problem: agents get whatever the server's surroundings happen to hold, the same for every project, and learn only by failing that a tool is missing or signed out.
+- Check: with stand-ins for the tools, on a real OpenCode server with the stand-in model: a project's line wins over the general one and can be put back; a tool that is missing, old or signed out is shown as such; each of the four levels allows, asks for and refuses what it should, for each known tool; a variable from an allowed `.envrc` reaches a command and one from a file that isn't allowed doesn't; two projects at once don't see each other's variables; a secret reaches the command and is in no log, no message, no stored file and no picture; an agent can't change the setup; a rule that an agent suggests reaches no other agent until the user accepts it, and then those it is for; a `just` recipe runs from the slash commands; a new worktree runs its commands before the agent starts and shows when they fail. Scenes for the general page, a project's page and a missing sign-in.
+- Scope: the pages, the rules under "Corrections that stick" with the agents' tool to suggest one, the lists for known tools, the plugin for OpenCode that puts the variables in, and the text that agents get. It installs no tools and signs in to nothing by itself.
+- Pointers: "Tools and project setups" under "Facts for builders"; `team/config/opencode.json`; `src/projects.rs`.
+- Carries out: what agents have to work with, corrections that stick.
+- Order: after OpenCode adapter, Text box, and Projects, channels and home. Before Tasks and messages between agents, which starts each task with its project's setup.
+- Open questions: none.
+
+**Duel**
+
+- Problem: a task can be started with several models, but comparing them is left to the user, who sees the names.
+- Check: with three model names of the stand-in: one task runs three times without the attempts seeing each other; nothing on the screen, in the chat, the timeline or the usage page names a model before the choice; a failed attempt doesn't stop the others; the winner goes to review and nothing of the others is merged; the table counts wins, ties and none. Scenes for a duel that runs, one that waits for the choice, one that is decided, and the table.
+- Scope: starting, comparing, choosing and counting. Reviewing and merging stay as they are.
+- Pointers: the display's changes view; "Tasks and messages between agents".
+- Carries out: duel.
+- Order: after Display, and Tasks and messages between agents.
+- Open questions: none.
+
+**Voice**
+
+- Problem: the user can dictate, but can't have a conversation.
+- Check: with recordings in place of a microphone, in English and in Polish: a pause in the middle of a sentence doesn't end the turn, a finished sentence does, talking over the answer stops it and the agent learns how much was heard, and the app's own voice played back into the microphone starts nothing. An answer with code in it is read without the code. The voice begins before the answer is finished. Each of the six models speaks a sentence, and changing the voice in the middle of an answer loses no word. It works with the network switched off, apart from the agent. A scene shows listening, thinking and speaking.
+- Scope: a program of its own beside the window, in Rust, so that its models never slow the window down. It records, finds the end of a turn, leaves the transcription to Hex and speaks. Voices sit behind one interface. Models are downloaded when they are first chosen, with their license shown, and are never part of this repository. No voice is cloned from a person. What needs a graphics card runs through Vulkan, so that it works on AMD too. A paid voice can be added behind the same interface later, and isn't now, because the part should cost nothing to use.
+- Pointers: "Speech" under "Facts for builders"; Rune's `rune-audio`; T3 Code's `apps/server/src/speech` for how it splits an answer into what is said.
+- Carries out: talking with an agent.
+- Order: after Text box, Conversation and OpenCode adapter.
+- Open questions: none. All six models are built in. Until the user chooses, English starts with Phonon, and Polish with VoxCPM2 where it keeps up and otherwise with Supertonic 3. A model that has no way to run from Rust runs as a small program of its own behind the same interface.
 
 **Overview assistant**
 
@@ -342,4 +543,5 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - A server or a window written in Blood.
 - A copy of T3 Code.
+- The app on a phone. It would be possible later, because Rune also builds for the browser.
 - Talking to a Coordinator from any other app, and video made with [Bloodshot](https://github.com/anomalyco/bloodshot), for now.
