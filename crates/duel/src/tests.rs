@@ -23,9 +23,10 @@ fn no_name(shown: &str) {
 
 /// Draws what was changed from outside, which Rune doesn't notice by itself.
 fn look(drawn: &mut rune::Runtime<Window>) {
-    drawn.update(|_, _| {});
-    drawn.frame(1.0 / 60.0);
-    drawn.frame(1.0 / 60.0);
+    for _ in 0..2 {
+        drawn.update(|s, _| crate::poll(s));
+        drawn.frame(1.0 / 60.0);
+    }
 }
 
 /// The user looks at what is there for long enough to have read it.
@@ -102,7 +103,8 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     let mut window = empty(Look::dark());
     begin(&mut window, "lamp", "Turn it", "bug", [0, 1, 2]);
     state(&mut window, "lamp", 1, "Turn it", TaskState::Done);
-    crate::need_changes(&mut window, "duel_lamp");
+    window.part.state.seen.insert("duel_lamp".into());
+    crate::poll(&mut window);
     assert_eq!(window.done, [], "asking for its changes would show that it is through");
     let mut drawn = draw(window, SIZE, one);
     let shown = words(&mut drawn);
@@ -242,13 +244,15 @@ fn a_duel_starts_only_with_its_button_which_says_what_it_uses_up() {
     look(&mut drawn);
     assert_eq!(saved(&drawn.state), []);
     let shown = words(&mut drawn);
-    for part in ["2 times", "The Pond: 2 attempts", "38% of \"5 hours\" is left and 69% of \"Week\" is left"] {
+    for part in
+        ["2 times", "The Pond for Heron 2 and Wagtail 3", "38% of \"5 hours\" is left and 69% of \"Week\" is left"]
+    {
         assert!(shown.contains(part), "{part}: {shown}");
     }
     click(&mut drawn, "duel-model-meadow/reed-4");
     look(&mut drawn);
     let shown = words(&mut drawn);
-    assert!(shown.contains("3 times") && shown.contains("Meadow: 1 attempt, paid by use"), "{shown}");
+    assert!(shown.contains("3 times") && shown.contains("Meadow for Reed 4: paid by use"), "{shown}");
     click(&mut drawn, "duel-begin");
     assert_eq!(saved(&drawn.state), [], "the dialog had just appeared");
     read(&mut drawn);

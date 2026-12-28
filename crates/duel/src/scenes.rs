@@ -41,7 +41,7 @@ impl DuelHost for Window {
     fn blind(&self) -> &Blind {
         &self.part.blind
     }
-    fn open_duel(&mut self, duel: &str, _: &mut Tx) {
+    fn open_duel(&mut self, duel: &str, _: &str, _: &mut Tx) {
         self.part.opened.push(duel.to_owned());
     }
     fn project(&self) -> Option<String> {

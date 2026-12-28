@@ -17,17 +17,11 @@ impl DuelHost for App {
     fn blind(&self) -> &Blind {
         &self.blind
     }
-    fn open_duel(&mut self, duel: &str, tx: &mut Tx) {
+    fn open_duel(&mut self, duel: &str, home: &str, tx: &mut Tx) {
         let item = Item::Duel { duel: duel.to_owned() };
         if self.page != Page::Talk {
             // It belongs beside the conversation in which its project is talked about.
-            let records = &self.store.records;
-            let project = records.get(duel).and_then(|record| record.content.project()).map(str::to_owned);
-            let home = project.and_then(|project| match &records.get(&project)?.content {
-                types::tracker::Content::Project(project) => Some(project.directory.clone()),
-                _ => None,
-            });
-            let talks = home.map(|home| self.store.conversations(&home)).unwrap_or_default();
+            let talks = self.store.conversations(home);
             let coordinator = talks.iter().find(|session| session.agent.as_deref() == Some("coordinator"));
             let Some(session) = coordinator.or(talks.first()).map(|session| session.id.clone()) else {
                 // The project has none, and a dialog needs none.

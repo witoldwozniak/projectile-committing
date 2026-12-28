@@ -19,7 +19,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use host::Host;
 use rune::{El, TextEdit, Tx};
@@ -51,6 +51,8 @@ pub struct State {
     /// The table shows the work of this kind only.
     kind: Option<String>,
     table: bool,
+    /// The duels that were on screen, for what has to be asked about them.
+    seen: BTreeSet<String>,
 }
 
 enum Changes {
@@ -75,8 +77,9 @@ pub trait DuelHost: Host {
     /// What keeps the duel blind. It alone knows which models take part.
     fn blind(&self) -> &Blind;
 
-    /// Shows the duel on a display: that of the conversation that is open, or of its project's.
-    fn open_duel(&mut self, duel: &str, tx: &mut Tx);
+    /// Shows the duel on a display: that of the conversation that is open, or of the project in the folder `home`. The
+    /// tracker may not have it yet.
+    fn open_duel(&mut self, duel: &str, home: &str, tx: &mut Tx);
 
     /// The folder of the project that is open, for a new duel.
     fn project(&self) -> Option<String>;
@@ -108,6 +111,13 @@ fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -
         _ => None,
     });
     events.filter(|(_, event)| fits(event)).max_by_key(|(revision, _)| *revision).map(|(_, event)| event)
+}
+
+/// Runs before each frame. Asks for what the duels on screen need by now.
+pub fn poll<H: DuelHost>(s: &mut H) {
+    for id in s.duels().seen.clone() {
+        need_changes(s, &id);
+    }
 }
 
 /// Takes in what the harness answered.
@@ -181,9 +191,10 @@ fn attempt_with<H: DuelHost>(s: &H, session: &str) -> Option<String> {
 /// the same.
 const TOO_SOON: f64 = 0.5;
 
-/// Notes when `el`, which has something to press, first stands on screen as `name`.
+/// Notes when `el`, which has something to press, first stands on screen as `name`. It needs a name of its own for each
+/// thing that can take its place: Rune tells only of what is new or has another size.
 fn stands<H: DuelHost>(el: El, name: String) -> El {
-    el.on_layout_tx(move |s: &mut H, _, _| {
+    el.key(format!("stands-{name}")).on_layout_tx(move |s: &mut H, _, _| {
         let now = s.clock();
         s.duels_mut().since.entry(name.clone()).or_insert(now);
     })

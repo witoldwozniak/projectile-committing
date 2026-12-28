@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use look::{Look, corner, size, space, text};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, spacer};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
@@ -190,7 +190,7 @@ fn begin<H: DuelHost>(s: &mut H, tx: &mut Tx) {
         kind_of_work: form.kind.text.trim().to_owned(),
         choice: None,
     };
-    let (id, from) = (form.ids.duel.clone(), form.from.clone());
+    let (id, home, from) = (form.ids.duel.clone(), form.home.clone(), form.from.clone());
     let event = Event {
         project,
         task: Some(form.ids.task.clone()),
@@ -215,7 +215,7 @@ fn begin<H: DuelHost>(s: &mut H, tx: &mut Tx) {
         list::remove(s, &from);
     }
     s.duels_mut().start = None;
-    s.open_duel(&id, tx);
+    s.open_duel(&id, &home, tx);
 }
 
 /// The dialog, over the whole window.
@@ -258,8 +258,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .gap(space::L)
         .child(col().gap(space::XS).child(title).child(bits::note(look, project)))
         .child(bits::body(look, about).wrap())
-        .children(fields)
-        .child(uses(s, form));
+        .children(fields);
     let dialog = col()
         .key("duel-dialog")
         .role("dialog")
@@ -283,7 +282,8 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .transition(look::motion::arrive())
         .child(content)
         .child(look::line_across(look))
-        .child(row().w_full().shrink_by(0.0).padding(space::L).child(foot));
+        // Where it is seen before the button, however small the window is.
+        .child(col().w_full().shrink_by(0.0).padding(space::L).gap(space::M).child(uses(s, form)).child(foot));
     let ground = col().key("duel-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
     Some(ground.padding(space::XL).fill(rune::Color::BLACK.alpha(0.6)).child(dialog))
 }
@@ -447,22 +447,25 @@ fn uses<H: DuelHost>(s: &H, form: &Form) -> El {
     } else {
         format!("This does the same work {n} times, so it uses your limits {n} times as much as one task.")
     };
-    let mut providers: Vec<(&str, usize)> = Vec::new();
+    let mut providers: Vec<(&str, Vec<String>)> = Vec::new();
     for model in &form.models {
+        let name =
+            s.store().catalog(&form.home).and_then(|catalog| Some(catalog.as_ref().ok()?.model(model)?.name.clone()));
+        let name = name.unwrap_or_else(|| model.id.clone());
         match providers.iter_mut().find(|(provider, _)| *provider == model.provider) {
-            Some((_, count)) => *count += 1,
-            None => providers.push((&model.provider, 1)),
+            Some((_, names)) => names.push(name),
+            None => providers.push((&model.provider, vec![name])),
         }
     }
     let catalog = s.store().catalog(&form.home).and_then(|catalog| catalog.as_ref().ok());
-    let lines = providers.into_iter().map(|(provider, count)| {
+    let lines = providers.into_iter().map(|(provider, names)| {
         let known = catalog.and_then(|catalog| catalog.providers.iter().find(|known| known.id == provider));
         let name = known.map_or(provider, |known| &known.name);
         let left = match known.map(|known| known.subscription) {
             Some(false) => "paid by use, so this costs money".to_owned(),
             _ => left(s, provider),
         };
-        bits::body(look, format!("{name}: {}, {left}", bits::count(count, "attempt", "attempts"))).wrap()
+        bits::body(look, format!("{name} for {}: {left}", bits::listed(&names))).wrap()
     });
     col()
         .key("duel-uses")
@@ -473,7 +476,6 @@ fn uses<H: DuelHost>(s: &H, form: &Form) -> El {
         .fill(look.raised)
         .child(rune::text(head).font(text::NAME).color(look.waits).wrap())
         .children(lines)
-        .child(spacer().h(0.0))
 }
 
 /// How much is left of what the provider allows.

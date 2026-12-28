@@ -97,7 +97,14 @@ fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
         .focus_ring(2.0, -2.0, look.accent)
         .child(words(s, goal(s, duel), about))
         .child(look::mark(look, mark, &said))
-        .on_press(move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            let project = crate::duel(s, &id).and_then(|(_, duel)| s.store().records.get(&duel.project));
+            let home = match project.map(|record| &record.content) {
+                Some(Content::Project(project)) => project.directory.clone(),
+                _ => String::new(),
+            };
+            s.open_duel(&id, &home, tx);
+        })
 }
 
 /// One that an agent suggests. It is there once all of its tasks are.

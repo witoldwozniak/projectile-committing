@@ -65,7 +65,9 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
         .child(columns)
         .child(look::line_across(look))
         .child(foot)
-        .on_layout_tx(move |s: &mut H, _, _| crate::need_changes(s, &wanted))
+        .on_layout_tx(move |s: &mut H, _, _| {
+            s.duels_mut().seen.insert(wanted.clone());
+        })
 }
 
 fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool, at: usize, id: &str) -> El {
@@ -298,7 +300,7 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
         return sure(s, id, duel, verdict);
     }
     let button = |key: &str, words: &str, verdict: Verdict| {
-        let (id, name) = (id.to_owned(), format!("results-{id}"));
+        let (id, name) = (id.to_owned(), format!("{}-{id}", if through { "results" } else { "runs" }));
         look::button(look, key, words).on_press(move |s: &mut H, _: &mut Tx| {
             if was_read(s, &name) {
                 asks(s, &id, verdict.clone());
@@ -313,10 +315,9 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
         };
         let words = bits::note(look, words).wrap().grow(1.0).min_w(0.0);
         let bar = foot(look).child(words).child(button("duel-give-up", "Give up the duel", Verdict::None));
-        return stands::<H>(bar.key("duel-runs"), format!("results-{id}"));
+        return stands::<H>(bar, format!("runs-{id}"));
     }
     let bar = foot(look)
-        .key("duel-choice")
         .child(bits::note(look, "Pick the best one above, or:").wrap())
         .child(button("duel-tie", "It's a tie", Verdict::Tie))
         .child(button("duel-none", "None is good enough", Verdict::None));
@@ -355,7 +356,7 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
         s.duels_mut().chooses.remove(&back);
     });
     let words = bits::body(look, words).wrap().grow(1.0).min_w(0.0);
-    stands::<H>(foot(look).key("duel-sure-bar").role("alert").child(words).child(back).child(yes), name)
+    stands::<H>(foot(look).role("alert").child(words).child(back).child(yes), name)
 }
 
 /// What the user chose, and what becomes of the others.

@@ -188,11 +188,15 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     };
     let mut found: Vec<_> = Vec::new();
     work::did("records");
-    let duels = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Duel(duel) if duel.choice.is_none() => Some(duel),
+    let attempts = s.store().records.iter().filter_map(|record| match &record.content {
+        // Of one that is only suggested, not even the task that would be given is there to be done.
+        Content::Duel(duel) if duel.choice.is_none() => {
+            let given = (!types::blind::is_open(record, duel)).then_some(&duel.task);
+            Some(duel.attempts.iter().chain(given))
+        }
         _ => None,
     });
-    let attempts: HashSet<&str> = duels.flat_map(|duel| &duel.attempts).map(String::as_str).collect();
+    let attempts: HashSet<&str> = attempts.flatten().map(String::as_str).collect();
     for record in s.store().records.iter() {
         if let Content::Task(task) = &record.content
             // They stand under "Duels".
