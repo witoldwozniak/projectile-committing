@@ -658,13 +658,23 @@ fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
     let talk = s.store().talk(&session);
     let said = talk.and_then(|talk| talk.messages.iter().rfind(|known| known.id() == message));
     let Some(Message::User(said)) = said else { return };
-    if s.conversation().room(&session).behind {
-        // Its place is out of sight, so the messages scroll there instead.
-        tx.scroll_to_bottom(crate::view::list_key(&session));
-    } else if !said.text.trim().is_empty() {
+    // Whoever reads further up comes to it.
+    tx.scroll_to_bottom(crate::view::list_key(&session));
+    if !s.conversation().room(&session).behind && (1..=FLIES).contains(&lines(&said.text)) {
         tx.motion(motion::SEND);
         tx.launch(field, crate::view::sent_key(&message));
     }
+}
+
+/// How many lines a message can have that flies: about a third of a chat. The words of a longer one would lie over the
+/// text box while somebody types on.
+const FLIES: usize = 10;
+/// How many letters fit about into a line of the chat.
+const LINE: usize = 80;
+
+/// About how many lines `text` takes. None for one without words.
+fn lines(text: &str) -> usize {
+    text.trim().lines().map(|line| line.chars().count().div_ceil(LINE).max(1)).sum()
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
