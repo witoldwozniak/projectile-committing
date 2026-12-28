@@ -170,9 +170,11 @@ impl Files {
     pub fn restore(&mut self, left: Vec<Left>, now: Time) {
         for Left { directory, path, unsaved } in left {
             let known = self.known.entry((directory, path.clone())).or_default();
-            if known.content.is_some() {
-                continue;
-            }
+            // Two windows may have left something of the same file.
+            let unsaved = match known.words_mut().and_then(|words| words.shared.to_keep()) {
+                Some(other) => other.with(unsaved),
+                None => unsaved,
+            };
             let (kind, shared) = (kind::of(&path, Some(&unsaved.text)), Shared::left(unsaved, now));
             let mut words = Words::new(shared, &path);
             words.show(kind);

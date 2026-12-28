@@ -9,6 +9,7 @@ use host::{Beside, Host, Place, Scene};
 use rune::{El, KeyEvent, Tx, Waker};
 use rune_core::time::Instant;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
 mod canvas;
@@ -80,6 +81,8 @@ pub struct State {
     revealed: Vec<(String, Option<[f32; 2]>)>,
     /// What an earlier window left was taken in.
     restored: bool,
+    /// Under which name this window keeps its own. `None`: it can't, or not yet.
+    keeps_in: Option<&'static str>,
     /// How wide and high things are, by their keys: the displays and the terminals.
     rooms: HashMap<String, [f32; 2]>,
     /// Pixels of the screen for one of the window's units.
@@ -525,6 +528,8 @@ fn close_dialog<H: DisplayHost>(s: &mut H) {
 
 /// The part's name for [`host::Host::keep`].
 pub const PART: &str = "display";
+/// The same, for when what stands there can't be read. That stays, because it can be somebody's last copy.
+pub const BESIDE: &str = "display-beside";
 
 /// The window closes: asks for what rests to be saved at once. Go on calling [`hear`] while [`saving`], but not for long.
 pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
@@ -537,12 +542,15 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
-/// What to keep as [`PART`] for the next window: what the user typed and no file has, and the addresses of their pages.
-/// `None`: what an earlier window kept wasn't taken in, so it has to stay as it is.
-pub fn to_keep<H: DisplayHost>(s: &H) -> Option<serde_json::Value> {
+/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, and the
+/// addresses of their pages. Nothing before what an earlier window kept was taken in: that has to stay as it is.
+pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
-    let kept = serde_json::json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
-    state.restored.then_some(kept)
+    let Some(place) = state.keeps_in else { return Vec::new() };
+    let kept = json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
+    // Once the first place can be read, the second has nothing that isn't in the first.
+    let done = place == PART && s.kept(BESIDE).is_some_and(|kept| !kept.is_null());
+    [(place, kept)].into_iter().chain(done.then_some((BESIDE, Value::Null))).collect()
 }
 
 /// What [`to_keep`] made.
@@ -554,22 +562,34 @@ struct Kept {
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
 fn restore<H: DisplayHost>(s: &mut H) {
-    if s.display().restored {
+    if std::mem::replace(&mut s.display_mut().restored, true) {
         return;
     }
     let now = s.now();
-    let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else {
-        s.display_mut().restored = true;
-        return;
-    };
-    let read = serde_json::from_value::<Kept>(kept).map(|Kept { unsaved, pages }| {
-        s.display_mut().files.restore(unsaved, now);
-        s.display_mut().mine.0.extend(pages);
-        s.display_mut().restored = true;
+    let mut places = [PART, BESIDE].into_iter().filter(|part| {
+        let Some(kept) = s.kept(part).filter(|kept| !kept.is_null()).cloned() else { return true };
+        match serde_json::from_value::<Kept>(kept) {
+            Ok(Kept { unsaved, pages }) => {
+                s.display_mut().files.restore(unsaved, now);
+                s.display_mut().mine.0.extend(pages);
+                true
+            }
+            Err(problem) => {
+                s.say(format!(
+                    "What an earlier window kept of the display can't be read, so it stays in window.json under \"{part}\": \
+                     {problem}"
+                ));
+                false
+            }
+        }
     });
-    if let Err(problem) = read {
-        s.say(format!("What the last window kept of the display can't be read: {problem}"));
+    let place = places.next();
+    // The other one may have something too.
+    places.for_each(drop);
+    if place.is_none() {
+        s.say("What you type and isn't saved can't be kept for the next window.".to_owned());
     }
+    s.display_mut().keeps_in = place;
 }
 
 /// Says when something from an earlier window can't be saved by itself, and lets go of it once all is saved.
@@ -580,8 +600,7 @@ fn left<H: DisplayHost>(s: &mut H) {
     s.display_mut().files.left = false;
     match s.display().files.stuck_names() {
         names if names.is_empty() => {
-            let kept = to_keep(s).expect("it was taken in");
-            s.keep(PART, kept);
+            to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
         names => {
             s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))

@@ -19,7 +19,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
-    projects::set_scale(s, scale);
+    projects::less_motion(s, cx.is_reduced_motion());
     let p: &Pal = &pal(cx.system_dark());
     let page = match s.page {
         // Nobody fills a place on the start screen yet.

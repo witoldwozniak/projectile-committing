@@ -62,6 +62,17 @@ pub struct Unsaved {
     pub version: Option<String>,
 }
 
+impl Unsaved {
+    /// This and what another window left of the same file, so that nothing of either is lost.
+    pub fn with(self, other: Unsaved) -> Unsaved {
+        let text = match merge(&self.base, &self.text, &other.text) {
+            Merged::Both(text) => text,
+            Merged::Clash(clash) => clash.keep(Keep::Both),
+        };
+        Unsaved { text, ..self }
+    }
+}
+
 impl Shared {
     pub fn new(text: String, version: String) -> Shared {
         Shared {

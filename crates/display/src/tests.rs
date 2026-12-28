@@ -211,7 +211,7 @@ fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
 fn the_address_of_a_pop_up_is_not_kept() {
     let mut stage = shows(Look::dark(), &[]);
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    let kept = |stage: &Window| to_keep(stage).unwrap().to_string();
+    let kept = |stage: &Window| kept_as(stage, PART).to_string();
     let mine = Item::Web { address: "https://example.org/mine".into(), profile: Profile::User };
     show(&mut stage, ROOT, mine, Beside::Tab, &mut Tx::default());
     web::opened(&mut stage, ROOT, "https://example.org/back?code=4711".into(), Profile::User);
@@ -221,15 +221,50 @@ fn the_address_of_a_pop_up_is_not_kept() {
     assert!(!kept(&stage).contains("4711"), "{}", kept(&stage));
 }
 
+/// What `stage` keeps for the next window under this name.
+fn kept_as(stage: &Window, part: &str) -> serde_json::Value {
+    let mut kept = to_keep(stage).into_iter().filter(|(name, _)| *name == part);
+    kept.next().unwrap_or_else(|| panic!("nothing is kept as {part}")).1
+}
+
 #[test]
 fn a_window_that_never_had_a_connection_leaves_what_was_kept() {
-    let mut stage = shows(Look::dark(), &[]);
-    assert_eq!(to_keep(&stage), None);
-    // Neither does one that can't read it.
-    stage.keep(PART, json!({"unsaved": "odd"}));
-    hear(&mut stage, &Update::Connected, &mut Tx::default());
-    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("can't be read"))));
-    assert_eq!(to_keep(&stage), None);
+    assert_eq!(to_keep(&shows(Look::dark(), &[])), []);
+}
+
+#[test]
+fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
+    let next = |before: &[(&str, serde_json::Value)]| {
+        let mut stage = one(Look::dark(), a("src/lamp.rs"));
+        before.iter().for_each(|(part, kept)| stage.keep(part, kept.clone()));
+        hear(&mut stage, &Update::Connected, &mut Tx::default());
+        stage
+    };
+    let odd = json!({"unsaved": "odd"});
+    let mut stage = next(&[(PART, odd.clone())]);
+    let says = |stage: &Window, words: &str| {
+        stage.done.iter().any(|done| matches!(done, Done::Said(said) if said.contains(words)))
+    };
+    assert!(says(&stage, "can't be read, so it stays"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    let names = |stage: &Window| to_keep(stage).into_iter().map(|(part, _)| part).collect::<Vec<_>>();
+    assert_eq!(names(&stage), [BESIDE], "the odd one isn't touched");
+    let beside = kept_as(&stage, BESIDE);
+    assert_eq!(beside["unsaved"][0]["text"], "my words");
+    // The next window takes it in, whether the first place can be read by then or not.
+    for (first, places) in [(odd.clone(), vec![BESIDE]), (json!(null), vec![PART, BESIDE])] {
+        let next = next(&[(PART, first), (BESIDE, beside.clone())]);
+        assert_eq!(names(&next), places);
+        assert_eq!(kept_as(&next, places[0])["unsaved"].as_array().unwrap().len(), 1);
+    }
+    // Both places have something of the same file.
+    let left = |text: &str| json!([{"directory": "/work/lighthouse", "path": "src/lamp.rs", "text": text, "base": "a\n", "version": "1"}]);
+    let first = json!({"unsaved": left("a\nof the first\n"), "pages": {}});
+    let both = next(&[(PART, first), (BESIDE, json!({"unsaved": left("a\nof the second\n"), "pages": {}}))]);
+    let kept = kept_as(&both, PART)["unsaved"][0]["text"].to_string();
+    assert!(kept.contains("of the first") && kept.contains("of the second"), "{kept}");
+    let stage = next(&[(PART, odd.clone()), (BESIDE, odd)]);
+    assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
 }
 
 /// OpenCode's terminals hold back all input until they were told a size.
@@ -538,7 +573,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
 
     // The next window reads the file. An agent's line is still another one, so the user has to decide.
-    let kept = to_keep(&drawn.state).expect("everything was taken in");
+    let kept = kept_as(&drawn.state, PART);
     let offers = |theirs: String| {
         let mut next = shows(Look::dark(), &[]);
         next.keep(PART, kept.clone());
@@ -557,7 +592,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     let says =
         |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
     assert!(next.done.iter().any(says), "{:?}", next.done);
-    assert_eq!(to_keep(&next).unwrap()["unsaved"][0]["path"], "src/lamp.rs");
+    assert_eq!(kept_as(&next, PART)["unsaved"][0]["path"], "src/lamp.rs");
     // Without a change in the same line, it is saved by itself.
     let next = offers(LAMP.replace("lit: bool", "on: bool"));
     let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
@@ -585,7 +620,7 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
     let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
     hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    let kept = to_keep(&stage).unwrap();
+    let kept = kept_as(&stage, PART);
     let mut drawn = self::drawn(stage, LONE);
     assert!(drawn.find("web-allow").is_none());
     assert!(words(&mut drawn).contains("example.org"), "the user sees it");

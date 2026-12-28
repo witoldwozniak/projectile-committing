@@ -44,7 +44,7 @@ pub struct App {
     pub store: Store,
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
-    kept: Kept,
+    pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
@@ -91,6 +91,7 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
+        let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let id = match launch.conversation {
@@ -116,7 +117,7 @@ impl App {
             open: id.clone(),
             last: HashMap::new(),
             directory: launch.directory.clone(),
-            problem: None,
+            problem,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -199,10 +200,10 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
         }
-        if let Some(left) = display::to_keep(self)
-            && let Err(problem) = self.kept.keep(display::PART, left)
-        {
-            eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+        for (part, left) in display::to_keep(self) {
+            if let Err(problem) = self.kept.keep(part, left) {
+                eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+            }
         }
     }
 
@@ -284,6 +285,8 @@ impl App {
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
+            // What a page shows in its place isn't said twice, and doesn't push out what is said already.
+            Update::Refused { .. } if projects::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -634,7 +637,7 @@ impl Host for App {
     }
     fn place(&self) -> Place {
         match self.page {
-            Page::Start => Place::Home,
+            Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
         }
     }
@@ -659,8 +662,9 @@ impl Host for App {
         ticket
     }
     fn change_settings(&mut self, settings: Settings) {
-        self.look = colors(&settings);
-        if let Err(problem) = self.kept.change_settings(settings) {
+        let kept = self.kept.change_settings(settings);
+        self.look = colors(self.kept.settings());
+        if let Err(problem) = kept {
             self.say(problem);
         }
     }
@@ -674,7 +678,10 @@ impl Host for App {
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
         match place {
-            Place::Home => self.open_start(tx),
+            Place::Home | Place::Usage | Place::Settings => {
+                projects::turn_to(self, place);
+                self.open_start(tx);
+            }
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
             // OpenCode's message view can't be told to scroll to one.
@@ -684,8 +691,8 @@ impl Host for App {
                 ::conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            // "Projects, channels and home" makes the first two, and "Tools and project setups" the last.
-            Place::Usage | Place::Settings | Place::Setup(_) => self.say("This page isn't there yet.".into()),
+            // "Tools and project setups" makes it.
+            Place::Setup(_) => self.say("This page isn't there yet.".into()),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {

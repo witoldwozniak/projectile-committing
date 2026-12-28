@@ -555,6 +555,26 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
 }
 
 #[test]
+fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
+    let mut app = app();
+    listen(&mut app);
+    app.problem = Some("The message wasn't sent.".into());
+    // The usage page asks for the tokens of everything, and says itself what came of it.
+    app.go(Place::Usage, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("The server is busy.".into()) };
+    let last = app.agents.send(types::Command::Limits);
+    let asked = (0..last.0).map(types::Ticket).filter(|ticket| projects::shows_itself(&app, &refused(*ticket)));
+    let asked: Vec<_> = asked.collect();
+    assert!(!asked.is_empty(), "the page asked for something");
+    for ticket in asked {
+        app.hear(&refused(ticket), &mut Tx::default());
+        assert_eq!(app.problem.as_deref(), Some("The message wasn't sent."));
+    }
+    app.hear(&refused(types::Ticket(last.0 + 1)), &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("The server is busy."), "what nobody shows is said");
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);
@@ -876,13 +896,13 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     app.page = Page::Talk;
     let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
     let kept = json!({"unsaved": unsaved, "pages": {}});
-    app.keep(display::PART, kept);
+    app.keep(::display::PART, kept);
     ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
     asked.take(&app.agents);
     let start = Instant::now();
     app.quit();
     assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
-    let left = app.kept.part(display::PART).expect("nobody answered, so it is kept");
+    let left = app.kept.part(::display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
 }
 
@@ -891,9 +911,9 @@ fn a_window_that_closes_before_its_first_connection_keeps_what_the_last_one_left
     let mut app = app();
     let left = json!({"unsaved": [{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}],
         "pages": {}});
-    app.keep(display::PART, left.clone());
+    app.keep(::display::PART, left.clone());
     app.quit();
-    assert_eq!(app.kept.part(display::PART), Some(&left));
+    assert_eq!(app.kept.part(::display::PART), Some(&left));
 }
 
 /// A window with a change that the tracker answers when `answers` says so.
@@ -949,4 +969,30 @@ fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
     app.quit();
     assert!(start.elapsed() < Duration::from_secs(1), "the person waited already");
     assert!(app.kept.part(UNSAVED).is_some(), "and what is left is kept");
+}
+
+/// What a window left goes when one that took it over has saved it, and nothing that another window left goes with it.
+#[test]
+fn two_windows_leave_each_others_unsaved_text_alone() {
+    let left = |path: &str| json!({"directory": "/work", "path": path, "text": "mine", "base": "", "version": null});
+    let page = |address: &str| json!({"session": ROOT, "address": address});
+    let folder = crate::kept::tests::nowhere();
+    let window = || Kept::read(folder.clone()).unwrap();
+    let (mut first, mut second) = (window(), window());
+    let one = json!({"unsaved": [left("a.md")], "pages": {"page-1": page("https://example.org/1")}});
+    first.keep(::display::PART, one).unwrap();
+    let two = json!({"unsaved": [left("b.md")], "pages": {"page-2": page("https://example.org/2")}});
+    second.keep(::display::PART, two).unwrap();
+
+    let mut third = window();
+    let both = third.part(::display::PART).unwrap().clone();
+    assert_eq!(both["unsaved"], json!([left("a.md"), left("b.md")]));
+    assert_eq!(both["pages"].as_object().unwrap().len(), 2);
+    // It saves both, while a fourth leaves something.
+    let mut fourth = window();
+    let mut more = both.clone();
+    more["unsaved"].as_array_mut().unwrap().push(left("c.md"));
+    fourth.keep(::display::PART, more).unwrap();
+    third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
+    assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
