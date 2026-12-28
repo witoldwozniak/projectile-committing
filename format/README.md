@@ -95,7 +95,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `project` | A project, found by the folder of its main checkout |
 | `issue` | Something to do, with a size, a priority and a status |
 | `task` | Work given to an agent, with the session that does it |
-| `event` | Something that happened, for the timeline: who did what in which task and why, and what a click on it opens |
+| `event` | Something that happened, for the timeline: who did what in which task and why, and what a click on it opens. The user's stop and start of a task are events by the user too |
 | `duel` | One task given to several models, a task for each attempt, and what the user chose |
 | `report` | How a project stands. The newest one counts |
 | `reaction` | An emoji on a message |
@@ -121,6 +121,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - `changed_from` is the revision that the last change was made from: 0 for a new record, and the number of the removal for one
   that was made again. A reader that knows the record at that revision has missed no change of it. With another number, it has
   missed at least one, and `changed.by` says only who made the last one. A tracker from before this field leaves it out.
+- The user's stop and start of a task are also an `event` by the user, with `who` = `"user"`: `failed` or `finished` for a stop,
+  as the task's new state says, and `started` for a start. It is saved before the task. After a stop nothing runs for that task
+  until a start, whatever the task says, because agents may change tasks but no event of the user.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
