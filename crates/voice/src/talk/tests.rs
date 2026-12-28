@@ -233,6 +233,28 @@ fn who_goes_on_talking_while_it_is_written_down_says_one_thing() {
 }
 
 #[test]
+fn the_text_of_an_older_recording_is_not_taken_for_the_newer_one() {
+    let mut room = room();
+    room.slow = true;
+    room.user_talks(1.0);
+    room.silence(3.2);
+    room.user_talks(0.5);
+    room.silence(3.2);
+    let numbers: Vec<u64> = room
+        .waiting
+        .iter()
+        .filter_map(|one| if let Do::Write { turn, .. } = one { Some(*turn) } else { None })
+        .collect();
+    let [older, newer] = numbers[..] else { panic!("{numbers:?}") };
+    room.talk.written(older, Ok("Run the".into()));
+    room.work();
+    assert_eq!(room.turns(), []);
+    room.talk.written(newer, Ok("Run the tests.".into()));
+    room.work();
+    assert_eq!(room.turns(), [("Run the tests.", None)]);
+}
+
+#[test]
 fn a_noise_begins_nothing() {
     let mut room = room();
     for _ in 0..5 {
@@ -607,8 +629,10 @@ fn stopping_ends_everything_at_once() {
     let mut room = room();
     room.answer("a", "One two three four. Five six.");
     room.silence(0.2);
+    assert!(room.microphone);
     room.talk.stop();
     room.work();
+    assert!(!room.microphone);
     room.answer("a", " Seven.");
     room.user_talks(3.0);
     assert_eq!((room.played().as_str(), room.states().last()), ("One two", Some(&State::Off)));
