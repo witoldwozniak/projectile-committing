@@ -217,6 +217,47 @@ fn an_outage_of_any_length_loses_no_letter_and_a_refusal_after_it_is_the_first()
 }
 
 #[test]
+fn a_letter_without_a_clear_answer_for_ten_minutes_is_mentioned() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    world.record(reaction(1, "ses_x", "👍"));
+    world.record(reaction(2, "ses_y", "👍"));
+    let mut said = Vec::new();
+    for minute in 0..15 {
+        for letter in letters_of(&mut world, &mut said, minute) {
+            world.agents(vec![Update::Refused { ticket: letter.ticket, why: unsure() }]);
+        }
+        world.pass(60_000);
+    }
+    let words = "2 messages to agents have had no clear answer from OpenCode for more than ten minutes, and may not have \
+                 arrived. The app keeps trying.";
+    assert_eq!(said, [(10, vec![words.to_owned()])], "once");
+    loop {
+        let sent = letters_of(&mut world, &mut said, 15);
+        if sent.is_empty() && waiting(&world) == 0 {
+            break;
+        }
+        sent.iter().for_each(|letter| world.agents(vec![Update::Done(letter.ticket)]));
+        world.pass(60_000);
+    }
+    assert_eq!(said.last().unwrap().1, [] as [&str; 0]);
+}
+
+/// The letters of what was done, and in `said` what a window was told of all that is wrong.
+fn letters_of(world: &mut World, said: &mut Vec<(i32, Vec<String>)>, minute: i32) -> Vec<Letter> {
+    let did = world.done();
+    said.extend(did.iter().filter_map(|did| match did {
+        Did::Told(1, Told::Problems(problems)) if minute > 0 => Some((minute, problems.clone())),
+        _ => None,
+    }));
+    letters(
+        did.into_iter()
+            .filter_map(|did| if let Did::Sent(ticket, command) = did { Some((ticket, command)) } else { None })
+            .collect(),
+    )
+}
+
+#[test]
 fn a_post_goes_to_the_conversation_that_it_was_sent_to_first() {
     let coordinator = |id: &str, created| Session { agent: Some("coordinator".into()), created, ..session(id) };
     let mut world = World::silent(Settings::default());

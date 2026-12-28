@@ -4,9 +4,9 @@ use delivery::desktop;
 use delivery::service::Heard;
 use delivery::windows::{self, Said, Told};
 use types::tracker::{Address, Author, Content, Post, Reaction};
-use types::{Command, Message, Notifications, Session, Settings, Update, UserMessage};
+use types::{Command, Message, Notifications, Outcome, Session, Settings, Update, UserMessage};
 
-use crate::world::{Did, HOME, World, asks, on, record, said, session};
+use crate::world::{Did, HOME, World, asks, ended, on, record, said, session};
 
 const HOUR: i64 = 3_600_000;
 const KEY: &str = "talk between ses_a ses_b";
@@ -65,6 +65,15 @@ fn write(world: &mut World, revisions: std::ops::Range<u64>, messages: &[Message
     let (more, did) = settle(world, messages);
     all.extend(did);
     (started + more, all)
+}
+
+/// The user answers a request, and the agent goes on.
+fn answer(world: &mut World, request: &str, session: &str) {
+    world.pass(60_000);
+    let works = Update::Works { session: session.into(), works: true };
+    world.agents(vec![works, Update::Asked(asks(request, Some(session)))]);
+    world.agents(vec![Update::Answered(request.into())]);
+    world.pass(2000);
 }
 
 fn asked(did: &[Did]) -> usize {
@@ -133,8 +142,7 @@ fn something_from_the_user_starts_the_count_again() {
     // An answer, and a reaction.
     let mut world = two();
     write(&mut world, 1..16, &[]);
-    world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
-    world.agents(vec![Update::Answered("per_1".into())]);
+    answer(&mut world, "per_1", "ses_b");
     world.pass(1000);
     assert_eq!(write(&mut world, 16..31, &[]).0, 15);
     let reaction = Content::Reaction(Reaction { on: on("ses_a", "msg_1"), emoji: "👍".into() });
@@ -225,7 +233,90 @@ fn what_is_written_to_a_thread_does_not_count_as_the_user() {
     }
     assert_eq!(started, 20);
     // An answer there is the user's.
-    world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
-    world.agents(vec![Update::Answered("per_1".into())]);
+    answer(&mut world, "per_1", "ses_b");
     assert!(settle(&mut world, &[]).0 > 0);
+}
+
+#[test]
+fn a_request_that_only_goes_away_is_no_answer() {
+    // Its run was stopped, or it was gone when the connection came back.
+    for lost in [false, true] {
+        let mut world = two();
+        write(&mut world, 1..16, &[]);
+        world.pass(60_000);
+        let works = |works| Update::Works { session: "ses_b".into(), works };
+        world.agents(vec![works(true), Update::Asked(asks("per_1", Some("ses_b")))]);
+        if lost {
+            world.agents(vec![Update::Offline("gone".into())]);
+            world.agents(vec![Update::Connected, Update::Answered("per_1".into())]);
+        } else {
+            let now = world.now;
+            let stopped = Update::Session(Box::new(ended("ses_b", now, Outcome::Stopped)));
+            world.agents(vec![Update::Answered("per_1".into()), works(false), stopped]);
+        }
+        world.pass(2000);
+        assert_eq!(write(&mut world, 16..31, &[]).0, 5, "lost: {lost}");
+    }
+}
+
+#[test]
+fn let_them_go_on_and_what_the_user_did_survive_a_restart() {
+    let mut world = two();
+    write(&mut world, 1..22, &[]);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    // Killed before it could deliver what waited.
+    world.kill();
+    world.pass(1000);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[]).0, 1);
+    world.pass(1000);
+    assert_eq!(write(&mut world, 22..50, &[]).0, 20 - 1);
+}
+
+fn told_text(did: &[Did]) -> Vec<String> {
+    let texts = did.iter().filter_map(|did| match did {
+        Did::Sent(_, Command::Tell { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[test]
+fn only_so_many_letters_are_kept_and_the_rest_is_told_as_a_number() {
+    let kept = |world: &World| {
+        let kept = std::fs::read_to_string(world.folder.join("delivery.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap()["waiting"].as_array().unwrap().len()
+    };
+    let flood = |world: &mut World, revisions: std::ops::Range<u64>| {
+        for revision in revisions {
+            post(world, revision, "ses_a", "ses_b");
+            settle(world, &[]);
+        }
+    };
+    let mut world = two();
+    flood(&mut world, 1..21);
+    flood(&mut world, 21..521);
+    assert_eq!(kept(&world), 20);
+    world.kill();
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    settle(&mut world, &[]);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    let (started, did) = settle(&mut world, &[]);
+    let texts = told_text(&did);
+    assert_eq!((started, texts.len(), kept(&world)), (21, 21, 0));
+    let last = texts.last().unwrap();
+    assert!(last.starts_with("From: a program") && last.contains("480 more messages from the agent ses_a"), "{last}");
+    world.pass(HOUR);
+    assert_eq!(told_text(&settle(&mut world, &[]).1), [] as [&str; 0], "it is said once");
+
+    // Stopped, nobody hears of them.
+    let mut world = two();
+    flood(&mut world, 1..60);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "stop".into() });
+    let (_, did) = settle(&mut world, &[]);
+    assert_eq!((told_text(&did).len(), kept(&world)), (0, 0));
+    world.pass(1000);
+    answer(&mut world, "per_1", "ses_b");
+    flood(&mut world, 60..61);
+    assert_eq!(told_text(&settle(&mut world, &[]).1), [] as [&str; 0]);
 }

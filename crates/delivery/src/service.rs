@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use types::tracker::{
-    Author, Content, Event, Happened, LeadsTo, MessageRef, Record, Records, Reminder, RuleState, Update as Written,
+    Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
+    Update as Written,
 };
 use types::{
     Agents, BankedReset, Command, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step, StepState,
@@ -17,7 +18,7 @@ use crate::awake::Awake;
 use crate::desktop::{self, Desktop};
 use crate::files;
 use crate::letters::{self, Quote, To, line, shorten};
-use crate::memory::{Held, Known, Lost, Memory, Shown, Talk, Waiting};
+use crate::memory::{Dropped, Held, Known, Lost, Memory, Shown, Talk, Waiting};
 use crate::notices::{self, Choice, Kind, Looking, Notice, Opens, Way};
 use crate::policy;
 use crate::sounds::{self, Speaker};
@@ -102,8 +103,16 @@ type Key = (String, u64);
 #[derive(Clone, PartialEq, Eq)]
 enum Maybe {
     Request(String),
-    Run { session: String, idle: Time },
+    Run {
+        session: String,
+        idle: Time,
+    },
     Halted(String),
+    /// A request of this session was answered then, unless it only went away.
+    Answer {
+        session: String,
+        at: Time,
+    },
 }
 
 #[derive(Default)]
@@ -143,6 +152,8 @@ pub struct Service {
     tracked: bool,
     /// The harness is there.
     connected: bool,
+    /// Since when, by the steady clock.
+    since: Option<Time>,
     /// It told of all conversations at least once.
     listed: bool,
     letters: HashMap<Key, Letter>,
@@ -152,8 +163,6 @@ pub struct Service {
     /// Sessions that are open because one that works may only wait for a thread that waits for the user, and whether their
     /// messages arrived.
     watched: HashMap<String, bool>,
-    /// When the user wrote or answered something in a session the last time, as far as it is known.
-    acted: HashMap<String, Time>,
     /// When a session was looked at for that. It goes when a run ends there.
     asked_for_user: HashMap<String, Time>,
     /// When the last run of each session that was heard of ended.
@@ -215,7 +224,7 @@ impl Service {
             tries: HashMap::new(),
             looks: HashMap::new(),
             watched: HashMap::new(),
-            acted: HashMap::new(),
+            since: None,
             asked_for_user: HashMap::new(),
             idle: HashMap::new(),
             maybe: Vec::new(),
@@ -279,7 +288,6 @@ impl Service {
     fn set_clock(&mut self, now: Now) {
         self.wall = now.wall;
         self.known().no_later_than(now.wall);
-        self.acted.values_mut().for_each(|at| *at = (*at).min(now.wall));
     }
 
     /// Does what is due. To be called whenever [`Self::next`] says.
@@ -326,6 +334,7 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        due.extend(self.unclear().map(|at| steady(at + policy::UNCLEAR)).filter(|at| *at > now));
         due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
         for (_, reset) in self.resets() {
             due.extend(
@@ -370,7 +379,17 @@ impl Service {
         let known = &self.memory.now;
         let asked = known.held.values().filter(|held| !held.stopped).map(|held| &held.notice.text);
         let lost = known.lost.iter().map(|lost| &lost.what);
-        self.problems.values().chain(asked).chain(lost).cloned().collect()
+        let unclear = self.unclear().filter(|at| self.wall - at >= policy::UNCLEAR).count();
+        let unclear = (unclear > 0).then(|| {
+            let letters = if unclear == 1 { "One message to an agent has".into() } else { format!("{unclear} messages to agents have") };
+            format!("{letters} had no clear answer from OpenCode for more than ten minutes, and may not have arrived. The app keeps trying.")
+        });
+        self.problems.values().chain(asked).chain(lost).cloned().chain(unclear).collect()
+    }
+
+    /// When each letter was sent the first time that nobody has confirmed yet.
+    fn unclear(&self) -> impl Iterator<Item = Time> {
+        self.memory.now.waiting.iter().filter_map(|waiting| waiting.sent)
     }
 
     fn say_problems(&mut self) {
@@ -387,6 +406,9 @@ impl Service {
         let known = self.known();
         known.lost.retain(|lost| wall - lost.at < policy::LOST);
         known.talks.retain(|talk| wall - talk.at < policy::TALK_WITHIN);
+        // Who was stopped may go on after anything newer than that.
+        let stopped = known.held.values().map(|held| held.since).min().unwrap_or(wall);
+        known.acted.retain(|_, at| wall - *at < policy::TALK_WITHIN || *at > stopped);
         known.shown.retain(|_, shown| wall - shown.at < policy::REMEMBER);
     }
 
@@ -492,11 +514,11 @@ impl Service {
             // What it said before needn't be told any more.
             self.forget(&record.id);
             if let (To::Session(session), Author::User) = (to, &record.made.by) {
-                self.acted.insert(session.to_owned(), self.wall);
+                self.acts(session, self.wall);
             }
             let history = self.memory.now.history.clone();
             match letters::wrong(&record) {
-                None => self.known().waiting.push(Waiting { record, history, to: None }),
+                None => self.known().waiting.push(Waiting { record, history, to: None, sent: None }),
                 Some(why) if record.made.by == Author::User => self.lose(&record, None, why, now),
                 Some(why) => self.log(format!("The {} {} isn't told: {why}.", record.content.kind(), record.id)),
             }
@@ -581,6 +603,7 @@ impl Service {
         if !self.connected {
             return;
         }
+        self.say_dropped();
         let mut busy = HashSet::new();
         for waiting in self.memory.now.waiting.clone() {
             let record = &waiting.record;
@@ -600,6 +623,7 @@ impl Service {
             let state = self.letters.get(&key(record));
             // One that was sent counts already. Those that are held back don't hold up others.
             if state.is_none() && waiting.to.is_none() && !self.may_talk(record, &to, now) {
+                self.keep_some(record, &to);
                 continue;
             }
             if !busy.insert(to.clone()) {
@@ -652,9 +676,9 @@ impl Service {
         }
         let mut two = [from.clone(), to.to_owned()];
         two.sort();
-        let between = (format!("between {} {}", two[0], two[1]), policy::TALK_BETWEEN_TWO, two.to_vec());
-        let one = (format!("from {from}"), policy::TALK_FROM_ONE, vec![from.clone()]);
-        [between, one].into_iter().all(|(name, most, sessions)| self.may_go_on(&name, most, &sessions, record, now))
+        let pair = (between(&from, to), policy::TALK_BETWEEN_TWO, two.to_vec());
+        let one = (from_one(&from), policy::TALK_FROM_ONE, vec![from]);
+        [pair, one].into_iter().all(|(name, most, sessions)| self.may_go_on(&name, most, &sessions, record, now))
     }
 
     fn may_go_on(&mut self, name: &str, most: usize, sessions: &[String], record: &Record, now: Time) -> bool {
@@ -680,7 +704,7 @@ impl Service {
         if unknown {
             return false;
         }
-        let acted = sessions.iter().filter_map(|session| self.acted.get(session)).max().copied();
+        let acted = sessions.iter().filter_map(|session| self.memory.now.acted.get(session)).max().copied();
         match held {
             None if self.count(sessions) < most => true,
             None => {
@@ -707,13 +731,69 @@ impl Service {
 
     /// How many letters these agents started each other with, or the one agent any other, since the user did something there.
     fn count(&self, sessions: &[String]) -> usize {
-        let since = sessions.iter().filter_map(|session| self.acted.get(session)).max().copied().unwrap_or(Time::MIN);
+        let since = sessions
+            .iter()
+            .filter_map(|session| self.memory.now.acted.get(session))
+            .max()
+            .copied()
+            .unwrap_or(Time::MIN);
         let ours = |talk: &&Talk| match sessions {
             [from] => talk.from == *from,
             both => both.contains(&talk.from) && both.contains(&talk.to),
         };
         let recent = |talk: &&Talk| talk.at >= since && self.wall - talk.at < policy::TALK_WITHIN;
         self.memory.now.talks.iter().filter(ours).filter(recent).count()
+    }
+
+    /// The user did something in `session` at the time `at`.
+    fn acts(&mut self, session: &str, at: Time) {
+        let known = self.known().acted.entry(session.to_owned()).or_insert(at);
+        *known = at.max(*known);
+    }
+
+    /// A letter that is held back is kept, unless there are many already. Then it is only counted.
+    fn keep_some(&mut self, record: &Record, to: &str) {
+        let Author::Agent(from) = record.made.by.clone() else { unreachable!("only agents are held back") };
+        let ours = |waiting: &&Waiting| {
+            waiting.record.made.by == record.made.by && self.address(waiting).as_deref() == Some(to)
+        };
+        let before = self.memory.now.waiting.iter().filter(ours);
+        if before.take_while(|waiting| key(&waiting.record) != key(record)).count() < policy::HELD {
+            return;
+        }
+        let gone = key(record);
+        let known = self.known();
+        known.waiting.retain(|waiting| key(&waiting.record) != gone);
+        match known.dropped.iter_mut().find(|dropped| dropped.from == from && dropped.to == to) {
+            Some(dropped) => dropped.count += 1,
+            None => known.dropped.push(Dropped { from, to: to.to_owned(), count: 1 }),
+        }
+    }
+
+    /// Those who may go on hear how many letters weren't kept, after the ones that were.
+    fn say_dropped(&mut self) {
+        let held = |dropped: &Dropped| {
+            let names = [between(&dropped.from, &dropped.to), from_one(&dropped.from)];
+            names.iter().any(|name| self.memory.now.held.contains_key(name))
+        };
+        let (still, free): (Vec<_>, Vec<_>) = self.memory.now.dropped.iter().cloned().partition(held);
+        if free.is_empty() {
+            return;
+        }
+        self.known().dropped = still;
+        for Dropped { from, to, count } in free {
+            let text = format!(
+                "{count} more messages from the agent {from} were held back and not kept. They are in the tracker, as records of \
+                 the kind \"post\", \"forward\" or \"reaction\"."
+            );
+            let content = Content::Post(Post { to: Address::Session(to), text });
+            let by = Mark { by: Author::Program(NAME.into()), at: self.wall };
+            // No record of the tracker, but told in the same way.
+            let id = types::tracker::new_id(&content);
+            let record = Record { id, revision: 0, made: by.clone(), changed: by, content };
+            let history = self.memory.now.history.clone();
+            self.known().waiting.push(Waiting { record, history, to: None, sent: None });
+        }
     }
 
     fn hold(&mut self, name: &str, most: usize, sessions: &[String], now: Time) {
@@ -772,13 +852,16 @@ impl Service {
                 // The answer is something from the user: from here on it is counted anew.
                 let sessions: Vec<String> = name.split(' ').skip(1).map(str::to_owned).collect();
                 for session in sessions {
-                    self.acted.insert(session, self.wall);
+                    self.acts(&session, self.wall);
                 }
                 self.let_go(&name);
             }
             STOP => {
                 self.let_go(&name);
                 (held.stopped, held.since) = (true, self.wall);
+                self.known()
+                    .dropped
+                    .retain(|dropped| between(&dropped.from, &dropped.to) != name && from_one(&dropped.from) != name);
                 self.known().held.insert(name, held);
             }
             other => self.log(format!("There is no choice {other} for {key}.")),
@@ -795,8 +878,10 @@ impl Service {
         };
         let letters::Letter { id, text, label, wake } =
             letters::write(record, &waiting.history, quote, title.as_deref());
+        let wall = self.wall;
         for known in self.known().waiting.iter_mut().filter(|known| key(&known.record) == key(record)) {
             known.to = Some(to.clone());
+            known.sent.get_or_insert(wall);
         }
         if let Author::Agent(from) = &record.made.by
             && wake
@@ -969,8 +1054,7 @@ impl Service {
                         _ => None,
                     });
                     if let Some(at) = written {
-                        let known = self.acted.entry(session.to_owned()).or_insert(at);
-                        *known = at.min(self.wall).max(*known);
+                        self.acts(session, at.min(self.wall));
                     }
                     self.asked_for_user.insert(session.to_owned(), now);
                 }
@@ -1016,10 +1100,14 @@ impl Service {
                 }
                 return;
             }
-            // An answer is something from the user.
+            // An answer is something from the user. Whether it was one is seen in a moment.
             Update::Answered(request) => {
-                if let Some(session) = self.store.request(request).and_then(|request| request.session.clone()) {
-                    self.acted.insert(session, self.wall);
+                // Requests that went while nobody listened are told of after a new connection.
+                let lasts = self.since.is_some_and(|since| now - since >= policy::STEADY);
+                if let Some(session) = self.store.request(request).and_then(|request| request.session.clone())
+                    && lasts
+                {
+                    self.maybe(Maybe::Answer { session, at: self.wall }, now + policy::SETTLE);
                 }
             }
             _ => {}
@@ -1028,6 +1116,7 @@ impl Service {
         match update {
             Update::Connected => {
                 self.connected = true;
+                self.since = Some(now);
                 self.problem("harness", None);
                 self.say_go_on();
             }
@@ -1131,6 +1220,14 @@ impl Service {
                 Maybe::Request(request) => self.tell_request(&request, now),
                 Maybe::Run { session, idle } => self.run_ended(&session, idle, now),
                 Maybe::Halted(session) => self.tell_halted(&session, now),
+                Maybe::Answer { session, at } => {
+                    // With an answer the agent goes on. A request also goes when its run is stopped, by another agent too.
+                    let info = self.store.session(&session);
+                    let stopped = info.is_none_or(|info| info.outcome == Some(Outcome::Stopped));
+                    if self.store.works(&session) || !stopped {
+                        self.acts(&session, at);
+                    }
+                }
             }
         }
         // Up to here the user knows of all runs, so after a restart they aren't told again. One that is still looked at
@@ -1720,6 +1817,17 @@ const STOP: &str = "stop";
 /// A session's title as it can stand in a sentence. An agent may have chosen it.
 fn title(session: &Session) -> String {
     shorten(&line(&session.title), policy::TITLE)
+}
+
+/// The names of the limits. The sessions stand behind the first word.
+fn between(one: &str, other: &str) -> String {
+    let mut two = [one, other];
+    two.sort_unstable();
+    format!("between {} {}", two[0], two[1])
+}
+
+fn from_one(session: &str) -> String {
+    format!("from {session}")
 }
 
 fn key(record: &Record) -> Key {

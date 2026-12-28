@@ -53,9 +53,15 @@ pub const TRIES: u32 = 5;
 pub const TALK_BETWEEN_TWO: usize = 20;
 pub const TALK_FROM_ONE: usize = 60;
 pub const TALK_WITHIN: Time = HOUR;
+/// How many letters are kept from one agent to another while they are held back. Of the rest only the number is.
+pub const HELD: usize = 20;
+/// How long the connection to the harness has to last before a request that is gone can have been answered.
+pub const STEADY: Time = MINUTE;
 /// How long it is taken for known when the user wrote something in a conversation.
 pub const LOOKED: Time = 10 * SECOND;
 
+/// After this time without a clear answer, the user is told that a letter may not have arrived.
+pub const UNCLEAR: Time = 10 * MINUTE;
 /// How long the windows are told of a letter that was given up.
 pub const LOST: Time = DAY;
 /// The wait before something that couldn't be saved is saved again.
