@@ -68,6 +68,8 @@ export function connect(editor: Editor): () => void {
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
     while (touched && !over && turn >= 0) {
+      // An editor reports several changes in one step. Those behind the first would find this at its end already.
+      await wait(0)
       touched = false
       const after = editor.text()
       if (after === sent) continue
@@ -94,6 +96,7 @@ export function connect(editor: Editor): () => void {
     touched = true
     sending ??= send().finally(() => {
       sending = undefined
+      if (touched && !over && turn >= 0) changed()
     })
   }
 

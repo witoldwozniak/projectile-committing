@@ -117,6 +117,23 @@ test("the user and an agent change it at the same time", async () => {
   await done(board)
 })
 
+test("undoing takes back what the user did and leaves what somebody else did", async () => {
+  const board = await open("board.excalidraw", JSON.stringify(written))
+  await turned(board.page, 1)
+  await drag(board, { x: 60, y: 90 })
+  await until(() => shape(board, "box")!.x === 60, "the box moved")
+  await saved(board)
+  const theirs = board.json()
+  theirs.elements.push({ id: "round", type: "ellipse", x: 100, y: -200, width: 80, height: 80 })
+  board.write(JSON.stringify(theirs))
+  await turned(board.page, 2)
+  await board.page.keyboard.press("Control+z")
+  await until(() => shape(board, "box")!.x === 0, "the box is back")
+  await saved(board)
+  expect(shape(board, "round")).toBeTruthy()
+  await done(board)
+})
+
 test("the user is asked when both changed the same", async () => {
   for (const keep of ["mine", "theirs"]) {
     const board = await open("board.excalidraw", JSON.stringify(written))

@@ -1,6 +1,5 @@
 // For the tests of the editors: the real page in Chromium, the real program behind it (../examples/open.rs), and files on
 // a disk that the test changes as an agent does.
-import { setDefaultTimeout } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,7 +10,6 @@ export interface Stands {
   why?: string
 }
 
-setDefaultTimeout(60_000)
 const program = join(import.meta.dir, "../../../target/debug/examples/open")
 let browser: Promise<Browser> | undefined
 
@@ -87,9 +85,9 @@ export async function open(name: string, text?: string) {
   return it
 }
 
+/** For the end of each file of tests. The next one starts a browser of its own. */
 export async function stop() {
   const last = browser
-  // The next file of tests starts its own.
   browser = undefined
   await (await last)?.close()
 }
