@@ -1,5 +1,5 @@
 {
-  "about": "The same, with a challenge. The answer proves that this is the tracker from access.json: proof is the HMAC-SHA256 of \"4098:<challenge>\" with the key proof-of-the-tracker.",
+  "about": "The same, with a challenge. The answer proves that this is the tracker from access.json: proof is the HMAC-SHA256 of \"4098:<challenge>\" with the key proof-of-the-tracker-in-the-example.",
   "request": {
     "method": "GET",
     "path": "/v1/health?challenge=00112233445566778899aabbccddeeff"
@@ -10,7 +10,7 @@
       "program": "projectile-committing-tracker",
       "format": 1,
       "history": "history_1",
-      "proof": "99d236ed80b7c1af3b2b217da83fb2da5e1b18afd9ffc0403d34af7f89e8335f"
+      "proof": "84cddf1c355e316a12a6d6235a69cf98db04b0a511a26dd7b72656b6dfbb160e"
     }
   }
 }

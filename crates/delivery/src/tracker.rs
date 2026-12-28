@@ -230,7 +230,9 @@ mod tests {
         let challenge = head[0].strip_prefix("GET /v1/health?challenge=").expect("a challenge first");
         let challenge = challenge.strip_suffix(" HTTP/1.1").unwrap();
         assert!(!head.iter().any(|line| line.starts_with("authorization")), "{head:?}");
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"proof-of-the-tracker");
+        let access = example("access.json");
+        let secret = access["file"]["proof"].as_str().unwrap();
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
         let port = stream.local_addr().unwrap().port();
         let proof = hex(ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes()).as_ref());
         let health = format!("{{\"format\": {format}, \"proof\": \"{proof}\"}}");

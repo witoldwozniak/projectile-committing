@@ -3,7 +3,7 @@ namespace tracker
 
 priv fn tokens() -> Tokens { Tokens { window: "window-token", delivery: "delivery-token", agents: "agents-token" } }
 
-priv fn identity() -> Identity { Identity { port: 4098, proof: "proof-of-the-tracker" } }
+priv fn identity() -> Identity { Identity { port: 4098, proof: "proof-of-the-tracker-in-the-example" } }
 
 /// Everything a test asks of the tracker goes through here, as bytes.
 struct Caller { server: http.TestServer }
@@ -464,7 +464,7 @@ const PARTS: u64 = 11
 test "the tracker with the SQLite store" {
     let samples = provide { std.sys.Host } { samples()? }
     for part in 0..PARTS {
-        provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()) } {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             everything(samples, part)?
         }
@@ -497,7 +497,7 @@ layer Unreliable: std.sys.Fs needs { std.sys.Fs, Broken } {
 }
 
 test "each change is on disk before it is confirmed" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), std.sys.Random.Live } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), std.sys.Random.Live } {
         prepare(.None, "a-history")?
         let caller = Caller.new()?
         // As the package leaves it when it opens the file, or again after a broken connection.
@@ -514,14 +514,18 @@ test "a change that the disk doesn't confirm is said to be unsure until it does"
     provide { std.sys.Host, Broken.Switch, Unreliable } {
         let folder = std.r#test.TempDir.with_prefix("tracker")?
         defer folder.close()?
-        provide { sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens(), identity()) } {
+        provide { std.sys.Stdio.Capture, sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             let caller = Caller.new()?
             Broken.set(true)
             for _ in 0..2 {
                 let answer = caller.window(.Put, "/v1/records/project_1", PROJECT)
                 assert answer.status == 500 && text_at(answer.body, "error") == "unsure"
+                // In words for a person, and without the name that the package has for it.
+                let message = text_at(answer.body, "message")
+                assert message.contains("The disk may be full") && !message.contains("Error") && !message.contains("Internal")
             }
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("SQLite: ")
             Broken.set(false)
             // The same change again is confirmed only now, and is made once.
             let saved = caller.window(.Put, "/v1/records/project_1", PROJECT)
@@ -541,7 +545,7 @@ test "a file that a newer version has changed is left alone" {
 }
 
 test "the history goes on over a restart, and not when an older file took its place" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite } {
         prepare(.None, "first")?
         let _ = save("project_1", "project", at(json_of(PROJECT), "fields"), 0, .User)?
         // The note is as far as the file, or behind it after a crash.

@@ -29,6 +29,8 @@ const SILENCE: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(2);
 /// How long the whole answer with the proof may take, from the first byte of its head to the last of its body.
 const ANSWER: Duration = Duration::from_secs(5);
+/// The least that a `proof` has to have: 128 random bits. With less, a stranger could work out the answer too.
+const LEAST_PROOF: usize = 22;
 /// How long that answer may be, with its head.
 const LONGEST_HEALTH: u64 = 10_000;
 
@@ -121,6 +123,9 @@ pub struct Line {
 pub fn open(access: &Access) -> Result<(Line, String), Broken> {
     let address = access.url.strip_prefix("http://").and_then(|address| address.parse::<SocketAddr>().ok());
     let address = address.ok_or_else(|| Broken::Nobody(wrong(format!("{} is no address of a tracker", access.url))))?;
+    if access.proof.len() < LEAST_PROOF {
+        return Err(Broken::Nobody(wrong("the proof in tracker.json is missing or too short".into())));
+    }
     let stream = TcpStream::connect_timeout(&address, CONNECT).map_err(Broken::Nobody)?;
     let mut challenge = [0; 32];
     SystemRandom::new().fill(&mut challenge).expect("the system has random numbers");
@@ -166,7 +171,15 @@ fn proof(health: &str) -> Option<Vec<u8>> {
 
 impl Line {
     /// Sends the call that this connection was opened for, signed in with `token`. `body` is JSON, or empty.
+    ///
+    /// A method, path or token with a space, a line break or anything else that isn't a visible ASCII character is
+    /// refused, and nothing is sent: it could add a header or a second call. Ids can be from agents.
     pub fn call(self, token: &str, method: &str, path: &str, body: &str) -> Result<Answer, Broken> {
+        for (what, text) in [("method", method), ("path", path), ("token", token)] {
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(Broken::Nobody(wrong(format!("this can't be sent as a {what}: {:?}", hidden(what, text)))));
+            }
+        }
         let Line { mut from, address } = self;
         from.get_mut().limit = None;
         from.get_ref().stream.set_read_timeout(Some(SILENCE)).map_err(Broken::Nobody)?;
@@ -205,6 +218,11 @@ fn send(mut from: BufReader<Guarded>, request: &str) -> io::Result<Answer> {
         left = Left::Bytes(0);
     }
     Ok(Answer { status, body: Body { from, left } })
+}
+
+/// A token never stands in a message.
+fn hidden<'a>(what: &str, text: &'a str) -> &'a str {
+    if what == "token" { "…" } else { text }
 }
 
 fn wrong(what: String) -> io::Error {
