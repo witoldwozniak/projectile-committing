@@ -1570,6 +1570,29 @@ fn the_same_file_in_the_dialog_leaves_the_place_of_the_one_in_the_tab() {
 }
 
 #[test]
+fn lines_that_were_named_in_a_tab_and_in_the_dialog_are_each_gone_to_once() {
+    let named = |lines| Item::File { path: "src/lamp.rs".into(), lines: Some(lines) };
+    let mut drawn = runs(one(Look::dark(), named((23, 24))), (740.0, 300.0));
+    let first = |drawn: &Runtime<Window>| lines(&last(drawn)).1[0].line;
+    let goes = |drawn: &mut Runtime<Window>, to: (u32, u32)| {
+        drawn.update(|s, tx| show(s, ROOT, named(to), Beside::Over, tx));
+        (0..5).for_each(|_| next(drawn));
+    };
+    goes(&mut drawn, (22, 22));
+    let there = first(&drawn);
+    assert!(there > 5, "the dialog goes to its own lines: {there}");
+    drawn.wheel(300.0, 200.0, 900.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..5).for_each(|_| next(&mut drawn));
+    assert_eq!(first(&drawn), 1, "it stays where the wheel left it");
+    // Another link to the same file.
+    drawn.state.part.over = None;
+    (0..3).for_each(|_| next(&mut drawn));
+    goes(&mut drawn, (22, 22));
+    assert_eq!(first(&drawn), there);
+}
+
+#[test]
 fn the_same_file_in_another_conversation_has_a_place_of_its_own() {
     fn draw_here(s: &Window, _: &mut Cx<Window>) -> El {
         let here = s.here().unwrap();

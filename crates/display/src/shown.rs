@@ -99,7 +99,7 @@ pub fn keep<H: DisplayHost>(s: &mut H) {
     let keys: Vec<String> = seen.iter().flat_map(keys).collect();
     s.display_mut().kept.rects.retain(|key, _| keys.contains(key));
     let views: Vec<String> = seen.iter().filter_map(view_of).collect();
-    s.display().files.only_on(&views);
+    s.display_mut().files.only_on(&views);
     s.display_mut().kept.last = Some(Last { clock, at, directory, things });
 }
 

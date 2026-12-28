@@ -47,9 +47,15 @@ struct File {
     source: bool,
     /// Where the view of the text stands.
     layouts: record::Layouts,
-    /// The lines that somebody named, and the [`Seen::shown`] they were scrolled to for.
+    /// What somebody named in each view, by its key.
+    aims: HashMap<String, Aim>,
+}
+
+/// The lines that somebody named in a view, and the [`Seen::shown`] they were scrolled to for.
+#[derive(Default)]
+struct Aim {
     lines: Option<(u32, u32)>,
-    aimed: Option<u64>,
+    done: Option<u64>,
 }
 
 struct Content {
@@ -128,8 +134,15 @@ impl Files {
     }
 
     /// Forgets where texts stood in views that aren't on screen any more. `on` has the keys of those that are.
-    pub fn only_on(&self, on: &[String]) {
-        self.known.values().for_each(|known| known.layouts.only(on));
+    pub fn only_on(&mut self, on: &[String]) {
+        for (id, known) in &mut self.known {
+            known.layouts.only(on);
+            // The dialog has the same key each time that it opens, and somebody may name other lines then.
+            let over = key(None, &id.1);
+            if !on.contains(&over) {
+                known.aims.remove(&over);
+            }
+        }
     }
 
     /// Where the picture `id` is in `rect`.
@@ -479,27 +492,28 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         let Some(known) = s.display_mut().files.known.get_mut(&(seen.directory.clone(), path.clone())) else {
             continue;
         };
-        if known.aimed == Some(seen.shown) || known.content.is_none() {
+        let aim = known.aims.entry(key.clone()).or_default();
+        if aim.done == Some(seen.shown) || known.content.is_none() {
             continue;
         }
         if known.content.as_ref().is_some_and(|content| content.kind == Kind::Another) {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         }
-        if known.lines != *lines || (lines.is_some() && !known.source) {
+        if aim.lines != *lines || (lines.is_some() && !known.source) {
             // Formatted text has no lines, so the source comes when somebody named some.
-            (known.lines, known.source) = (*lines, lines.is_some() || known.source);
+            (aim.lines, known.source) = (*lines, lines.is_some() || known.source);
             changed = true;
         }
         let Some((first, _)) = lines else {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         };
         // A little above it, to see where it stands. The layout is there after the first frame.
         let anchor = SourceAnchor::new((*first as usize).saturating_sub(4), 0, 0, 0.0);
         let layout = known.layouts.of(&key);
         if layout.text_rect().is_some() && layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some() {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
         } else {
             changed = true;
             tx.wake_after(std::time::Duration::from_millis(16));
@@ -744,7 +758,7 @@ pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
 
 fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
-    let fill = known.lines.map(|(first, last)| {
+    let fill = known.aims.get(key).and_then(|aim| aim.lines).map(|(first, last)| {
         GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
             .bg(look.accent.alpha(0.45))
     });
