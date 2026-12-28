@@ -431,6 +431,7 @@ impl World {
         if !works {
             let outcome = [types::Outcome::Succeeded, types::Outcome::Stopped][self.dice.upto(2)];
             let runs = self.s.store.session(HARBOR).unwrap().clone();
+            self.s.now += 1;
             self.hear(Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
             self.hear(Update::Session(Box::new(types::Session {
                 outcome: Some(outcome),

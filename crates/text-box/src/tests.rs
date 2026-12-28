@@ -710,25 +710,29 @@ fn on_harbor_with(model: ModelChoice) -> Drawn {
     drawn
 }
 
-/// Somebody stopped the agent in another window. The server says that it stopped, and later how the turn ended.
+/// Somebody stopped the agent before its turn began. Then the session still tells of the turn before, which ended well.
 #[test]
 fn a_kept_message_waits_until_it_is_certain_how_the_turn_ended() {
-    for (outcome, goes) in [(Outcome::Stopped, false), (Outcome::Succeeded, true)] {
-        let mut drawn = on_harbor_with(model("garden", "wide"));
+    const DAY: types::Time = 24 * 60 * 60 * 1000;
+    let ends = [Outcome::Stopped, Outcome::Succeeded].map(|outcome| [-DAY, 0, DAY].map(|clock| (outcome, clock)));
+    // The clock of the server is that much ahead of the one here.
+    for (outcome, clock) in ends.into_iter().flatten() {
+        let mut drawn = on(window(Look::dark(), HARBOR));
         let known = drawn.state.store.session(HARBOR).unwrap().clone();
-        // The turn before this one ended well.
-        let before = Some(drawn.state.now - 1);
         let runs = |outcome, idle| {
             Update::Session(Box::new(Session { outcome: Some(outcome), idle, halted: None, ..known.clone() }))
         };
-        hear(&mut drawn, runs(Outcome::Succeeded, before));
+        let before = drawn.state.now + clock;
+        hear(&mut drawn, runs(Outcome::Succeeded, Some(before)));
         hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+        works(&mut drawn);
+        change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
         queues(&mut drawn, "one");
         hear(&mut drawn, Update::Works { session: HARBOR.into(), works: false });
         wait(&mut drawn, 5.0);
-        assert_eq!(asked(&drawn).len(), 0, "nobody knows yet");
-        let ended = Some(drawn.state.now + 1);
-        hear(&mut drawn, runs(outcome, ended));
+        assert_eq!(asked(&drawn).len(), 0, "no turn ended since");
+        let goes = outcome == Outcome::Succeeded;
+        hear(&mut drawn, runs(outcome, Some(before + 1)));
         poll(&mut drawn);
         assert_eq!(asked(&drawn).len(), usize::from(goes), "{outcome:?}");
     }

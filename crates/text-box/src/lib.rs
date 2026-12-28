@@ -65,8 +65,8 @@ pub struct State {
     asked: HashMap<Ticket, Asked>,
     /// Records on their way to the tracker: the session, what was written for it, and what to say once it is there.
     saving: HashMap<Ticket, (String, String, String)>,
-    /// The sessions that agents work on, and since when they do as far as this window heard.
-    works: HashMap<String, types::Time>,
+    /// The sessions that agents began to work on, and when the last turn before that had ended, by the harness's clock.
+    works: HashMap<String, Option<types::Time>>,
     reading: files::Reading,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
@@ -615,8 +615,8 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Gone(session) => gone(s, session),
         Update::Works { session, works: true } => {
-            let now = s.now();
-            s.text_box_mut().works.insert(session.clone(), now);
+            let ended = s.store().session(session).and_then(|runs| runs.idle);
+            s.text_box_mut().works.insert(session.clone(), ended);
         }
         Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {

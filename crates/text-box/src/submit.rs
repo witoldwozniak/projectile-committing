@@ -148,12 +148,12 @@ pub(crate) fn send_what_waited<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 }
 
 /// Whether the last turn ended well, and nothing is left for the agent to read. After a stop, an error or a limit the
-/// person says when it goes on, and also when it isn't certain: how a turn ended can arrive after the news that nothing
-/// works any more, and until then the session still tells of the turn before. That one ended before this one began.
+/// person says when it goes on. The harness says how a turn ended before it says that nothing works any more. But when the
+/// agent is stopped before its turn began, none ended, and the session still tells of the one before.
 fn is_done<H: TextBoxHost>(s: &H, session: &str) -> bool {
     let store = s.store();
-    let began = s.text_box().works.get(session).copied();
-    let of_this_turn = |runs: &types::Session| runs.idle.zip(began).is_some_and(|(ended, began)| ended >= began);
+    let before = s.text_box().works.get(session);
+    let of_this_turn = |runs: &types::Session| before.is_some_and(|before| runs.idle != *before);
     let well =
         |runs: &types::Session| runs.outcome == Some(Outcome::Succeeded) && runs.halted.is_none() && of_this_turn(runs);
     store.offline.is_none()
