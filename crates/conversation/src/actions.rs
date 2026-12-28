@@ -7,6 +7,7 @@ use look::{Look, corner, motion, size, space, text};
 use rune::{Align, El, Icon, Side, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Kit, TextArea};
 use rune_theme_opencode::icons as shared;
+use tools::Contradicted;
 use types::agents::When;
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
@@ -257,12 +258,12 @@ pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &s
 }
 
 fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64) {
-    let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+    let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule.clone()), revision });
     let state = s.conversation_mut();
     if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
         writing.saving = true;
     }
-    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned() });
+    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), id: id.to_owned(), rule });
 }
 
 /// The project that the rule `id` can be for, with its name: the one that it names, or else the one of `session`.
@@ -272,6 +273,40 @@ pub(crate) fn project_of<'a>(store: &'a Store, session: &str, id: &str) -> Optio
     let named = named.and_then(|project| store.records.get(project));
     let record = named.or_else(|| store.records.project_at(store.home(session)?))?;
     if let Content::Project(project) = &record.content { Some((&record.id, &project.name)) } else { None }
+}
+
+/// Each rule that contradicts the suggestion `id`, with what becomes of it, in words. That depends on whether the
+/// suggestion is taken for its project or for all.
+pub(crate) fn contradicts(store: &Store, session: &str, id: &str) -> Vec<(Contradicted, String)> {
+    let Some(Content::Rule(rule)) = store.records.get(id).map(|record| &record.content) else { return Vec::new() };
+    let here = project_of(store, session, id);
+    // Taken for all projects, it meets every rule that it can contradict.
+    let general = Rule { project: None, ..rule.clone() };
+    let says = |other: &Contradicted| {
+        let named = other.project.as_deref().and_then(|project| store.records.get(project));
+        let theirs = match named.map(|record| &record.content) {
+            Some(Content::Project(project)) => &*project.name,
+            _ => "another project",
+        };
+        match (&other.project, here) {
+            (None, Some((_, here))) => format!(
+                "This rule for all projects says something else. Taken for {here}, the new one is an exception there. Taken for all projects, it takes the place of this one:"
+            ),
+            (None, None) => "This rule for all projects says something else. The new one takes its place:".into(),
+            (Some(project), Some((here, _))) if project == here => format!(
+                "This rule for {theirs} says something else. Taken for {theirs}, the new one takes its place. Taken for all projects, this one stays as an exception there:"
+            ),
+            (Some(_), _) => format!(
+                "This rule for {theirs} says something else. Taken for all projects, the new one leaves it as an exception there:"
+            ),
+        }
+    };
+    let all = tools::contradicted(&store.records, id, &general).into_iter();
+    all.map(|other| {
+        let says = says(&other);
+        (other, says)
+    })
+    .collect()
 }
 
 /// Makes the suggestion a rule, for its project or for `all`.

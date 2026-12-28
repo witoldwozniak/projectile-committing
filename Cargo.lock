@@ -250,6 +250,7 @@ dependencies = [
  "rune-kit-core",
  "rune-theme-opencode",
  "serde_json",
+ "tools",
  "types",
 ]
 

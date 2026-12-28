@@ -67,6 +67,9 @@ flowchart TD
 - **`opencode`** is the only crate that turns OpenCode's words into ours. [Its README](opencode/README.md) says what it
   can do and what it refuses so far.
 
+The parts know nothing of each other, with one exception: `conversation` asks `tools` which rules a suggested one
+contradicts and what becomes of them, so that the note in the chat and the page of the rules agree.
+
 ## In a browser
 
 The phone runs the app in its browser, so all crates but `app`, `gallery` and programs that run beside the window have to
