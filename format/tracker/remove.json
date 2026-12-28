@@ -2,7 +2,7 @@
   "about": "Removes a record as it was at a revision. Removing one that is gone already succeeds too.",
   "request": {
     "method": "DELETE",
-    "path": "/v1/records/reaction_2?revision=15",
+    "path": "/v1/records/reaction_2?revision=17",
     "headers": {
       "authorization": "Bearer window-token"
     }
