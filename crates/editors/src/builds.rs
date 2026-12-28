@@ -19,6 +19,10 @@ use serde_json::{Value, json};
 use crate::replace::{real, replace, stamp};
 use crate::{Answers, Asset, Editor};
 
+mod versions;
+
+use versions::{Kept, Versions};
+
 const PAGE: &[Asset] = include!("../web/builds/dist/assets.rs");
 
 pub struct Builds;
@@ -82,6 +86,9 @@ const PLACED: [&str; 3] = ["location", "rotation", "scale"];
 const PLACED_THERE: [&str; 3] = ["location", "rotation_euler", "scale"];
 /// Why something is tried again, and refused when that doesn't help.
 const OTHER: &str = "Baku has another scene open than this build, so nothing was changed.";
+/// Why an object can't be changed that something else in the build has a hold on.
+const HELD: &str = "Something else in this build, such as an animation or a driver, says where this object is, so it wasn't changed. \
+                    Ask the agent to change it.";
 
 /// What a new build holds.
 const FIRST: &str = "bpy.ops.mesh.primitive_cube_add({size: 2, location: [0, 0, 1]});
@@ -89,20 +96,79 @@ C.object.name = 'Cube';
 bpy.ops.object.light_add({type: 'SUN', location: [4, -4, 6], rotation: [0.7, 0.3, 0.6]});
 C.object.data.energy = 3;";
 
-/// Carries out a [`Change`], which stands before it as `change`.
-const CHANGE: &str = "const object = D.objects.get(change.object);
+/// How an object stands: `at`, with the turn around X, Y and Z, whichever way the object itself says it. Imported models
+/// often use quaternions, and then `rotation_euler` is some number that doesn't count.
+const STANDS: &str = r"
+const times = ([a, b, c, d], [w, x, y, z]) =>
+  [a * w - b * x - c * y - d * z, a * x + b * w + c * z - d * y, a * y - b * z + c * w + d * x, a * z + b * y - c * x + d * w];
+const turned = (object) => {
+  const mode = object.rotation_mode;
+  if (mode === 'XYZ') return [...object.rotation_euler];
+  let q;
+  if (mode === 'QUATERNION') q = [...object.rotation_quaternion];
+  else if (mode === 'AXIS_ANGLE') {
+    const [angle, ...axis] = object.rotation_axis_angle;
+    const long = Math.hypot(...axis);
+    q = long ? [Math.cos(angle / 2), ...axis.map((one) => (one / long) * Math.sin(angle / 2))] : [1, 0, 0, 0];
+  } else {
+    q = [1, 0, 0, 0];
+    for (const letter of mode) {
+      const axis = 'XYZ'.indexOf(letter);
+      const one = [Math.cos(object.rotation_euler[axis] / 2), 0, 0, 0];
+      one[axis + 1] = Math.sin(object.rotation_euler[axis] / 2);
+      q = times(one, q);
+    }
+  }
+  const long = Math.hypot(...q);
+  if (!long) return [0, 0, 0];
+  const [w, x, y, z] = q.map((one) => one / long);
+  const up = 2 * (w * y - z * x);
+  // Looking straight up or down, a turn around X and one around Z are the same.
+  if (Math.abs(up) > 0.9999999) return [2 * Math.atan2(x, w), Math.sign(up) * Math.PI / 2, 0];
+  return [Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)), Math.asin(up),
+    Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))];
+};
+const at = (object) => ({ location: [...object.location], rotation: turned(object), scale: [...object.scale] });
+";
+
+/// What animations and drivers make of the objects at this moment. A file can have something older.
+const SETTLE: &str = "C.scene.frame_set(C.scene.frame_current);\n";
+
+/// The turns of the objects for which `rotation_euler` doesn't say it.
+const TURNS: &str =
+    "C.scene.objects.filter((one) => one.rotation_mode !== 'XYZ').map((one) => [one.name, turned(one)]);";
+
+/// Carries out a [`Change`], which stands before it as `change`. `was` is where the object stood when it was last read.
+/// Returns where it stands now, or `null` when it is gone. When it throws, Baku takes everything back.
+const CHANGE: &str = r"
+const object = D.objects.get(change.object);
 if (!object) throw new Error('This object is not there any more.');
+const parts = ['location', 'rotation', 'scale'];
+const near = (a, b, by) => Math.abs(a - b) <= by * Math.max(1, Math.abs(a));
+const before = at(object);
+if (!was || !parts.every((part) => before[part].every((one, axis) => near(one, was[part][axis], 2e-5)))) throw new Error(OTHER);
+let now = null;
 if (change.remove) D.objects.remove(object);
 else {
-  if (change.name) object.name = change.name;
-  const put = (now, new_) => now.map((one, axis) => new_[axis] ?? one);
-  if (change.location) object.location = put([...object.location], change.location);
-  if (change.scale) object.scale = put([...object.scale], change.scale);
-  if (change.rotation) {
-    object.rotation_mode = 'XYZ';
-    object.rotation_euler = put([...object.rotation_euler], change.rotation);
+  const put = (part) => before[part].map((one, axis) => change[part][axis] ?? one);
+  try {
+    if (change.name) object.name = change.name;
+    if (change.location) object.location = put('location');
+    if (change.scale) object.scale = put('scale');
+    if (change.rotation) {
+      object.rotation_mode = 'XYZ';
+      object.rotation_euler = put('rotation');
+    }
+  } catch (odd) {
+    throw / is driven on /.test(odd.message) ? new Error(HELD) : odd;
   }
-}";
+  C.scene.frame_set(C.scene.frame_current);
+  now = at(object);
+  const stays = (part) => change[part].every((one, axis) => one === null || near(one, now[part][axis], 1e-4));
+  if (!parts.every((part) => !change[part] || stays(part))) throw new Error(HELD);
+}
+now;
+";
 
 /// Where the picture is taken from.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,20 +201,6 @@ pub struct Change {
     pub rotation: Option<[Option<f64>; 3]>,
     pub scale: Option<[Option<f64>; 3]>,
     pub remove: bool,
-}
-
-impl Change {
-    /// Whether `now` stands where `was` did, but for what this changes.
-    fn is_done(&self, was: &Value, now: &Value) -> bool {
-        let asked = [self.location, self.rotation, self.scale];
-        PLACED.iter().zip(asked).all(|(part, asked)| {
-            let mut wanted = was[part].clone();
-            for (axis, number) in asked.into_iter().flatten().enumerate() {
-                number.into_iter().for_each(|number| wanted[axis] = json!(number));
-            }
-            same(&wanted, &now[part])
-        })
-    }
 }
 
 /// What the page can ask for.
@@ -189,16 +241,21 @@ pub struct Build {
     /// The objects as they were last seen, and the stamp of the file that has them.
     known: Vec<Value>,
     known_at: String,
+    /// How many more there are than Baku listed, and whether the user has heard that.
+    missing: u64,
+    told: bool,
     touched: Vec<Touched>,
     /// The file as the user last left it.
-    mine: Option<Folder>,
+    mine: Option<Kept>,
     /// The file as it was before each of the user's last changes.
     versions: Vec<Version>,
+    /// Where they are, from the first change on, and where that is made.
+    store: Option<Versions>,
+    home: Option<PathBuf>,
 }
 
 struct Version {
-    folder: Folder,
-    size: u64,
+    file: Kept,
     touched: Vec<Touched>,
     /// Its stamp, and that of the file that the change made of it.
     from: String,
@@ -259,9 +316,13 @@ impl Build {
             warned: false,
             known: Vec::new(),
             known_at: String::new(),
+            missing: 0,
+            told: false,
             touched: Vec::new(),
             mine: None,
             versions: Vec::new(),
+            store: None,
+            home: versions::home(),
         }
     }
 
@@ -305,12 +366,16 @@ impl Build {
         }
         if let Ask::Undo { .. } = ask {
             self.undo(&now).map_err(fresh)?;
-            return self.try_answer(&Ask::Open);
+            // It is done, whatever comes of looking at it.
+            let shown = self.answer(&Ask::Open);
+            return shown
+                .map_err(|why| fresh(format!("Your last change was taken back, but the build can't be shown: {why}")));
         }
         if self.stamp.as_ref() != Some(&now) {
             // What the file carries never runs: no scripts, and no drivers in Python.
             self.run("session.open", &["--path", &self.path.to_string_lossy(), "--run_scripts", "false"])
                 .map_err(fresh)?;
+            self.run("script.run", &["--code", SETTLE]).map_err(fresh)?;
             let about = self.still_open().map_err(|why| (true, why))?;
             self.version = about["build"]["version"].as_str().unwrap_or("in an unknown version").to_owned();
             let objects = self.objects()?;
@@ -330,7 +395,7 @@ impl Build {
                 }
                 self.known = objects;
                 let mut answer = self.shown(&now);
-                let said: Vec<_> = self.rescue().into_iter().chain(self.warn()).collect();
+                let said: Vec<_> = [self.rescue(), self.warn(), self.tell_missing()].into_iter().flatten().collect();
                 if !said.is_empty() {
                     answer["say"] = json!(said.join(" "));
                 }
@@ -363,32 +428,35 @@ impl Build {
     /// whether the objects are those that were read from the file.
     fn change(&mut self, change: &Change, now: &str) -> Result<String, String> {
         let before = self.objects().map_err(|(_, why)| why)?;
-        let one = |all: &[Value]| all.iter().find(|one| one["name"] == *change.object).cloned();
-        let at_its_place = match (one(&before), one(&self.known)) {
-            (Some(now), Some(known)) => PLACED.iter().all(|part| same(&now[part], &known[part])),
-            (now, known) => now.is_none() && known.is_none(),
-        };
-        if !same_things(&before, &self.known) || !at_its_place {
+        if self.missing > 0 {
+            return Err(
+                "Baku doesn't list all objects of this build, so a change can't be checked. Ask the agent to make it."
+                    .into(),
+            );
+        }
+        if !same_things(&before, &self.known) {
             return Err(OTHER.into());
         }
         // JSON is JavaScript too, so no text of the user can become a part of the program.
-        let words = serde_json::to_string(change).expect("a change can be written");
-        self.run("script.run", &["--code", &format!("const change = {words};\n{CHANGE}")])?;
+        let was = self.known.iter().find(|one| one["name"] == *change.object);
+        let words = json!([change, was, OTHER, HELD]);
+        let stands = self.script(&format!("const [change, was, OTHER, HELD] = {words};\n{STANDS}{CHANGE}"))?;
         let version = self.version(now)?;
         let others: Vec<_> = before.iter().filter(|one| one["name"] != *change.object).cloned().collect();
         let mut after = Vec::new();
-        let new = replace(&self.path, Some(now), |beside| {
+        let path = self.path.clone();
+        let new = replace(&path, Some(now), |beside| {
             self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"])?;
             after = self.objects().map_err(|(_, why)| why)?;
-            // Everything else is still there, nothing came, and what was changed is as it was asked for.
+            // Everything else is still there, nothing came, and what was changed stands where the script left it.
             let mut rest = after.clone();
             let all_there = others.iter().all(|other| {
                 let at = rest.iter().position(|one| is_same_thing(one, other));
                 at.map(|at| rest.remove(at)).is_some()
             });
-            let as_asked = match (&rest[..], one(&before)) {
-                ([], _) => change.remove,
-                ([now], Some(was)) => !change.remove && change.is_done(&was, now),
+            let as_asked = match (&rest[..], change.remove) {
+                ([], true) => true,
+                ([now], false) => PLACED.iter().all(|part| same(&stands[part], &now[part])),
                 _ => false,
             };
             if all_there && as_asked { Ok(()) } else { Err(OTHER.into()) }
@@ -401,19 +469,30 @@ impl Build {
     }
 
     /// The file with the stamp `now`, kept for [`Self::undo`].
-    fn version(&self, now: &str) -> Result<Version, String> {
+    fn version(&mut self, now: &str) -> Result<Version, String> {
         let odd = |why: String| format!("The build as it is now couldn't be kept, so nothing was changed: {why}");
-        let folder = Folder::new().map_err(odd)?;
-        let size = std::fs::copy(&self.path, folder.0.join("before")).map_err(|error| odd(error.to_string()))?;
+        let size = std::fs::metadata(&self.path).map_err(|error| odd(error.to_string()))?.len();
+        if self.store.is_none() {
+            let home = self.home.as_ref().ok_or_else(|| odd("there is no home folder.".to_owned()))?;
+            self.store = Some(Versions::new(home).map_err(odd)?);
+        }
+        let store = self.store.as_ref().expect("it was just made");
+        while !store.has_room(size).map_err(odd)? {
+            if self.versions.is_empty() {
+                return Err(odd("there isn't enough room on the disk.".to_owned()));
+            }
+            self.versions.remove(0);
+        }
+        let file = store.keep(&self.path).map_err(odd)?;
         if stamp(&self.path)? != now {
             return Err("Somebody else changed this file meanwhile, so your change was left out.".to_owned());
         }
-        Ok(Version { folder, size, touched: self.touched.clone(), from: now.to_owned(), led_to: String::new() })
+        Ok(Version { file, touched: self.touched.clone(), from: now.to_owned(), led_to: String::new() })
     }
 
     /// Lets go of the oldest when there are many or large ones. The last one always stays.
     fn forget_versions(&mut self) {
-        let size = |all: &[Version]| all.iter().map(|one| one.size).sum::<u64>();
+        let size = |all: &[Version]| all.iter().map(|one| one.file.size).sum::<u64>();
         while self.versions.len() > 1
             && (self.versions.len() > MOST_VERSIONS || size(&self.versions) > LARGEST_VERSIONS)
         {
@@ -426,7 +505,7 @@ impl Build {
         let last = self.versions.last().filter(|version| version.led_to == now);
         let last = last.ok_or("There is nothing of yours to undo in this build as it is now.")?;
         let new = replace(&self.path, Some(now), |beside| {
-            std::fs::copy(last.folder.0.join("before"), beside).map(drop).map_err(|error| error.to_string())
+            std::fs::copy(&last.file.path, beside).map(drop).map_err(|error| error.to_string())
         })?;
         let last = self.versions.pop().expect("it was there");
         (self.touched, self.stamp) = (last.touched, None);
@@ -457,8 +536,8 @@ impl Build {
     }
 
     /// The file as it is now. Without a copy there is nothing to rescue, and the change itself is saved.
-    fn copied(&self) -> Option<Folder> {
-        Folder::new().ok().filter(|folder| std::fs::copy(&self.path, folder.0.join("mine")).is_ok())
+    fn copied(&self) -> Option<Kept> {
+        self.store.as_ref()?.keep(&self.path).ok()
     }
 
     /// Keeps the user's build beside the file when somebody saved one without their changes. Returns what to say.
@@ -469,7 +548,7 @@ impl Build {
         }
         self.touched.clear();
         let mine = self.mine.take()?;
-        let written = self.beside("yours", "blend", |beside| std::fs::copy(mine.0.join("mine"), beside).map(drop));
+        let written = self.beside("yours", "blend", |beside| std::fs::copy(&mine.path, beside).map(drop));
         let gone = "Somebody saved this build over your changes, probably from an older version.";
         Some(match written {
             Ok(name) => format!("{gone} Your version is kept as {name}."),
@@ -505,6 +584,14 @@ impl Build {
         Ok(free)
     }
 
+    /// What to say when the list of objects is shorter than it should be. Said once while the build is open.
+    fn tell_missing(&mut self) -> Option<String> {
+        if self.missing == 0 || std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        Some(format!("{} more objects of this build aren't listed here, so it can only be looked at.", self.missing))
+    }
+
     /// What to say about another Baku than the one that was checked. Said once while the build is open.
     fn warn(&mut self) -> Option<String> {
         if self.version == CHECKED || std::mem::replace(&mut self.warned, true) {
@@ -518,12 +605,17 @@ impl Build {
     }
 
     /// The objects that the session has, as the page gets them.
-    fn objects(&self) -> Result<Vec<Value>, (bool, String)> {
+    fn objects(&mut self) -> Result<Vec<Value>, (bool, String)> {
+        let turns = self.script(&format!("{STANDS}{TURNS}")).map_err(|why| (true, why))?;
         let all =
             self.run("scene.inspect", &["--detail", "true", "--include_bounds", "true"]).map_err(|why| (true, why))?;
         self.still_open().map_err(|why| (true, why))?;
         let objects =
             all["objects"].as_array().ok_or((false, "Baku didn't say which objects there are.".to_owned()))?;
+        // It has never cut the list, also not with thousands. If it does one day, that has to be known.
+        self.missing = all["objects_total"].as_u64().unwrap_or(0).saturating_sub(objects.len() as u64);
+        let turned =
+            |name: &Value| turns.as_array().into_iter().flatten().find(|turn| turn[0] == *name).map(|turn| &turn[1]);
         let objects = objects.iter().map(|one| {
             // Whoever compares them has to be able to rely on it.
             if !one["name"].is_string()
@@ -534,11 +626,19 @@ impl Build {
             }
             Ok(json!({
                 "name": one["name"], "type": one["type"], "location": one["location"],
-                "rotation": one["rotation_euler"], "scale": one["scale"],
+                "rotation": turned(&one["name"]).unwrap_or(&one["rotation_euler"]), "scale": one["scale"],
                 "bounds": one["world_bbox"], "hidden": one["hide_render"],
             }))
         });
         objects.collect()
+    }
+
+    /// Runs `code` and returns what it ends with. When that is long, Baku puts it into a file.
+    fn script(&self, code: &str) -> Result<Value, String> {
+        let mut said = self.run("script.run", &["--code", code])?;
+        let Some(file) = said["result_file"].as_str() else { return Ok(said["result"].take()) };
+        let words = std::fs::read(file).map_err(|error| format!("Baku's answer can't be read: {error}"))?;
+        serde_json::from_slice(&words).map_err(|odd| format!("Baku said something odd: {odd}"))
     }
 
     fn picture(&mut self, view: &View, light: Light, size: (u32, u32), stamp: &str) -> Result<Value, (bool, String)> {
