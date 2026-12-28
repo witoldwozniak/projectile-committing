@@ -129,7 +129,8 @@ export function connect(editor: Editor): () => void {
 
   /** Tells the window whether the user is in the middle of something. */
   function tellBusy() {
-    const busy = editor.busy()
+    // What the user was in the middle of is known only here until it has been sent.
+    const busy = editor.busy() || (told && (touched || !!sending))
     if (busy === told || !viewer || over) return
     told = busy
     post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {
@@ -142,10 +143,11 @@ export function connect(editor: Editor): () => void {
     if (shows) return
     // The file was opened again, and somebody goes on.
     if (!finishing) closing = false
-    tellBusy()
     touched = true
+    tellBusy()
     sending ??= send().finally(() => {
       sending = undefined
+      tellBusy()
       if (touched && !over && turn >= 0) changed()
     })
   }

@@ -253,8 +253,10 @@ impl File {
         if !self.busy
             && let Some(before) = self.unheard.take()
         {
-            // The page is done after all, and has sent what there was.
-            self.stands = before;
+            // The page is done after all, and has sent what there was. What came from the disk meanwhile stays.
+            if let Stands::Unsaved(_) = self.stands {
+                self.stands = before;
+            }
         }
     }
 
@@ -1065,6 +1067,21 @@ mod tests {
         disk.run();
         assert!(disk.file.is_closed());
         assert_eq!(disk.both().1, TEXT);
+    }
+
+    #[test]
+    fn a_page_that_is_done_late_doesn_t_open_a_broken_file() {
+        let mut disk = Disk::new(Some(&crate::whiteboard::Whiteboard.blank()));
+        disk.file = File::open(&crate::whiteboard::Whiteboard, "/work", "a.md");
+        disk.run();
+        disk.file.set_busy(true);
+        disk.file.close(true, disk.now).unwrap();
+        disk.file.unheard();
+        disk.others("{");
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Shut(_)));
+        disk.file.set_busy(false);
+        assert!(matches!(disk.file.stands(), Stands::Shut(_)), "{:?}", disk.file.stands());
     }
 
     #[test]
