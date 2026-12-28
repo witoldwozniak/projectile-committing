@@ -344,6 +344,52 @@ fn what_was_typed_in_a_deleted_file_is_found_and_decided() {
     assert_eq!(page.state.part.files.to_keep().len(), 1);
 }
 
+#[test]
+fn code_that_is_longer_than_its_room_scrolls() {
+    // To the lines that somebody named, by itself.
+    let mut named =
+        drawn(one(Look::dark(), Item::File { path: "src/lamp.rs".into(), lines: Some((23, 24)) }), (740.0, 300.0));
+    for _ in 0..10 {
+        named.update(|s, tx| {
+            poll(s, tx);
+        });
+        named.frame(1.0 / 60.0);
+    }
+    let top = |page: &Runtime<Window>| page.state.part.files.top(&id("src/lamp.rs"));
+    // And with the wheel.
+    let mut wheeled = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let first = top(&wheeled);
+    assert!(top(&named) < first, "{} {first}", top(&named));
+    wheeled.wheel(300.0, 200.0, -120.0);
+    for _ in 0..30 {
+        wheeled.frame(1.0 / 60.0);
+    }
+    assert!(top(&wheeled) < first, "the wheel moves it");
+    // And with the caret.
+    let mut typed = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    typed.pointer_down(300.0, 200.0);
+    typed.pointer_up(300.0, 200.0);
+    for _ in 0..25 {
+        typed.key(KeyEvent { key: rune::Key::Down, mods: rune::Mods::NONE });
+        typed.frame(1.0 / 60.0);
+    }
+    assert!(top(&typed) < first, "the caret stays in view");
+}
+
+#[test]
+fn below_a_short_text_is_still_the_text() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", b"use lamp;", "2");
+    let mut short = drawn(stage, LONE);
+    short.pointer_down(300.0, 700.0);
+    short.pointer_up(300.0, 700.0);
+    short.frame(1.0 / 60.0);
+    short.key(KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+    short.frame(1.0 / 60.0);
+    let text = short.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0;
+    assert_eq!(text, "use lamp;x");
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
