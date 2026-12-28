@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { existsSync, unlinkSync } from "node:fs"
 import { open, sleep, stop, turned, until } from "../test"
 
 test.afterAll(stop)
@@ -177,4 +178,104 @@ test("cells are copied and pasted, and undone", async () => {
   await press(sheet, "Control+z")
   await until(() => !cell(sheet, 2, 2)?.f, "it is undone")
   await done(sheet)
+})
+
+test("closing takes in the cell that is still open", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 5, 3)
+  await sheet.page.keyboard.type("42")
+  await until(() => sheet.stands().stands === "open", "an open cell counts as not saved")
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "closed", "it is closed", 5000)
+  expect(cell(sheet, 5, 3)?.v).toBe(42)
+  await sheet.close()
+})
+
+test("what the user took from somebody else stays while they type on", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 0, 1)
+  await sheet.page.keyboard.type("10")
+  await pause()
+  const theirs = structuredClone(written)
+  theirs.sheets.main.cellData[0][1] = { v: 99 }
+  sheet.write(JSON.stringify(theirs))
+  await sleep(300)
+  await press(sheet, "Enter")
+  await until(() => sheet.stands().stands === "torn", "it asks")
+  // Down the column, without a rest.
+  const typing = (async () => {
+    for (let row = 1; row < 12; row++) {
+      await sheet.page.keyboard.type(String(row), { delay: 40 })
+      await sheet.page.keyboard.press("Enter")
+      await sleep(60)
+    }
+  })()
+  await sleep(300)
+  sheet.say("keep theirs costs.sheet.json")
+  await typing
+  await sleep(2500)
+  expect(cell(sheet, 0, 1).v).toBe(99)
+  await sheet.close()
+})
+
+test("nothing in it leads outside", async () => {
+  const sheet = await open("new.sheet.json")
+  await ready(sheet, 0)
+  await sheet.page.evaluate(() => {
+    const link = Object.assign(document.createElement("a"), { href: "https://example.com/", target: "_blank" })
+    document.body.append(link)
+    link.click()
+    window.open("https://example.com/")
+  })
+  await sleep(300)
+  expect(sheet.page.context().pages()).toHaveLength(1)
+  await done(sheet)
+})
+
+test("a cell that was open when its file was changed and deleted is kept", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 0, 1)
+  await sheet.page.keyboard.type("10")
+  await pause()
+  const theirs = structuredClone(written)
+  theirs.sheets.main.cellData[0][1] = { v: 99 }
+  sheet.write(JSON.stringify(theirs))
+  await sleep(500)
+  unlinkSync(sheet.path)
+  await sleep(500)
+  await sheet.page.keyboard.press("Enter")
+  await until(() => sheet.stands().stands === "torn", "it asks").catch((why) => {
+    // The words of a failure name what is in the file.
+    if (!existsSync(sheet.path)) sheet.write("it is gone")
+    throw why
+  })
+  sheet.say("keep mine costs.sheet.json")
+  await until(() => existsSync(sheet.path) && cell(sheet, 0, 1)?.v === 10, "it is written anew")
+  await sheet.close()
+})
+
+test("what the user took stays when the next cell was open already", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 0, 1)
+  await sheet.page.keyboard.type("10")
+  await pause()
+  const theirs = structuredClone(written)
+  theirs.sheets.main.cellData[0][1] = { v: 99 }
+  sheet.write(JSON.stringify(theirs))
+  await sleep(400)
+  // No pause between the two: the page is busy again before it gets the next turn.
+  await sheet.page.keyboard.press("Enter")
+  await sheet.page.keyboard.type("20")
+  await until(() => sheet.stands().stands === "torn", "it asks")
+  await sleep(1000)
+  sheet.say("keep theirs costs.sheet.json")
+  await sleep(1000)
+  await sheet.page.keyboard.press("Enter")
+  await until(() => cell(sheet, 1, 1)?.v === 20, "the cell after it is saved")
+  expect(cell(sheet, 0, 1).v).toBe(99)
+  await sheet.close()
 })

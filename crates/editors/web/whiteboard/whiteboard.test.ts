@@ -203,3 +203,70 @@ test("a file that can't be changed without a loss stays shut and as it is", asyn
     await board.close()
   }
 })
+
+test("closing takes in the text that is still open", async () => {
+  const board = await open("new.excalidraw")
+  await turned(board.page, 0)
+  await board.page.keyboard.press("t")
+  await board.page.mouse.click(500, 300)
+  await board.page.keyboard.type("Zażółć")
+  await until(() => board.stands().stands === "open", "an open text counts as not saved")
+  board.say("close new.excalidraw")
+  await until(() => board.stands().stands === "closed", "it is closed", 5000)
+  expect(board.json().elements.map((one: Shape) => one.text)).toEqual(["Zażółć"])
+  await board.close()
+})
+
+test("nothing in it leads outside or shows a page of its own", async () => {
+  const html = "<a href='https://example.com/' target='_blank'>Sign in</a><script>parent.document.title='in'</script>"
+  const customData = { generationData: { status: "done", html } }
+  const elements = [
+    { id: "page", type: "iframe", x: 0, y: 0, width: 400, height: 300, customData },
+    { id: "film", type: "embeddable", x: 500, y: 0, width: 400, height: 300, link: "https://www.youtube.com/embed/x" },
+  ]
+  const text = JSON.stringify({ ...written, elements })
+  const board = await open("board.excalidraw", text)
+  await turned(board.page, 1)
+  await board.page.getByText("A page is embedded here").waitFor()
+  await sleep(500)
+  expect(await board.page.locator("iframe").count()).toBe(0)
+  await expect(board.page.getByRole("button", { name: /library/i })).toHaveCount(0)
+  await expect(board.page.getByText("Library", { exact: true })).toBeHidden()
+  const { width, height } = board.page.viewportSize()!
+  await board.page.mouse.click(width / 2 - 200, height / 2, { button: "right" })
+  await board.page.getByText("Duplicate").waitFor()
+  for (const words of ["Copy link to object", "Add to library"])
+    await expect(board.page.getByText(words)).toBeHidden()
+  await board.page.keyboard.press("Escape")
+  await board.page.keyboard.press("?")
+  const links = board.page.locator("a[href^=http]")
+  await links.first().waitFor()
+  for (const link of await links.all()) {
+    expect(await link.getAttribute("href")).not.toContain(new URL(board.address()!).pathname.slice(1, -1))
+    await link.click()
+  }
+  await sleep(300)
+  expect(board.page.context().pages()).toHaveLength(1)
+  expect(board.text()).toBe(text)
+  await done(board)
+})
+
+test("the library doesn't come back with a file that is dropped", async () => {
+  const board = await open("new.excalidraw")
+  await turned(board.page, 0)
+  await board.page.evaluate(() => {
+    const data = new DataTransfer()
+    const library = { type: "excalidrawlib", version: 2, libraryItems: [] }
+    data.items.add(new File([JSON.stringify(library)], "a.excalidrawlib"))
+    const about = { bubbles: true, cancelable: true, clientX: 500, clientY: 300, dataTransfer: data }
+    document.querySelector(".excalidraw")!.dispatchEvent(new DragEvent("drop", about))
+  })
+  await sleep(500)
+  await expect(board.page.locator(".sidebar")).toHaveCount(0)
+  // Searching uses the same sidebar.
+  await board.page.keyboard.press("Control+f")
+  await board.page.locator(".sidebar").waitFor()
+  await expect(board.page.locator(".sidebar .library-menu-items-container")).toHaveCount(0)
+  await expect(board.page.locator(".sidebar .sidebar-triggers")).toBeHidden()
+  await done(board)
+})

@@ -12,6 +12,9 @@ export interface Editor {
   /** What counts in `text`, when the editor also changes it by itself later, such as by calculating. As long as that stays
    * the same after a turn was shown, nothing is sent. */
   counts?(text: string): string
+  /** The file is about to be closed: take in what is still open, such as a cell that somebody types in. What `text` says
+   * after that is sent. */
+  finish?(): void | Promise<void>
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -23,15 +26,28 @@ const viewing = new Promise<number>((done, fail) => ([opened, refused] = [done, 
 viewing.catch(() => {})
 const closed = "This file was closed, or it is open in another place."
 
+/** This page is being left: its tab is closed, or it is loaded again. */
+let leaving = false
+globalThis.window?.addEventListener("pagehide", () => (leaving = true), true)
+globalThis.window?.addEventListener("pageshow", () => (leaving = false), true)
+/** What browsers still send for a page that is left, all together, is 64 KB. */
+const SMALL = 60_000
+
+const post = (path: string, body: string) =>
+  fetch(path, { method: "POST", body, keepalive: leaving && new Blob([body]).size < SMALL })
+
 /** Has the window do something: see `Told` in ../src/lib.rs. */
 export async function tell(what: object) {
-  const answer = await fetch(`tell?viewer=${await viewing}`, { method: "POST", body: JSON.stringify(what) }).catch(() => {})
+  const answer = await post(`tell?viewer=${await viewing}`, JSON.stringify(what)).catch(() => {})
   if (answer?.status !== 204) say("The window didn't take this. Please try again.")
 }
 
 /** Asks the `Answers` of a file that isn't read whole. Throws what they say went wrong. */
 export async function ask(what: object) {
-  const answer = await fetch(`ask?viewer=${await viewing}`, { method: "POST", body: JSON.stringify(what) }).catch(() => {
+  const answer = await post(`ask?viewer=${await viewing}`, JSON.stringify(what)).catch(async () => {
+    // Leaving the page cuts off what is on its way, and then there is nobody to tell.
+    await wait(100)
+    if (leaving) return new Promise<never>(() => {})
     throw new Error("The window doesn't answer.")
   })
   if (answer.status === 410) throw new Error(closed)
@@ -48,7 +64,25 @@ export async function kept(): Promise<any> {
   return answer?.ok ? answer.json() : null
 }
 
-/** Runs `editor`. Call what it returns whenever something may have changed. */
+/** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
+ * file goes through `follow`. */
+export function stay() {
+  const outside = (event: Event) => {
+    const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
+    if (link && link.origin !== location.origin) event.preventDefault()
+  }
+  for (const kind of ["click", "auxclick"]) document.addEventListener(kind, outside, true)
+  document.addEventListener("submit", (event) => event.preventDefault(), true)
+  window.open = () => null
+}
+const opens = globalThis.window?.open?.bind(window)
+
+/** Opens a link of the user's in a new window that learns nothing about this one. */
+export function follow(link: string) {
+  if (/^(https?|mailto):/i.test(link)) opens?.(link, "_blank", "noopener,noreferrer")
+}
+
+/** Runs `editor`. Call what it returns whenever something may have changed, or a cell or the like opens or ends. */
 export function connect(editor: Editor): () => void {
   // 0 until the window knows this page.
   let viewer = 0
@@ -62,8 +96,7 @@ export function connect(editor: Editor): () => void {
   let shows = false
   let sending: Promise<void> | undefined
   let over = false
-
-  const post = (path: string, body: string) => fetch(path, { method: "POST", body })
+  let told = false
 
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
@@ -91,8 +124,20 @@ export function connect(editor: Editor): () => void {
     }
   }
 
+  /** Tells the window whether the user is in the middle of something. */
+  function tellBusy() {
+    const busy = editor.busy()
+    if (busy === told || !viewer || over) return
+    told = busy
+    post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {
+      // Told anew with the next change.
+      told = !busy
+    })
+  }
+
   function changed() {
     if (shows) return
+    tellBusy()
     touched = true
     sending ??= send().finally(() => {
       sending = undefined
@@ -134,6 +179,39 @@ export function connect(editor: Editor): () => void {
     }
   }
 
+  /** Waits until the file is about to be closed, and sends everything then. */
+  async function last() {
+    while (!viewer) await wait(50)
+    while (!over) {
+      const asked = await fetch(`finish?viewer=${viewer}`).catch(() => undefined)
+      if (asked?.status === 410) return
+      if (asked?.status !== 200) {
+        if (asked?.status !== 204) await wait(1000)
+        continue
+      }
+      await editor.finish?.()
+      changed()
+      while ((touched || sending) && !over) await wait(10)
+      await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
+    }
+  }
+
+  /** The page is left without the window asking first. There is no time to wait, so what is open is taken in and sent at
+   * once. */
+  function left() {
+    if (over || turn < 0) return
+    editor.finish?.()
+    const after = editor.text()
+    if (after !== sent) post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })).catch(() => {})
+  }
+  // A test of this file alone has no window.
+  globalThis.window?.addEventListener("pagehide", left)
+  globalThis.window?.addEventListener("beforeunload", (event) => {
+    // Too much to be sent on the way out, so the browser asks the person to stay.
+    const waits = editor.busy() || touched || sending
+    if (!over && waits && editor.text().length * 2 > SMALL) event.preventDefault()
+  })
+
   /** `undefined` when there is nothing to say. */
   async function answered(asked: Promise<Response>) {
     const answer = await asked
@@ -151,6 +229,7 @@ export function connect(editor: Editor): () => void {
     }
   }
   run()
+  last()
   return changed
 }
 

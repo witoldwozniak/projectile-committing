@@ -15,6 +15,10 @@ const PAGE: &[Asset] = include!("../web/sheets/dist/assets.rs");
 #[cfg(target_arch = "wasm32")]
 const PAGE: &[Asset] = &[];
 
+/// The most that Excel takes too.
+const MOST_ROWS: u64 = 1_048_576;
+const MOST_COLUMNS: u64 = 16_384;
+
 pub struct Sheets;
 
 impl Editor for Sheets {
@@ -62,6 +66,14 @@ impl Editor for Sheets {
         for (id, sheet) in sheets {
             if sheet["id"] != **id {
                 return Err(format!("the sheet \"{id}\" has another \"id\" inside."));
+            }
+            for (count, most) in [("rowCount", MOST_ROWS), ("columnCount", MOST_COLUMNS)] {
+                let whole = |count: &Value| count.as_u64().is_some_and(|count| (1..=most).contains(&count));
+                if !sheet.get(count).is_none_or(whole) {
+                    return Err(format!(
+                        "the \"{count}\" of the sheet \"{id}\" isn't a whole number from 1 to {most}."
+                    ));
+                }
             }
             let Some(rows) = sheet.get("cellData").map_or(Some(&Map::new()), Value::as_object).cloned() else {
                 return Err(format!("the \"cellData\" of the sheet \"{id}\" isn't an object."));
@@ -209,6 +221,11 @@ mod tests {
             (changed(|file| file["sheets"] = json!({})), "it has no \"sheets\""),
             (changed(|file| file["sheetOrder"] = json!([])), "\"sheetOrder\""),
             (changed(|file| file["sheetOrder"] = json!(["sheet1", "sheet1"])), "\"sheetOrder\""),
+            (changed(|file| file["sheets"]["sheet1"]["rowCount"] = json!("many")), "\"rowCount\""),
+            (changed(|file| file["sheets"]["sheet1"]["rowCount"] = json!(-5)), "\"rowCount\""),
+            (changed(|file| file["sheets"]["sheet1"]["rowCount"] = json!(2.5)), "\"rowCount\""),
+            (changed(|file| file["sheets"]["sheet1"]["columnCount"] = json!(1e9)), "\"columnCount\""),
+            (changed(|file| file["sheets"]["sheet1"]["columnCount"] = json!(0)), "\"columnCount\""),
             (changed(|file| file["sheets"]["sheet1"]["id"] = json!("x")), "another \"id\" inside"),
             (changed(|file| file["sheets"]["sheet1"]["cellData"] = json!([[1]])), "isn't an object"),
             (changed(|file| file["sheets"]["sheet1"]["cellData"] = json!({"0": [1]})), "row \"0\""),

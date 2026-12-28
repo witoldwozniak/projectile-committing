@@ -55,10 +55,19 @@ export function data(root, port) {
   /** The cell that is picked: its row, or -1 for the names, and its column. */
   let picked;
   let field;
+  /** Ends the open field: its text is saved. */
+  let endField = () => {};
+  /** The page is about to go, so nothing that needs a person can be opened any more. */
+  let ends = false;
   const kept = port.kept ?? {};
 
   /** Opens the file again. What is picked and where the table stands stay. */
-  async function load(name = open.table) {
+  function load(name = open.table) {
+    return (loading = loadNow(name));
+  }
+
+  let loading = Promise.resolve();
+  async function loadNow(name) {
     const mine = ++turn;
     let answer;
     try {
@@ -66,7 +75,8 @@ export function data(root, port) {
     } catch (problem) {
       return port.say(problem.message);
     }
-    if (mine !== turn) return;
+    // A newer one is on its way, and whoever waits wants that.
+    if (mine !== turn) return loading;
     const same = answer.table === open.table && answer.columns.length === open.columns.length;
     open = answer;
     blocks = new Map();
@@ -79,7 +89,7 @@ export function data(root, port) {
     button("remove").hidden = !open.changes;
     // The first rows say how wide the columns are.
     await rowsAt(0);
-    if (mine !== turn) return;
+    if (mine !== turn) return loading;
     measure();
     place();
     fillControls();
@@ -201,7 +211,7 @@ export function data(root, port) {
       row: Math.max(-1, Math.min(open.count - 1, row)),
       column: Math.max(0, Math.min(open.columns.length - 1, column)),
     };
-    bar.hidden = true;
+    sendComment();
     if (picked.row >= 0) {
       const [start, room] = [first(), visible() / ROW];
       const to = picked.row < start ? picked.row : picked.row + 1 > start + room ? picked.row + 1 - room : start;
@@ -250,6 +260,7 @@ export function data(root, port) {
         change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp);
       } else paint();
     };
+    endField = () => done(true);
     now.addEventListener("blur", () => {
       if (!refused || now.value !== typed) done(true);
     });
@@ -283,11 +294,17 @@ export function data(root, port) {
       } catch (problem) {
         refused = true;
         // Somebody who is typing in another cell by now isn't taken out of it.
-        port.say(field && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
+        port.say((field || ends) && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
       }
       await load();
-      if (!refused || !what.set || field) return;
-      const row = what.set.row === null ? -1 : await findRow(seen.row, what.set.row);
+      if (!refused || !what.set || field || ends) return;
+      let row = -1;
+      for (let from; what.set.row !== null && from !== blocks; ) {
+        // Again, when the file changed once more meanwhile.
+        await loading;
+        from = blocks;
+        row = await findRow(seen.row, what.set.row);
+      }
       if (field) return;
       if (row === undefined || seen.names[what.set.column] !== columnNames()[what.set.column]) {
         // Writing it into a cell that only stands in the same place would be worse than typing it again.
@@ -434,19 +451,25 @@ export function data(root, port) {
   };
   button("remove").onclick = () => change({ remove_row: { row: picked.row } });
   button("comment").onclick = () => {
+    const column = open.columns[picked.column].name;
+    const where = picked.row < 0 ? `Column "${column}"` : `Row ${picked.row + 1}, "${column}"`;
+    commented = open.table ? `${where} in "${open.table}"` : where;
     bar.hidden = false;
     bar.querySelector("textarea").focus();
   };
-  bar.onsubmit = (event) => {
-    event.preventDefault();
+  /** What the comment is on that is being typed. */
+  let commented;
+  /** Hands it to the text box, where it waits for the person to send it. */
+  function sendComment() {
     const words = bar.querySelector("textarea");
     const text = words.value.trim();
-    if (!text) return;
-    const column = open.columns[picked.column].name;
-    const where = picked.row < 0 ? `Column "${column}"` : `Row ${picked.row + 1}, "${column}"`;
-    port.comment({ lines: undefined, about: open.table ? `${where} in "${open.table}"` : where, text });
     words.value = "";
     bar.hidden = true;
+    if (text) port.comment({ lines: undefined, about: commented, text });
+  }
+  bar.onsubmit = (event) => {
+    event.preventDefault();
+    sendComment();
     table.focus();
   };
   bar.onkeydown = (event) => {
@@ -507,9 +530,12 @@ export function data(root, port) {
     ready,
     /** The file may have changed. A cell that is being typed in stays open. */
     changed: () => (field ? undefined : load()),
-    finish: () => {
-      field?.blur();
-      return last;
+    async finish() {
+      ends = true;
+      if (field) endField();
+      sendComment();
+      await last;
+      ends = false;
     },
   };
 }

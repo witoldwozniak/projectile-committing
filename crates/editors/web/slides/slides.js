@@ -207,6 +207,6 @@ export function slides(root, port) {
     /** The file as it is now, from the user, an agent or anyone else. */
     show: arrive,
     /** What is typed and not saved yet is saved now. */
-    finish: () => sheet.finish(),
+    finish: () => sheet.close(),
   };
 }

@@ -3,8 +3,10 @@ import "@univerjs/preset-sheets-core/lib/index.css"
 import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
-import { connect } from "../frame"
+import { connect, stay } from "../frame"
 import "./style.css"
+
+stay()
 
 const { univerAPI: api } = createUniver({
   locale: LocaleType.EN_US,
@@ -44,6 +46,9 @@ const changed = connect({
     }
   },
   busy: () => !!api.getActiveWorkbook()?.isCellEditing(),
+  async finish() {
+    await api.getActiveWorkbook()?.endEditingAsync(true)
+  },
   // It calculates all formulas once more after it has opened a file.
   counts(text) {
     const data: IWorkbookData = JSON.parse(text)
@@ -61,6 +66,9 @@ const changed = connect({
 api.addEvent(api.Event.CommandExecuted, ({ type }) => {
   if (type === CommandType.MUTATION) changed()
 })
+
+// A cell opens and ends without a change of the file. Whether it is open can only be asked a moment later.
+for (const event of [api.Event.SheetEditStarted, api.Event.SheetEditEnded]) api.addEvent(event, () => void setTimeout(changed))
 
 // The tests wait for this: nothing hears a key before it.
 api.addEvent(api.Event.LifeCycleChanged, ({ stage }) => {

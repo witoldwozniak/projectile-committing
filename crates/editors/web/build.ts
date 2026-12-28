@@ -20,6 +20,10 @@ export interface Setup {
 /** What the plan allows: MIT, Apache 2.0 and the like. */
 const allowed = new Set(["MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "Unlicense", "CC0-1.0"])
 
+/** The file in licenses/ for a package that comes without one. The texts there are from its repository. */
+const elsewhere = (name: string) =>
+  name.startsWith("@radix-ui/") ? "radix-ui" : name.startsWith("@univerjs/") ? "univer" : name.replace(/^@.*\//, "")
+
 /** The licenses of the packages that `inputs` are from. */
 async function licenses(inputs: string[]) {
   const folders = new Set(inputs.flatMap((path) => path.match(/^.*node_modules\/(@[^/]+\/)?[^/]+/)?.[0] ?? []))
@@ -33,9 +37,16 @@ async function licenses(inputs: string[]) {
     if (!names.some((name) => name.split(" AND ").every((one) => allowed.has(one))))
       throw new Error(`${name} ${version} has the license ${license}`)
     const file = (await readdir(join(here, folder))).find((file) => /^(licen[cs]e|copying)/i.test(file))
-    const from = about.repository?.url ?? about.repository ?? about.homepage ?? "npm"
-    const without = `The package comes without the text of it. It is from ${from}.`
-    const text = file ? await Bun.file(join(here, folder, file)).text() : without
+    const kept = file ? join(here, folder, file) : join(here, "licenses", `${elsewhere(name)}.txt`)
+    let text = existsSync(kept) ? await Bun.file(kept).text() : ""
+    if (!text) {
+      // Some have it at the end of what they say about themselves.
+      const readme = (await readdir(join(here, folder))).find((file) => /^readme/i.test(file))
+      const about = readme ? await Bun.file(join(here, folder, readme)).text() : ""
+      text = about.match(/^#+ *licen[cs]e\b[\s\S]*/im)?.[0] ?? ""
+    }
+    if (!/permission|redistribution and use|apache license|zero|public domain|creative commons/i.test(text))
+      throw new Error(`${name} ${version} comes without the text of its license: put it into licenses/`)
     return `${name} ${version}: ${license}\n\n${text.trim()}\n`
   })
   return (await Promise.all(all)).join(`\n${"-".repeat(80)}\n\n`)

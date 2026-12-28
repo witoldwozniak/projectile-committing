@@ -118,6 +118,7 @@ export class Sheet {
   }
 
   pick(shown) {
+    if (shown !== this.picked) this.#sendComment();
     this.unpick();
     this.picked = shown;
     shown.setAttribute("data-paper-picked", "");
@@ -208,11 +209,7 @@ export class Sheet {
     };
     this.bar.querySelector("form").onsubmit = (event) => {
       event.preventDefault();
-      const text = field.value.trim();
-      if (!text) return;
-      const about = this.picked.textContent.replace(/\s+/g, " ").trim().slice(0, 80);
-      this.on.comment({ lines: this.paper.lines(this.picked), about, text });
-      field.value = "";
+      this.#sendComment();
       this.unpick();
     };
     field.onkeydown = (event) => {
@@ -225,7 +222,26 @@ export class Sheet {
     };
   }
 
+  /** What was typed as a comment goes to the text box, where it waits for the person to send it. */
+  #sendComment() {
+    const field = this.bar.querySelector("textarea");
+    const text = field.value.trim();
+    field.value = "";
+    if (text) this.on.comment({ ...this.commented, text });
+  }
+
+  /** The page is about to go. */
+  close() {
+    this.finish();
+    this.#sendComment();
+  }
+
   #comment(open) {
+    // Until it is sent, a comment stays about what it was begun on.
+    if (open) {
+      const about = this.picked.textContent.replace(/\s+/g, " ").trim().slice(0, 80);
+      this.commented = { lines: this.paper.lines(this.picked), about };
+    }
     this.bar.querySelector("form").hidden = !open;
     this.bar.querySelectorAll("[data-do]").forEach((one) => one.classList.toggle("away", open));
     this.#placeBar();

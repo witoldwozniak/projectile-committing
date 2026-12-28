@@ -65,3 +65,26 @@ test("a broken file says so, and is shown once it is whole", async () => {
   expect(readFileSync(it.path, "utf8")).toBe('[{"a": 1}]')
   await it.close()
 })
+
+test("a refused value goes back into its own row, or into none", async () => {
+  const it = await open("a.csv", "name,size\nAnn,1\nBob,2\n")
+  // An agent puts a row above while the user types into Bob's.
+  await cell(it.page, 1, 1).dblclick()
+  await it.page.keyboard.type("77")
+  it.write("name,size\nEve,5\nAnn,1\nBob,2\n")
+  await it.page.keyboard.press("Enter")
+  await until(() => it.heard.length === 1, "it is refused")
+  await cell(it.page, 2, 1).locator("textarea").waitFor()
+  await it.page.keyboard.press("Enter")
+  await until(() => it.text() === "name,size\nEve,5\nAnn,1\nBob,77\n", "it is in Bob's row")
+  // Now Bob's row is gone, so there is no place for it.
+  await cell(it.page, 2, 1).dblclick()
+  await it.page.keyboard.type("88")
+  it.write("name,size\nEve,5\nAnn,1\nZoe,3\n")
+  await it.page.keyboard.press("Enter")
+  await until(() => it.heard.length === 3, "it is said")
+  expect(it.heard[2].said).toContain("88")
+  expect(await it.page.locator(".typed").count()).toBe(0)
+  expect(it.text()).toBe("name,size\nEve,5\nAnn,1\nZoe,3\n")
+  await it.close()
+})

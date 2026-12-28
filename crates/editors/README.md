@@ -11,7 +11,7 @@ editor implements, `src/frame.rs` what all have in common, and `web/` the pages 
 | Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents, exports a PDF | `web/slides/` |
 | Design | `.design.html`, one HTML page | Changes texts, comments, looks at it at three widths | `web/design/` |
 | 3D Builds | `.blend` | Turns it, renames, moves, turns, resizes and removes objects, comments | `web/builds/`, with pictures from Baku |
-| Data | `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, and `.sqlite`, `.sqlite3`, `.db` to look at | Changes cells, rows and columns, draws charts, comments | `web/data/` |
+| Data | `.csv`, `.tsv`, `.jsonl`, `.ndjson`, and `.sqlite`, `.sqlite3`, `.db` to look at. Also `.json`, when the user asks for it | Changes cells, rows and columns, draws charts, comments | `web/data/` |
 
 An agent makes and changes all of them with its file tools alone, except builds, which it makes with Baku. Every editor
 shows what an agent changed as soon as the file is written.
@@ -28,17 +28,23 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
 
 - touches only the file that was opened, by its real path, also when that is a link;
 - writes the new one beside it and puts it in place in one step, so nobody reads half of it;
-- refuses when the file isn't the one that the user saw any more, and then their change stays on the screen.
+- refuses when the file isn't the one that the user saw any more, and then their change stays on the screen. In Data it
+  goes back into its own row, and when that isn't clear any more, into none.
 
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
-CSV and JSON can be changed up to 8 MB. A database is opened for reading only, and each query has 20 seconds.
+CSV and JSON can be changed up to 8 MB. Neither Data nor 3D Builds can undo a change yet.
+
+A database is opened for reading only, without trusting what it defines, and no file is made beside it. No value may be
+larger than 64 MB. Each query has 5 seconds, because without a write-ahead log another program that writes waits that long.
 
 ## What an agent wrote can't reach out
 
 Slides and Design show a copy of the file without scripts, frames, templates and anything that loads, in a frame that
 can't run scripts, under a policy that lets nothing load. The file itself keeps all of it: a changed text goes to its exact
 place in the source (`web/slides/paper.js`). Links on the page lead nowhere. Ctrl and a click hands the address to the
-window, and `src/parts.rs` lets only the web, mail and files by their place beside this one through.
+window, and `src/parts.rs` lets only the web, mail and files of the project through. It looks at the words of the link
+only. **Whoever carries out `Host::follow` has to check that the file is in the project**, because a file there can be a
+link to one elsewhere. A PDF keeps only links to the web and mail, so that it doesn't say where the page was.
 `web/slides/misbehaving.js` has a file that tries everything.
 
 ## Baku
@@ -46,4 +52,16 @@ window, and `src/parts.rs` lets only the web, mail and files by their place besi
 [Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs` calls
 its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`. `PROJECTILE_BAKU` names another program than `ba`.
 Each build that is shown has a session of its own in Baku, apart from those of the agents, so what an agent hasn't saved
-isn't shown, and an agent that saves a build it opened earlier writes over what the user changed since.
+isn't shown. Nothing that a build carries runs when it is opened: no scripts, and no drivers in Python.
+
+An agent that saves a build it opened earlier writes over what the user changed since, and Baku says nothing. While the
+build is open here, this is noticed: when something that the user changed is again exactly what it was before, their
+version is kept beside the file, such as `chair (yours).blend`, and they are told. It isn't noticed while the build is
+closed.
+
+## Closing
+
+A page is asked to finish before its file is closed (`Editor.finish` in `web/frame.ts`). It saves an open field, and a
+comment that was typed and not sent goes to the text box as a draft. Data and 3D Builds get 10 seconds for that, the others
+2. When the page itself is left, there is no time for an answer, and browsers send at most 64 KB. For a larger file the
+browser asks the person to stay.

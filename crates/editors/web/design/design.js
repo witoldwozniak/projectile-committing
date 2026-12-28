@@ -93,6 +93,6 @@ export function design(root, port) {
   return {
     /** The file as it is now, from the user, an agent or anyone else. */
     show: arrive,
-    finish: () => sheet.finish(),
+    finish: () => sheet.close(),
   };
 }

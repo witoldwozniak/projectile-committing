@@ -169,6 +169,65 @@ test("a broken file is never changed in more places than one", async () => {
   expect(tried).toBe(3);
 });
 
+test("a part that the file makes editable itself is changed like any other", async () => {
+  const text = '<section><p contenteditable>One</p><p style="-webkit-user-modify: read-write">Two</p></section>';
+  const { page, inside, saved, shut } = await editor(text);
+  for (const words of ["One", "Two"]) {
+    await inside.getByText(words).click();
+    await page.keyboard.type("lost");
+    expect(await inside.getByText("lost").count()).toBe(0);
+  }
+  await inside.getByText("One").dblclick();
+  await page.keyboard.type("New");
+  await page.keyboard.press("Enter");
+  expect(await saved()).toEqual([text.replace("One", "New")]);
+  await shut();
+});
+
+test("a page that is drawn again while the mouse moves and clicks doesn't fail", async () => {
+  // Each round types something that the broken file refuses, so the page is drawn anew under the mouse.
+  const { page, inside, shut } = await editor("<section><p><b>one<p>two</b></section>");
+  for (let round = 0; round < 15; round++) {
+    const target = inside.getByText("two", { exact: true }).first();
+    await target.dblclick();
+    await page.keyboard.type("x");
+    await page.keyboard.press(round % 2 ? "Enter" : "Escape");
+    const box = await page.locator(".stage iframe").boundingBox();
+    for (let step = 0; step < 6; step++) await page.mouse.move(box.x + 20 + step * 30, box.y + 20 + step * 9);
+    await page.mouse.click(box.x + 30, box.y + 20);
+    if (await page.isEnabled("[data-do=undo]")) await page.click("[data-do=undo]");
+  }
+  // Fails when anything was thrown.
+  await shut();
+});
+
+test("a slide isn't added or removed where the file is too broken for it", async () => {
+  const { page, saved, calls, shut } = await editor("<section><h1>One</h1><textarea></section>");
+  await page.click("[data-do=add]");
+  expect(await saved()).toEqual([]);
+  expect((await calls("say"))[0][0]).toContain("broken");
+  expect(await page.textContent(".where")).toBe("1 of 1");
+  await shut();
+});
+
+test("no address on the page or in the PDF says where the page is", async () => {
+  const deck = `<section><h1>Hi</h1><a href="notes.md">near</a> <a href="#x">here</a> <a href="https://example.com/a">web</a>
+    <svg width="60" height="20"><a><set attributeName="href" to="https://example.com/set" begin="0s"/>
+    <animate attributeName="xlink:href" values="/b" dur="1s"/><text y="15">vector</text></a></svg></section>`;
+  const { page, inside, calls, shut, browser } = await editor(deck);
+  const addresses = (all) => all.map((one) => one.href.animVal ?? one.href);
+  expect(new Set(await inside.locator("a").evaluateAll(addresses))).toEqual(new Set(["about:invalid", ""]));
+  await inside.getByText("near").click({ modifiers: ["Control"] });
+  expect(await calls("link")).toEqual([["notes.md"]]);
+  await page.click("[data-do=pdf]");
+  const [[html]] = await calls("pdf");
+  const paper = await browser.newPage();
+  await paper.setContent(html);
+  expect(await paper.locator("a[href]").evaluateAll((all) => all.map((one) => one.href))).toEqual(["https://example.com/a"]);
+  await paper.close();
+  await shut();
+});
+
 test("nothing in the file runs or loads, and nothing leads out of the page", () => misbehaving("slides"));
 
 test("nothing runs or loads while the PDF is made either", async () => {

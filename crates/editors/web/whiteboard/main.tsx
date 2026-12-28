@@ -9,9 +9,21 @@ import {
 import "@excalidraw/excalidraw/index.css"
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types"
 import { createRoot } from "react-dom/client"
-import { connect } from "../frame"
+import { connect, follow, stay } from "../frame"
 import "./style.css"
 
+stay()
+// A library file that is dropped here would bring the library back, which isn't kept (style.css).
+document.addEventListener(
+  "drop",
+  (event) => {
+    if ([...(event.dataTransfer?.files ?? [])].some((file) => file.name.endsWith(".excalidrawlib"))) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  },
+  true,
+)
 let changed = () => {}
 
 async function start(api: ExcalidrawImperativeAPI) {
@@ -32,6 +44,11 @@ async function start(api: ExcalidrawImperativeAPI) {
       })
       if (first && scene.elements.length) api.scrollToContent(scene.elements, { fitToViewport: false })
     },
+    finish() {
+      // Leaving a text takes it in, and Escape ends a line of several parts.
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      if (api.getAppState().multiElement) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    },
     busy() {
       const state = api.getAppState()
       const { newElement, resizingElement, multiElement, editingTextElement, selectionElement } = state
@@ -50,6 +67,11 @@ createRoot(document.getElementById("root")!).render(
     theme="dark"
     aiEnabled={false}
     validateEmbeddable={false}
+    renderEmbeddable={() => <div className="page-in-page">A page is embedded here. It isn't shown.</div>}
+    onLinkOpen={(element, event) => {
+      event.preventDefault()
+      if (element.link) follow(element.link)
+    }}
     UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, export: false, toggleTheme: false } }}
   >
     <MainMenu>

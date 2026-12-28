@@ -15,6 +15,10 @@ use crate::{Answers, Asset, Editor, EditorsHost, State, Told};
 const KEPT: &str = "editors";
 const MOST_KEPT: usize = 200;
 
+/// How long closing waits for the page to finish what the user is in the middle of, in seconds. It is saved through
+/// [`Answers`], and Baku may be busy with a picture before that.
+const LAST_WORDS: f64 = 10.0;
+
 type At = (String, String);
 
 pub struct Part {
@@ -31,6 +35,8 @@ pub struct Part {
     watch: Option<Ticket>,
     /// Why others' changes aren't noticed. Said once.
     blind: Option<String>,
+    /// It is being closed, and until when its page has time.
+    closes: Option<f64>,
 }
 
 impl Part {
@@ -52,24 +58,51 @@ impl Part {
 
 /// Opens the file when `editor` doesn't read its files whole. Returns whether it does this.
 pub fn open<H: EditorsHost>(s: &mut H, editor: &'static dyn Editor, place: &At, new: bool) -> bool {
-    if s.editors().parts.contains_key(place) {
+    if let Some(part) = s.editors_mut().parts.get_mut(place) {
+        part.closes = None;
+        part.page.iter().for_each(|page| page.ask_to_finish(false));
         return true;
     }
     let Some(answers) = editor.answers(&Path::new(&place.0).join(&place.1)) else { return false };
     let assets = editor.page().expect("whoever answers has a page that asks");
     let (answers, turn) = (Some(answers), 1);
-    let part = Part { assets, answers, new, page: None, problem: None, turn, watched: false, watch: None, blind: None };
+    let part = Part {
+        assets,
+        answers,
+        new,
+        page: None,
+        problem: None,
+        turn,
+        watched: false,
+        watch: None,
+        blind: None,
+        closes: None,
+    };
     s.editors_mut().parts.insert(place.clone(), part);
     true
 }
 
+/// Closes the file, if it is one of these, once its page has finished.
+pub fn close<H: EditorsHost>(s: &mut H, place: &At) {
+    let now = s.clock();
+    let parts = &mut s.editors_mut().parts;
+    let Some(part) = parts.get_mut(place) else { return };
+    match part.page.as_ref().filter(|page| page.is_seen()) {
+        Some(page) => {
+            page.ask_to_finish(true);
+            part.closes = Some(now + LAST_WORDS);
+        }
+        None => drop(parts.remove(place)),
+    }
+}
+
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
-    let waker = s.waker();
+    let (now, waker) = (s.clock(), s.waker());
     let kept = s.kept(KEPT).cloned().unwrap_or_default();
     let State { parts, pages, server, .. } = s.editors_mut();
     let (mut watch, mut blind, mut told) = (Vec::new(), Vec::new(), Vec::new());
-    let mut changed = false;
-    for (place, part) in parts {
+    let (mut changed, mut closed) = (false, Vec::new());
+    for (place, part) in parts.iter_mut() {
         if !std::mem::replace(&mut part.watched, true) {
             watch.push(place.clone());
         }
@@ -91,8 +124,20 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
             part.page = Some(page);
         }
         let Some(page) = &part.page else { continue };
+        // Before what was told is taken: nothing comes after that then.
+        let (_, finished) = page.is_busy();
+        if let Some(until) = part.closes {
+            if finished || now >= until {
+                closed.push(place.clone());
+            }
+            tx.wake_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+        }
         page.show(part.turn, "", false);
         told.extend(page.told().into_iter().map(|told| (place.clone(), told)));
+    }
+    for place in closed {
+        parts.remove(&place);
+        changed = true;
     }
     for (place, page) in pages {
         told.extend(page.told().into_iter().map(|told| (place.clone(), told)));

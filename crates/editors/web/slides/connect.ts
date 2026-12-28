@@ -20,13 +20,18 @@ export interface Port {
   pdf(html: string): Promise<string>
 }
 
+let telling: Promise<unknown> = Promise.resolve()
+const tells = (what: object) => void (telling = Promise.all([telling, tell(what)]))
+/** Until the window has all that it was told. */
+export const told = () => telling
+
 /** The port, but for the file. */
 export function port(kept: unknown): Omit<Port, "save" | "typing"> {
   return {
-    comment: (comment) => void tell({ comment }),
-    link: (link) => void tell({ link }),
-    say: (say) => void (say && tell({ say })),
-    keep: (keep) => void tell({ keep }),
+    comment: (comment) => tells({ comment }),
+    link: (link) => tells({ link }),
+    say: (say) => say && tells({ say }),
+    keep: (keep) => tells({ keep }),
     kept: kept ?? undefined,
     ask,
     pdf: print,
@@ -35,6 +40,7 @@ export function port(kept: unknown): Omit<Port, "save" | "typing"> {
 
 export interface Shown {
   show(text: string): void | Promise<void>
+  /** Takes in what is still open: a text that somebody types, and a comment that they haven't sent. */
   finish(): void
 }
 
@@ -50,13 +56,18 @@ export function text(make: (root: HTMLElement, port: Port) => Shown, name: strin
       source = text
       changed()
     },
-    typing: (on) => (types = on),
+    typing(on) {
+      types = on
+      changed()
+    },
   })
-  // Leaving the page keeps what was typed.
-  addEventListener("pagehide", () => shown.finish())
   changed = connect({
     text: () => source,
     busy: () => types,
+    async finish() {
+      shown.finish()
+      await told()
+    },
     show(text) {
       source = text
       shown.show(text)

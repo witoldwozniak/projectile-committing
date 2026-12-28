@@ -1,11 +1,13 @@
 // Connects a page of Data or 3D Builds, whose files aren't read whole. The page asks for what it shows.
 
 import { connect } from "../frame"
-import { type Port, port } from "./connect"
+import { type Port, port, told } from "./connect"
 
 export interface Asks {
   /** The file has changed: ask again. */
   changed(): void | Promise<void>
+  /** Takes in what is still open, and saves it. */
+  finish(): Promise<unknown>
 }
 
 export function parts(make: (root: HTMLElement, port: Port) => Asks, name: string, kept: unknown) {
@@ -13,12 +15,20 @@ export function parts(make: (root: HTMLElement, port: Port) => Asks, name: strin
   root.className = name
   let types = false
   let shown: Asks | undefined
-  connect({
+  const changed = connect({
     text: () => "",
     busy: () => types,
+    async finish() {
+      await shown?.finish()
+      await told()
+    },
     show() {
       if (shown) shown.changed()
-      else shown = make(root, { ...port(kept), save: () => {}, typing: (on) => (types = on) })
+      else shown = make(root, { ...port(kept), save: () => {}, typing(on) {
+          types = on
+          changed()
+        },
+      })
     },
   })
 }

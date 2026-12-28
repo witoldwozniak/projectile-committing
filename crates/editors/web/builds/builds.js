@@ -238,6 +238,8 @@ export function builds(root, port) {
   const round = (value) => Number(value.toFixed(3));
 
   function pick(name) {
+    // A comment that isn't sent yet is on the object that it was typed for.
+    if (name !== picked) sendComment();
     picked = objects.some((one) => one.name === name) ? name : undefined;
     list.querySelectorAll("button").forEach((one) => one.toggleAttribute("aria-current", one.textContent === picked));
     fill();
@@ -318,14 +320,16 @@ export function builds(root, port) {
     document.activeElement?.blur();
   };
   button("remove").onclick = () => change({ remove: true });
-  button("comment").onclick = () => {
+  /** Hands what was typed as a comment to the text box, where it waits for the person to send it. */
+  function sendComment() {
     const text = form.comment.value.trim();
-    if (!text) return;
+    if (!text || !picked) return;
     const { around, up } = eye;
     const from = `seen from ${Math.round(((around % 360) + 360) % 360)}° around and ${Math.round(up)}° up`;
     port.comment({ lines: undefined, about: `Object "${picked}", ${from}`, text });
     form.comment.value = "";
-  };
+  }
+  button("comment").onclick = sendComment;
 
   function take(answer) {
     ({ objects, stamp } = answer);
@@ -353,5 +357,12 @@ export function builds(root, port) {
     await picture();
   }
 
-  return { ready: load(), changed: () => last.then(load), finish: () => { document.activeElement?.blur(); return last; } };
+  /** The page is about to go. Leaving a field saves it. */
+  function finish() {
+    document.activeElement?.blur();
+    sendComment();
+    return last;
+  }
+
+  return { ready: load(), changed: () => last.then(load), finish };
 }
