@@ -1,0 +1,303 @@
+//! 3D Builds: Blender files, which an agent makes with Baku and the display shows as pictures. Baku
+//! (https://github.com/anomalyco/baku) is GPL and a program of its own. It is only called here, by its command `ba`, and
+//! nothing of it is in this app.
+//!
+//! A file that is shown is open in a session of Baku that belongs to the display, apart from those of agents. Turning the
+//! model asks for a new picture from another place. What the user changes, the name, place, turn and size of an object
+//! or that it goes, is done in that session and saved, unless somebody else has saved the file meanwhile.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const ENDINGS: &[&str] = &["blend"];
+
+/// A picture without a graphics card takes seconds. Beyond this, something hangs.
+const LONGEST: Duration = Duration::from_secs(120);
+/// The most points on one side of a picture.
+const LARGEST: u32 = 2048;
+/// How finely a picture without a graphics card is drawn.
+const SAMPLES: &str = "8";
+
+/// What a new build holds.
+const FIRST: &str = "bpy.ops.mesh.primitive_cube_add({size: 2, location: [0, 0, 1]});
+C.object.name = 'Cube';
+bpy.ops.object.light_add({type: 'SUN', location: [4, -4, 6], rotation: [0.7, 0.3, 0.6]});
+C.object.data.energy = 3;";
+
+/// Carries out a [`Change`], which stands before it as `change`.
+const CHANGE: &str = "const object = D.objects.get(change.object);
+if (!object) throw new Error('This object is not there any more.');
+if (change.remove) D.objects.remove(object);
+else {
+  if (change.name) object.name = change.name;
+  if (change.location) object.location = change.location;
+  if (change.scale) object.scale = change.scale;
+  if (change.rotation) { object.rotation_mode = 'XYZ'; object.rotation_euler = change.rotation; }
+}";
+
+/// Where the picture is taken from.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub location: [f64; 3],
+    pub target: [f64; 3],
+    pub up: [f64; 3],
+    /// How much is seen from top to bottom, in degrees.
+    pub fov_v: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Light {
+    /// Plain shapes with a light of the picture's own.
+    Plain,
+    /// The build's own lights and materials.
+    Own,
+}
+
+/// What the user changes about one object. What isn't there stays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Change {
+    pub object: String,
+    pub name: Option<String>,
+    pub location: Option<[f64; 3]>,
+    /// Around X, Y and Z, in radians.
+    pub rotation: Option<[f64; 3]>,
+    pub scale: Option<[f64; 3]>,
+    pub remove: bool,
+}
+
+/// What the page can ask for.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum Ask {
+    /// Which objects there are, and where.
+    Open,
+    Picture { view: View, light: Light, width: u32, height: u32 },
+    /// `stamp` is the one that came with the objects.
+    Change { change: Change, stamp: String },
+}
+
+/// A build that is shown.
+pub struct Build {
+    program: PathBuf,
+    session: String,
+    path: PathBuf,
+    /// The file as the session has it. `None`: it isn't open there.
+    stamp: Option<String>,
+    /// Baku has no graphics card.
+    slow: bool,
+}
+
+impl Build {
+    /// `program` is Baku's command, `ba` when it is installed. Nothing is asked of it yet.
+    pub fn new(program: &Path, path: &Path) -> Build {
+        let sum = path.as_os_str().as_encoded_bytes().iter();
+        let sum = sum.fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+        let session = format!("projectile-{}-{sum:x}", std::process::id());
+        Build { program: program.to_owned(), session, path: path.to_owned(), stamp: None, slow: false }
+    }
+
+    /// Makes a new file with a cube and a light. One that is there already stays as it is.
+    pub fn create(&mut self) -> Result<(), String> {
+        if self.path.exists() {
+            return Ok(());
+        }
+        self.run("session.reset", &[])?;
+        self.run("script.run", &["--code", FIRST])?;
+        self.save(None)
+    }
+
+    /// Answers the page. A picture can take seconds, so it is not for the thread that draws.
+    pub fn answer(&mut self, ask: &Ask) -> Result<Value, String> {
+        // A session ends by itself when Baku stops, so whether it is still there shows only when it is asked.
+        let first = self.try_answer(ask);
+        if first.as_ref().is_err_and(|(lost, _)| *lost) {
+            self.stamp = None;
+            return self.try_answer(ask).map_err(|(_, why)| why);
+        }
+        first.map_err(|(_, why)| why)
+    }
+
+    fn try_answer(&mut self, ask: &Ask) -> Result<Value, (bool, String)> {
+        let fresh = |why: String| (false, why);
+        let now = stamp(&self.path).map_err(fresh)?;
+        if let Ask::Change { stamp, .. } = ask
+            && *stamp != now
+        {
+            return Err(fresh("Somebody else saved this build meanwhile. Look at it as it is now, and try again.".into()));
+        }
+        if self.stamp.as_ref() != Some(&now) {
+            self.run("session.open", &["--path", &self.path.to_string_lossy()]).map_err(fresh)?;
+            self.stamp = Some(now.clone());
+        }
+        match ask {
+            Ask::Open => self.objects(&now),
+            Ask::Picture { view, light, width, height } => self.picture(view, *light, (*width, *height), &now),
+            Ask::Change { change, .. } => {
+                let change = serde_json::to_string(change).expect("a change can be written");
+                // JSON is JavaScript too, so no text of the user can become a part of the program.
+                self.run("script.run", &["--code", &format!("const change = {change};\n{CHANGE}")]).map_err(fresh)?;
+                if let Err(why) = self.save(Some(&now)) {
+                    // The session has what the file hasn't, so the file is opened anew.
+                    self.stamp = None;
+                    return Err(fresh(why));
+                }
+                let now = self.stamp.clone().expect("it was just saved");
+                self.objects(&now)
+            }
+        }
+    }
+
+    fn objects(&self, stamp: &str) -> Result<Value, (bool, String)> {
+        // A session that was lost starts again without anything in it, and so with another file.
+        let about = self.run("session.info", &[]).map_err(|why| (true, why))?;
+        if about["path"].as_str().is_some_and(|open| Path::new(open) != self.path) {
+            return Err((true, "Baku was started again.".into()));
+        }
+        let all = self.run("scene.inspect", &["--detail", "true", "--include_bounds", "true"]).map_err(|why| (true, why))?;
+        let objects = all["objects"].as_array().ok_or((false, "Baku didn't say which objects there are.".to_owned()))?;
+        let objects: Vec<_> = objects
+            .iter()
+            .map(|one| {
+                json!({
+                    "name": one["name"], "type": one["type"], "location": one["location"],
+                    "rotation": one["rotation_euler"], "scale": one["scale"],
+                    "bounds": one["world_bbox"], "hidden": one["hide_render"],
+                })
+            })
+            .collect();
+        Ok(json!({ "objects": objects, "stamp": stamp }))
+    }
+
+    fn picture(&mut self, view: &View, light: Light, size: (u32, u32), stamp: &str) -> Result<Value, (bool, String)> {
+        let folder = Folder::new().map_err(|why| (false, why))?;
+        let picture = folder.0.join("view.png");
+        let view = serde_json::to_string(view).expect("a view can be written");
+        let (width, height) = (size.0.clamp(16, LARGEST).to_string(), size.1.clamp(16, LARGEST).to_string());
+        let path = picture.to_string_lossy().into_owned();
+        let same = ["--view", &view, "--width", &width, "--height", &height, "--path", &path, "--attach", "none"];
+        let quick = ["--preset", if light == Light::Plain { "workbench" } else { "eevee_fast" }];
+        let slow = ["--engine", "CYCLES", "--samples", SAMPLES];
+        if !self.slow {
+            match self.run("render.frame", &[&same[..], &quick].concat()) {
+                Ok(_) => {}
+                Err(why) if why.contains("need the GPU") => self.slow = true,
+                Err(why) => return Err((true, why)),
+            }
+        }
+        if self.slow {
+            self.run("render.frame", &[&same[..], &slow].concat()).map_err(|why| (true, why))?;
+        }
+        let bytes = std::fs::read(&picture).map_err(|error| (false, format!("Baku made no picture: {error}")))?;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(json!({ "picture": format!("data:image/png;base64,{data}"), "slow": self.slow, "stamp": stamp }))
+    }
+
+    /// Writes what the session has in place of the file, which still has to be the one with the stamp `from`.
+    fn save(&mut self, from: Option<&str>) -> Result<(), String> {
+        // Beside the file, so that it can take its place in one step.
+        let name = self.path.file_name().ok_or("The build has no name.")?.to_string_lossy();
+        let beside = self.path.with_file_name(format!(".{name}.{}.blend", std::process::id()));
+        let saved = self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).and_then(|_| {
+            if stamp(&self.path).ok().as_deref() != from {
+                return Err("Somebody else saved this build meanwhile, so your change was left out.".to_owned());
+            }
+            std::fs::rename(&beside, &self.path).map_err(|error| format!("The build couldn't be saved: {error}"))
+        });
+        if saved.is_err() {
+            // There may be none, when Baku couldn't write it.
+            let _ = std::fs::remove_file(&beside);
+        }
+        saved?;
+        self.stamp = from.map(|_| stamp(&self.path)).transpose()?;
+        Ok(())
+    }
+
+    fn run(&self, command: &str, arguments: &[&str]) -> Result<Value, String> {
+        let mut child = Command::new(&self.program)
+            .args(["--session", &self.session, command])
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    "3D Builds need Baku, which isn't installed. It is at https://github.com/anomalyco/baku.".to_owned()
+                }
+                _ => format!("Baku didn't start: {error}"),
+            })?;
+        // An answer comes on one of them, and an error on the other. Both are read, so that neither gets full.
+        let out = reads(child.stdout.take().expect("it is piped"));
+        let errors = reads(child.stderr.take().expect("it is piped"));
+        let start = Instant::now();
+        while child.try_wait().map_err(|error| error.to_string())?.is_none() {
+            if start.elapsed() > LONGEST {
+                child.kill().and_then(|()| child.wait()).map_err(|error| error.to_string())?;
+                return Err("Baku took too long and was stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let [out, errors] = [out, errors].map(|one| one.join().expect("reading doesn't panic"));
+        let (out, errors) = (out.map_err(|error| error.to_string())?, errors.map_err(|error| error.to_string())?);
+        let said = if out.trim().is_empty() { errors } else { out };
+        let said: Value = serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))?;
+        match said["error"]["message"].as_str() {
+            Some(why) => Err(why.rsplit("Error: ").next().unwrap_or(why).to_owned()),
+            None => Ok(said),
+        }
+    }
+}
+
+impl Drop for Build {
+    fn drop(&mut self) {
+        if self.stamp.is_some() {
+            // Nothing is lost when this fails: the session ends by itself after a while.
+            let _ = self.run("session.shutdown", &[]);
+        }
+    }
+}
+
+fn reads(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<std::io::Result<String>> {
+    std::thread::spawn(move || {
+        let mut said = String::new();
+        from.read_to_string(&mut said).map(|_| said)
+    })
+}
+
+/// A folder of the picture's own, which goes with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Result<Folder, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("projectile-build-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let path = std::env::temp_dir().join(name);
+        // Fails when somebody else has made it, so nobody can put a link there.
+        std::fs::create_dir(&path).map_err(|error| format!("There is no place for a picture: {error}"))?;
+        Ok(Folder(path))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stamp(path: &Path) -> Result<String, String> {
+    let about = std::fs::metadata(path).and_then(|about| Ok((about.len(), about.modified()?)));
+    let (size, at) = about.map_err(|error| format!("{} can't be read: {error}", path.display()))?;
+    Ok(format!("{}-{size}", at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos()))
+}
+
+#[cfg(test)]
+mod tests;

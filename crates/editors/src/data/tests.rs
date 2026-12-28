@@ -30,7 +30,7 @@ impl Temp {
             *was = serde_json::from_value(rows["rows"][0][*column].clone()).unwrap();
         }
         let stamp = reader.stamp.clone();
-        let answer = reader.answer(&Ask::Change { table: String::new(), change, id: None, stamp })?;
+        let answer = reader.answer(&Ask::Change { change, stamp })?;
         Ok(answer["text"].as_str().unwrap().to_owned())
     }
 }
@@ -148,29 +148,23 @@ fn database() -> Temp {
 }
 
 #[test]
-fn a_database_is_changed_one_cell_at_a_time() {
+fn a_database_is_looked_at_and_never_changed() {
     let file = database();
+    let before = fs::read(&file.0).unwrap();
     let mut reader = file.reader();
     let open = reader.answer(&Ask::Open { table: None }).unwrap();
     assert_eq!((&open["tables"], &open["count"]), (&json!(["odd \"name", "small"]), &json!(2)));
-    let table = "odd \"name".to_owned();
-    let mut ask = |change, id| reader.answer(&Ask::Change { table: table.clone(), change, id, stamp: String::new() });
-    let change = |column, was: Cell, to: &str| Change::Set { row: Some(0), column, was, to: to.into() };
-    ask(change(1, Cell::Text("007".into()), "008"), Some(3)).unwrap();
-    ask(change(1, Cell::Null, "009"), Some(9)).unwrap();
-    ask(change(2, Cell::Number("2".into()), "4"), Some(9)).unwrap();
-    // Somebody else was faster.
-    assert!(ask(change(2, Cell::Number("2".into()), "5"), Some(9)).unwrap_err().contains("somebody else"));
-    ask(Change::AddRow, None).unwrap();
-    ask(Change::RemoveRow { row: 0 }, Some(10)).unwrap();
-    let rows = reader.answer(&Ask::Rows { table: table.clone(), first: 0, count: 9 }).unwrap();
-    assert_eq!(rows["ids"], json!([3, 9]));
-    assert_eq!(rows["rows"][0], json!([{"number": "3"}, {"text": "008"}, {"number": "1.5"}, {"odd": "2 bytes"}]));
-    assert_eq!(rows["rows"][1], json!([{"number": "9"}, {"text": "009"}, {"number": "4"}, "null"]));
+    assert_eq!(open["changes"], false);
+    let rows = reader.answer(&Ask::Rows { table: "odd \"name".into(), first: 0, count: 9 }).unwrap();
+    assert_eq!(rows["rows"][0], json!([{"number": "3"}, {"text": "007"}, {"number": "1.5"}, {"odd": "2 bytes"}]));
+    assert_eq!(rows["rows"][1], json!([{"number": "9"}, "null", {"number": "2"}, "null"]));
+    let view = reader.answer(&Ask::Rows { table: "small".into(), first: 1, count: 9 }).unwrap();
+    assert_eq!(view["rows"], json!([["null"]]));
     let gone = Ask::Rows { table: "x; DROP TABLE y".into(), first: 0, count: 1 };
     assert!(reader.answer(&gone).unwrap_err().contains("no table"));
-    let view = Ask::Change { table: "small".into(), change: Change::AddRow, id: None, stamp: String::new() };
-    assert!(reader.answer(&view).is_err());
+    let change = Ask::Change { change: Change::AddRow, stamp: reader.stamp.clone() };
+    assert!(reader.answer(&change).unwrap_err().contains("only be looked at"));
+    assert_eq!(fs::read(&file.0).unwrap(), before);
 }
 
 fn chart(form: &str, x: &str, y: &[&str], how: &str) -> Ask {
@@ -204,12 +198,12 @@ fn an_agents_change_is_seen_and_never_overwritten() {
     let mut reader = file.reader();
     let stamp = reader.stamp.clone();
     fs::write(&file.0, "a,b\n1,2\n3,4\n").unwrap();
-    let change = Ask::Change { table: String::new(), change: set(Some(0), 0, "9"), id: None, stamp };
+    let change = Ask::Change { change: set(Some(0), 0, "9"), stamp };
     assert!(reader.answer(&change).unwrap_err().contains("somebody else"));
     assert_eq!(reader.answer(&Ask::Open { table: None }).unwrap()["count"], 2);
     // Also one that asks from the file as it is, but saw something else in the cell.
     let set = Change::Set { row: Some(1), column: 0, was: Cell::Number("1".into()), to: "9".into() };
-    let change = Ask::Change { table: String::new(), change: set, id: None, stamp: reader.stamp.clone() };
+    let change = Ask::Change { change: set, stamp: reader.stamp.clone() };
     assert!(reader.answer(&change).unwrap_err().contains("isn't what it was"));
 }
 
@@ -235,6 +229,6 @@ fn a_large_file_is_never_in_memory() {
     assert_eq!(last["rows"][0][0], json!({"number": "149999"}));
     reader.answer(&chart("line", "number", &["number"], "mean")).unwrap();
     assert!(most() - before < size / 10, "{} of {size}", most() - before);
-    let change = Ask::Change { table: String::new(), change: Change::AddRow, id: None, stamp: reader.stamp.clone() };
+    let change = Ask::Change { change: Change::AddRow, stamp: reader.stamp.clone() };
     assert!(reader.answer(&change).unwrap_err().contains("larger than 8 MB"));
 }

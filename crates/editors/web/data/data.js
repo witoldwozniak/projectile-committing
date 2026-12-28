@@ -112,7 +112,7 @@ export function data(root, port) {
     const from = blocks;
     entry.wait = port.ask({ ask: "rows", table: open.table, first: block * BLOCK, count: BLOCK }).then(
       (answer) => {
-        Object.assign(entry, { rows: answer.rows, ids: answer.ids, stamp: answer.stamp });
+        entry.rows = answer.rows;
         if (from === blocks) paint();
         // The file has changed since it was opened, and nobody said so yet.
         if (from === blocks && answer.stamp !== open.stamp) load();
@@ -234,7 +234,7 @@ export function data(root, port) {
     if (typed === undefined) field.select();
     port.typing?.(true);
     const now = field;
-    const at = { ...picked, id: idOf(picked.row), stamp: open.stamp };
+    const at = { ...picked, stamp: open.stamp };
     const done = (keep) => {
       if (field !== now) return;
       field = undefined;
@@ -244,7 +244,7 @@ export function data(root, port) {
       port.typing?.(false);
       table.focus({ preventScroll: true });
       if (keep && text !== before) {
-        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at);
+        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp);
       } else paint();
     };
     now.addEventListener("blur", () => done(true));
@@ -261,18 +261,16 @@ export function data(root, port) {
     });
   }
 
-  const idOf = (row) => blocks.get(Math.floor(row / BLOCK))?.ids?.[row % BLOCK] ?? null;
-
   let last = Promise.resolve();
   /** What the file was before a change of ours, and what it is since. */
   const ours = new Map();
   /** One change after the other. Each is made from the file as the one before it left it. */
-  function change(what, { id = null, stamp = open.stamp } = {}) {
+  function change(what, stamp = open.stamp) {
     last = last.then(async () => {
       let from = stamp;
       while (ours.has(from)) from = ours.get(from);
       try {
-        const answer = await port.ask({ ask: "change", table: open.table, change: what, id, stamp: from });
+        const answer = await port.ask({ ask: "change", change: what, stamp: from });
         if (answer.stamp !== from) ours.set(from, answer.stamp);
       } catch (problem) {
         port.say(problem.message);
@@ -399,7 +397,7 @@ export function data(root, port) {
     pick(-1, open.columns.length - 1);
     edit();
   };
-  button("remove").onclick = () => change({ remove_row: { row: picked.row } }, { id: idOf(picked.row) });
+  button("remove").onclick = () => change({ remove_row: { row: picked.row } });
   button("comment").onclick = () => {
     bar.hidden = false;
     bar.querySelector("textarea").focus();
@@ -451,7 +449,7 @@ export function data(root, port) {
     } else if (event.key === "Delete" || event.key === "Backspace") {
       const cell = picked.row >= 0 && cellAt(picked.row, picked.column);
       if (cell && open.changes && wordsOf(cell) !== "" && kindOf(cell) !== "odd") {
-        change({ set: { row: picked.row, column: picked.column, was: cell, to: "" } }, { id: idOf(picked.row) });
+        change({ set: { row: picked.row, column: picked.column, was: cell, to: "" } });
       }
     } else if (event.key.length === 1 && !control && !event.altKey) {
       event.preventDefault();

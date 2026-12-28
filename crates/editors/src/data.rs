@@ -3,8 +3,8 @@
 //! where every 256th row starts and reads from there, and a chart is counted up while the file passes by.
 //!
 //! A change to a CSV or JSON file comes back as the new text, which goes the way of every other change
-//! ([`types::Command::Write`]). A database is changed by one statement, which does nothing when the cell isn't what the
-//! person saw.
+//! ([`types::Command::Write`]). A database can only be looked at: it comes from an agent, so it is never opened for
+//! writing. The user comments on it instead.
 
 mod chart;
 mod records;
@@ -102,7 +102,7 @@ pub enum Ask {
     Rows { table: String, first: u64, count: usize },
     Chart { table: String, chart: chart::Chart },
     /// `stamp` is the one that came with the rows.
-    Change { table: String, change: Change, id: Option<i64>, stamp: String },
+    Change { change: Change, stamp: String },
 }
 
 enum Kind {
@@ -139,19 +139,19 @@ impl Reader {
             (Ask::Open { table }, Kind::Database(database)) => {
                 let names: Vec<_> = database.tables.iter().map(|(name, _)| name).collect();
                 let named = table.as_ref().and_then(|table| database.tables.iter().find(|(name, _)| name == table));
-                let Some((table, changes)) = named.or(database.tables.first()) else {
+                let Some((table, _)) = named.or(database.tables.first()) else {
                     return Ok(json!({ "tables": [], "table": "", "columns": [], "count": 0, "stamp": self.stamp, "changes": false }));
                 };
                 let shown = database.shown(path, table)?;
-                Ok(json!({ "tables": names, "table": table, "columns": shown.columns, "count": shown.count, "stamp": self.stamp, "changes": changes }))
+                Ok(json!({ "tables": names, "table": table, "columns": shown.columns, "count": shown.count, "stamp": self.stamp, "changes": false }))
             }
             (Ask::Rows { first, count, .. }, Kind::Text(text)) => {
                 Ok(json!({ "rows": text.rows(path, *first, (*count).min(PAGE))?, "stamp": self.stamp }))
             }
             (Ask::Rows { table, first, count }, Kind::Database(database)) => {
                 let columns = database.shown(path, table)?.columns;
-                let (ids, rows) = database.rows(path, table, &columns, *first, (*count).min(PAGE))?;
-                Ok(json!({ "rows": rows, "ids": ids, "stamp": self.stamp }))
+                let rows = database.rows(path, table, &columns, *first, (*count).min(PAGE))?;
+                Ok(json!({ "rows": rows, "stamp": self.stamp }))
             }
             (Ask::Chart { chart, .. }, Kind::Text(text)) => {
                 let names: Vec<_> = text.columns().into_iter().map(|column| column.name).collect();
@@ -174,10 +174,8 @@ impl Reader {
                 Err("The file was changed by somebody else meanwhile. Look at it as it is now, and try again.".into())
             }
             (Ask::Change { change, .. }, Kind::Text(text)) => Ok(json!({ "text": text.changed(path, change)? })),
-            (Ask::Change { table, change, id, .. }, Kind::Database(database)) => {
-                let columns = database.shown(path, table)?.columns;
-                database.change(path, table, &columns, *id, change)?;
-                Ok(json!({ "done": true }))
+            (Ask::Change { .. }, Kind::Database(_)) => {
+                Err("A database can only be looked at here. Ask the agent to change it.".into())
             }
         }
     }
