@@ -1,6 +1,6 @@
 //! Draws a page: its paper, its tiles, what the search found and what is selected.
 
-use look::{Look, motion, text};
+use look::{Look, corner, motion, space, text};
 use reader_core::{Document, Rect, TileKey, TileKind};
 use rune::{El, Spring, el};
 
@@ -71,11 +71,18 @@ pub fn page(look: &Look, viewer: &Viewer, doc: &Document, at: usize) -> El {
         e = e.children(hit.rects.iter().map(mark));
     }
     if let Some(selection) = &view.selection
-        && let Ok(words) = doc.text_page(at)
+        && let Some(words) = viewer.read.get(&at).and_then(|read| read.words.as_ref())
         && let Some(range) = selection.page_range(at, words.chars.len())
     {
         let mark = |rect: Rect| place(el(), scaled(&rect, zoom)).fill(look.accent.alpha(0.35));
         e = e.children(words.range_rects(range).into_iter().map(mark));
+    }
+    let stopped = viewer.tiles.iter().any(|(key, shown)| key.page as usize == at && shown.cut);
+    if stopped || viewer.read.get(&at).is_some_and(|read| read.too_large) {
+        let words = rune::text("This page is too much to draw, so something is missing here.").font(text::SMALL);
+        let words =
+            el().key("cut").absolute(space::S, space::S).px(space::S).py(space::XS).child(words.color(look.text));
+        e = e.child(words.radius(corner::ROW).fill(look.raised));
     }
     e
 }

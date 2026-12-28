@@ -38,8 +38,20 @@ pub struct Search {
     found: Option<Receiver<Found>>,
     resolve: Option<Lane<usize>>,
     pub done: bool,
+    /// The marked match has to be looked up before the view can go to it.
+    awaits: bool,
     /// The search for newer words, which takes this one's place with its first match.
     pub next: Option<(Box<Search>, Instant)>,
+}
+
+/// What came of a search since the last frame.
+#[derive(Default)]
+pub struct Heard {
+    pub news: bool,
+    /// The first match is there.
+    pub first: bool,
+    /// The page of the marked match and how far down it is, when that is known only now.
+    pub place: Option<(usize, f32)>,
 }
 
 /// Ends the work of a search when nobody needs it any more.
@@ -131,20 +143,24 @@ impl Search {
         });
     }
 
-    /// Takes in what was found. Returns whether something changed, and whether the first match came. `seen` are the
-    /// pages on screen.
-    pub fn drain(&mut self, seen: RangeInclusive<usize>, pages: usize) -> (bool, bool) {
+    /// Whether it is still looking up where the marked match is.
+    pub fn looks_up(&self) -> bool {
+        self.awaits
+    }
+
+    /// Takes in what was found. `seen` are the pages on screen.
+    pub fn drain(&mut self, seen: RangeInclusive<usize>, pages: usize) -> Heard {
         let search = self.next.as_ref().map_or(&*self, |(next, _)| next);
-        let Some(found) = &search.found else { return (false, false) };
+        let Some(found) = &search.found else { return Heard::default() };
         let found: Vec<Found> = found.try_iter().collect();
         if found.is_empty() {
-            return (false, false);
+            return Heard::default();
         }
         if let Some((next, started)) = self.next.take() {
             let nothing_yet = !found.iter().any(|found| matches!(found, Found::Page(..) | Found::Done(_)));
             if nothing_yet && started.elapsed() < HOLD {
                 self.next = Some((next, started));
-                return (false, false);
+                return Heard::default();
             }
             *self = *next;
         }
@@ -168,11 +184,20 @@ impl Search {
                 }
             }
         }
-        (true, first && self.current.is_none())
+        let place = self.awaits.then(|| self.top()).flatten();
+        self.awaits &= place.is_none();
+        Heard { news: true, first: first && self.current.is_none(), place }
     }
 
-    /// Marks the next match or the one before, seen from `page`. Returns its page and how far down it is.
-    pub fn step(&mut self, doc: &Document, page: usize, forward: bool) -> Option<(usize, Option<f32>)> {
+    /// The page of the marked match and how far down it is, once that was looked up.
+    fn top(&self) -> Option<(usize, f32)> {
+        let (page, nth) = self.current?;
+        Some((page, self.places.get(&page)?.get(nth).and_then(|hit| hit.rects.first()).map_or(0.0, |rect| rect.y0)))
+    }
+
+    /// Marks the next match or the one before, seen from `page`. Returns its page and how far down it is, if that is
+    /// known. Otherwise [`Self::drain`] brings it.
+    pub fn step(&mut self, page: usize, forward: bool) -> Option<(usize, Option<f32>)> {
         let (&first, _) = self.pages.first_key_value()?;
         let (&last, &in_last) = self.pages.last_key_value()?;
         let after = |page: usize| self.pages.range(page..).next().map_or(first, |(page, _)| *page);
@@ -192,15 +217,10 @@ impl Search {
             Some((page, nth)) => (page, nth - 1),
         };
         self.current = Some(to);
-        let (page, nth) = to;
-        if !self.places.contains_key(&page)
-            && let Ok(query) = Query::new(&self.query, SearchOptions::default())
-        {
-            self.asked.insert(page);
-            self.places.insert(page, places(doc, &query, page).unwrap_or_default());
-        }
-        let top = self.hits_on(page).get(nth).and_then(|hit| hit.rects.first()).map(|rect| rect.y0);
-        Some((page, top))
+        self.want(to.0);
+        let top = self.top().map(|(_, top)| top);
+        self.awaits = top.is_none();
+        Some((to.0, top))
     }
 }
 

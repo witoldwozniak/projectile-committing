@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use reader_core::{Document, PageRenderer, Rect, RenderRequest, TILE, Tile, TileJob, TileKey, TileKind};
+use reader_core::{Document, PageRenderer, Rect, TILE, Tile, TileJob, TileKey, TileKind};
 use rune::{Color, Pixels};
 
 use super::camera::{Camera, VisKey};
@@ -59,7 +59,7 @@ pub struct Plan {
 }
 
 /// What to draw for a view of `doc` laid out as `l` and scrolled to `scroll`.
-fn plan_view(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32) -> Plan {
+pub fn plan(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32) -> Plan {
     let (vw, vh) = (viewport[0], viewport[1]);
     let zoom = l.zoom;
     let rs = zoom * scale;
@@ -161,6 +161,8 @@ pub struct Shown {
     pub solid: Color,
     /// From another zoom's display list; replaced when the exact tile lands.
     pub provisional: bool,
+    /// Drawing it was stopped, because it took too much.
+    pub cut: bool,
     pub x: u32,
     pub y: u32,
     pub w: u32,
@@ -168,45 +170,6 @@ pub struct Shown {
     /// The tile taken out of the renderer's cache for these pixels (its `data` moved into
     /// `px`), to give them back when the view lets go; none for a copy.
     pub lent: Option<Arc<Tile>>,
-}
-
-/// A short PDF can fit in the browser's tile budget even at a high zoom.
-/// Plan the viewport first, then keep the rest at exact scale: reversing
-/// direction now moves only the live offset, not a row of 1 MiB textures.
-pub fn resident(l: &Layout, scale: f32) -> bool {
-    if !cfg!(target_arch = "wasm32") || l.is_empty() || l.len() > 2 {
-        return false;
-    }
-    let rs = l.zoom * scale;
-    let mut tiles = 0u64;
-    for &size in l.sizes.iter() {
-        let (w, h) = RenderRequest::full_pixels(size, rs);
-        tiles += u64::from(w.div_ceil(TILE)) * u64::from(h.div_ceil(TILE));
-    }
-    tiles <= 72
-}
-
-/// [`plan_view`], and all the rest of a file that is [`resident`].
-pub fn plan(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32) -> Plan {
-    let mut p = plan_view(doc, l, scroll, viewport, scale);
-    if resident(l, scale) {
-        let rs = l.zoom * scale;
-        let generation = doc.layer_generation();
-        // Read-ahead jobs already in the queue also stay on loan to the view.
-        p.show.extend(p.jobs.iter().map(|job| job.key));
-        for (i, &size) in l.sizes.iter().enumerate() {
-            let (w, h) = RenderRequest::full_pixels(size, rs);
-            for row in 0..h.div_ceil(TILE) {
-                for col in 0..w.div_ceil(TILE) {
-                    let key = TileKey::tile(doc.id(), i, rs, col, row).with_layers(generation);
-                    if p.show.insert(key) {
-                        p.jobs.push(TileJob { doc: doc.clone(), key });
-                    }
-                }
-            }
-        }
-    }
-    p
 }
 
 /// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
@@ -219,11 +182,7 @@ pub fn vis_key(v: &Camera, viewport: [f32; 2], scale: f32) -> VisKey {
         first: vis.start,
         last: vis.end,
         current: v.current_page(viewport),
-        cell: if resident(l, scale) {
-            (0, 0)
-        } else {
-            ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32)
-        },
+        cell: ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32),
     }
 }
 
@@ -269,6 +228,7 @@ pub fn show_landed(
                     px: None,
                     solid,
                     provisional: t.provisional(),
+                    cut: t.bitmap.truncated,
                     x: t.x,
                     y: t.y,
                     w: t.bitmap.width,
@@ -286,6 +246,7 @@ pub fn show_landed(
                 px: Some(px),
                 solid,
                 provisional: t.provisional(),
+                cut: t.bitmap.truncated,
                 x: t.x,
                 y: t.y,
                 w: t.bitmap.width,

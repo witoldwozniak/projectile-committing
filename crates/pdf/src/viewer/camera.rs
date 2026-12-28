@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use look::motion;
-use reader_core::{Document, Point, Selection, Size};
+use reader_core::{Point, Selection, Size};
 use rune::time::Instant;
 use rune::{GesturePhase, Live, Spring, WheelEvent};
 
 use super::layout::{GAP, Layout, MAX_ZOOM, MIN_ZOOM};
-use super::nav::{Nav, Spot};
+use super::nav::Spot;
 
 /// The spring a pull past the ends returns on (the view's offset binding).
 pub const RETURN: Spring = motion::GLIDE;
@@ -121,14 +121,6 @@ impl BarTrack {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-struct Notch {
-    start: Instant,
-    from: [f32; 2],
-    last: [f32; 2],
-    to: [f32; 2],
-}
-
 /// What of the document the view shows: zoom, scroll, pinch and rubber band, selection, and the way back and forward.
 pub struct Camera {
     pub layout: Layout,
@@ -150,10 +142,6 @@ pub struct Camera {
     pub gesture: Gesture,
     // Pixel wheel deltas can be smaller than one device pixel. Snap the
     // displayed position, carrying the fractional remainder into the next event.
-    #[cfg(target_arch = "wasm32")]
-    wheel_fraction: [f32; 2],
-    #[cfg(target_arch = "wasm32")]
-    notch: Option<Notch>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
     pub bars: [Live<[f32; 4]>; 2],
@@ -166,8 +154,6 @@ pub struct Camera {
     pub bar_press: Option<(usize, f32)>,
     pub selection: Option<Selection>,
     pub vis: VisKey,
-    /// Back and Forward history and per-page link cache.
-    pub nav: Nav,
 }
 
 impl Default for Camera {
@@ -189,10 +175,6 @@ impl Camera {
             scale: Live::new(1.0),
             over: [0.0, 0.0],
             gesture: Gesture::Idle,
-            #[cfg(target_arch = "wasm32")]
-            wheel_fraction: [0.; 2],
-            #[cfg(target_arch = "wasm32")]
-            notch: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
             bar_near: false,
@@ -200,7 +182,6 @@ impl Camera {
             bar_press: None,
             selection: None,
             vis: VisKey::default(),
-            nav: Nav::default(),
         }
     }
 
@@ -254,10 +235,6 @@ impl Camera {
 
     /// Clamp the scroll to the content and push it to the live offset, on whole device pixels.
     pub fn apply_scroll(&mut self, viewport: [f32; 2], scale: f32) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.wheel_fraction = [0.; 2];
-        }
         let scale = scale.max(0.1);
         let maxx = (self.layout.width - viewport[0]).max(0.0);
         let maxy = (self.layout.height - viewport[1]).max(0.0);
@@ -285,65 +262,10 @@ impl Camera {
 
     /// Ease discrete wheel steps in the actual camera, so hit tests and
     /// rendered positions agree even when a press interrupts the movement.
-    #[cfg(target_arch = "wasm32")]
-    pub fn step_notch(&mut self, viewport: [f32; 2], scale: f32, tx: &mut rune::Tx) -> bool {
-        let Some(mut n) = self.notch.take() else { return false };
-        if n.last != self.scroll || self.pinch != 1. {
-            return false;
-        }
-        let elapsed = n.start.elapsed().as_secs_f32();
-        let curve = rune::WheelCurve::FAST_START_SPRING;
-        for i in 0..2 {
-            self.scroll[i] = if elapsed >= 0.24 { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed).0 };
-        }
-        self.apply_scroll(viewport, scale);
-        let changed = n.last != self.scroll;
-        if elapsed < 0.24 && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
-            n.last = self.scroll;
-            self.notch = Some(n);
-            tx.wake_after(Duration::ZERO);
-        }
-        changed
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn stop_notch(&mut self) {
-        self.notch = None;
-    }
 
     /// A trackpad's scroll by `d` content points.
     pub fn wheel(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32) {
         let now = Instant::now();
-        #[cfg(target_arch = "wasm32")]
-        if e.notch && !e.touch && !e.momentum {
-            let mut to = self.scroll;
-            if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll) {
-                for i in 0..2 {
-                    if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
-                        to[i] = n.to[i];
-                    }
-                }
-            }
-            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
-                to[i] = (to[i] + d[i]).clamp(0., (len - viewport[i]).max(0.));
-            }
-            // Begin on the input frame. Only the remaining distance eases.
-            self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
-            self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to });
-            return;
-        }
-        #[cfg(target_arch = "wasm32")]
-        if e.precise && !e.notch {
-            self.stop_notch();
-            // DOM pixel deltas already include the OS's acceleration and
-            // momentum. Do not latch an axis or run another gesture curve.
-            let wanted: [f32; 2] = std::array::from_fn(|i| self.scroll[i] + self.wheel_fraction[i] + d[i]);
-            self.pan([wanted[0] - self.scroll[0], wanted[1] - self.scroll[1]], false, viewport, scale);
-            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
-                self.wheel_fraction[i] = wanted[i].clamp(0., (len - viewport[i]).max(0.)) - self.scroll[i];
-            }
-            return;
-        }
         if e.momentum {
             match self.gesture {
                 Gesture::Return { .. } => return,
@@ -586,14 +508,5 @@ impl Camera {
     /// Map a viewport-local point `(x, y)` to `(page_index, page_space_point)`.
     pub fn hit_page(&self, x: f32, y: f32) -> (usize, Point) {
         self.layout.to_page(Point::new(self.scroll[0] + x, self.scroll[1] + y))
-    }
-
-    /// The link at viewport-local `(x, y)` in `doc`, if any.
-    pub fn link_at(&mut self, doc: &Document, x: f32, y: f32) -> Option<reader_core::PageLink> {
-        if self.layout.is_empty() || self.pinch != 1.0 {
-            return None;
-        }
-        let (page, pt) = self.layout.to_page(Point::new(self.scroll[0] + x, self.scroll[1] + y));
-        self.nav.link_at_point(doc, page, [pt.x as f64, pt.y as f64])
     }
 }

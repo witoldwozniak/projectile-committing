@@ -1,9 +1,7 @@
-//! Navigation history (Back and Forward) and per-page link cache for a PDF view.
+//! The way back and forward in a document.
 
 use super::camera::Fit;
-use reader_core::{Document, LinkTarget, PageLink};
-use std::collections::{HashMap, VecDeque};
-use std::rc::Rc;
+use std::collections::VecDeque;
 
 /// Places kept to go back to.
 const KEEP: usize = 100;
@@ -77,45 +75,5 @@ impl History {
         self.back.push_back(here);
         self.run = None;
         Some(to)
-    }
-}
-
-/// A view's history, its pages' links (keyed by the document shown: an edit shows a new one) and
-/// the link the pointer is over.
-#[derive(Default)]
-pub struct Nav {
-    pub history: History,
-    links: HashMap<(u64, usize), Rc<Vec<PageLink>>>,
-    pub over_link: Option<LinkTarget>,
-}
-
-impl Nav {
-    /// Links on `page` of `doc`, cached per `(doc.id(), page)`.
-    pub fn links_for(&mut self, doc: &Document, page: usize) -> Rc<Vec<PageLink>> {
-        let key = (doc.id(), page);
-        if let Some(l) = self.links.get(&key) {
-            return l.clone();
-        }
-        // Keep only the current document's links and bound the cache size across long grids.
-        self.links.retain(|k, _| k.0 == key.0);
-        if self.links.len() >= 64 {
-            self.links.clear();
-        }
-        let l = Rc::new(doc.links(page));
-        self.links.insert(key, l.clone());
-        l
-    }
-
-    /// The link at page-space point `pt` on `page` of `doc`, if any.
-    pub fn link_at_point(&mut self, doc: &Document, page: usize, pt: [f64; 2]) -> Option<PageLink> {
-        self.links_for(doc, page)
-            .iter()
-            .find(|l| {
-                pt[0] >= l.rect[0] as f64
-                    && pt[0] <= l.rect[2] as f64
-                    && pt[1] >= l.rect[1] as f64
-                    && pt[1] <= l.rect[3] as f64
-            })
-            .cloned()
     }
 }

@@ -186,3 +186,98 @@ pub fn locked() -> Vec<u8> {
     let open = String::from_utf8(long(1)).expect("it is plain text");
     open.replace("trailer\n<< ", &format!("trailer\n<< {lock} ")).into_bytes()
 }
+
+/// How a file that is made to do harm ends.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub enum Ends {
+    /// It is shown like any other.
+    Shown,
+    /// Its last page says that something is missing.
+    Noted,
+    /// It isn't opened.
+    Refused,
+}
+
+/// Files made to do harm: what each does, the file, and how that ends.
+#[cfg(test)]
+pub fn hostile() -> Vec<(&'static str, Vec<u8>, Ends)> {
+    use std::io::Write;
+
+    fn packed(bytes: &[u8]) -> Vec<u8> {
+        let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        packer.write_all(bytes).expect("into memory");
+        packer.finish().expect("into memory")
+    }
+    /// More than a GiB of `byte`, packed twice into a few kilobytes.
+    fn bomb(byte: u8) -> Vec<u8> {
+        let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let piece = vec![byte; 1 << 20];
+        (0..1100).for_each(|_| packer.write_all(&piece).expect("into memory"));
+        packed(&packer.finish().expect("into memory"))
+    }
+    const TWICE: &str = "/Filter [/FlateDecode /FlateDecode]";
+    /// Eight good pages, and then one with `resources` that draws `content`.
+    fn one(make: impl Fn(&mut Writer) -> (String, usize)) -> Vec<u8> {
+        let mut writer = Writer::default();
+        let parent = writer.add("");
+        let (resources, content) = make(&mut writer);
+        let page = writer.add(format!(
+            "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 595 842] /Resources << {resources} >> \
+             /Contents {content} 0 R >>"
+        ));
+        let empty = format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 595 842] >>");
+        let mut pages: Vec<usize> = (0..8).map(|_| writer.add(empty.clone())).collect();
+        pages.push(page);
+        writer.finish(parent, &pages)
+    }
+    /// [`long`] with other words in it.
+    fn changed(from: &str, to: &str) -> Vec<u8> {
+        let whole = String::from_utf8(long(3)).expect("it is plain text");
+        assert!(whole.contains(from), "{from}");
+        whole.replace(from, to).into_bytes()
+    }
+
+    // Packing takes seconds, so both are made at once.
+    let (commands, spaces) = std::thread::scope(|scope| {
+        let spaces = scope.spawn(|| bomb(b' '));
+        (bomb(b'q'), spaces.join().expect("it is packed"))
+    });
+    let picture = |bytes: Vec<u8>, side: usize| {
+        one(move |writer| {
+            let about = format!(
+                "/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8 {TWICE}"
+            );
+            let picture = writer.stream(&about, &bytes);
+            (format!("/XObject << /P {picture} 0 R >>"), writer.stream("", b"q 595 0 0 842 0 0 cm /P Do Q"))
+        })
+    };
+    // Each form draws the next one ten times, and the last one itself.
+    let forms = one(|writer| {
+        let first = writer.objects.len() + 1;
+        for at in 0..12 {
+            let next = first + (at + 1).min(11);
+            let about = format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /XObject << /F {next} 0 R >> >>"
+            );
+            writer.stream(&about, "/F Do 0 0 9 9 re f ".repeat(10).as_bytes());
+        }
+        (format!("/XObject << /F {first} 0 R >>"), writer.stream("", b"/F Do"))
+    });
+    vec![
+        (
+            "a page that unpacks to more than a GiB",
+            one(|writer| (String::new(), writer.stream(TWICE, &spaces))),
+            Ends::Noted,
+        ),
+        ("a page of endless commands", one(|writer| (String::new(), writer.stream(TWICE, &commands))), Ends::Noted),
+        ("a picture of 60000 by 60000", picture(commands.clone(), 60_000), Ends::Noted),
+        ("forms that draw each other", forms, Ends::Noted),
+        ("a page tree that is its own child", changed("/Kids [", "/Kids [1 0 R "), Ends::Shown),
+        ("a page tree of nothing but itself", changed("/Kids [", "/Kids [1 0 R] /Old ["), Ends::Refused),
+        ("two billion pages", changed("/Count 3", "/Count 2000000000"), Ends::Shown),
+        ("pages as wide as a country", changed("[0 0 595 842]", "[0 0 99999999999 99999999999]"), Ends::Refused),
+        ("pages without a size", changed("[0 0 595 842]", "[0 0 0 0]"), Ends::Shown),
+    ]
+}

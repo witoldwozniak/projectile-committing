@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
+use super::samples::{Ends, LAUNCH_LINK, PAGE_LINK, WEB_LINK};
+use super::scenes::{KEY, SIZE, Window, draw, window};
 use super::*;
-use crate::samples::{LAUNCH_LINK, PAGE_LINK, WEB_LINK};
-use crate::scenes::{KEY, SIZE, Window, draw, window};
 use host::Done;
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 
@@ -71,6 +71,11 @@ fn search(drawn: &mut Drawn, words: &str) {
     command(drawn, 'f');
     press(drawn, Key::Text(words.into()), Mods::NONE);
     until(drawn, "the search ends", |drawn| !viewer(drawn).searching());
+}
+
+/// Waits until the pages on screen can be clicked.
+fn read(drawn: &mut Drawn) {
+    until(drawn, "the pages are read", |drawn| viewer(drawn).is_read());
 }
 
 /// Where `at` of the first page is in the window, at its beginning.
@@ -256,6 +261,7 @@ fn links_go_where_the_window_allows() {
     let at = |drawn: &Drawn, link| on_first_page(drawn, link);
     // All three are at the bottom of the page.
     host::click(&mut drawn, &format!("pdf-fit-{KEY}"));
+    read(&mut drawn);
     let web = at(&drawn, WEB_LINK);
     click_at(&mut drawn, web);
     assert_eq!(drawn.state.done, [Done::Followed("https://example.org/tides".into(), false)]);
@@ -275,6 +281,7 @@ fn links_go_where_the_window_allows() {
 #[test]
 fn what_is_selected_can_be_copied() {
     let mut drawn = shown(samples::long(2));
+    read(&mut drawn);
     let (from, to) = (on_first_page(&drawn, (60.0, 102.0)), on_first_page(&drawn, (500.0, 102.0)));
     drawn.pointer_down(from.0, from.1);
     drawn.pointer_move(to.0, to.1);
@@ -341,4 +348,84 @@ fn nothing_happens_to_a_pdf_that_was_just_closed() {
     press(&mut drawn, Key::Down, Mods::NONE);
     command(&mut drawn, 'f');
     assert!(drawn.state.done.is_empty());
+}
+
+/// The most memory that this process ever had, in MiB.
+#[cfg(target_os = "linux")]
+fn peak() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse::<usize>().unwrap() / 1024
+}
+
+/// Draws a frame after `act`, and returns how long the window stood still for both.
+fn stands(drawn: &mut Drawn, act: impl FnOnce(&mut Drawn)) -> Duration {
+    let started = std::time::Instant::now();
+    act(drawn);
+    drawn.frame(FRAME);
+    started.elapsed()
+}
+
+/// Reading or drawing one of the pages below takes seconds. On the thread of the window it would show here.
+const STILL: Duration = Duration::from_millis(250);
+
+/// They open or say why not, and the window goes on whatever is done with their pages.
+#[test]
+fn a_file_made_to_do_harm_does_none() {
+    for (what, bytes, ends) in samples::hostile() {
+        let mut drawn = shown(bytes);
+        let open = matches!(pdf_of(&drawn).content, Content::Open { .. });
+        let mut longest = Duration::ZERO;
+        if open {
+            click_at(&mut drawn, (400.0, 500.0));
+            let center = (400.0, 500.0);
+            let acts: [&dyn Fn(&mut Drawn); 7] = [
+                &|drawn| press(drawn, Key::End, Mods::NONE),
+                &|drawn| drawn.pointer_move(center.0, center.1),
+                &|drawn| click_at(drawn, center),
+                &|drawn| host::click(drawn, &format!("pdf-larger-{KEY}")),
+                &|drawn| command(drawn, 'f'),
+                &|drawn| press(drawn, Key::Text("a".into()), Mods::NONE),
+                &|drawn| press(drawn, Key::Enter, Mods::NONE),
+            ];
+            for act in acts {
+                longest = longest.max(stands(&mut drawn, act));
+                for _ in 0..10 {
+                    longest = longest.max(stands(&mut drawn, |_| {}));
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            until(&mut drawn, "its last page is read", |drawn| viewer(drawn).is_read());
+            until(&mut drawn, "the search ends", |drawn| !viewer(drawn).searching());
+            longest = longest.max(stands(&mut drawn, |drawn| click_at(drawn, center)));
+            let viewer = drawn.state.pdf_mut(KEY).and_then(Pdf::viewer_mut).expect("it is open");
+            assert!(viewer.wait(Duration::from_secs(30)), "{what} is drawn in time");
+            host::click(&mut drawn, &format!("pdf-smaller-{KEY}"));
+        }
+        let noted = host::words(&mut drawn).contains("too much to draw");
+        let ended = if !open {
+            Ends::Refused
+        } else if noted {
+            Ends::Noted
+        } else {
+            Ends::Shown
+        };
+        assert_eq!(ended, ends, "{what}");
+        assert!(longest < STILL, "{what}: the window stood still for {longest:?}");
+        #[cfg(target_os = "linux")]
+        assert!(peak() < 3072, "{what}: {} MiB", peak());
+    }
+}
+
+#[test]
+fn a_long_document_scrolls_without_standing_still() {
+    let mut drawn = shown(samples::long(1500));
+    let mut longest = Duration::ZERO;
+    for _ in 0..240 {
+        longest = longest.max(stands(&mut drawn, |drawn| drawn.wheel_xy(400.0, 500.0, 0.0, -900.0)));
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(viewer(&drawn).page() > 100, "it scrolled to {}", viewer(&drawn).page());
+    assert!(longest < STILL, "the window stood still for {longest:?}");
+    until(&mut drawn, "the pages there are drawn", |drawn| viewer(drawn).drawn() > 0);
 }
