@@ -1012,6 +1012,103 @@ fn send_it_now_after_the_turn_goes_out_with_the_choice() {
     assert_eq!((&*prompt.text, prompt.model), ("one", Some(model("garden", "wide"))));
 }
 
+/// The turn can end well just as somebody stops it. Whoever pressed Stop doesn't want the agent to start again.
+#[test]
+fn nothing_goes_out_by_itself_after_the_person_stopped_the_agent() {
+    for how in ["Escape", "button", "/stop"] {
+        for goes_on in [true, false] {
+            let mut drawn = on_harbor_with(model("garden", "wide"));
+            hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+            queues(&mut drawn, "one");
+            match how {
+                "Escape" => press(&mut drawn, Key::Escape),
+                "button" => click(&mut drawn, "stop-ses_harbor"),
+                _ => {
+                    type_in(&mut drawn, "/stop ");
+                    press(&mut drawn, Key::Enter);
+                }
+            }
+            assert_eq!(asked(&drawn), [Ask::Stop { session: HARBOR.into() }], "{how}");
+            turn_ends(&mut drawn, Outcome::Succeeded, true);
+            wait(&mut drawn, 5.0);
+            assert_eq!((asked(&drawn).len(), texts(&drawn).len()), (1, 1), "{how}");
+            if goes_on {
+                drawn.frame(1.0);
+                click(&mut drawn, "go-on-ses_harbor");
+            } else {
+                // Or something else is sent, and the kept one follows it.
+                change(&mut drawn, |draft| draft.pick = Picked::default());
+                click(&mut drawn, "text-box-ses_harbor/prompt");
+                type_in(&mut drawn, "two");
+                press(&mut drawn, Key::Enter);
+                let prompt = sent(&drawn).0;
+                assert_eq!((&*prompt.text, texts(&drawn).len()), ("two", 1));
+                takes_on(&mut drawn, &prompt);
+                turn_ends(&mut drawn, Outcome::Succeeded, true);
+            }
+            assert_eq!((&*sent(&drawn).0.text, texts(&drawn).len()), ("one", 0), "{how}");
+        }
+    }
+}
+
+/// The harness has a message too, so it is the harness that goes on.
+#[test]
+fn a_kept_message_follows_what_the_harness_goes_on_with_after_a_stop() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    press(&mut drawn, Key::Escape);
+    turn_ends(&mut drawn, Outcome::Stopped, false);
+    drawn.update(|s, tx| crate::submit::go_on(s, HARBOR, tx));
+    assert!(matches!(asked(&drawn).last(), Some(Ask::GoOn { .. })), "{:?}", asked(&drawn));
+    works(&mut drawn);
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    assert_eq!((&*sent(&drawn).0.text, texts(&drawn).len()), ("one", 0));
+}
+
+/// The store knows the session already when this part hears that the agent works.
+#[test]
+fn an_end_that_was_known_before_is_not_the_end_of_this_turn() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    let ended = Session { outcome: Some(Outcome::Succeeded), idle: Some(7), halted: None, ..known };
+    let session = || HARBOR.to_owned();
+    drawn.update(|s, _| {
+        s.hear(Update::Session(Box::new(ended)));
+        s.hear(Update::Queue { session: session(), waiting: Vec::new() });
+    });
+    works(&mut drawn);
+    change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
+    queues(&mut drawn, "one");
+    hear(&mut drawn, Update::Works { session: session(), works: false });
+    wait(&mut drawn, 5.0);
+    assert_eq!((asked(&drawn).len(), texts(&drawn).len()), (0, 1));
+}
+
+/// The window takes in all news before the parts hear of it, one after the other.
+#[test]
+fn a_whole_turn_that_is_heard_at_once_ends_too() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    queues(&mut drawn, "two");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    let message = sent(&drawn).0.id;
+    let session = || HARBOR.to_owned();
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    let idle = known.idle.map(|before| before + 1);
+    let all = [
+        Update::Works { session: session(), works: true },
+        Update::Sent { session: session(), message },
+        Update::Session(Box::new(Session { idle, ..known })),
+        Update::Works { session: session(), works: false },
+    ];
+    drawn.update(|s, tx| {
+        all.iter().for_each(|news| s.hear(news.clone()));
+        all.iter().for_each(|news| crate::hear(s, news, tx));
+    });
+    poll(&mut drawn);
+    assert_eq!((&*sent(&drawn).0.text, texts(&drawn).len()), ("two", 0));
+}
+
 /// Then nothing works yet, and the last turn that ended is the one before it.
 #[test]
 fn the_next_one_waits_when_the_news_that_the_agent_works_comes_late() {

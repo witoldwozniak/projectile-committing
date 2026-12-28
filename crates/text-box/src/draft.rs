@@ -54,6 +54,9 @@ pub struct Draft {
     unsent: Vec<Unsent>,
     /// Messages that wait here because the harness can't keep their choices for them, the next one first.
     later: Vec<Later>,
+    /// The person stopped the agent, so none of those goes out by itself until they send something or go on. The turn can
+    /// have ended well just before.
+    pub(crate) stopped: bool,
     /// The ids of the messages that came back. The harness can say so again.
     back: BTreeSet<String>,
     /// The number of the next one of those.
@@ -247,6 +250,7 @@ impl Draft {
             picked_for: BTreeMap::new(),
             unsent: Vec::new(),
             later: Vec::new(),
+            stopped: false,
             back: BTreeSet::new(),
             next: 0,
             begun: false,

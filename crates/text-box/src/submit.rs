@@ -139,7 +139,7 @@ fn keep_for_later<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pi
 
 /// Sends the next message that was kept, if the agent of its conversation is done. Runs before each frame.
 pub(crate) fn send_what_waited<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    let next = s.text_box().drafts().filter(|draft| !draft.sending() && is_done(s, &draft.session));
+    let next = s.text_box().drafts().filter(|draft| !draft.sending() && !draft.stopped && is_done(s, &draft.session));
     let next = next.filter_map(|draft| Some((draft.session.clone(), draft.later().first()?.id.clone())));
     let next = next.filter(|(session, id)| s.text_box().draft(session).and_then(Draft::changing) != Some(id));
     let next: Vec<_> = next.collect();
@@ -175,6 +175,7 @@ pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
     if s.store().works(session) || s.text_box().draft(session).is_some_and(Draft::sending) {
         return;
     }
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.stopped = false);
     let halted = s.store().session(session).is_some_and(|runs| runs.halted.is_some());
     let waits = s.store().talk(session).is_some_and(|talk| !talk.waiting.is_empty());
     let next = s.text_box().draft(session).and_then(|draft| Some(draft.later().first()?.id.clone()));
@@ -266,6 +267,7 @@ pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx
 
 fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: &mut Tx) -> String {
     let (id, session) = (prompt.id.clone(), session.to_owned());
+    s.text_box_mut().draft_mut(&session).expect("who sends has a text box").stopped = false;
     // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
     keep::save(s);
     // Whatever is heard of the turn before says nothing about the one that begins with it.
@@ -418,6 +420,7 @@ pub(crate) fn shortcut<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, 
 pub(crate) fn stop<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     let works = s.store().works(session);
     if works {
+        s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.stopped = true);
         s.send(Ask::Stop { session: session.to_owned() });
     }
     works
