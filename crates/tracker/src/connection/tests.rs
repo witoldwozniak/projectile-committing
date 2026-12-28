@@ -7,28 +7,68 @@ use types::tracker::Tokens;
 
 use super::*;
 
+const PROOF: &str = "proof-0123456789abcdef";
+
 fn tokens() -> Tokens {
     Tokens { window: "w".into(), agents: "a".into(), delivery: "d".into() }
 }
 
-/// A tracker that gives each caller the next answer, and then stops.
-fn answering(answers: Vec<String>) -> (tempfile::Folder, thread::JoinHandle<Vec<String>>) {
+/// How the fake tracker proves itself.
+#[derive(Clone, Copy)]
+enum Proves {
+    /// As the format says, and speaks this version of it.
+    Well(u32),
+    /// As a program would that only knows the challenge.
+    Badly,
+    /// As the tracker at another port would, whose answer a program passes on.
+    ForAnother,
+}
+
+/// A tracker that proves itself to each caller, gives it the next answer, and then stops. With `None` it expects no
+/// second call. It tells the first line of each call, and that nobody showed a token before the proof.
+fn proving(proves: Proves, answers: Vec<Option<String>>) -> (tempfile::Folder, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let tokens = tokens();
+    let port = listener.local_addr().unwrap().port();
     let folder = tempfile::Folder::new();
-    std::fs::write(folder.access(), serde_json::to_string(&Access { url, tokens }).unwrap()).unwrap();
+    let access = Access { url: format!("http://127.0.0.1:{port}"), tokens: tokens(), proof: PROOF.into() };
+    std::fs::write(folder.access(), serde_json::to_string(&access).unwrap()).unwrap();
     let asked = thread::spawn(move || {
-        let answer = |answer: String| {
+        let mut calls = Vec::new();
+        for answer in answers {
             let (mut caller, _) = listener.accept().unwrap();
-            let mut asked = [0; 4096];
-            let read = caller.read(&mut asked).unwrap();
+            let hear = |caller: &mut std::net::TcpStream| {
+                let mut asked = [0; 4096];
+                let read = caller.read(&mut asked).unwrap();
+                String::from_utf8_lossy(&asked[..read]).into_owned()
+            };
+            let first = hear(&mut caller);
+            assert!(!first.to_lowercase().contains("authorization"), "{first}");
+            let challenge = first.split("challenge=").nth(1).unwrap().split(' ').next().unwrap();
+            let (key, port, format) = match proves {
+                Proves::Well(format) => (PROOF, port, format),
+                Proves::Badly => ("another", port, FORMAT),
+                Proves::ForAnother => (PROOF, port ^ 1, FORMAT),
+            };
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+            let proof = ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes());
+            let proof: String = proof.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+            let health = json!({"program": "projectile-committing-tracker", "format": format, "proof": proof});
+            caller.write_all(whole(200, &health).as_bytes()).unwrap();
+            let second = hear(&mut caller);
+            let Some(answer) = answer else {
+                assert_eq!(second, "", "nothing should have come");
+                continue;
+            };
+            calls.push(second.lines().next().unwrap_or_default().to_owned());
             caller.write_all(answer.as_bytes()).unwrap();
-            String::from_utf8_lossy(&asked[..read]).lines().next().unwrap_or_default().to_owned()
-        };
-        answers.into_iter().map(answer).collect()
+        }
+        calls
     });
     (folder, asked)
+}
+
+fn answering(answers: Vec<String>) -> (tempfile::Folder, thread::JoinHandle<Vec<String>>) {
+    proving(Proves::Well(FORMAT), answers.into_iter().map(Some).collect())
 }
 
 mod tempfile {
@@ -70,10 +110,6 @@ fn record(id: &str, revision: u64, kind: &str) -> Value {
         "fields": {"on": on, "emoji": "👍"}})
 }
 
-fn health(format: u32) -> String {
-    whole(200, &json!({"program": "projectile-committing-tracker", "format": format}))
-}
-
 /// What a connection hears until `enough`.
 fn heard(connection: &mut Connection, enough: impl Fn(&[Update]) -> bool) -> Vec<Update> {
     let (start, mut heard) = (Instant::now(), Vec::new());
@@ -107,11 +143,11 @@ fn a_kind_from_a_newer_tracker_is_left_out_and_the_rest_arrives() {
     let (one, two) = news.split_at(40);
     let chunk = |part: &str| format!("{:x}\r\n{part}\r\n", part.len());
     let changes = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}{}0\r\n\r\n", chunk(one), chunk(two));
-    let (folder, asked) = answering(vec![health(FORMAT), whole(200, &list), changes]);
+    let (folder, asked) = answering(vec![whole(200, &list), changes]);
     let heard = heard(&mut connected(&folder), |heard| matches!(heard.last(), Some(Update::Offline(_))));
     let [Update::All(all), Update::Record(new), Update::Offline(_)] = &heard[..] else { panic!("{heard:?}") };
     assert_eq!((all.len(), &*all[0].id, &*new.id), (1, "reaction_1", "reaction_2"));
-    assert_eq!(asked.join().unwrap()[2], "GET /v1/changes?after=2 HTTP/1.1");
+    assert_eq!(asked.join().unwrap()[1], "GET /v1/changes?after=2 HTTP/1.1");
 }
 
 /// What a connection hears that can't read its tracker, and makes sure that a change is refused and never sent.
@@ -130,15 +166,15 @@ fn refused_at_once(folder: &tempfile::Folder) -> Vec<Update> {
 #[test]
 fn a_known_kind_that_cannot_be_read_is_said() {
     let list = json!({"history": "h", "revision": 1, "records": [record("issue_1", 1, "issue")]});
-    let (folder, asked) = answering(vec![health(FORMAT), whole(200, &list)]);
+    let (folder, asked) = answering(vec![whole(200, &list)]);
     let heard = refused_at_once(&folder);
-    assert_eq!(asked.join().unwrap().len(), 2, "and no change");
+    assert_eq!(asked.join().unwrap().len(), 1, "and no change");
     assert!(matches!(&heard[0], Update::Offline(why) if why.contains("issue_1")), "{heard:?}");
 }
 
 #[test]
 fn a_tracker_with_another_format_is_not_listened_to() {
-    let (folder, _asked) = answering(vec![health(FORMAT + 1)]);
+    let (folder, _asked) = proving(Proves::Well(FORMAT + 1), vec![None]);
     let heard = refused_at_once(&folder);
     assert!(matches!(&heard[0], Update::Offline(why) if why.contains("Update the older one")), "{heard:?}");
 }
@@ -172,6 +208,104 @@ fn made(answers: Vec<String>) -> (Result<Until, Refusal>, Vec<String>) {
 }
 
 #[test]
+fn a_program_that_took_the_port_gets_neither_a_token_nor_a_change() {
+    for proves in [Proves::Badly, Proves::ForAnother] {
+        // It would wait for a second call, and fail if one came.
+        let (folder, asked) = proving(proves, vec![None]);
+        let access = read(&folder.access()).unwrap();
+        assert!(matches!(http::open(&access), Err(Broken::Stranger { older: false })));
+        asked.join().unwrap();
+    }
+}
+
+/// What comes of the proof when `answer` writes to whoever asks, and how long that takes.
+fn asked_of(answer: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> (Broken, Duration) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut caller, _) = listener.accept().unwrap();
+        let mut asked = [0; 4096];
+        assert!(caller.read(&mut asked).unwrap() > 0);
+        answer(&mut caller);
+    });
+    let (start, access) = (Instant::now(), Access { url, tokens: tokens(), proof: PROOF.into() });
+    (http::open(&access).err().expect("nobody proved anything"), start.elapsed())
+}
+
+#[test]
+fn a_stranger_cannot_send_without_an_end() {
+    // In the first line, in a header, in ever more headers and in the body.
+    let body = "HTTP/1.1 200 OK\r\nContent-Length: 9000000000\r\n\r\n";
+    for (begins, goes_on) in
+        [("", "a"), ("HTTP/1.1 200 OK\r\nA: ", "a"), ("HTTP/1.1 200 OK\r\n", "A: a\r\n"), (body, "a")]
+    {
+        let (sent, count) = (Arc::new(Mutex::new(0)), 100_000 / goes_on.len());
+        let counted = sent.clone();
+        let (broken, took) = asked_of(move |caller| {
+            caller.write_all(begins.as_bytes()).ok();
+            // Until the window ends the connection.
+            while caller.write_all(goes_on.repeat(count).as_bytes()).is_ok() {
+                *counted.lock().unwrap() += 1;
+            }
+        });
+        assert!(matches!(broken, Broken::Stranger { older: false }), "{begins:?}: {broken:?}");
+        assert!(took < Duration::from_secs(2), "{begins:?}: {took:?}");
+        // What the system holds for a connection is a few megabytes at most.
+        assert!(*sent.lock().unwrap() < 200, "{begins:?}: it was read on");
+    }
+}
+
+#[test]
+fn a_stranger_cannot_take_for_ever() {
+    // Each byte comes soon after the one before, so that no single read waits for long.
+    let (broken, took) = asked_of(|caller| {
+        while caller.write_all(b"a").is_ok() {
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+    assert!(matches!(broken, Broken::Nobody(_)), "{broken:?}");
+    assert!(took > Duration::from_secs(4) && took < Duration::from_secs(7), "{took:?}");
+}
+
+#[test]
+fn a_proof_that_anybody_could_work_out_is_not_asked_for() {
+    for proof in ["", "0123456789abcdef01234"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let refused = http::open(&Access { url, tokens: tokens(), proof: proof.into() }).err().unwrap();
+        assert!(refused.to_string().contains("too short"), "{refused}");
+        assert!(listener.accept().is_err(), "nobody called");
+    }
+}
+
+#[test]
+fn nothing_but_one_call_can_be_put_into_a_call() {
+    let bad = ["", "a b", "a\r\nx-forged: 1", "a\n", "a\0", "a\u{7f}", "ä"];
+    let calls =
+        bad.iter().flat_map(|bad| [("w", "GET", *bad), ("w", *bad, "/v1/records"), (*bad, "GET", "/v1/records")]);
+    for (token, method, path) in calls {
+        // It would fail if a second call came.
+        let (folder, asked) = proving(Proves::Well(FORMAT), vec![None]);
+        let access = read(&folder.access()).unwrap();
+        let (line, _) = http::open(&access).unwrap();
+        let refused = line.call(token, method, path, "").err();
+        assert!(matches!(refused, Some(Broken::Nobody(_))), "{token:?} {method:?} {path:?}");
+        asked.join().unwrap();
+    }
+}
+
+#[test]
+fn a_tracker_from_before_the_proof_is_said_to_be_one() {
+    let health = whole(200, &json!({"program": "projectile-committing-tracker", "format": 1}));
+    let (broken, _) = asked_of(move |caller| caller.write_all(health.as_bytes()).unwrap());
+    assert!(broken.to_string().contains("older version"), "{broken:?}");
+    let other = whole(200, &json!({"program": "another"}));
+    let (broken, _) = asked_of(move |caller| caller.write_all(other.as_bytes()).unwrap());
+    assert!(!broken.to_string().contains("older version"), "{broken:?}");
+}
+
+#[test]
 fn a_change_whose_answer_got_lost_is_sent_again() {
     let unsure = whole(500, &json!({"error": "unsure", "message": "the disk"}));
     let (made, asked) = made(vec![String::new(), unsure, whole(200, &record("reaction_1", 7, "reaction"))]);
@@ -195,7 +329,7 @@ fn what_was_confirmed_is_done_also_when_the_connection_breaks_before_the_window_
     let mut connection = Connection::new("nowhere".into());
     let (shared, _to_send) = connection.start.take().unwrap();
     shared.pass_on(1, Update::All(Vec::new()));
-    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens() });
+    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens(), proof: String::new() });
     shared.wait(Ticket(1), Until::Revision(2));
     assert_eq!(connection.poll().len(), 1);
     shared.lost(for_now("gone".into()), true);
@@ -210,7 +344,7 @@ fn a_change_is_done_when_the_window_has_seen_it() {
     let (shared, _to_send) = connection.start.take().unwrap();
     let read = |id: &str, revision| Box::new(serde_json::from_value(record(id, revision, "reaction")).unwrap());
     shared.pass_on(4, Update::All(vec![*read("reaction_1", 4)]));
-    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens() });
+    shared.seen().reach = Reach::There(Access { url: String::new(), tokens: tokens(), proof: String::new() });
     shared.wait(Ticket(1), Until::Revision(6));
     shared.wait(Ticket(2), Until::Gone("reaction_1".into()));
     shared.wait(Ticket(3), Until::Revision(4));

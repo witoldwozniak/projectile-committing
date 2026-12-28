@@ -3,6 +3,8 @@ namespace tracker
 
 priv fn tokens() -> Tokens { Tokens { window: "window-token", delivery: "delivery-token", agents: "agents-token" } }
 
+priv fn identity() -> Identity { Identity { port: 4098, proof: "proof-of-the-tracker-in-the-example" } }
+
 /// Everything a test asks of the tracker goes through here, as bytes.
 struct Caller { server: http.TestServer }
 
@@ -128,8 +130,8 @@ fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asse
 
     for sample in samples {
         let kind = text_at(sample, "kind")
-        // Projects are the user's, and so are accepted rules and the choice in a duel.
-        if kind == "project" { continue }
+        // Projects and edits are the user's, and so are accepted rules and the choice in a duel.
+        if kind == "project" || kind == "edit" { continue }
         let fields = match kind {
             "rule" => with(at(sample, "fields"), "state", .Str { value: "suggested" })
             "duel" => without(at(sample, "fields"), "choice")
@@ -267,7 +269,7 @@ fn ownership(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asser
     assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
     for sample in samples {
         let kind = text_at(sample, "kind")
-        if kind == "project" { continue }
+        if kind == "project" || kind == "edit" { continue }
         let fields = match kind {
             "rule" => with(at(sample, "fields"), "state", .Str { value: "suggested" })
             "duel" => without(at(sample, "fields"), "choice")
@@ -293,6 +295,24 @@ fn ownership(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asser
     assert caller.tool("save", "{\"kind\":\"project\",\"fields\":$project}").refused
     assert caller.tool("save", "{\"id\":\"project_1\",\"revision\":1,\"kind\":\"project\",\"fields\":${project.replace("active", "paused")}}").refused
     assert caller.tool("remove", "{\"id\":\"project_1\",\"revision\":1}").refused
+
+    // So are edits: nobody here knows whose message it is.
+    let edit = "{\"on\":{\"session\":\"ses_agent\",\"message\":\"msg_1\"},\"text\":\"changed\"}"
+    assert caller.tool("save", "{\"kind\":\"edit\",\"fields\":$edit}").refused
+    let by_user = caller.window(.Put, "/v1/records/edit_1", "{\"revision\":0,\"kind\":\"edit\",\"fields\":$edit}").body
+    let named = "\"id\":\"edit_1\",\"revision\":${number_at(by_user, "revision")}"
+    assert caller.tool("save", "{$named,\"kind\":\"edit\",\"fields\":${edit.replace("changed", "again")}}").refused
+    assert caller.tool("remove", "{$named}").refused
+
+    // An agent tells what it or another agent did, and speaks for nobody else.
+    for (who, refused) in [
+        ("{\"agent\":\"ses_agent\"}", false), ("{\"agent\":\"ses_other\"}", false), ("\"user\"", true), ("{\"program\":\"delivery\"}", true),
+    ] {
+        let event = "{\"project\":\"project_1\",\"who\":$who,\"what\":\"merged\",\"text\":\"\",\"at\":1}"
+        let told = caller.tool("save", "{\"kind\":\"event\",\"fields\":$event}")
+        assert told.refused == refused
+        if !refused { assert text_at(at(at(json_of(told.text), "made"), "by"), "agent") == "ses_agent" }
+    }
 
     // The choice in a duel is too, and what was chosen stays.
     let duel = "{\"project\":\"project_1\",\"task\":\"task_1\",\"attempts\":[\"task_2\",\"task_3\"],\"kind_of_work\":\"tests\"}"
@@ -372,6 +392,9 @@ fn sign_in() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflic
     // A client of the tools asks with GET whether there is a stream, and takes only this for a no.
     assert caller.ask(.Get, "/mcp", "agents-token").status == 405
     assert caller.ask(.Get, "/v1/health", "wrong-token").status == 200
+    for query in ["challenge=0123", "challenge=${"g".repeat(32)}", "challenge=${"a".repeat(130)}", "name=a"] {
+        assert caller.ask(.Get, "/v1/health?$query", "wrong-token").status == 400
+    }
     let elsewhere = http.TestReq.get("/v1/health").host("tracker.example:4098")
     assert caller.server.call(elsewhere).status == 403
     let page = http.TestReq.get("/v1/records").host("127.0.0.1").bearer("window-token").header("Origin", "http://127.0.0.1:4098")
@@ -441,7 +464,7 @@ const PARTS: u64 = 11
 test "the tracker with the SQLite store" {
     let samples = provide { std.sys.Host } { samples()? }
     for part in 0..PARTS {
-        provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens()) } {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             everything(samples, part)?
         }
@@ -451,7 +474,7 @@ test "the tracker with the SQLite store" {
 test "the tracker with a second store" {
     let samples = provide { std.sys.Host } { samples()? }
     for part in 0..PARTS {
-        provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory, Server(tokens()) } { everything(samples, part)? }
+        provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory, Server(tokens(), identity()) } { everything(samples, part)? }
     }
 }
 
@@ -474,7 +497,7 @@ layer Unreliable: std.sys.Fs needs { std.sys.Fs, Broken } {
 }
 
 test "each change is on disk before it is confirmed" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite, Server(tokens()), std.sys.Random.Live } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), std.sys.Random.Live } {
         prepare(.None, "a-history")?
         let caller = Caller.new()?
         // As the package leaves it when it opens the file, or again after a broken connection.
@@ -491,14 +514,18 @@ test "a change that the disk doesn't confirm is said to be unsure until it does"
     provide { std.sys.Host, Broken.Switch, Unreliable } {
         let folder = std.r#test.TempDir.with_prefix("tracker")?
         defer folder.close()?
-        provide { sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens()) } {
+        provide { std.sys.Stdio.Capture, sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             let caller = Caller.new()?
             Broken.set(true)
             for _ in 0..2 {
                 let answer = caller.window(.Put, "/v1/records/project_1", PROJECT)
                 assert answer.status == 500 && text_at(answer.body, "error") == "unsure"
+                // In words for a person, and without the name that the package has for it.
+                let message = text_at(answer.body, "message")
+                assert message.contains("The disk may be full") && !message.contains("Error") && !message.contains("Internal")
             }
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("SQLite: ")
             Broken.set(false)
             // The same change again is confirmed only now, and is made once.
             let saved = caller.window(.Put, "/v1/records/project_1", PROJECT)
@@ -518,7 +545,7 @@ test "a file that a newer version has changed is left alone" {
 }
 
 test "the history goes on over a restart, and not when an older file took its place" {
-    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite } {
         prepare(.None, "first")?
         let _ = save("project_1", "project", at(json_of(PROJECT), "fields"), 0, .User)?
         // The note is as far as the file, or behind it after a crash.

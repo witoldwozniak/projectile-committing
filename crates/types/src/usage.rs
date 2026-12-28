@@ -41,7 +41,19 @@ pub struct Limit {
 /// A reset that was kept for later. It is lost at `until`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankedReset {
+    /// Tells it from another one that is lost at the same time. Empty when the provider told it, and in older files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub until: Time,
+}
+
+impl BankedReset {
+    /// One that the user entered.
+    pub fn new(until: Time) -> BankedReset {
+        let mut random = [0; 8];
+        getrandom::fill(&mut random).expect("the system has random numbers");
+        BankedReset { id: format!("{:016x}", u64::from_le_bytes(random)), until }
+    }
 }
 
 /// Why a provider refused: a limit is used up. Other failures aren't this.

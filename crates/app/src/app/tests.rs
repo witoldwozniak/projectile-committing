@@ -2,9 +2,12 @@ use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
 };
-use opencode_pickers::PickerHost;
+use rune::TextEdit;
 use serde_json::json;
 use session_view::dock::DockHost;
+
+use types::ModelChoice;
+use types::agents::When;
 
 use super::*;
 use crate::parts::projects::{going_on, working};
@@ -61,7 +64,8 @@ fn exists(app: &mut App) {
 
 fn say(app: &mut App, text: &str) -> String {
     app.writing_mut().edit = TextEdit::new(text);
-    app.post().expect("something to send")
+    let session = app.here().to_owned();
+    text_box::send(app, &session, When::Now, &mut Tx::default()).expect("something to send")
 }
 
 fn event(app: &mut App, ty: &str, mut data: Value) {
@@ -289,7 +293,8 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     app.writing_mut().edit = TextEdit::new("half a thought");
     delete(&mut app, ROOT);
     assert_ne!(app.here(), ROOT);
-    assert_eq!(app.writing().edit.text, "on its way\n\nhalf a thought");
+    assert_eq!(app.writing().unarrived_text(), "on its way\n\nhalf a thought");
+    assert_eq!(app.writing().edit.text, "half a thought", "the other one stays a message of its own");
     assert_eq!(app.chat_trouble().len(), 1);
     hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
     assert!(app.info().is_none(), "the next message starts it");
@@ -299,8 +304,116 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     app.writing_mut().edit = TextEdit::new("another thought");
     app.open_new("/elsewhere".into(), &mut Tx::default());
     delete(&mut app, ROOT);
-    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.edit.text).collect();
+    let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
+}
+
+#[test]
+fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
+    let file = |name: &str| {
+        types::Attachment { name: name.into(), mime: "text/plain".into(), data: Some("Zm9v".into()) }.into()
+    };
+    for open in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        // One message is on its way, and another is being written.
+        app.writing_mut().files.push(file("sent.txt"));
+        app.writing_mut().edit.insert_pill("thread:ses_a", "#first-room");
+        let sent = text_box::send(&mut app, ROOT, When::Now, &mut Tx::default()).expect("something to send");
+        app.writing_mut().files.push(file("written.txt"));
+        app.writing_mut().edit.insert("see ");
+        app.writing_mut().edit.insert_pill("file:docs/guide.md", "@guide.md");
+        app.writing_mut().pick.agent = Some("plan".into());
+        if !open {
+            app.open_new("/elsewhere".into(), &mut Tx::default());
+        }
+        delete(&mut app, ROOT);
+        let moved = app.drafts_in("/work")[0];
+        assert_ne!(moved.session, ROOT);
+        let all = moved.unarrived();
+        let names: Vec<&str> = all.iter().flat_map(|written| &written.files).map(|file| &*file.name).collect();
+        assert_eq!(names, ["sent.txt", "written.txt"]);
+        assert_eq!(moved.unarrived_text(), "#first-room\n\nsee @guide.md");
+        let chips: Vec<_> = all.iter().flat_map(|written| &written.chips).map(|(_, _, chip)| chip.clone()).collect();
+        assert_eq!(chips, [text_box::Chip::Thread("ses_a".into()), text_box::Chip::File("docs/guide.md".into())]);
+        assert_eq!(moved.pick.agent.as_deref(), Some("plan"));
+        // What the server says about it later changes nothing.
+        let id = moved.session.clone();
+        hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id: sent, error: refused() });
+        assert_eq!(app.text_box.state.draft(&id).unwrap().unarrived().len(), 2);
+    }
+}
+
+/// A window that opens after another one closed, with a draft for the existing conversation `ses_a`.
+fn after_a_crash() -> App {
+    let mut before = app();
+    arrive(&mut before, vec![session("ses_a", None, "/work", 1)]);
+    before.open("ses_a", &mut Tx::default());
+    before.writing_mut().edit = TextEdit::new("half a thought");
+    text_box::save(&mut before);
+    let (agents, _) = opencode::testing::opencode();
+    let conversation = Conversation::Open(ROOT.into());
+    let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept: before.kept });
+    app.attach(std::sync::Arc::new(|| {}));
+    app
+}
+
+/// The server's list comes after the drafts.
+#[test]
+fn a_draft_of_the_last_window_is_no_new_conversation() {
+    let mut app = after_a_crash();
+    let tx = &mut Tx::default();
+    assert_eq!(app.text_box.state.draft("ses_a").unwrap().edit.text, "half a thought");
+    assert!(app.drafts_in("/work").is_empty());
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    app.open("ses_a", tx);
+    assert_eq!(app.writing().edit.text, "half a thought");
+}
+
+/// The server leaves archived and old conversations out of its list, so one that isn't there may well exist.
+#[test]
+fn a_draft_stays_with_a_conversation_that_is_not_listed() {
+    let mut app = after_a_crash();
+    arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
+    // The words can be found, and they aren't taken for a new conversation.
+    let listed = |app: &App| -> Vec<(String, String)> {
+        app.drafts_in("/work").into_iter().map(|draft| (draft.session.clone(), draft.unarrived_text())).collect()
+    };
+    let wanted = [("ses_a".to_owned(), "half a thought".to_owned())];
+    assert_eq!(listed(&app), wanted);
+    let tx = &mut Tx::default();
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    app.open("ses_a", tx);
+    assert_eq!((app.writing().edit.text.as_str(), &app.writing().notice), ("half a thought", &None));
+    // Once the server names it, it is a conversation like any other.
+    knows(&mut app, session("ses_a", None, "/work", 1));
+    assert!(listed(&app).is_empty());
+    assert_eq!(app.writing().edit.text, "half a thought");
+}
+
+#[test]
+fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone() {
+    for open in [true, false] {
+        let mut app = after_a_crash();
+        arrive(&mut app, vec![]);
+        let tx = &mut Tx::default();
+        if open {
+            app.open("ses_a", tx);
+        }
+        hear(&mut app, Incoming::LookupMissing("ses_a".into()));
+        app.leave_deleted(tx);
+        assert!(app.text_box.state.draft("ses_a").is_none());
+        let drafts: Vec<&Draft> = app.drafts_in("/work");
+        assert_eq!(drafts.iter().map(|draft| draft.unarrived_text()).collect::<Vec<_>>(), ["half a thought"]);
+        assert!(drafts[0].session != "ses_a" && !drafts[0].has_begun());
+        assert!(drafts[0].notice.as_ref().unwrap().contains("deleted"));
+    }
 }
 
 #[test]
@@ -442,6 +555,26 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
 }
 
 #[test]
+fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
+    let mut app = app();
+    listen(&mut app);
+    app.problem = Some("The message wasn't sent.".into());
+    // The usage page asks for the tokens of everything, and says itself what came of it.
+    app.go(Place::Usage, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("The server is busy.".into()) };
+    let last = app.agents.send(types::Command::Limits);
+    let asked = (0..last.0).map(types::Ticket).filter(|ticket| projects::shows_itself(&app, &refused(*ticket)));
+    let asked: Vec<_> = asked.collect();
+    assert!(!asked.is_empty(), "the page asked for something");
+    for ticket in asked {
+        app.hear(&refused(ticket), &mut Tx::default());
+        assert_eq!(app.problem.as_deref(), Some("The message wasn't sent."));
+    }
+    app.hear(&refused(types::Ticket(last.0 + 1)), &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("The server is busy."), "what nobody shows is said");
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);
@@ -466,17 +599,13 @@ fn a_window_in_the_background_reads_nothing() {
 #[test]
 fn a_new_conversation_does_not_run_with_what_another_project_offers() {
     let mut app = app();
-    app.text_box.pickers.load_providers(&json!([{"id": "p", "name": "P"}]));
-    app.text_box.pickers.load_config(&json!([{"info": {"model": "p/m"}, "model": "p/m"}]));
-    let agents = json!([{"id": "only-here", "name": "only-here", "mode": "primary"}]);
-    app.text_box.pickers.load_live(&json!([{"id": "m", "providerID": "p", "name": "M"}]), &agents);
-    let here = app.picked_choice();
-    assert_eq!(here.0.as_deref(), Some("only-here"));
+    app.writing_mut().pick.agent = Some("only-here".into());
+    let here = text_box::choice(&app, app.here());
     let tx = &mut Tx::default();
     app.open_new("/b".into(), tx);
-    assert_eq!(app.picked_choice(), (None, None), "the server uses its defaults");
+    assert_eq!(text_box::choice(&app, app.here()), text_box::Picked::default(), "the server uses its defaults");
     app.open_new("/work".into(), tx);
-    assert_eq!(app.picked_choice(), here);
+    assert_eq!(text_box::choice(&app, app.here()), here);
 }
 
 #[test]
@@ -495,10 +624,8 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
 fn a_pick_is_let_go_of_once_it_runs_even_in_the_background() {
     let mut app = app();
     exists(&mut app);
-    let model = opencode_kit::model::ModelRef { id: "x".into(), provider: "p".into(), variant: String::new() };
-    let effort = opencode_pickers::Effort::Chosen;
-    let pick = opencode_pickers::Selection { model, agent: "build".into(), effort };
-    app.text_box.pickers.selections.insert(ROOT.into(), pick);
+    let model = Some(ModelChoice { provider: "p".into(), id: "x".into(), effort: None });
+    app.writing_mut().pick = text_box::Picked { agent: Some("build".into()), model, permissions: None };
     knows(&mut app, session("ses_other", None, "/work", 2));
     app.open("ses_other", &mut Tx::default());
     for model in ["x", "y"] {
@@ -511,7 +638,7 @@ fn a_pick_is_let_go_of_once_it_runs_even_in_the_background() {
         );
     }
     app.open(ROOT, &mut Tx::default());
-    assert_eq!(app.selection().model.id, "y", "it was changed elsewhere");
+    assert_eq!(text_box::choice(&app, ROOT).model.unwrap().id, "y", "it was changed elsewhere");
 }
 
 // Threads
@@ -703,6 +830,48 @@ fn what_could_not_be_saved_when_the_window_closed_is_sent_by_the_next_one() {
     assert_eq!(told.borrow().sent[2..], [a_reaction(), Change::Remove { id: "issue_1".into(), revision: 1 }]);
     assert!(next.kept.part(UNSAVED).unwrap().is_null() && !next.unsaved.waits());
     assert_eq!(next.problem.as_deref(), Some("Not saved: the removal of an issue. issue_1 was changed since."));
+}
+
+#[test]
+fn a_kept_change_that_is_answered_while_the_window_closes_is_not_sent_again() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    app.save(a_reaction());
+    let left = app.unsaved.to_keep();
+    app.unsaved = Unsaved::default();
+    app.keep(UNSAVED, left);
+    app.save_what_was_left();
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    app.listen(&mut Tx::default());
+    assert!(!app.kept.part(UNSAVED).unwrap().is_null());
+    told.borrow_mut().news.push(Update::Done(Ticket(2)));
+    app.quit();
+    assert!(app.kept.part(UNSAVED).unwrap().is_null());
+}
+
+/// Neither the drafts nor the changes for the tracker wait for the other, or are lost with it.
+#[test]
+fn a_window_that_closes_keeps_the_drafts_and_what_the_tracker_has_not_confirmed() {
+    for readable in [true, false] {
+        let mut app = app();
+        // One that never answers.
+        app.tracker = Box::new(Told::new().0);
+        if !readable {
+            app.keep("text-box", json!("?"));
+        }
+        app.writing_mut().edit = TextEdit::new("half a thought");
+        app.writing_mut().files.push(types::Attachment { name: "a.txt".into(), ..Default::default() }.into());
+        text_box::insert(&mut app, ROOT, host::Insert::Text("!".into()), &mut Tx::default());
+        app.save(a_reaction());
+        app.quit();
+        let left = app.kept.part(UNSAVED).expect("it is kept");
+        assert_eq!(unsaved::kept(left).unwrap(), [a_reaction()]);
+        let drafts = app.kept.part("text-box").unwrap();
+        assert_eq!(drafts.to_string().contains("half a thought"), readable, "{drafts}");
+        assert_eq!(*drafts == json!("?"), !readable, "what can't be read stays as it is");
+    }
 }
 
 /// A tracker that says what the test tells it to.

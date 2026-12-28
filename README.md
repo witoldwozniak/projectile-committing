@@ -9,26 +9,40 @@ the OpenCode team and is not affiliated with it, nor with Discord or T3 Code, wh
 
 What it does today:
 
-- **Start screen.** It opens on what waits for you in any project (approvals and questions), then lists the projects
+- **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
-- **Taskbar.** On the left, the start screen and one button per project. A dot marks a project where something waits for
-  you. A project is a folder the OpenCode server has a conversation in, or the one the window was started in.
-- **Conversations and threads.** A project opens on its latest conversation. The list in the heading switches to the
-  threads it started (OpenCode's subagents), to other conversations of the project, or to a new one. A thread takes its
+- **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
+  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
+  conversation in, or the one the window was started in, and `+` asks for another one.
+- **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
+  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
+  threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
   work from the conversation that started it, so it has no text box, but you can answer its requests there.
-- **Chat.** Messages stream in, a message can be sent while the agent works, and Escape stops it. What you typed stays
-  with its conversation while you look at another, and moves to a new one if the conversation is deleted.
-- **Canvas.** The middle of the window belongs to the agent: it shows files there while you talk, side by side, and each
+- **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
+  Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
+  new one if the conversation is deleted.
+- **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  A narrow window shows the canvas or the chat, with a button to switch.
-- **Agent, model and effort** are picked under the text box. A new choice goes to the server with the next message.
+  Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+- **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
+  the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
+  messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
+  dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
+  conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
+  Alt+Up and Alt+Down go from channel to channel.
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
+  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
+  What nobody tells is "unknown".
+- **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
+  favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
-  wasn't sent comes back into the text box.
+  wasn't sent comes back into the text box, or into a list above it while you write something else.
 
 A team of agents to use it with, a coordinator, a builder and a reviewer, is in [team/](team/README.md). It can be
 installed with an icon in the app menu, which starts the team and opens the window.
@@ -41,7 +55,7 @@ You need [rustup](https://rustup.rs), which picks the Rust version from `rust-to
 running OpenCode server.
 
 ```sh
-cargo run -- ~/some/project         # the start screen, with this project in the taskbar
+cargo run -- ~/some/project         # home, with this project in the strip
 cargo run -- --new ~/some/project   # a new conversation in this project
 cargo install --path crates/app --locked   # installs the `projectile-committing` command
 ```
@@ -79,14 +93,17 @@ plugin's folder in the server's `opencode.json`:
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
-- Favorite models are forgotten when the window closes, and a new conversation starts with OpenCode's default model.
+- A new conversation starts with OpenCode's default model, unless the settings name another.
 - The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
   Markdown file show only their description.
 - The viewer for PDFs, which the canvas doesn't use yet, reads each one in a process of its own. Only on Linux is that
   process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
   (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
 - A pane of code starts at its first line again after you looked at another conversation.
-- No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
+- The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
+  permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
+  text box, and a message that was refused comes back. `/task` and `/remind` wait for the tracker. OpenCode's own commands
+  and skills aren't in the list. They are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
   beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
@@ -98,10 +115,11 @@ plugin's folder in the server's `opencode.json`:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features opencode/live --locked -- -D warnings
+cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
 cargo test --workspace --locked
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --locked -- -D warnings   # the phone runs them in its browser
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
+cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
 cd team && bun run check
 ```
 

@@ -10,6 +10,10 @@ serde.workspace = true
 serde_json.workspace = true
 types.workspace = true
 
+# For the proof that it is the tracker that answers. A browser has no connection of its own.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ring = "0.17"
+
 [features]
 # Runs the tests against the real tracker (tests/live.rs), which has to be built first: tracker/README.md.
 live = []

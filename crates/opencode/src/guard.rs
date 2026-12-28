@@ -1,0 +1,390 @@
+//! Keeps what the settings and an agent deny in force for every session with a permission mode. OpenCode puts a session's
+//! rules behind both and lets the last one win, so they have to be repeated there, and kept up to date.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use opencode_kit::async_task::sleep_async;
+use opencode_kit::client::Server;
+use opencode_kit::integration::location_query;
+use opencode_kit::wire_error::{WireError, WireKind};
+use rune_core::time::Instant;
+use serde_json::{Value, json};
+use types::agents::{PermissionMode, Refusal};
+
+use crate::calls::refusal;
+use crate::display;
+use crate::engine::plain;
+use crate::permissions;
+use crate::server::encode;
+
+/// The part of OpenCode that puts the settings into its agents. Before it stands on the list of plugins, the server
+/// answers with agents that nothing was put into.
+const SETTINGS: &str = "opencode.config.agent";
+/// The name of the calls of the plugin for tools and project setups.
+const SETUPS: &str = "projectile-committing.setups";
+/// The names of the files with settings.
+const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
+/// How often, and how far apart, a server that isn't ready is asked again.
+const TRIES: usize = 30;
+const TRY_AGAIN: Duration = Duration::from_millis(200);
+/// A file that is being saved can be read a moment later.
+const SAVING: usize = 4;
+
+/// Why something wasn't done.
+pub enum Stopped {
+    Wire(WireError),
+    /// What the agent may not do couldn't be read, so its permission mode can't be set safely.
+    Rules(String),
+    /// Full access was asked for while these files of the settings can't be read.
+    Unreadable(Vec<String>),
+    /// The person stopped it while it was on its way.
+    ByPerson,
+}
+
+impl From<WireError> for Stopped {
+    fn from(error: WireError) -> Stopped {
+        Stopped::Wire(error)
+    }
+}
+
+pub const STOPPED: &str = "You stopped it before the agent read it.";
+
+impl Stopped {
+    pub fn why(&self) -> Refusal {
+        match self {
+            Stopped::Wire(error) => refusal(error),
+            Stopped::Rules(why) => Refusal::Failed(format!(
+                "Nothing was started, because what the settings forbid the agent isn't known for sure: {why}."
+            )),
+            Stopped::Unreadable(files) => Refusal::Failed(format!(
+                "Full access has to wait: {} can't be read, so what it forbids isn't known.",
+                files.join(" and ")
+            )),
+            Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
+        }
+    }
+
+    /// The same for the session `title`, which wasn't told anything: only its rules couldn't be brought up to date.
+    pub fn why_not_new(&self, title: &str, works: bool) -> String {
+        let why = match self {
+            Stopped::Rules(why) => format!("what the settings forbid now isn't known for sure: {why}."),
+            other => other.why().words().to_owned(),
+        };
+        if works {
+            format!("{title} works on under the rules it had, because {why} Stop it if something was forbidden since.")
+        } else {
+            format!("{title} keeps the rules it had for now, because {why}")
+        }
+    }
+}
+
+/// What the server says about the agents of a folder.
+#[derive(Clone)]
+struct Facts {
+    agents: Value,
+    /// Files of the settings that are there, but not in what the server read.
+    unreadable: Vec<String>,
+    read: Instant,
+}
+
+/// A folder and an agent in it. `None` stands for the one that OpenCode takes by itself.
+type Place = (String, Option<String>);
+
+/// What the calls of all sessions share.
+#[derive(Default)]
+pub struct Shared {
+    /// By folder.
+    facts: Mutex<HashMap<String, Facts>>,
+    /// The rules of each agent, by folder and agent, when all settings could be read the last time.
+    known: Mutex<HashMap<Place, Vec<Value>>>,
+    /// Messages on their way that the person stopped.
+    stopped: Mutex<HashSet<String>>,
+}
+
+fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().expect("nobody panics while holding it")
+}
+
+impl Shared {
+    pub fn stop(&self, message: &str) {
+        hold(&self.stopped).insert(message.to_owned());
+    }
+
+    pub fn is_stopped(&self, message: &str) -> bool {
+        hold(&self.stopped).contains(message)
+    }
+}
+
+impl Shared {
+    /// What the agents of `directory` may do, when nothing about it is in doubt.
+    fn learn(&self, directory: &str, agents: &Value) {
+        let mut known = hold(&self.known);
+        known.retain(|(folder, _), _| folder != directory);
+        let rows = agents.as_array().into_iter().flatten();
+        let names = rows.filter_map(|row| row["id"].as_str()).map(Some).chain([None]);
+        for agent in names {
+            if let Ok(rules) = permissions::of_agent(agents, agent) {
+                known.insert((directory.to_owned(), agent.map(str::to_owned)), rules);
+            }
+        }
+    }
+}
+
+/// What the window has to say about a folder's settings.
+pub struct Looked {
+    pub directory: String,
+    /// Files that couldn't be read. Empty when all is well.
+    pub unreadable: Vec<String>,
+    /// Whether a session there has full access now.
+    pub full: bool,
+}
+
+/// The facts about `directory`, read after `since`.
+async fn facts(server: &Server, shared: &Shared, directory: &str, since: Instant) -> Result<Facts, Stopped> {
+    let known = hold(&shared.facts).get(directory).filter(|facts| facts.read >= since).cloned();
+    if let Some(facts) = known {
+        return Ok(facts);
+    }
+    let query = location_query(Some(directory));
+    let mut why = String::new();
+    for again in 0..TRIES {
+        if again > 0 {
+            sleep_async(TRY_AGAIN).await;
+        }
+        let read = Instant::now();
+        let get = async |what: &str| server.get_ready(&format!("/api/{what}{query}")).await;
+        let found = match (get("plugin").await, get("agent").await, get("config").await) {
+            (Ok(plugins), Ok(agents), Ok(settings)) => {
+                is_ready(&plugins["data"], &agents["data"], &settings).map(|()| (agents["data"].clone(), settings))
+            }
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) if is_folder_gone(&error) => {
+                return Err(error.into());
+            }
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(plain(&error)),
+        };
+        let (agents, settings) = match found {
+            Ok(found) => found,
+            Err(error) => {
+                why = error;
+                continue;
+            }
+        };
+        let (mut unreadable, closed) = unreadable(server, directory, &settings).await;
+        if !unreadable.is_empty() && again < SAVING {
+            continue;
+        }
+        unreadable.extend(closed);
+        if unreadable.is_empty() {
+            shared.learn(directory, &agents);
+        }
+        let facts = Facts { agents, unreadable, read };
+        hold(&shared.facts).insert(directory.to_owned(), facts.clone());
+        return Ok(facts);
+    }
+    Err(Stopped::Rules(why))
+}
+
+/// Whether the server says that there is no such folder.
+pub fn is_folder_gone(error: &WireError) -> bool {
+    matches!(&error.kind, WireKind::Status { tag: Some(tag), .. } if tag == "LocationNotFoundError")
+}
+
+/// Whether the server says that there is no such file or folder. Anything else that goes wrong leaves that open.
+pub fn is_no_file(error: &WireError) -> bool {
+    matches!(&error.kind, WireKind::Status { status: 404, tag: Some(tag), .. } if tag == "FileNotFoundError")
+}
+
+/// Whether the server's agents have everything that its settings say. The error says what is missing.
+fn is_ready(plugins: &Value, agents: &Value, settings: &Value) -> Result<(), String> {
+    let plugin = plugins.as_array().into_iter().flatten().find(|plugin| plugin["id"] == SETTINGS);
+    match plugin.map(|plugin| &plugin["state"]["status"]) {
+        None => return Err("the server hasn't read its settings yet".into()),
+        Some(state) if state != "active" => return Err("the server couldn't put its settings into its agents".into()),
+        Some(_) => {}
+    }
+    // The settings can be newer than the agents for a moment.
+    let mut denied: Vec<(Option<&str>, &Value)> = Vec::new();
+    for info in settings.as_array().into_iter().flatten().map(|document| &document["info"]) {
+        denied.extend(denials(&info["permissions"]).map(|rule| (None, rule)));
+        for (id, agent) in info["agents"].as_object().into_iter().flatten() {
+            if agent["disabled"] == true {
+                // A later file that names it again begins with a new agent.
+                denied.retain(|(of, _)| *of != Some(id));
+            } else {
+                denied.extend(denials(&agent["permissions"]).map(|rule| (Some(id.as_str()), rule)));
+            }
+        }
+    }
+    let rows = || agents.as_array().into_iter().flatten();
+    let has =
+        |row: &Value, rule: &Value| row["permissions"].as_array().is_some_and(|all| all.iter().any(|r| is(r, rule)));
+    let there = |(id, rule): &(Option<&str>, &Value)| match id {
+        // The server gives it to all agents at once, but not to those that a plugin adds later.
+        None => rows().any(|row| has(row, rule)),
+        Some(id) => rows().any(|row| row["id"] == *id && has(row, rule)),
+    };
+    if denied.iter().all(there) { Ok(()) } else { Err("the server hasn't put its settings into its agents yet".into()) }
+}
+
+/// Without those about the home folder, which the server writes out.
+fn denials(rules: &Value) -> impl Iterator<Item = &Value> {
+    let rules = rules.as_array().into_iter().flatten().filter(|rule| rule["effect"] == "deny");
+    rules.filter(|rule| !rule["resource"].as_str().is_some_and(|text| text.starts_with(['~', '$'])))
+}
+
+fn is(a: &Value, b: &Value) -> bool {
+    ["action", "resource", "effect"].iter().all(|key| a[key] == b[key])
+}
+
+/// The files with settings that lie where the server looks for them, and that it didn't take: it leaves out what it can't
+/// read without a word. And the folders that couldn't be looked into, where there may be more.
+async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<String>, Vec<String>) {
+    let entries = || settings.as_array().into_iter().flatten();
+    let paths = |kind: &'static str| {
+        entries().filter(move |entry| entry["type"] == kind).filter_map(|entry| entry["path"].as_str())
+    };
+    let read: HashSet<&str> = paths("document").collect();
+    // Of the server's computer, which may be one with Windows.
+    let slash = if directory.contains('\\') { '\\' } else { '/' };
+    let above = std::iter::successors(Some(directory.trim_end_matches(slash)), |path| {
+        path.rsplit_once(slash).map(|(above, _)| above).filter(|above| !above.is_empty())
+    });
+    let folders: BTreeSet<&str> = above.chain(paths("directory")).filter(|path| !path.is_empty()).collect();
+    let query = location_query(Some(directory));
+    let (mut files, mut closed) = (Vec::new(), Vec::new());
+    for folder in folders {
+        let listed = match server.get(&format!("/api/fs/list{query}&path={}", encode(folder))).await {
+            Ok(listed) => listed,
+            Err(error) if is_no_file(&error) => continue,
+            Err(_) => {
+                closed.push(format!("the folder {folder}"));
+                continue;
+            }
+        };
+        let rows = listed["data"].as_array().into_iter().flatten().filter(|row| row["type"] == "file");
+        let names: HashSet<&str> = rows.filter_map(|row| row["path"].as_str()?.rsplit(['/', '\\']).next()).collect();
+        let there = NAMES.iter().filter(|name| names.contains(**name)).map(|name| format!("{folder}{slash}{name}"));
+        files.extend(there.filter(|file| !read.contains(file.as_str())));
+    }
+    (files, closed)
+}
+
+/// The rules for a new session with `mode` in `directory`.
+pub async fn for_new(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    mode: PermissionMode,
+    agent: Option<&str>,
+) -> Result<(Vec<Value>, Looked), Stopped> {
+    let facts = facts(server, shared, directory, Instant::now()).await?;
+    let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
+    let place = (directory.to_owned(), agent.map(str::to_owned));
+    if facts.unreadable.is_empty() {
+        let full = mode == PermissionMode::FullAccess;
+        let looked = Looked { directory: directory.to_owned(), unreadable: Vec::new(), full };
+        return Ok((permissions::rules(mode, &now), looked));
+    }
+    if mode == PermissionMode::FullAccess {
+        return Err(Stopped::Unreadable(facts.unreadable));
+    }
+    let known = hold(&shared.known).get(&place).cloned().unwrap_or(now);
+    Ok((
+        permissions::rules(mode, &known),
+        Looked { directory: directory.to_owned(), unreadable: facts.unreadable, full: false },
+    ))
+}
+
+/// Gives `session` the rules of `mode`, or of the one it has, together with what `agent`, or the one it has, may not do. A
+/// session without a mode keeps what it has. What was read before `since` doesn't count.
+pub async fn guard(
+    server: &Server,
+    shared: &Shared,
+    session: &str,
+    mode: Option<PermissionMode>,
+    agent: Option<&str>,
+    since: Instant,
+) -> Result<Option<Looked>, Stopped> {
+    let path = format!("/api/session/{session}");
+    let info = server.get(&path).await?["data"].take();
+    let before = permissions::mode(&info);
+    let Some(mode) = mode.or(before) else { return Ok(None) };
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let agent = agent.or(info["agent"].as_str());
+    let facts = facts(server, shared, directory, since).await?;
+    let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
+    let rules = if facts.unreadable.is_empty() {
+        permissions::replaced(&info, mode, &now)
+    } else {
+        // The denials that are in the session already are the last that were known.
+        if mode == PermissionMode::FullAccess && before != Some(mode) {
+            return Err(Stopped::Unreadable(facts.unreadable));
+        }
+        permissions::replaced_beside(&info, mode, &now)
+    };
+    let (rules, metadata) = (Value::from(rules), permissions::keep(&info, mode));
+    if rules != info["permissions"] || metadata != info["metadata"] {
+        server.write("PATCH", &path, Some(json!({"permissions": rules, "metadata": metadata}))).await?;
+    }
+    let full = mode == PermissionMode::FullAccess;
+    Ok(Some(Looked { directory: directory.to_owned(), unreadable: facts.unreadable, full }))
+}
+
+/// Gives a session that began this moment what was known last about its agent, before anything is asked: the agent may be
+/// at work already. `created` is what the server said about it.
+pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &Value) -> Result<(), WireError> {
+    let Some(mode) = permissions::mode(created) else { return Ok(()) };
+    let directory = created["location"]["directory"].as_str().unwrap_or_default();
+    let place = (directory.to_owned(), created["agent"].as_str().map(str::to_owned));
+    let Some(known) = hold(&shared.known).get(&place).cloned() else { return Ok(()) };
+    let rules = Value::from(permissions::replaced_beside(created, mode, &known));
+    if rules != created["permissions"] {
+        server.write("PATCH", &format!("/api/session/{session}"), Some(json!({"permissions": rules}))).await?;
+    }
+    Ok(())
+}
+
+/// Whether the plugin for tools and project setups (`team/config/setups`) runs in `directory`. It holds what is forbidden
+/// also for the threads that an agent starts, and while no window is open. `None`: the server didn't say.
+pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
+    let path = format!("/api/rpc/{SETUPS}/version{}", location_query(Some(directory)));
+    let started = Instant::now();
+    loop {
+        match server.write("POST", &path, Some(json!({"input": {}}))).await {
+            Ok(_) => return Some(true),
+            Err(error) if display::is_unavailable(&error) => {
+                if started.elapsed() >= display::LOADING {
+                    return Some(false);
+                }
+                sleep_async(display::AGAIN).await;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_are_ready_only_with_everything_that_the_settings_say() {
+        let deny = |resource: &str| json!({"action": "edit", "resource": resource, "effect": "deny"});
+        let plugins = json!([{"id": SETTINGS, "state": {"status": "active"}}]);
+        let agents = |build: &[Value], other: &[Value]| json!([{"id": "build", "permissions": build}, {"id": "other", "permissions": other}]);
+        let info = json!({"permissions": [deny("all")], "agents": {"build": {"permissions": [deny("one")]}}});
+        let settings = json!([{"type": "document", "info": info}, {"type": "directory"}]);
+        let whole = agents(&[deny("all"), deny("one")], &[deny("all")]);
+        assert_eq!(is_ready(&plugins, &whole, &settings), Ok(()));
+        assert!(is_ready(&json!([]), &whole, &settings).is_err(), "the plugins aren't loaded");
+        let failed = json!([{"id": SETTINGS, "state": {"status": "failed"}}]);
+        assert!(is_ready(&failed, &whole, &settings).is_err());
+        assert!(is_ready(&plugins, &agents(&[deny("all")], &[deny("all")]), &settings).is_err(), "one agent's own");
+        assert!(is_ready(&plugins, &agents(&[deny("one")], &[]), &settings).is_err(), "what all have");
+        assert_eq!(is_ready(&plugins, &agents(&[deny("all"), deny("one")], &[]), &settings), Ok(()), "one of a plugin");
+        let off = json!([{"info": info}, {"info": {"agents": {"build": {"disabled": true}}}}]);
+        assert_eq!(is_ready(&plugins, &agents(&[deny("all")], &[]), &off), Ok(()), "its denials went with it");
+    }
+}
