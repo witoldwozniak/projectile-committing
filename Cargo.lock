@@ -384,6 +384,7 @@ name = "display"
 version = "0.1.0"
 dependencies = [
  "browser-pane",
+ "getrandom 0.4.3",
  "host",
  "look",
  "rune",
@@ -1613,6 +1614,7 @@ dependencies = [
  "opencode",
  "opencode-kit",
  "opencode-ui",
+ "pdf",
  "projects",
  "rune",
  "rune-kit-core",

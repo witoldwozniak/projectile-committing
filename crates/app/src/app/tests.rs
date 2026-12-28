@@ -467,6 +467,47 @@ fn a_draft_stays_with_a_conversation_that_is_not_listed() {
     assert_eq!(app.writing().edit.text, "half a thought");
 }
 
+/// Its messages show, or it turns out to be deleted. A new one would be gone too, so nobody asks about that.
+#[test]
+fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
+    let looked_up = |app: &App, asked: &Asked| -> Vec<String> {
+        asked.take(&app.agents).into_iter().filter(|asked| asked.starts_with("lookup")).collect()
+    };
+    let window = |conversation, kept| {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        (app, asked)
+    };
+    let (mut app, asked) = window(Conversation::New(ROOT.into()), left_by_a_crash());
+    assert_eq!(looked_up(&app, &asked), [""; 0]);
+    arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
+    looked_up(&app, &asked);
+    let tx = &mut Tx::default();
+    for (open, wanted) in [("ses_b", vec![]), ("ses_a", vec!["lookup ses_a"]), (ROOT, vec![])] {
+        app.open(open, tx);
+        assert_eq!(looked_up(&app, &asked), wanted, "{open}");
+    }
+    let (app, asked) = window(Conversation::Open("ses_a".into()), Kept::read(crate::kept::tests::nowhere()).unwrap());
+    assert_eq!(looked_up(&app, &asked), ["lookup ses_a"]);
+}
+
+/// The list of conversations leaves it out, but not what was written in it.
+#[test]
+fn a_draft_in_an_archived_conversation_can_be_found() {
+    let mut app = after_a_crash();
+    arrive(&mut app, vec![]);
+    let info = opencode::testing::parse_session(&json!({
+        "id": "ses_a", "title": "a", "projectID": "global", "location": {"directory": "/work"},
+        "time": {"created": 1, "updated": 1, "archived": 2},
+    }));
+    knows(&mut app, info);
+    assert!(app.info().is_none() && app.store.session("ses_a").unwrap().archived.is_some());
+    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.session).collect();
+    assert_eq!(drafts, ["ses_a"]);
+}
+
 #[test]
 fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone() {
     for open in [true, false] {
@@ -854,6 +895,24 @@ fn a_canvas_is_read_when_its_conversation_opens_and_after_a_lost_connection() {
         app.display.state.canvases.get(ROOT).unwrap().sides[0].tabs[0].item,
         Item::File { path: "a.md".into(), lines: None }
     );
+}
+
+/// A card in the chat turns into the tab of its file, so it has to know whether there is one.
+#[test]
+fn the_chat_knows_which_files_have_a_tab() {
+    use ::conversation::ConversationHost as _;
+    let (mut app, _) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let file = |path: &str, lines| Item::File { path: path.into(), lines };
+    assert!(!app.has_tab(ROOT, &file("a.md", None)));
+    canvas_event(&mut app, 1, "a.md");
+    assert!(app.has_tab(ROOT, &file("a.md", None)));
+    assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
+    assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    canvas_event(&mut app, 2, "b.md");
+    assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
 }
 
 #[test]
@@ -1329,4 +1388,31 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     fourth.keep(::display::PART, more).unwrap();
     third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
+}
+
+#[test]
+fn a_pdf_on_the_display_is_opened_by_its_part() {
+    use ::display::{DisplayHost, Drawn, Raw};
+    use pdf::PdfHost;
+
+    let mut app = app();
+    assert!(app.draws("docs/Guide.PDF") && !app.draws("docs/pdf.md"));
+    let file = ("/work".to_owned(), "docs/guide.pdf".to_owned());
+    let bytes: std::sync::Arc<[u8]> = b"%PDF-1.7".as_slice().into();
+    for content in [Raw::Text("%PDF-1.7"), Raw::Bytes(&bytes)] {
+        let version = u64::from(matches!(content, Raw::Bytes(_)));
+        app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &file, content, version, from: "" });
+        crate::parts::display::poll(&mut app, &mut Tx::default());
+        let key = |tab: &str| pdf::key_of(tab, ROOT, "/work", "docs/guide.pdf");
+        assert!(app.pdf(&key("tab-1")).is_some() && app.pdf_mut(&key("tab-2")).is_none());
+    }
+
+    // The first tab of another project has a file with the same path.
+    let two = ("/two".to_owned(), file.1.clone());
+    let key = |folder: &str| pdf::key_of("tab-1", ROOT, folder, "docs/guide.pdf");
+    let content = Raw::Bytes(&bytes);
+    app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &two, content, version: 1, from: "" });
+    assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
+    crate::parts::display::poll(&mut app, &mut Tx::default());
+    assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
 }

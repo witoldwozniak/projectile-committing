@@ -102,6 +102,9 @@ impl App {
             Conversation::New(id) => (id, false),
         };
         agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
+        if begun {
+            agents.send(Command::LookUp { session: id.clone() });
+        }
         let mut app = App {
             agents,
             tracker: launch.tracker,
@@ -191,6 +194,7 @@ impl App {
     /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
     /// saved then for the next window.
     pub fn quit(&mut self) {
+        display::end(self);
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
         text_box::save(self);
@@ -236,7 +240,7 @@ impl App {
         self.unsaved.waits()
     }
 
-    fn attach(&mut self, waker: Waker) {
+    pub fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
@@ -441,7 +445,10 @@ impl App {
     /// Whether it has to be listed itself, because its conversation isn't. The server leaves out archived and old ones, and
     /// what was written in one must not be out of sight.
     fn is_draft(&self, draft: &Draft) -> bool {
-        let unlisted = self.lists.1 && self.store.session(&draft.session).is_none();
+        let unlisted = match self.store.session(&draft.session) {
+            Some(session) => session.archived.is_some(),
+            None => self.lists.1,
+        };
         (self.is_new(draft) || unlisted) && draft.summary().words.is_some()
     }
 
@@ -499,6 +506,10 @@ impl App {
         }
         display::read(self);
         self.ask(Command::Open { session: self.open.clone(), directory });
+        // One that is archived or old isn't on the server's list, and may have been deleted since the draft was written.
+        if self.writing().has_begun() && self.info().is_none() {
+            self.ask(Command::LookUp { session: self.open.clone() });
+        }
         self.moved(tx);
         if !approvals::focus(self, tx) && writes {
             tx.focus("prompt", false);

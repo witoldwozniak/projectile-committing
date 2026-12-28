@@ -110,6 +110,7 @@ mod tests {
             start: false,
             kept,
         });
+        app.attach(std::sync::Arc::new(|| {}));
         app.agents.hear_info(session(ROOT, None, "/work", 1));
         let size = (1000.0, 700.0);
         let spec = AppSpec {
