@@ -170,7 +170,7 @@ pub fn focus(session: &str, tx: &mut Tx) {
 }
 
 /// How high the line with the buttons is.
-const TOOLS: f32 = 38.0;
+const TOOLS: f32 = 36.0;
 
 /// The key of the text area. It is the same in every text box, so it is only looked for inside `text-box-` and the
 /// session. OpenCode's approvals give the keyboard back to an element with this name.
@@ -184,8 +184,9 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         return el().w_full();
     };
     // A list grows up from the top of the text box, over the messages.
-    let menu = menu::view(s, session)
-        .map(|menu| el().w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS))));
+    let menu = menu::view(s, session).map(|menu| {
+        el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
+    });
     let dropped = session.to_owned();
     let field = row()
         .key(format!("text-box-{session}"))
@@ -206,6 +207,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .child(area(s, draft))
         .child(tools(s, draft));
     col()
+        .key(format!("writing-{session}"))
         .w_full()
         .padding(space::S)
         .gap(space::XS)
@@ -254,7 +256,7 @@ fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
     let add = look::icon_button(look, &format!("add-{session}"), "Add files or a draft", &icons::PLUS)
         .press_scale(look::motion::PRESSED)
         .on_press(move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Add, tx));
-    row().h(TOOLS).shrink_by(0.0).items_center().child(add)
+    row().key(format!("add-line-{session}")).h(TOOLS).shrink_by(0.0).items_center().child(add)
 }
 
 /// The files that go out with the message.
@@ -292,7 +294,17 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .child(remove)
     });
     let reading = (reading > 0).then(|| rune::text("Reading…").font(text::SMALL).color(look.muted));
-    Some(row().w_full().flex_wrap().items_center().gap(space::XS).pt(space::S).children(files).children(reading))
+    Some(
+        row()
+            .key(format!("files-{}", draft.session))
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS)
+            .pt(space::S)
+            .children(files)
+            .children(reading),
+    )
 }
 
 /// Who answers, how full the conversation is, the microphone, and the button to send or to stop.
@@ -327,6 +339,7 @@ fn tools<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let help = format!("What the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
     row()
+        .key(format!("tools-{session}"))
         // Beside a short text it stands at the end, and alone on a line it fills it.
         .grow(1.0)
         .max_w_full()

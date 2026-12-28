@@ -53,6 +53,7 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         .children(rows);
     Some(
         col()
+            .key(format!("waiting-{session}"))
             .w_full()
             .padding(space::XS)
             .radius(corner::ROW)

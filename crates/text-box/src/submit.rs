@@ -201,7 +201,11 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
             if stop_change(s, session) {
                 return true;
             }
-            empty && stop(s, session)
+            if empty {
+                stop(s, session);
+            }
+            // The text area would let go of the keyboard.
+            true
         }
         _ => false,
     }

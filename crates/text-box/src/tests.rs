@@ -312,6 +312,8 @@ fn escape_does_not_stop_the_agent_while_something_is_written() {
     let mut drawn = on(with(Look::dark(), HARBOR, "And"));
     press(&mut drawn, Key::Escape);
     assert_eq!(asked(&drawn), []);
+    type_in(&mut drawn, "!");
+    assert_eq!(text(&drawn), "And!", "the text box keeps the keyboard");
 }
 
 // Commands

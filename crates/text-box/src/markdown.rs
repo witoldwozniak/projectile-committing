@@ -72,8 +72,8 @@ fn beginning(line: &str) -> Beginning {
     if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
         return Beginning { sign: hashes + 1, heading: true, ..none };
     }
-    if line.starts_with('>') {
-        return Beginning { sign: 1 + usize::from(line[1..].starts_with(' ')), quote: true, ..none };
+    if let Some(said) = line.strip_prefix('>') {
+        return Beginning { sign: 1 + usize::from(said.starts_with(' ')), quote: true, ..none };
     }
     for bullet in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
         if line.starts_with(bullet) {

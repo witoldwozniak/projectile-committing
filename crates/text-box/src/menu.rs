@@ -470,7 +470,9 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
     if row.title.is_empty() {
         return head.into_iter().collect();
     }
-    let title = rune::text(row.title.clone()).font(text::BODY).color(look.text).truncate().shrink();
+    let title = rune::text(row.title.clone()).font(text::BODY).color(look.text).truncate();
+    // The name matters more than what it says.
+    let title = if row.says.is_empty() { title.shrink().min_w(0.0) } else { title.shrink_by(0.0).max_w_frac(0.6) };
     let color = if row.warns { look.waits } else { look.muted };
     let says = (!row.says.is_empty())
         .then(|| rune::text(row.says.clone()).font(text::SMALL).color(color).truncate().shrink().min_w(0.0));
