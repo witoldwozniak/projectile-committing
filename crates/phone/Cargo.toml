@@ -5,8 +5,27 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# What the browser runs. `build.ts` makes the page out of it.
+[[bin]]
+name = "phone-page"
+path = "src/main.rs"
+
 [dependencies]
+approvals.workspace = true
+conversation.workspace = true
+display.workspace = true
 host.workspace = true
 look.workspace = true
+opencode.workspace = true
+projects.workspace = true
 rune.workspace = true
+rune-core.workspace = true
+rune-theme-opencode.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+text-box.workspace = true
+tracker.workspace = true
 types.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"

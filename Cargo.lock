@@ -831,10 +831,22 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "phone"
 version = "0.1.0"
 dependencies = [
+ "approvals",
+ "conversation",
+ "display",
  "host",
  "look",
+ "opencode",
+ "projects",
  "rune",
+ "rune-core",
+ "rune-theme-opencode",
+ "serde",
+ "serde_json",
+ "text-box",
+ "tracker",
  "types",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+{
+	"name": "projectile-committing-phone",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "bun build.ts",
+		"check": "tsc --noEmit && bun build.ts && cargo build --locked -p phone-server && bun test"
+	},
+	"devDependencies": {
+		"@types/bun": "1.3.14",
+		"playwright": "1.63.0",
+		"typescript": "5.9.3"
+	}
+}

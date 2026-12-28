@@ -1,0 +1,593 @@
+//! What is open on the phone, and what goes between the harness and the parts. It is much like `crates/app/src/app.rs`,
+//! with one session at a time and a connection that comes and goes.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
+
+use host::{Beside, Host, Insert, Place};
+use look::Look;
+use rune::{KeyEvent, Tx, Waker};
+use serde_json::Value;
+use text_box::Draft;
+use types::tracker::{self, Tracker};
+use types::{Agents, Colors, Command, Item, Refusal, Settings, State, Store, Ticket, Time, Update, Waits};
+
+use crate::known::Known;
+use crate::link;
+
+/// Keeps text on the phone by its name.
+pub trait Keeper {
+    fn read(&self, name: &str) -> Option<String>;
+    /// Returns why it can't be kept.
+    fn write(&mut self, name: &str, text: &str) -> Result<(), String>;
+}
+
+/// Forgets everything with the app, for scenes and tests.
+#[derive(Default)]
+pub struct Memory(BTreeMap<String, String>);
+
+impl Keeper for Memory {
+    fn read(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+    fn write(&mut self, name: &str, text: &str) -> Result<(), String> {
+        self.0.insert(name.to_owned(), text.to_owned());
+        Ok(())
+    }
+}
+
+/// Under which names the app keeps things.
+const KNOWN: &str = "known";
+const PARTS: &str = "parts";
+/// How often what was heard is kept, when there was anything. A phone may end the app without a word.
+const KEEP_EVERY: f64 = 10.0;
+/// How often a note that says how long ago something was is drawn again.
+const MINUTE: Duration = Duration::from_secs(30);
+
+/// The column that is on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    /// What waits for the user, and what happened.
+    #[default]
+    Home,
+    Projects,
+    Chat,
+}
+
+pub struct App {
+    agents: Box<dyn Agents>,
+    tracker: Box<dyn Tracker>,
+    keeper: Box<dyn Keeper>,
+    /// What both said since the app was opened.
+    heard: Store,
+    /// What the phone knew before that, shown until the computer has told everything again.
+    before: Option<Store>,
+    /// When the computer was last heard.
+    last: Option<Time>,
+    /// Whether the connection was ever there, and whether all conversations were listed.
+    connected: bool,
+    listed: bool,
+    pub(crate) look: Look,
+    settings: Settings,
+    parts: BTreeMap<String, Value>,
+    conversation: conversation::State,
+    text_box: text_box::State,
+    approvals: approvals::State,
+    projects: projects::State,
+    display: display::State,
+    pub(crate) tab: Tab,
+    /// The project whose channels are listed.
+    project: Option<String>,
+    /// The session in the tab with the chat.
+    open: Option<String>,
+    /// What stands over the chat, and in which session.
+    pub(crate) shown: Option<(String, Item)>,
+    /// Where to go as soon as the harness has told of it.
+    ahead: Option<Place>,
+    /// The harness was asked for the messages of these.
+    asked: HashSet<String>,
+    pub(crate) problem: Option<String>,
+    pub(crate) visible: bool,
+    /// How much larger than usual everything is drawn, for people who set large text on their phone.
+    pub(crate) scale: f32,
+    clock: f64,
+    /// When what was heard was last kept, and whether there was more since.
+    kept: (f64, bool),
+    refused: u64,
+    news: Vec<Update>,
+    waker: Option<Waker>,
+}
+
+pub(crate) fn now_ms() -> Time {
+    let since = rune_core::time::system_now().duration_since(rune_core::time::UNIX_EPOCH);
+    since.expect("the clock is before 1970").as_millis() as Time
+}
+
+fn look(settings: &Settings) -> Look {
+    match settings.colors {
+        Colors::Dark => Look::dark(),
+        Colors::Lighter => Look::lighter(),
+    }
+}
+
+impl App {
+    pub fn new(agents: Box<dyn Agents>, settings: Settings, keeper: Box<dyn Keeper>) -> App {
+        let known = keeper.read(KNOWN).and_then(|text| Known::read(&text));
+        let last = known.as_ref().map(|known| known.at);
+        let parts = keeper.read(PARTS).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        App {
+            agents,
+            tracker: Box::new(::tracker::Nowhere::default()),
+            keeper,
+            heard: Store::default(),
+            before: known.map(Known::store),
+            last,
+            connected: false,
+            listed: false,
+            look: look(&settings),
+            settings,
+            parts,
+            conversation: conversation::State::default(),
+            text_box: text_box::State::default(),
+            approvals: approvals::State::default(),
+            projects: projects::State::default(),
+            display: display::State::default(),
+            tab: Tab::Home,
+            project: None,
+            open: None,
+            shown: None,
+            ahead: None,
+            asked: HashSet::new(),
+            problem: None,
+            visible: true,
+            scale: 1.0,
+            clock: 0.0,
+            kept: (0.0, false),
+            refused: u64::MAX,
+            news: Vec::new(),
+            waker: None,
+        }
+    }
+
+    /// How much larger than usual to draw everything.
+    pub fn enlarge(&mut self, scale: f32) {
+        self.scale = scale.clamp(1.0, 2.0);
+    }
+
+    pub fn connect(&mut self, waker: Waker) {
+        self.agents.connect(waker.clone());
+        self.tracker.connect(waker.clone());
+        self.waker = Some(waker);
+    }
+
+    pub fn see(&mut self, visible: bool) {
+        self.visible = visible;
+        if !visible {
+            self.keep_known();
+        }
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.clock = now;
+        let mut changed = self.listen(tx);
+        changed |= self.arrive(tx);
+        self.mark_viewed();
+        if self.kept.1 && now - self.kept.0 >= KEEP_EVERY {
+            self.keep_known();
+        }
+        if self.unreachable().is_some() {
+            tx.wake_after(MINUTE);
+            changed = true;
+        }
+        changed |= projects::poll(self, tx) | display::poll(self, tx) | approvals::poll(self, tx);
+        changed | conversation::poll(self, tx) | text_box::poll(self, tx)
+    }
+
+    pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.tab == Tab::Chat
+            && (approvals::key(self, ev, tx)
+                || text_box::key(self, ev, tx)
+                || conversation::key(self, ev, tx)
+                || display::key(self, ev, tx))
+            || projects::key(self, ev, tx)
+    }
+
+    // What is heard
+
+    fn listen(&mut self, tx: &mut Tx) -> bool {
+        self.take_in();
+        let news = std::mem::take(&mut self.news);
+        let mut changed = !news.is_empty();
+        for update in &news {
+            self.hear(update);
+            conversation::hear(self, update, tx);
+            text_box::hear(self, update, tx);
+            approvals::hear(self, update, tx);
+            projects::hear(self, update, tx);
+            display::hear(self, update, tx);
+        }
+        for update in self.tracker.poll() {
+            changed = true;
+            if let tracker::Update::Refused { why, .. } = &update {
+                self.say(why.words().to_owned());
+            }
+            self.heard.records.apply(update.clone());
+            conversation::hear_tracker(self, &update, tx);
+            text_box::hear_tracker(self, &update, tx);
+            approvals::hear_tracker(self, &update, tx);
+            projects::hear_tracker(self, &update, tx);
+            display::hear_tracker(self, &update, tx);
+        }
+        self.kept.1 |= changed;
+        changed
+    }
+
+    fn take_in(&mut self) {
+        for update in self.agents.poll() {
+            // The time of the last word, not of the note that there are no more.
+            if !matches!(update, Update::Offline(_) | Update::Refused { .. } | Update::Trouble(_)) {
+                self.last = self.connected.then(now_ms).or(self.last);
+            }
+            self.heard.apply(update.clone());
+            self.news.push(update);
+        }
+    }
+
+    fn hear(&mut self, update: &Update) {
+        match update {
+            Update::Connected => self.connected = true,
+            Update::Problem(problem) => self.say(problem.clone()),
+            Update::Refused { why, .. } => self.say(why.words().to_owned()),
+            Update::Projects(_) => self.heard.arrange(&[]),
+            Update::AllSessions => {
+                self.listed = true;
+                self.heard.arrange(&[]);
+            }
+            Update::Session(_) if self.listed => self.heard.arrange(&[]),
+            Update::Gone(session) if self.open.as_ref() == Some(session) => {
+                self.open = None;
+                self.shown = None;
+                self.say("This conversation or thread was deleted.".into());
+            }
+            _ => {}
+        }
+        if self.listed && self.heard.waits != Waits::Unknown {
+            self.before = None;
+        }
+        // The harness has the open session now, so it can be asked for its messages.
+        if let Some(open) = self.open.clone() {
+            self.ask_for(&open);
+        }
+    }
+
+    /// Asks the harness for the messages of `session`, once. It has to know the session, or nothing would come.
+    fn ask_for(&mut self, session: &str) {
+        let Some(info) = self.heard.session(session) else { return };
+        if self.asked.insert(session.to_owned()) {
+            let directory = info.directory.clone();
+            self.send(Command::Open { session: session.to_owned(), directory });
+        }
+    }
+
+    /// Goes where a notification or the page's address led, once the harness has told of it.
+    fn arrive(&mut self, tx: &mut Tx) -> bool {
+        let Some(place) = self.ahead.clone() else { return false };
+        let here = match &place {
+            Place::Session(session) => self.store().session(session).is_some(),
+            Place::Request(request) => self.store().request(request).is_some(),
+            _ => true,
+        };
+        if here {
+            self.ahead = None;
+            self.go(place, tx);
+            return true;
+        }
+        if self.before.is_some() || !self.listed || self.heard.waits != Waits::Known {
+            return false;
+        }
+        self.ahead = None;
+        self.say(match place {
+            Place::Request(_) => "This was answered already.".into(),
+            _ => "This conversation isn't there any more.".into(),
+        });
+        true
+    }
+
+    fn keep_known(&mut self) {
+        self.kept = (self.clock, false);
+        // Before everything was told, there is less than what was kept.
+        let (None, true, Some(at)) = (&self.before, self.listed, self.last) else { return };
+        let Some(text) = Known::of(&self.heard, self.open.as_deref(), at).write() else { return };
+        // The app works without it. It says so once it is opened without a connection.
+        self.keeper.write(KNOWN, &text).unwrap_or(());
+    }
+
+    /// Takes in `update` as if the harness had said it.
+    pub(crate) fn hear_for_scenes(&mut self, update: Update) {
+        self.heard.apply(update);
+    }
+
+    // What is open
+
+    /// Opens the place that `address` names, as soon as the harness has told of it.
+    pub fn follow_address(&mut self, address: &str) {
+        self.ahead = link::read(address).or(self.ahead.take());
+    }
+
+    /// The address of what is open.
+    pub fn address(&self) -> String {
+        link::write(self.ahead.as_ref().unwrap_or(&self.place()))
+    }
+
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.open.as_deref()
+    }
+
+    pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
+        self.tab = tab;
+        self.shown = None;
+        tx.blur();
+    }
+
+    /// Whether `session` takes messages from the user. A thread takes them from its coordinator only.
+    pub(crate) fn writes(&self, session: &str) -> bool {
+        self.store().family.parent(session).is_none()
+    }
+
+    /// The folder that `session` works in, or will.
+    pub(crate) fn directory(&self, session: &str) -> String {
+        let info = self.store().session(session).map(|info| info.directory.clone());
+        info.or_else(|| self.text_box.draft(session).map(|draft| draft.directory.clone())).unwrap_or_default()
+    }
+
+    fn bring(&mut self, session: String, directory: String, tx: &mut Tx) {
+        if self.text_box.draft(&session).is_none() {
+            self.text_box.insert(Draft::new(session.clone(), directory));
+        }
+        self.project = self.store().home(&session).map(str::to_owned).or(self.project.take());
+        self.open = Some(session.clone());
+        self.ask_for(&session);
+        self.turn_to(Tab::Chat, tx);
+        tx.scroll_to_bottom_instant(format!("chat-{session}"));
+    }
+
+    fn open_session(&mut self, session: &str, tx: &mut Tx) {
+        match self.store().session(session) {
+            Some(info) => {
+                let directory = info.directory.clone();
+                self.bring(session.to_owned(), directory, tx);
+            }
+            None => self.say("This conversation isn't there any more.".into()),
+        }
+    }
+
+    /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
+    fn open_new(&mut self, home: String, tx: &mut Tx) {
+        let blank = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.directory == home;
+        let session = self.text_box.drafts().find(blank).map(|draft| draft.session.clone());
+        let session = session.unwrap_or_else(|| {
+            let session = self.agents.session_id();
+            self.asked.insert(session.clone());
+            self.agents.send(Command::Open { session: session.clone(), directory: home.clone() });
+            session
+        });
+        self.project = Some(home.clone());
+        self.bring(session, home, tx);
+    }
+
+    fn open_request(&mut self, request: &str, tx: &mut Tx) {
+        let Some(request) = self.store().request(request).cloned() else {
+            return self.say("This was answered already.".into());
+        };
+        if let Some(session) = request.session {
+            return self.open_session(&session, tx);
+        }
+        let directory = request.directory.unwrap_or_default();
+        let latest = self.store().all_conversations().into_iter().find(|session| session.directory == directory);
+        match latest.map(|session| session.id.clone()) {
+            Some(session) => self.open_session(&session, tx),
+            None => self.open_new(directory, tx),
+        }
+    }
+
+    /// What stands above everything while the computer isn't there.
+    pub(crate) fn unreachable(&self) -> Option<String> {
+        if self.connected && self.heard.offline.is_none() && self.before.is_none() {
+            return None;
+        }
+        let why = if self.heard.offline.is_some() { "No connection to the computer." } else { "Connecting…" };
+        let Some(last) = self.last else { return Some(why.to_owned()) };
+        let ago = match (now_ms() - last).max(0) / 60_000 {
+            0 => "less than a minute ago".to_owned(),
+            1 => "a minute ago".to_owned(),
+            minutes @ 2..120 => format!("{minutes} minutes ago"),
+            minutes @ 120..2880 => format!("{} hours ago", minutes / 60),
+            minutes => format!("{} days ago", minutes / 1440),
+        };
+        Some(format!("{why} This is from {ago}."))
+    }
+
+    /// The requests that wait, when all of them are known.
+    pub fn waiting(&self) -> Option<Vec<String>> {
+        let known = self.before.is_none() && self.heard.offline.is_none() && self.heard.waits == Waits::Known;
+        known.then(|| self.heard.requests().iter().map(|request| request.id.clone()).collect())
+    }
+
+    pub(crate) fn trouble(&self) -> &[String] {
+        &self.heard.trouble
+    }
+
+    pub(crate) fn state(&self, session: &str) -> State {
+        self.store().state(session, self.draft(session).as_ref())
+    }
+
+    /// Tells the harness that the user has the latest reply of the open conversation on screen.
+    fn mark_viewed(&mut self) {
+        let Some(open) = self.open.clone().filter(|_| self.visible && self.tab == Tab::Chat) else { return };
+        let loaded = self.heard.talk(&open).is_some_and(|talk| talk.loaded);
+        if self.before.is_some() || !loaded || self.heard.offline.is_some() || self.heard.works(&open) {
+            return;
+        }
+        let info = self.heard.session(&open).filter(|info| info.parent.is_none() && info.unread());
+        let Some(until) = info.and_then(|info| info.idle) else { return };
+        self.send(Command::Viewed { session: open, until });
+    }
+
+    /// Refuses `command` without asking anybody.
+    fn refuse(&mut self, command: Command) -> Ticket {
+        self.refused -= 1;
+        let ticket = Ticket(self.refused);
+        let why = Refusal::Failed("There is no connection to the computer yet. Try again when it is back.".into());
+        if let Command::Send { session, prompt, .. } = command {
+            let (message, text, why) = (prompt.id, prompt.text, why.clone());
+            self.news.push(Update::NotSent { session, message, text, why });
+        }
+        self.news.push(Update::Refused { ticket, why });
+        ticket
+    }
+}
+
+impl Host for App {
+    fn look(&self) -> &Look {
+        &self.look
+    }
+    fn store(&self) -> &Store {
+        self.before.as_ref().unwrap_or(&self.heard)
+    }
+    fn drafts(&self) -> Vec<types::Draft> {
+        self.text_box.drafts().map(Draft::summary).collect()
+    }
+    fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn kept(&self, part: &str) -> Option<&Value> {
+        self.parts.get(part)
+    }
+    fn place(&self) -> Place {
+        match (self.tab, &self.open, &self.project) {
+            (Tab::Chat, Some(session), _) => Place::Session(session.clone()),
+            (Tab::Projects, _, Some(project)) => Place::Project(project.clone()),
+            _ => Place::Home,
+        }
+    }
+    fn clock(&self) -> f64 {
+        self.clock
+    }
+    fn now(&self) -> Time {
+        now_ms()
+    }
+    fn send(&mut self, command: Command) -> Ticket {
+        // Without a connection the adapter knows less than what is on screen, and would answer for things it never saw.
+        let reads = matches!(command, Command::Open { .. } | Command::Close { .. } | Command::Catalog { .. });
+        let ticket = if self.before.is_some() && !reads { self.refuse(command) } else { self.agents.send(command) };
+        self.take_in();
+        // The rest is heard before the next frame.
+        self.waker.iter().for_each(|wake| wake());
+        ticket
+    }
+    fn save(&mut self, change: tracker::Change) -> Ticket {
+        self.tracker.send(change)
+    }
+    fn change_settings(&mut self, _: Settings) {
+        self.say("The settings are changed on the computer.".into());
+    }
+    fn keep(&mut self, part: &str, what: Value) {
+        self.parts.insert(part.to_owned(), what);
+        let text = serde_json::to_string(&self.parts).expect("all keys are text");
+        if let Err(problem) = self.keeper.write(PARTS, &text) {
+            self.say(problem);
+        }
+    }
+    fn message_id(&self) -> String {
+        self.agents.message_id()
+    }
+    fn go(&mut self, place: Place, tx: &mut Tx) {
+        match place {
+            Place::Home => self.turn_to(Tab::Home, tx),
+            Place::Project(home) => {
+                self.project = Some(home);
+                self.turn_to(Tab::Projects, tx);
+            }
+            Place::New(home) => self.open_new(home, tx),
+            Place::Session(session) => self.open_session(&session, tx),
+            Place::Message(tracker::MessageRef { session, .. }) => self.open_session(&session, tx),
+            Place::Request(request) => self.open_request(&request, tx),
+            Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
+        }
+    }
+    fn show(&mut self, item: Item, _: Beside, tx: &mut Tx) {
+        match item {
+            Item::Chat { session } => self.open_session(&session, tx),
+            Item::Terminal { .. } => self.say("Terminals stay on the computer.".into()),
+            Item::Web { address, .. } => self.follow("", &address, None, false, tx),
+            item => {
+                let Some(open) = self.open.clone() else { return };
+                self.shown = Some((open, item));
+            }
+        }
+    }
+    fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
+        text_box::insert(self, session, insert, tx);
+    }
+    fn follow(&mut self, _: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
+        // An agent's words are untrusted: nothing but the web and mail opens, and a file stands over the chat.
+        let scheme = link.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
+        match scheme.as_deref() {
+            Some("https" | "http" | "mailto") => {
+                if tx.open_url(link).is_err() {
+                    self.say("This link can't be opened.".into());
+                }
+            }
+            Some(_) => self.say("Only links to web pages, mail and files of the project open.".into()),
+            None => self.show(Item::File { path: link.to_owned(), lines: None }, Beside::Over, tx),
+        }
+    }
+    fn say(&mut self, problem: String) {
+        self.problem = Some(problem);
+    }
+}
+
+impl conversation::ConversationHost for App {
+    fn conversation(&self) -> &conversation::State {
+        &self.conversation
+    }
+    fn conversation_mut(&mut self) -> &mut conversation::State {
+        &mut self.conversation
+    }
+}
+
+impl text_box::TextBoxHost for App {
+    fn text_box(&self) -> &text_box::State {
+        &self.text_box
+    }
+    fn text_box_mut(&mut self) -> &mut text_box::State {
+        &mut self.text_box
+    }
+}
+
+impl approvals::ApprovalsHost for App {
+    fn approvals(&self) -> &approvals::State {
+        &self.approvals
+    }
+    fn approvals_mut(&mut self) -> &mut approvals::State {
+        &mut self.approvals
+    }
+}
+
+impl projects::ProjectsHost for App {
+    fn projects(&self) -> &projects::State {
+        &self.projects
+    }
+    fn projects_mut(&mut self) -> &mut projects::State {
+        &mut self.projects
+    }
+}
+
+impl display::DisplayHost for App {
+    fn display(&self) -> &display::State {
+        &self.display
+    }
+    fn display_mut(&mut self) -> &mut display::State {
+        &mut self.display
+    }
+}

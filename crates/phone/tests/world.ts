@@ -1,0 +1,265 @@
+// Everything that the phone needs, for tests: the stand-in model, a real OpenCode server, the program that serves the
+// phone, a stand-in for the user's own server in front of it, one for the push service, and a browser like a phone.
+// Nothing leaves the computer, and all of it is in a temporary home.
+
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Browser, type BrowserContext, type Page, chromium } from "playwright"
+import { type Script, type StandIn, standIn } from "../../../dev/model.ts"
+
+const root = join(import.meta.dir, "../../..")
+const OPENCODE = join(root, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
+const PROGRAM = join(root, "target/debug/projectile-committing-phone")
+const auth = `Basic ${btoa("opencode:test")}`
+
+/** An iPhone SE, the smallest that is still sold. */
+export const PHONE = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true }
+
+export async function until<T>(what: string, find: () => T | Promise<T>, patience = 20_000): Promise<NonNullable<T>> {
+	const end = Date.now() + patience
+	let last: unknown
+	while (Date.now() < end) {
+		try {
+			const found = await find()
+			if (found) return found
+		} catch (problem) {
+			last = problem
+		}
+		await Bun.sleep(50)
+	}
+	throw new Error(`Waited too long for ${what}. ${last ?? ""}`)
+}
+
+async function freePort() {
+	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+	const { port } = server
+	await server.stop(true)
+	return port!
+}
+
+/** A push service that keeps what it gets. */
+class PushService {
+	readonly got: { headers: Headers; body: Uint8Array<ArrayBuffer>; path: string }[] = []
+	/** What it answers, one after the other, and then 201. */
+	readonly answers: number[] = []
+	private readonly server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: async (request) => {
+			const status = this.answers.shift() ?? 201
+			if (status === 201) this.got.push({ headers: request.headers, body: await request.bytes(), path: new URL(request.url).pathname })
+			return new Response(null, { status })
+		},
+	})
+	readonly url = `http://127.0.0.1:${this.server.port}`
+	stop = () => this.server.stop(true)
+}
+
+/** The user's own server: it says that the user is signed in, and serves the program under a path of its own. */
+class Front {
+	private server?: ReturnType<typeof Bun.serve>
+	constructor(
+		readonly port: number,
+		private readonly to: number,
+		/** Whether the program gets the path as the phone sent it. */
+		private readonly keepsPath: boolean,
+	) {
+		this.start()
+	}
+	start() {
+		const { to, keepsPath } = this
+		this.server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: this.port,
+			idleTimeout: 0,
+			fetch(request) {
+				const { pathname, search } = new URL(request.url)
+				if (!pathname.startsWith("/committing/")) return new Response("Nothing here", { status: 404 })
+				const headers = new Headers(request.headers)
+				for (const name of ["remote-user", "x-forwarded-user", "x-forwarded-email", "tailscale-user-login"]) headers.set(name, "owner")
+				headers.set("authorization", "Bearer signed-in")
+				const path = keepsPath ? pathname : pathname.slice("/committing".length)
+				const init = { method: request.method, headers, body: request.body, redirect: "manual", decompress: false, signal: request.signal } as const
+				return fetch(`http://127.0.0.1:${to}${path}${search}`, init)
+			},
+		})
+	}
+	stop = () => this.server?.stop(true)
+}
+
+export class World {
+	readonly push = new PushService()
+	readonly home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-phone-")))
+	readonly project = join(this.home, "lighthouse")
+	readonly model: StandIn
+	private opencodePort = 0
+	private port = 0
+	private readonly running = new Map<string, Bun.Subprocess>()
+	front!: Front
+	browser!: Browser
+
+	private constructor(script: Script) {
+		this.model = standIn(script)
+	}
+
+	static async start(script: Script, { keepsPath = false } = {}): Promise<World> {
+		const world = new World(script)
+		try {
+			mkdirSync(world.project)
+			writeFileSync(join(world.project, "notes.md"), "# Notes\n")
+			const git = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+			for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Start"]]) Bun.spawnSync(["git", ...git, ...args], { cwd: world.project })
+			const settings = join(world.home, ".config/opencode")
+			mkdirSync(settings, { recursive: true })
+			writeFileSync(join(settings, "opencode.json"), JSON.stringify(world.config()))
+			;[world.opencodePort, world.port] = [await freePort(), await freePort()]
+			await world.startOpencode()
+			world.front = new Front(await freePort(), world.port, keepsPath)
+			await world.serve()
+			world.browser = await chromium.launch()
+			return world
+		} catch (problem) {
+			await world.stop()
+			throw problem
+		}
+	}
+
+	private config() {
+		return {
+			update: "disable",
+			share: "disabled",
+			model: "standin/standin",
+			providers: {
+				standin: {
+					name: "Stand-in",
+					package: "@opencode/ai/providers/openai-compatible",
+					settings: { baseURL: this.model.url, apiKey: "a-key-that-stays-here" },
+					models: { standin: { name: "Stand-in" } },
+				},
+			},
+			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
+			plugins: [{ package: join(root, "team/config/canvas"), options: { panes: 6 } }],
+		}
+	}
+
+	private get env() {
+		return {
+			PATH: process.env.PATH,
+			HOME: this.home,
+			OPENCODE_SERVER_URL: `http://127.0.0.1:${this.opencodePort}`,
+			OPENCODE_SERVER_PASSWORD: "test",
+			OPENCODE_DISABLE_MODELS_FETCH: "1",
+			OPENCODE_DISABLE_FREE_MODELS: "1",
+		}
+	}
+
+	private spawn(name: string, command: string[]) {
+		const log = Bun.file(join(this.home, `${name}.log`))
+		this.running.set(name, Bun.spawn(command, { cwd: this.project, env: this.env, stdin: "ignore", stdout: log, stderr: log }))
+	}
+
+	private async end(name: string) {
+		const child = this.running.get(name)
+		child?.kill()
+		await child?.exited
+		this.running.delete(name)
+	}
+
+	async startOpencode() {
+		this.spawn("opencode", [OPENCODE, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(this.opencodePort)])
+		await until("OpenCode", async () => (await this.opencode("GET", "/api/project")).ok)
+	}
+	stopOpencode = () => this.end("opencode")
+
+	/** Starts the program that serves the phone. */
+	async serve() {
+		const page = join(root, "target/phone")
+		this.spawn("phone", [PROGRAM, "serve", "--listen", `127.0.0.1:${this.port}`, "--address", this.url, "--page", page, "--push-service", this.push.url])
+		await until("the program for the phone", () => this.log("phone").includes("The phone opens")).catch((problem) => {
+			throw new Error(`${problem.message} It said: ${this.log("phone")}`)
+		})
+	}
+	unserve = () => this.end("phone")
+
+	log = (name: string) => readFileSync(join(this.home, `${name}.log`), "utf8")
+
+	/** What the phone opens: the user's own server. */
+	get url() {
+		return `http://localhost:${this.front.port}/committing/`
+	}
+	/** The program itself, as another program on the computer reaches it. */
+	get direct() {
+		return `http://127.0.0.1:${this.port}/`
+	}
+
+	/** Runs one of the program's commands. */
+	command(...args: string[]) {
+		const done = Bun.spawnSync([PROGRAM, ...args], { env: this.env })
+		return { ok: done.success, text: done.stdout.toString() + done.stderr.toString() }
+	}
+	code() {
+		return /\b[2-9A-Z]{4}-[2-9A-Z]{4}\b/.exec(this.command("pair").text)![0]
+	}
+
+	/** Calls OpenCode, as the window on the computer does. */
+	opencode(method: string, path: string, body?: unknown) {
+		const headers = { authorization: auth, "content-type": "application/json" }
+		return fetch(`http://127.0.0.1:${this.opencodePort}${path}`, { method, headers, body: JSON.stringify(body) })
+	}
+
+	/** Starts a conversation on the computer. Returns its id. */
+	async say(text: string) {
+		const made = (await (await this.opencode("POST", "/api/session", { location: { directory: this.project } })).json()) as { data: { id: string } }
+		await this.tell(made.data.id, text)
+		return made.data.id
+	}
+	tell = (session: string, text: string) => this.opencode("POST", `/api/session/${session}/prompt`, { text })
+
+	/** A phone's browser of its own, with nothing kept in it. */
+	async phone(options = {}): Promise<{ context: BrowserContext; page: Page }> {
+		const context = await this.browser.newContext({ ...PHONE, ...options })
+		const page = await context.newPage()
+		page.on("pageerror", (problem) => console.error("In the page:", problem.message))
+		page.on("console", (said) => said.type() === "error" && console.error("In the page:", said.text()))
+		return { context, page }
+	}
+
+	/** One that is paired and shows the app. */
+	async paired(options = {}) {
+		const phone = await this.phone(options)
+		await phone.page.goto(this.url)
+		await phone.page.getByLabel("Code from the computer").fill(this.code())
+		await phone.page.getByRole("button", { name: "Pair" }).tap()
+		await this.opened(phone.page)
+		return phone
+	}
+
+	/** Waits until the app has heard from the computer. */
+	async opened(page: Page) {
+		await page.getByRole("button", { name: "Not now" }).or(page.locator("[data-rune-a11y] [role=tab]").first()).first().waitFor({ state: "attached", timeout: 30_000 })
+		const later = page.getByRole("button", { name: "Not now" })
+		if (await later.isVisible()) await later.tap()
+		await page.locator("[data-rune-a11y] [role=tab]").first().waitFor({ state: "attached", timeout: 30_000 })
+	}
+
+	async stop() {
+		await this.browser?.close()
+		this.front?.stop()
+		await Promise.all([...this.running.keys()].map((name) => this.end(name)))
+		this.push.stop()
+		await this.model.stop()
+		rmSync(this.home, { recursive: true, force: true })
+	}
+}
+
+/** Touches the middle of what has this name, as a finger does. */
+export async function touch(page: Page, role: Parameters<Page["getByRole"]>[0], name: string | RegExp) {
+	const found = page.locator("[data-rune-a11y]").getByRole(role, { name }).first()
+	await found.waitFor({ state: "attached" })
+	const box = (await found.boundingBox())!
+	await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+}
+
+/** Everything that a screen reader finds. */
+export const words = (page: Page) => page.locator("[data-rune-a11y]").evaluateAll((all) => all.map((one) => (one as HTMLElement).textContent + [...one.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")).join("\n")).join("\n"))
