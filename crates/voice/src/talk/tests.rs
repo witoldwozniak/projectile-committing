@@ -1,0 +1,426 @@
+//! Whole conversations with stand-ins for the models. A made-up voice gives each word a tenth of a second and a value of
+//! its own, so what came out of the speaker can be read back word by word.
+
+use voice_wire::Patience;
+
+use super::*;
+
+const WORD: usize = SPEAKS / 10;
+
+struct Room {
+    talk: Talk,
+    /// What the user will have said, and whether the model thinks that a sentence is finished.
+    says: Result<String, String>,
+    finished: f32,
+    /// The voice that speaks now. Each word it says gets its own number.
+    voice: &'static str,
+    words: Vec<(String, &'static str)>,
+    played: Vec<(String, &'static str)>,
+    last: usize,
+    told: Vec<Tell>,
+    /// Sentences that were made, with those that were then thrown away.
+    made: Vec<String>,
+    /// Holds back what the models answer.
+    slow: bool,
+    waiting: Vec<Do>,
+}
+
+fn room() -> Room {
+    let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
+    talk.listen();
+    Room {
+        talk,
+        says: Ok("Run the tests.".into()),
+        finished: 0.9,
+        voice: "first",
+        words: vec![(String::new(), "")],
+        played: Vec::new(),
+        last: 0,
+        told: Vec::new(),
+        made: Vec::new(),
+        slow: false,
+        waiting: Vec::new(),
+    }
+}
+
+impl Room {
+    fn work(&mut self) {
+        loop {
+            let todo = self.talk.take();
+            if todo.is_empty() {
+                return;
+            }
+            for one in todo {
+                match one {
+                    Do::Tell(tell) => self.told.push(tell),
+                    one if self.slow => self.waiting.push(one),
+                    one => self.carry_out(one),
+                }
+            }
+        }
+    }
+
+    fn carry_out(&mut self, one: Do) {
+        match one {
+            Do::Judge { pause, .. } => self.talk.judged(pause, self.finished),
+            Do::Write { turn, .. } => self.talk.written(turn, self.says.clone()),
+            Do::Speak { line, text, .. } => {
+                let mut sound = Vec::new();
+                for word in text.split(' ') {
+                    self.words.push((word.to_owned(), self.voice));
+                    sound.extend(vec![self.words.len() as f32 - 1.0; WORD]);
+                }
+                self.made.push(text);
+                self.talk.sound(line, &sound);
+                self.talk.spoken(line, Ok(()));
+            }
+            Do::Forget { .. } | Do::Tell(_) => {}
+        }
+    }
+
+    /// The models answer now.
+    fn catch_up(&mut self) {
+        self.slow = false;
+        for one in std::mem::take(&mut self.waiting) {
+            self.carry_out(one);
+        }
+        self.work();
+    }
+
+    fn pass(&mut self, seconds: f32, speech: f32) {
+        self.work();
+        for _ in 0..frames(seconds) {
+            let mut out = [0.0; SPOKEN_FRAME];
+            self.talk.frame(&Frame { sound: &[0.1; HEARD_FRAME], speech: Some(speech) }, &mut out);
+            // A sound that is cut off fades, so only whole numbers are words.
+            for sample in out.iter().filter(|sample| sample.fract() == 0.0) {
+                let word = *sample as usize;
+                if word != self.last && word != 0 {
+                    self.played.push(self.words[word].clone());
+                }
+                self.last = word;
+            }
+            self.work();
+        }
+    }
+
+    fn user_talks(&mut self, seconds: f32) {
+        self.pass(seconds, 0.95);
+    }
+
+    fn silence(&mut self, seconds: f32) {
+        self.pass(seconds, 0.02);
+    }
+
+    fn answer(&mut self, id: &str, text: &str) {
+        self.talk.answer(id, text);
+        self.work();
+    }
+
+    fn done(&mut self, id: &str) {
+        self.talk.answer_done(id);
+        self.work();
+    }
+
+    fn turns(&self) -> Vec<(&str, Option<&str>)> {
+        self.told
+            .iter()
+            .filter_map(|tell| match tell {
+                Tell::Turn { text, heard } => Some((text.as_str(), heard.as_ref().map(|heard| heard.text.as_str()))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn states(&self) -> Vec<State> {
+        self.told.iter().filter_map(|tell| if let Tell::State { state } = tell { Some(*state) } else { None }).collect()
+    }
+
+    fn played(&self) -> String {
+        self.played.iter().map(|(word, _)| word.as_str()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+#[test]
+fn a_conversation_from_listening_to_listening() {
+    let mut room = room();
+    room.silence(1.0);
+    room.user_talks(1.0);
+    room.silence(1.0);
+    assert_eq!(room.turns(), [("Run the tests.", None)]);
+    room.answer("a", "They pass. All of");
+    room.silence(0.5);
+    assert_eq!(room.played(), "They pass.", "it begins before the answer is finished");
+    room.answer("a", " them.");
+    room.done("a");
+    room.silence(1.0);
+    assert_eq!(room.played(), "They pass. All of them.");
+    use State::*;
+    assert_eq!(room.states(), [Listening, Hearing, Thinking, Speaking, Listening, Thinking, Speaking, Listening]);
+}
+
+#[test]
+fn a_pause_in_the_middle_of_a_sentence_does_not_end_the_turn() {
+    let mut room = room();
+    room.finished = 0.1;
+    room.user_talks(1.0);
+    room.silence(2.0);
+    assert_eq!(room.turns(), []);
+    room.finished = 0.9;
+    room.user_talks(1.0);
+    room.silence(0.5);
+    assert_eq!(room.turns(), [], "a finished sentence still waits a moment");
+    room.silence(0.2);
+    assert_eq!(room.turns().len(), 1);
+}
+
+#[test]
+fn a_long_silence_ends_the_turn_and_patience_says_how_long() {
+    for (patience, seconds) in [(Patience::Quick, 1.8), (Patience::Normal, 3.0), (Patience::Patient, 6.0)] {
+        let mut room = room();
+        room.finished = 0.1;
+        room.talk.choose(Choices { patience, ..Choices::default() });
+        room.user_talks(1.0);
+        room.silence(seconds - 0.1);
+        assert_eq!(room.turns(), [], "{patience:?}");
+        room.silence(0.2);
+        assert_eq!(room.turns().len(), 1, "{patience:?}");
+    }
+}
+
+#[test]
+fn the_judgment_of_an_earlier_pause_does_not_count() {
+    let mut room = room();
+    room.slow = true;
+    room.user_talks(1.0);
+    room.silence(0.3);
+    room.user_talks(0.5);
+    // "Finished" arrives only now, about a pause that is long over.
+    room.catch_up();
+    room.finished = 0.1;
+    room.silence(1.0);
+    assert_eq!(room.turns(), []);
+}
+
+#[test]
+fn who_goes_on_talking_while_it_is_written_down_says_one_thing() {
+    let mut room = room();
+    room.user_talks(1.0);
+    room.silence(0.55);
+    room.slow = true;
+    room.silence(0.3);
+    assert!(matches!(room.waiting[..], [Do::Write { .. }]));
+    room.user_talks(0.5);
+    room.catch_up();
+    assert_eq!(room.turns(), [], "the beginning alone was thrown away");
+    room.silence(0.7);
+    assert_eq!(room.turns().len(), 1);
+}
+
+#[test]
+fn a_noise_begins_nothing() {
+    let mut room = room();
+    for _ in 0..5 {
+        room.user_talks(0.05);
+        room.silence(0.5);
+    }
+    assert_eq!(room.states(), [State::Listening]);
+}
+
+#[test]
+fn talking_over_the_answer_stops_it_and_says_how_much_was_heard() {
+    let mut room = room();
+    room.answer("a", "One two three. Four five six seven eight nine ten. Eleven twelve.");
+    room.silence(0.3 + 0.12 + 0.2);
+    let before = room.played.len();
+    room.user_talks(0.3);
+    assert!(room.played.len() <= before + 3, "it takes less than a quarter of a second: {}", room.played());
+    let Some(Tell::Interrupted { heard }) = room.told.iter().find(|tell| matches!(tell, Tell::Interrupted { .. }))
+    else {
+        panic!("nothing was told: {:?}", room.told)
+    };
+    let heard = heard.clone();
+    assert_eq!(heard, Heard { answer: "a".into(), text: "One two three. Four five six seven".into() });
+
+    let stopped = room.played();
+    room.says = Ok("Stop, only the first.".into());
+    room.user_talks(0.5);
+    // The agent has already written more, and nobody wants it now.
+    room.answer("a", " Thirteen fourteen.");
+    room.silence(1.0);
+    room.answer("a", " Fifteen.");
+    room.done("a");
+    room.silence(3.0);
+    assert_eq!(room.turns(), [("Stop, only the first.", Some(heard.text.as_str()))]);
+    assert_eq!(room.played(), stopped);
+    room.answer("b", "All right.");
+    room.done("b");
+    room.silence(1.0);
+    assert_eq!(room.played(), format!("{stopped} All right."));
+}
+
+#[test]
+fn the_time_until_the_speaker_is_heard_counts() {
+    let mut room = room();
+    room.talk.delay = 20;
+    room.answer("a", "One two three four five six.");
+    room.done("a");
+    room.silence(0.3);
+    room.user_talks(0.22);
+    let told = room.told.iter().find_map(|tell| match tell {
+        Tell::Interrupted { heard } => Some(heard.text.clone()),
+        _ => None,
+    });
+    assert_eq!(told.as_deref(), Some("One two three"));
+}
+
+#[test]
+fn a_cough_does_not_end_the_answer() {
+    let mut room = room();
+    room.says = Ok(String::new());
+    room.answer("a", "One two three. Four five six seven eight.");
+    room.done("a");
+    room.silence(0.6);
+    room.user_talks(0.4);
+    room.silence(3.0);
+    assert!(room.told.contains(&Tell::WentOn) && room.turns().is_empty());
+    assert!(
+        room.played().ends_with("Four five six seven eight."),
+        "from the beginning of the sentence: {}",
+        room.played()
+    );
+}
+
+#[test]
+fn a_new_voice_speaks_from_the_next_sentence_on_and_no_word_is_lost() {
+    // At any moment of the answer.
+    for moment in 0..25 {
+        let mut room = room();
+        room.answer("a", "One two three. Four five six. Seven eight nine. Ten eleven");
+        room.pass(moment as f32 / 10.0, 0.0);
+        let speaking = room.played.len();
+        let mut choices = room.talk.choices().clone();
+        choices.voices.insert("en".into(), "second".into());
+        room.voice = "second";
+        room.talk.choose(choices);
+        room.work();
+        room.answer("a", " twelve.");
+        room.done("a");
+        room.silence(5.0);
+        assert_eq!(room.played(), "One two three. Four five six. Seven eight nine. Ten eleven twelve.", "at {moment}");
+        let changes = room.played.windows(2).filter(|two| two[0].1 != two[1].1).count();
+        assert!(changes <= 1);
+        let first = room.played.iter().filter(|(_, voice)| *voice == "first").count();
+        assert_eq!(first, speaking.div_ceil(3) * 3, "the sentence that has begun is finished, at {moment}");
+    }
+}
+
+#[test]
+fn what_the_agent_does_is_said_now_and_then() {
+    let mut room = room();
+    room.user_talks(0.5);
+    room.silence(1.0);
+    for step in ["I read.", "I write.", "I test."] {
+        room.talk.doing(step.into());
+        room.silence(5.0);
+    }
+    assert_eq!(room.played(), "");
+    room.silence(15.0);
+    assert_eq!(room.played(), "I test.");
+    room.silence(60.0);
+    assert_eq!(room.played(), "I test.", "the same thing isn't said twice");
+}
+
+#[test]
+fn an_approval_is_read_first_and_the_answer_goes_on() {
+    let mut room = room();
+    room.answer("a", "One two. Three four. Five six.");
+    room.done("a");
+    room.silence(0.1);
+    room.talk.read("May I publish?".into());
+    room.silence(3.0);
+    assert_eq!(room.played(), "One two. May I publish? Three four. Five six.");
+}
+
+#[test]
+fn a_key_that_is_held_is_the_turn() {
+    let mut room = room();
+    room.talk.choose(Choices { hold: true, ..Choices::default() });
+    room.user_talks(2.0);
+    room.silence(5.0);
+    assert_eq!(room.states(), [State::Listening], "talking alone does nothing");
+    room.answer("a", "One two three four five. ");
+    room.silence(0.2);
+    room.talk.hold(true);
+    room.silence(8.0);
+    room.user_talks(1.0);
+    assert_eq!((room.turns().len(), room.played().as_str()), (0, "One two"), "no silence ends it");
+    room.talk.hold(false);
+    room.work();
+    assert_eq!(room.turns(), [("Run the tests.", Some("One two"))]);
+}
+
+#[test]
+fn what_fails_is_told_once() {
+    let mut room = room();
+    room.says = Err("Hex isn't running".into());
+    room.user_talks(0.5);
+    room.silence(1.0);
+    room.slow = true;
+    room.answer("a", "One. Two. Three.");
+    let [Do::Speak { line, .. }] = room.waiting[..] else { panic!("{:?}", room.waiting) };
+    room.talk.spoken(line, Err("The voice broke".into()));
+    room.work();
+    room.answer("a", "Four. Five.");
+    room.catch_up();
+    room.silence(1.0);
+    let problems: Vec<&Tell> = room.told.iter().filter(|tell| matches!(tell, Tell::Problem { .. })).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!((room.turns().len(), room.played().as_str()), (0, ""));
+    assert_eq!(room.states().last(), Some(&State::Listening));
+}
+
+#[test]
+fn an_answer_without_words_leaves_nothing_waiting() {
+    let mut room = room();
+    room.user_talks(0.5);
+    room.silence(1.0);
+    assert_eq!(room.states().last(), Some(&State::Thinking));
+    room.answer("a", "```\nls\n```\n");
+    room.done("a");
+    room.silence(3.0);
+    assert_eq!(room.played(), "The answer is on the screen.");
+    assert_eq!(room.states().last(), Some(&State::Listening));
+}
+
+#[test]
+fn stopping_ends_everything_at_once() {
+    let mut room = room();
+    room.answer("a", "One two three four. Five six.");
+    room.silence(0.2);
+    room.talk.stop();
+    room.work();
+    room.answer("a", " Seven.");
+    room.user_talks(3.0);
+    assert_eq!((room.played().as_str(), room.states().last()), ("One two", Some(&State::Off)));
+}
+
+#[test]
+fn a_sound_that_is_cut_off_does_not_click() {
+    let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
+    talk.listen();
+    talk.answer("a", "One. ");
+    let Some(Do::Speak { line, .. }) = talk.take().into_iter().find(|one| matches!(one, Do::Speak { .. })) else {
+        panic!()
+    };
+    talk.sound(line, &vec![0.5; SPEAKS]);
+    let mut out = [0.0; SPOKEN_FRAME];
+    talk.frame(&Frame { sound: &[0.0; HEARD_FRAME], speech: None }, &mut out);
+    talk.quiet();
+    let mut after = [0.0; SPOKEN_FRAME];
+    talk.frame(&Frame { sound: &[0.0; HEARD_FRAME], speech: None }, &mut after);
+    let steps = std::iter::once(out[SPOKEN_FRAME - 1]).chain(after);
+    let biggest = steps.collect::<Vec<_>>().windows(2).map(|two| (two[1] - two[0]).abs()).fold(0.0, f32::max);
+    assert!(biggest < 0.01, "{biggest}");
+    assert!(after[SPOKEN_FRAME - 1].abs() < 0.001);
+}

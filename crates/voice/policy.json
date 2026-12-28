@@ -1,0 +1,19 @@
+{
+  "speech": 0.5,
+  "silence": 0.35,
+  "begins_after": 0.1,
+  "interrupts_after": 0.22,
+  "lead": 0.6,
+  "judged_after": 0.2,
+  "finished": 0.5,
+  "longest_turn": 300.0,
+  "patience": {
+    "quick": { "pause": 0.35, "longest": 1.8 },
+    "normal": { "pause": 0.6, "longest": 3.0 },
+    "patient": { "pause": 1.2, "longest": 6.0 }
+  },
+  "between_sentences": 0.12,
+  "ahead": 2,
+  "doing_after": 20.0,
+  "keeps_up": { "begins": 1.5, "speed": 1.1 }
+}
