@@ -279,6 +279,9 @@ pub(crate) fn work(look: Look) -> Window {
             && record.id == "task_next_0"
         {
             task.session = None;
+            task.permissions = Some(types::agents::PermissionMode::FullAccess);
+            task.model = Some(types::ModelChoice { provider: "family".into(), id: "large".into(), effort: None });
+            task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
         }
         record
     });
@@ -291,7 +294,9 @@ pub(crate) fn work(look: Look) -> Window {
         from: types::ShortcutFrom::User,
     };
     let catalog = types::Catalog { shortcuts: vec![command], ..Default::default() };
-    stage.hear(Update::Catalog { directory: sample::folder("Lighthouse"), catalog: Ok(catalog) });
+    for project in ["Lighthouse", "Harbor"] {
+        stage.hear(Update::Catalog { directory: sample::folder(project), catalog: Ok(catalog.clone()) });
+    }
     // Harbor has a coordinator and no report. Garden has a report and nobody who could write another.
     for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
         let info = stage.store.session(id).unwrap().clone();

@@ -18,6 +18,7 @@ mod notes;
 mod sample;
 mod scenes;
 mod settings;
+mod settled;
 mod strip;
 #[cfg(test)]
 mod tests;
@@ -30,9 +31,7 @@ use look::size;
 use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
-pub use asks::{
-    UPDATE_NOW, Wanted, have_tasks_to_start, ours as is_ours, sent as report_asked, wanted as wanted_reports,
-};
+pub use asks::{UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, sent as report_asked, wanted as wanted_reports};
 pub use channels::view as channels;
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
@@ -68,6 +67,7 @@ pub struct State {
     versions: settings::Versions,
     notes: notes::Notes,
     asks: asks::Asks,
+    settled: settled::Settled,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
@@ -328,7 +328,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= settings::poll(s, tx);
     asks::poll(s, tx);
     changed |= read_thread(s);
-    changed | notes::poll(s, tx)
+    changed |= notes::poll(s, tx);
+    settled::poll(s);
+    changed
 }
 
 /// Reads what an earlier window kept.

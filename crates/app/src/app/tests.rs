@@ -733,12 +733,28 @@ fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
 }
 
 #[test]
+fn what_is_wrong_is_said_once_and_names_who_says_it() {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    app.projects.delivery.has(&["Not connected.", "The tracker isn't there yet."]);
+    let all = app.trouble();
+    assert!(all.len() == 2 && all.iter().all(|one| one.starts_with("Reactions and replies may not reach the agents.")));
+    app.store.offline = Some("Not connected.".into());
+    told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
+    app.poll(0.0, &mut Tx::default());
+    let all = app.trouble();
+    let begins = ["Not connected.", "The work tracker stopped. Tasks"];
+    assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+}
+
+#[test]
 fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_agents() {
     let folder = crate::kept::tests::nowhere();
     let mut app = app();
     let (woke, wakes) = std::sync::mpsc::channel();
     app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
-    while app.projects.delivery.problems.is_empty() {
+    while app.trouble().is_empty() {
         wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
         app.poll(0.0, &mut Tx::default());
     }
@@ -798,11 +814,13 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     };
     let asks = |app: &App| ::projects::questions(app);
     told(&mut app, Told::Note(notice), &|app| asks(app) == 1);
+    // It was there for a moment.
+    app.poll(1.0, &mut Tx::default());
     ::projects::choose(&mut app, "talk", "stop");
     said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
     told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
     told(&mut app, Told::Problems(vec!["The tracker stopped.".into()]), &|app| !app.trouble().is_empty());
-    assert_eq!(app.trouble(), ["The tracker stopped."]);
+    assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
     std::fs::remove_dir_all(folder).unwrap();
@@ -819,13 +837,13 @@ fn every_project_gets_its_record_in_the_tracker_once() {
         revision: 4,
         ..types::tracker::sample(id, types::tracker::Author::User, 1, content)
     };
+    let known = |id: &str, name: &str, directory: &str| {
+        parse_project(&json!({"id": id, "name": name, "canonical": directory, "vcs": "git", "time": {}})).unwrap()
+    };
     let window = || {
         let mut app = app();
         let (tracker, told) = Told::new();
         app.tracker = Box::new(tracker);
-        let known = |id: &str, name: &str, directory: &str| {
-            parse_project(&json!({"id": id, "name": name, "canonical": directory, "vcs": "git", "time": {}})).unwrap()
-        };
         arrive(
             &mut app,
             vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2), session("ses_c", None, "/c", 3)],
@@ -864,6 +882,16 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     }
     let again = told.borrow().sent.iter().filter(|change| matches!(change, Change::Save { .. })).count();
     assert_eq!(again, 0);
+    // A name that comes back is saved again.
+    for (revision, name) in [(5, "Other"), (6, "Alpha")] {
+        hear(&mut app, Incoming::Projects(vec![known("p_a", name, "/a"), known("p_b", "Beta", "/b")]));
+        polls(&mut app);
+        let sent = std::mem::take(&mut told.borrow_mut().sent);
+        assert_eq!(sent, [Change::Save { id: id.clone(), content: named(name, "/a"), revision: revision - 1 }]);
+        let saved = types::tracker::Record { revision, ..record(id, named(name, "/a")) };
+        told.borrow_mut().news.push(Update::Record(Box::new(saved)));
+        polls(&mut app);
+    }
 }
 
 /// What a server offers is read for a project with a task to start, because only that says whether it would be started.

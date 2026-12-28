@@ -54,8 +54,10 @@ pub struct Link {
     said: Option<(bool, Vec<String>)>,
     /// It told what it had found before this window came. What it tells of versions after that is new.
     told_versions: bool,
-    /// What is wrong with that program, in its own words, or that nothing is heard of it.
-    pub problems: Vec<String>,
+    /// What is wrong with that program, in its own words.
+    problems: Vec<String>,
+    /// Nothing is heard of it, and why.
+    away: Option<String>,
 }
 
 impl Link {
@@ -67,6 +69,11 @@ impl Link {
         let over = sender.clone();
         std::thread::spawn(move || keep_connected(&folder, patience, &orders, &over, &tell, &waker));
         self.ends = Some((sender, news));
+    }
+
+    #[cfg(test)]
+    pub fn has(&mut self, problems: &[&str]) {
+        self.problems = problems.iter().map(|&problem| problem.into()).collect();
     }
 
     fn say(&self, said: Said) {
@@ -220,7 +227,7 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     match news {
         News::There => {
             s.projects.delivery.told_versions = false;
-            s.projects.delivery.problems.clear();
+            s.projects.delivery.away = None;
             projects::delivers(s, true);
         }
         News::Gone => {
@@ -230,11 +237,7 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
             // It asks its questions again when it is back. Until then nobody would hear the answer.
             projects::questions_gone(s);
         }
-        News::Away(why) => {
-            let words =
-                "Nothing that you do with messages, such as a reaction or a reply, reaches the agents at the moment";
-            s.projects.delivery.problems = vec![format!("{words}, because the program that delivers it {why}.")];
-        }
+        News::Away(why) => s.projects.delivery.away = Some(why),
         News::NotSaid(key) => {
             projects::not_passed_on(s, &key);
             s.say("Your answer didn't get through, because the program that delivers to agents isn't running.".into());
@@ -259,6 +262,27 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
             s.projects.delivery.problems = problems;
         }
     }
+}
+
+/// What is wrong with what is done with messages. What the window says about itself isn't said again.
+pub fn trouble(s: &App) -> Vec<String> {
+    let link = &s.projects.delivery;
+    let away = link.away.as_ref().map(|why| {
+        format!(
+            "Nothing that you do with messages, such as a reaction or a reply, reaches the agents at the moment, because \
+             the program that delivers it {why}."
+        )
+    });
+    // Its words about the tracker all begin like that.
+    let same = |problem: &&String| {
+        s.store.offline.as_ref() == Some(problem)
+            || s.store.records.offline.is_some() && problem.starts_with("The tracker ")
+    };
+    let problems = link.problems.iter().filter(|problem| !same(problem));
+    let words = |problem| {
+        format!("Reactions and replies may not reach the agents. The program that delivers them says: {problem}")
+    };
+    away.into_iter().chain(problems.map(words)).collect()
 }
 
 fn place(opens: Opens) -> Place {

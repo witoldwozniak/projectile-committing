@@ -6,7 +6,7 @@ use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Tx, col, el, row};
 
-use crate::{ProjectsHost, bits};
+use crate::{ProjectsHost, bits, settled};
 
 /// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
@@ -84,6 +84,11 @@ pub fn questions<H: ProjectsHost>(s: &H) -> usize {
     asked(s).count()
 }
 
+/// What names the notes that are on screen or on Home.
+pub fn keys<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &str> {
+    s.projects().notes.all.iter().map(|shown| &*shown.note.key)
+}
+
 /// The questions that wait for an answer, in the order they came.
 fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Note> {
     s.projects().notes.all.iter().map(|shown| &shown.note).filter(|note| note.asks())
@@ -107,8 +112,11 @@ pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
     s.projects_mut().notes.all.retain(|shown| !shown.note.asks());
 }
 
-/// The user picks this answer. The first one counts.
+/// The user picks this answer. The first one counts, unless it came too soon to be meant for this question.
 pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
+    if !settled::settled(s) {
+        return;
+    }
     let notes = &mut s.projects_mut().notes;
     let shown = notes.all.iter_mut().find(|shown| shown.note.key == key);
     let Some(shown) = shown.filter(|shown| shown.answer.is_none()) else { return };

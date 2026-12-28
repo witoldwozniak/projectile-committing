@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep, notes};
+use crate::{ProjectsHost, asks, keep, notes};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -153,7 +153,7 @@ fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
 pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String {
     let how =
         |wanted: Happened| entries.iter().filter(|entry| entry.at() > line && entry.ends() == Some(wanted)).count();
-    let waits = s.store().requests().len() + s.store().used_up().len() + notes::questions(s);
+    let waits = s.store().requests().len() + s.store().used_up().len() + notes::questions(s) + asks::waiting(s).count();
     let said = [
         (how(Happened::Merged), "merged"),
         (how(Happened::Finished), "finished"),
@@ -353,12 +353,8 @@ fn word(what: Happened) -> &'static str {
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let all = entries(s);
-    let offline = s.store().records.offline.as_ref().map(|why| {
-        let words = format!("The tracker can't be reached, so something may be missing here: {why}");
-        rune::text(words).font(text::SMALL).color(look.failed).wrap().role("alert")
-    });
     if all.is_empty() {
-        return offline;
+        return None;
     }
     let state = &s.projects().timeline;
     let (line, now) = (line(s), s.now());
@@ -409,7 +405,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .children((line > 0 && !old.is_empty()).then_some(left_off))
         .children(olds)
         .children(more_old);
-    Some(col().w_full().gap(space::M).children(offline).child(summary).child(filters(s, &all)).child(list))
+    Some(col().w_full().gap(space::M).child(summary).child(filters(s, &all)).child(list))
 }
 
 fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {

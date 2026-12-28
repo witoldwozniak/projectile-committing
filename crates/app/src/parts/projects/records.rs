@@ -1,7 +1,7 @@
 //! The project records of the work tracker. Tasks, reports and rules belong to one, so the window makes it for every project
 //! that it shows. How its id is made is in `format/README.md`.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use host::Host as _;
 use types::tracker::{Change, Content, Project, ProjectState, Update};
@@ -12,8 +12,8 @@ use crate::app::App;
 pub struct Records {
     /// All records were heard. Before that a missing one says nothing.
     known: bool,
-    /// What was saved already, by the folder and the name. What was refused isn't tried again.
-    saved: HashSet<(String, String)>,
+    /// What was saved already, as the last name of each folder. What was refused isn't tried again.
+    saved: HashMap<String, String>,
 }
 
 /// The same for the same folder, so that two windows make the same record.
@@ -50,7 +50,8 @@ pub fn poll(s: &mut App) {
     };
     let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
     for (home, project, id, revision) in changes {
-        if s.projects.records.saved.insert((home, project.name.clone())) {
+        let last = s.projects.records.saved.insert(home, project.name.clone());
+        if last.as_ref() != Some(&project.name) {
             s.save(Change::Save { id, content: Content::Project(project), revision });
         }
     }

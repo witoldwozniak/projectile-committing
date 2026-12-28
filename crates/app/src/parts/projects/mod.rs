@@ -160,7 +160,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     records::poll(s);
     if std::mem::take(&mut s.projects.look_for_tasks) {
-        for directory in projects::have_tasks_to_start(s) {
+        for directory in projects::need_catalogs(s) {
             if s.projects.catalogs.insert(directory.clone()) {
                 s.send(Command::Catalog { directory });
             }

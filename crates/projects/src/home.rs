@@ -64,7 +64,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
         let place = Place::Session(first.id.clone());
         waiting(s, key, store.home(&first.id), Some(format!("#{}", s.name(&first.id))), words, place)
     });
-    let mut rows: Vec<El> = requests.chain(used_up).chain(notes::rows(s)).collect();
+    let mut rows: Vec<El> = requests.chain(used_up).chain(notes::rows(s)).chain(asks::rows(s)).collect();
     let note = match store.waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),
@@ -169,7 +169,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
 
 // What the tracker knows
 
-fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
+pub fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
     let project = record.content.project().and_then(|id| s.store().records.get(id));
     match project.map(|record| &record.content) {
         Some(Content::Project(project)) => &project.name,
@@ -194,7 +194,11 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         {
             // The plugin for tasks puts the session in once an agent has it.
             let starts = task.state == TaskState::Working && task.session.is_none() || asks::starting(s, record);
-            let words = if starts { "is being started" } else { words };
+            let words = match starts {
+                _ if asks::left(s, record, task) && !asks::starting(s, record) => "nobody started it",
+                true => "is being started",
+                false => words,
+            };
             found.push((order, task.position, record, &**task, words, color));
         }
     }
@@ -213,15 +217,12 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(look::badge(look, project_of(s, record)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
-            .children(asks::start(s, record, task));
-        let row = match task.session.clone().filter(|id| s.store().session(id).is_some()) {
+            // One that waits for the user's word has its button above, beside what it gives.
+            .children(asks::start(s, record, task).filter(|_| task.state != TaskState::NeedsUser));
+        match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => row,
-        };
-        // All of it: the user agrees to this by starting the task.
-        let gives = asks::gives(s, record, task).filter(|_| !asks::starting(s, record));
-        let gives = gives.map(|words| bits::note(look, words).color(look.text).wrap().px(space::S).pb(space::S));
-        col().key(format!("of-{}", record.id)).w_full().child(row).children(gives)
+        }
     });
     let more = (left > 0).then(|| bits::group(look, format!("and {left} more")));
     Some(card(look).padding(space::XS).children(rows).children(more))

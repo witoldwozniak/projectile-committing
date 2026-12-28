@@ -594,8 +594,10 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
-        let delivery = &self.projects.delivery.problems;
-        self.store.offline.iter().chain(&self.store.trouble).chain(delivery).cloned().collect()
+        let tracker = self.store.records.offline.as_ref();
+        let tracker = tracker.map(|why| format!("{why} Tasks, reactions and the like may be missing here."));
+        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
+        harness.chain(tracker).chain(projects::delivery::trouble(self)).collect()
     }
 
     /// Everything to say above the text box.
