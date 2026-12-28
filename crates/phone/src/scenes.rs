@@ -43,9 +43,7 @@ impl Agents for Recorded {
 
 /// The whole recording, with an approval that still waits.
 pub(crate) fn recorded() -> Recorded {
-    // The recording is older than the displays as they are now, so what it says of one can't be read.
     let told = recordings::lighthouse().into_iter().map(|told| told.update);
-    let told = told.filter(|update| !matches!(update, Update::Display { .. }));
     let more = [Update::Asked(recordings::approval()), Update::Waits(Waits::Known), Update::AllSessions];
     Recorded { says: std::iter::once(Update::Connected).chain(told).chain(more).collect(), ..Recorded::default() }
 }

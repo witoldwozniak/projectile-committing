@@ -77,7 +77,7 @@ bun crates/phone/build.ts --quick                                               
 ```
 
 Run the browser tests with `bun run test`, which gives each file a process of its own. In one process, as plain `bun test` does it,
-the browser of a later file stops answering. Why isn't known.
+the browser of a later file loses its connection to the tests and ends, and they wait for it in vain. Why isn't known.
 
 `crates/phone/tests/world.ts` starts all that the phone needs: a real OpenCode server, the stand-in model, a stand-in for the
 user's own server, one for the push service and one for the tracker. With the tracker's own program (`tracker/README.md` says how
