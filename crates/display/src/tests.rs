@@ -114,9 +114,13 @@ fn what_plus_opens_goes_to_its_own_side() {
 #[test]
 fn a_page_of_the_project_has_its_files_or_its_scripts() {
     let mut page = drawn(project_page(Look::dark()), LONE);
-    assert!(words(&mut page).contains("Its scripts don't run while it has files"), "{}", words(&mut page));
+    assert!(words(&mut page).contains("its scripts don't run. A local server"), "{}", words(&mut page));
+    click(&mut page, "web-serve");
+    let inserted =
+        |done: &Done| matches!(done, Done::Inserted(_, Insert::Text(words)) if words.contains("`docs/lamps.html`"));
+    assert!(page.state.done.iter().any(inserted), "the user sees the words before the agent does");
     click(&mut page, "web-may");
-    assert!(page.find("web-may").is_none() && !words(&mut page).contains("Its scripts"), "{}", words(&mut page));
+    assert!(page.find("web-may").is_none() && !words(&mut page).contains("its scripts"), "{}", words(&mut page));
 }
 
 #[test]
@@ -1193,7 +1197,7 @@ mod browser {
             until(&mut whole, "with its files", |title| title != "ran", |page| plugin.answers(page));
         }
         assert_eq!(whole.state.part.web.says().0, "page", "no script ran, in no frame");
-        assert!(words(&mut whole).contains("Its scripts don't run"));
+        assert!(words(&mut whole).contains("its scripts don't run"));
 
         // It wants to go on to the web, and comes back.
         arrives(

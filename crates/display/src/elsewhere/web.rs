@@ -52,6 +52,6 @@ pub fn own_page<H: DisplayHost>(s: &H, _: &str, title: &str) -> El {
     frame::note(s.look(), title, "It shows on the computer only.")
 }
 
-pub fn page<H: DisplayHost>(s: &H, _: &files::Id) -> El {
+pub fn page<H: DisplayHost>(s: &H, _: &str, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
 }

@@ -279,6 +279,7 @@ fn dialog(look: Look) -> Window {
 }
 
 fn project_page(look: Look) -> Window {
+    #[allow(unused_mut, reason = "without a browser there is no picture to put in")]
     let mut stage = one(look, a("docs/lamps.html"));
     #[cfg(not(target_arch = "wasm32"))]
     {

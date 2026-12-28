@@ -302,6 +302,7 @@ struct Moved {
 
 impl State {
     /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
+    #[cfg(not(target_arch = "wasm32"))]
     fn stands_at<'a>(&'a self, session: &str, tab: &str, item: &'a str) -> Option<&'a str> {
         let is = |moved: &&Moved| (&*moved.session, &*moved.tab, &*moved.from) == (session, tab, item);
         let first = self.mine.address(item)?;

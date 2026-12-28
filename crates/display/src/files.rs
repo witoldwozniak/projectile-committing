@@ -478,7 +478,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             (Some(Kind::Picture), _) => picture(look, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
-            (Some(Kind::Page), Some(_)) => web::page(s, id),
+            (Some(Kind::Page), Some(_)) => web::page(s, session, id),
             (_, Some(words)) => editor::<H>(look, &key, session, id, known, words),
             (_, None) => {
                 frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")

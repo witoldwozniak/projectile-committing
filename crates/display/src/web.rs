@@ -703,8 +703,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
 }
 
-/// A page of the project.
-pub fn page<H: DisplayHost>(s: &H, id: &files::Id) -> El {
+/// A page of the project, on the display of `session`.
+pub fn page<H: DisplayHost>(s: &H, session: &str, id: &files::Id) -> El {
     let page = Page::File(id.clone());
     let web = &s.display().web;
     let open = web.pages.get(&page);
@@ -716,7 +716,7 @@ pub fn page<H: DisplayHost>(s: &H, id: &files::Id) -> El {
     let may = open.and_then(|open| Some(open.gate.as_ref()?.0.may)).unwrap_or_else(|| web.may(id, text));
     let (off, other) = match may {
         May::HaveFiles if has_scripts => (
-            Some("Its scripts don't run while it has files of the project.".to_owned()),
+            Some("With its files, its scripts don't run. A local server gives it both.".to_owned()),
             Some(("Run its scripts", May::RunScripts)),
         ),
         May::RunScripts if open.is_some_and(|open| open.wants_files) => {
@@ -730,8 +730,18 @@ pub fn page<H: DisplayHost>(s: &H, id: &files::Id) -> El {
             .h(look.icon)
             .on_press(move |s: &mut H, _: &mut Tx| s.display_mut().web.choose(id.clone(), may))
     });
+    let serve = button.is_some().then(|| {
+        let (session, path) = (session.to_owned(), id.1.clone());
+        look::button(s.look(), "web-serve", "Ask for a server").h(s.look().icon).on_press(move |s: &mut H, tx: &mut Tx| {
+            let words = format!(
+                "Please serve `{path}` with a local server and open it on the display from there, so that it has its files \
+                 and its scripts."
+            );
+            s.insert(&session, host::Insert::Text(words), tx);
+        })
+    });
     let words = without.or_else(refused).or(off);
-    let line = words.map(|words| line(s.look(), words).children(button));
+    let line = words.map(|words| line(s.look(), words).children(button).children(serve));
     let said = web.tab(&page).and_then(|tab| dialog(s, tab));
     let area = col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
     col().w_full().h_full().children(line).children(said).child(area)
