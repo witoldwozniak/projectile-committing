@@ -1,9 +1,10 @@
-//! The "Conversation" part: OpenCode's message view, until ours replaces it.
+//! The "Conversation" part. What implements OpenCode's `TimelineHost` stays until its text box and approvals are replaced
+//! too: they build on it.
 
 use conversation::{ConversationHost, State};
 use opencode_kit::model::{ModelRef, Transcript};
 use opencode_ui::palette::Pal;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Tx, col};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 use session_view::working::Waiting;
@@ -45,7 +46,8 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The messages of `session`, under `header`.
 pub fn view(s: &App, p: &Pal, session: &str, header: El) -> El {
-    session_view::timeline_area(s, p, session, s.agents.raw_transcript(session), Vec::new(), Some(header))
+    let messages = ::conversation::view(s, session);
+    col().key(format!("talk-{session}")).grow(1.0).min_h(0.0).w_full().fill(p.bg_base).child(header).child(messages)
 }
 
 impl TimelineHost for App {

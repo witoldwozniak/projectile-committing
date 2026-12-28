@@ -1,0 +1,6 @@
+[
+  { "t": 0.2, "type": "tap", "key": "Send" },
+  { "t": 0.8, "type": "tap", "key": "Work" },
+  { "t": 1.4, "type": "tap", "key": "Finish" },
+  { "t": 1.5, "type": "tap", "key": "React" }
+]

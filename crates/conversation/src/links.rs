@@ -1,0 +1,267 @@
+//! Links whose words name another address than the one they lead to. An agent can write them, on purpose or because a page
+//! told it to.
+
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use rune_kit::markdown::{Block, Inline, parse_cached};
+
+/// The links in `source` that look like an address and lead somewhere else: what they say, and where they lead.
+pub(crate) fn disguised(source: &str) -> Vec<(String, String)> {
+    // Only these have words of their own, and most messages have none.
+    if !source.contains("](") && !source.contains("]:") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    parse_cached(source).iter().for_each(|block| look(block, &mut found));
+    found
+}
+
+fn look(block: &Block, found: &mut Vec<(String, String)>) {
+    let mut inline = |inline: &Inline| {
+        for (from, to, address) in &inline.links {
+            let raw = inline.text[*from..*to].replace(is_unseen, "");
+            if misleads(&raw, address) {
+                found.push((raw.trim().to_owned(), address.clone()));
+            }
+        }
+    };
+    match block {
+        Block::Para(text) | Block::Heading(_, text) => inline(text),
+        Block::Table(table) => table.head.iter().chain(table.rows.iter().flatten()).for_each(inline),
+        Block::List { items, .. } => items.iter().flatten().for_each(|block| look(block, found)),
+        Block::Quote(blocks) => blocks.iter().for_each(|block| look(block, found)),
+        Block::Code(_) | Block::Rule | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+    }
+}
+
+/// Letters that aren't drawn, or only as a narrow gap.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202f}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+}
+
+/// Whether some word looks like an address, and the link doesn't lead there.
+fn misleads(words: &str, address: &str) -> bool {
+    let to = bare(address);
+    words.split_whitespace().any(|word| {
+        // An address in other letters is one for whoever reads it.
+        let latin = latin(word);
+        is_address(bare(&latin)) && !leads(bare(&latin), to) && !leads(bare(word), to)
+    })
+}
+
+/// `words` with the Latin letters and signs that others in it look like.
+fn latin(words: &str) -> String {
+    let one = |c: char| match c {
+        '。' | '．' | '｡' | '\u{2024}' => '.',
+        '\u{2044}' | '\u{2215}' | '\u{29f8}' => '/',
+        '\u{2236}' | '\u{a789}' => ':',
+        // The wide ones stand in the order of ASCII.
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).expect("it is in ASCII"),
+        'а' | 'α' | 'ɑ' => 'a',
+        'с' | 'ϲ' => 'c',
+        'ԁ' => 'd',
+        'е' => 'e',
+        'ɡ' => 'g',
+        'һ' | 'հ' => 'h',
+        'і' | 'ı' | 'ι' => 'i',
+        'ј' | 'ϳ' => 'j',
+        'ӏ' => 'l',
+        'о' | 'ο' | 'օ' => 'o',
+        'р' | 'ρ' => 'p',
+        'ԛ' => 'q',
+        'ѕ' => 's',
+        'υ' | 'ս' => 'u',
+        'ν' | 'ѵ' => 'v',
+        'ԝ' => 'w',
+        'х' | 'χ' => 'x',
+        'у' => 'y',
+        other => other,
+    };
+    words.chars().map(|c| if c.is_ascii() { c } else { one(c.to_lowercase().next().unwrap_or(c)) }).collect()
+}
+
+/// Whose page a web address opens, or who gets the mail. `None` for a file.
+pub(crate) fn host(address: &str) -> Option<String> {
+    let address: String = address.trim().chars().filter(|c| !c.is_control() && !is_unseen(*c)).collect();
+    let (scheme, rest) = address.split_once(':')?;
+    if scheme.eq_ignore_ascii_case("mailto") {
+        return rest.split('?').next().filter(|to| !to.is_empty()).map(str::to_owned);
+    }
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    // Browsers take a backslash for a slash. What stands before an @ is only a name to sign in with.
+    let place = rest.trim_start_matches(['/', '\\']).split(['/', '\\', '?', '#']).next()?;
+    place.rsplit('@').next().filter(|host| !host.is_empty()).map(str::to_owned)
+}
+
+/// The host that this address looks like, when some part of its own only looks like Latin letters.
+pub(crate) fn seems(address: &str) -> Option<String> {
+    let host = host(address)?;
+    let same = |part: &str| !part.is_ascii() && latin(part).is_ascii();
+    host.split('.').any(same).then(|| latin(&host))
+}
+
+/// A host, or the end of a very long one, which says whose it is.
+pub(crate) fn end(host: &str) -> String {
+    const LONGEST: usize = 80;
+    let count = host.chars().count();
+    if count <= LONGEST {
+        host.to_owned()
+    } else {
+        format!("…{}", host.chars().skip(count - LONGEST).collect::<String>())
+    }
+}
+
+/// An address without what people leave out.
+fn bare(address: &str) -> &str {
+    let around = |c: char| "()[]<>\"'`,;!?".contains(c);
+    // An address such as "::1" begins with colons.
+    let address = address.trim_start_matches(around).trim_end_matches(|c| c == ':' || around(c));
+    let scheme =
+        ["https://", "http://", "mailto:"].into_iter().find(|scheme| starts(address, scheme)).map_or(0, str::len);
+    let address = &address[scheme..];
+    address.strip_prefix("www.").unwrap_or(address).trim_end_matches(['/', '.'])
+}
+
+/// Such as "bank.example", "bank.example/login", "localhost:3000", "192.0.2.7" or "docs/guide.md".
+fn is_address(word: &str) -> bool {
+    let host = word.split(['/', '?', '#']).next().unwrap_or_default();
+    let named = |name: &str| {
+        name.rsplit_once('.').is_some_and(|(before, end)| {
+            let letters = end.chars().count() >= 2 && end.chars().all(char::is_alphabetic);
+            !before.is_empty() && (letters || starts(end, "xn--"))
+        })
+    };
+    let number = |host: &str| {
+        let host = host.trim_start_matches('[').split(']').next().unwrap_or_default();
+        // Two colons alone are no address that anybody would read as one.
+        host.parse::<Ipv6Addr>().is_ok_and(|_| host.len() > 2)
+            || host.split(':').next().is_some_and(|host| host.parse::<Ipv4Addr>().is_ok())
+    };
+    if number(host) || host.split(':').next().is_some_and(|host| host.eq_ignore_ascii_case("localhost")) {
+        return true;
+    }
+    named(host.split(':').next().unwrap_or_default()) || named(word)
+}
+
+fn starts(words: &str, with: &str) -> bool {
+    words.get(..with.len()).is_some_and(|start| start.eq_ignore_ascii_case(with))
+}
+
+/// Whether `address` is `word`, or something in it.
+fn leads(word: &str, address: &str) -> bool {
+    // The brackets of an address such as "[::1]:3000" are cut off at the ends already.
+    let same = |address: &str| address.to_lowercase().replace(['[', ']'], "");
+    let (word, address) = (same(word), same(address));
+    // A file can be named without its folder, and with a place in it.
+    let file = !address.contains("://") && address.ends_with(&format!("/{word}"));
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(['/', '?', '#']);
+    // What comes after a colon can also be a password, and the host after that.
+    let port = |rest: &str| {
+        !word.contains('/')
+            && rest.strip_prefix(':').is_some_and(|port| {
+                let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+                after.len() < port.len() && ends(after)
+            })
+    };
+    let inside = address.strip_prefix(&word).is_some_and(|rest| ends(rest) || port(rest));
+    inside || file && address.split('/').next().is_some_and(|host| !is_address(host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_that_names_another_address_is_found() {
+        for bad in [
+            "[https://bank.example](https://evil.example/x)",
+            "[bank.example](https://bank.example.evil.example)",
+            "[https://bank.example](https://bank.example@evil.example)",
+            "- see **[www.bank.example/login](http://evil.example)**",
+            "| a |\n|---|\n| [bank.example](https://evil.example) |",
+            "[Sign in at bank.example now](https://evil.example)",
+            "[docs/guide.md](docs/other.md)",
+            "[guide.md](https://evil.example/guide.md)",
+            "[ba\u{200b}nk.example](https://evil.example)",
+            "[192.0.2.7](https://evil.example)",
+            "[http://192.0.2.7:80/a](https://evil.example)",
+            "[localhost:3000](https://evil.example)",
+            "[http://localhost](https://evil.example)",
+            "[localhost](http://localhost:1@evil.example)",
+            "[xn--e1afmkfd.xn--p1ai](https://evil.example)",
+            "[bank。example](https://evil.example)",
+            "[ｂａｎｋ．ｅｘａｍｐｌｅ](https://evil.example)",
+            "[bank\u{2024}example](https://evil.example)",
+            "[b\u{430}nk.example](https://evil.example)",
+            "[bank.example](https://b\u{430}nk.example)",
+        ] {
+            assert_eq!(disguised(bad).len(), 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn numbers_in_brackets_are_an_address() {
+        assert!(misleads("http://[2001:db8::1]:80/a", "https://evil.example"));
+        assert!(misleads("[::1]", "https://evil.example"));
+        assert!(!misleads("http://[::1]:3000", "http://[::1]:3000/a"));
+        assert!(!misleads("[::1]", "http://[::1]:3000"));
+        assert!(!misleads("std::fs", "https://example.com"));
+    }
+
+    #[test]
+    fn an_honest_link_is_left_alone() {
+        for good in [
+            "[the web](https://example.com)",
+            "[https://example.com](https://example.com/)",
+            "[example.com](https://www.example.com/a?b=c)",
+            "[Example.com/a](https://example.com/a#b)",
+            "[guide.md](docs/guide.md)",
+            "[docs/guide.md](docs/guide.md#lamps)",
+            "[version 2.0](https://example.com/2.0)",
+            "https://example.com",
+            "`[bank.example](https://evil.example)`",
+            "[localhost](http://localhost:3000/a)",
+            "[localhost:3000](http://localhost:3000)",
+            "[192.0.2.7](https://192.0.2.7/a)",
+            "[пример.рф](https://пример.рф/a)",
+            "[at 12:30, twice](https://example.com)",
+        ] {
+            assert_eq!(disguised(good), [], "{good}");
+        }
+    }
+
+    #[test]
+    fn the_host_of_an_address_is_the_one_that_a_browser_opens() {
+        for (address, wanted) in [
+            ("https://bank.example/login?a=evil.example", Some("bank.example")),
+            ("https://bank.example@evil.example/x", Some("evil.example")),
+            ("https://bank.example:a@evil.example:80", Some("evil.example:80")),
+            ("https://evil.example\\@bank.example", Some("evil.example")),
+            ("HTTPS:evil.example#@bank.example", Some("evil.example")),
+            ("mailto:one@bank.example?subject=a", Some("one@bank.example")),
+            ("docs/guide.md", None),
+            ("docs/guide.md:12", None),
+        ] {
+            assert_eq!(host(address).as_deref(), wanted, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_host_that_only_looks_like_another_is_found() {
+        assert_eq!(seems("https://b\u{430}nk.example/a").as_deref(), Some("bank.example"));
+        assert_eq!(seems("https://\u{441}\u{43e}\u{440}\u{435}.example").as_deref(), Some("cope.example"));
+        for own in ["https://bank.example/\u{430}", "https://пример.рф", "https://żółw.example", "a\u{430}.md"]
+        {
+            assert_eq!(seems(own), None, "{own}");
+        }
+    }
+
+    #[test]
+    fn a_host_keeps_its_end() {
+        assert_eq!(end("bank.example"), "bank.example");
+        let long = end(&format!("bank.example.{}.evil.example", "a".repeat(6000)));
+        assert!(long.starts_with('…') && long.ends_with("a.evil.example") && long.chars().count() == 81);
+    }
+}
