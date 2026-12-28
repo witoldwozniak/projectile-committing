@@ -48,6 +48,8 @@ pub struct State {
     rooms: HashMap<String, Room>,
     /// Answers on their way, until the harness took or refused them.
     sent: HashMap<Ticket, Sent>,
+    /// Requests whose answer was refused. The harness needn't say that they wait again.
+    refused: HashSet<String>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
 }
@@ -81,6 +83,13 @@ struct Room {
 impl State {
     fn low(&self, session: &str) -> bool {
         self.rooms.get(session).is_some_and(|room| room.low.is_some())
+    }
+
+    /// Whether the end of what the buttons cover was scrolled to, in the card about `request` in `session`.
+    fn covers_read(&self, session: &str, request: &str) -> bool {
+        // When the whole card scrolls, its own end counts: the buttons come after what they cover.
+        let key = if self.low(session) { format!("all-in-{session}") } else { format!("covers-{request}") };
+        self.ends.get(&key) != Some(&false)
     }
 
     fn room(&mut self, session: &str) -> &mut Room {
@@ -248,6 +257,11 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
         .children(what)
 }
 
+/// Whether an answer to `request` is on its way.
+fn on_its_way<H: ApprovalsHost>(s: &H, request: &str) -> bool {
+    s.store().answering(request) && !s.approvals().refused.contains(request)
+}
+
 /// Whether a click in what waits in `session` was meant for it.
 fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
     // It only brought the window to the front, and nobody could read the card before. Linux and browsers can't tell: there
@@ -267,10 +281,11 @@ fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
 
 /// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
 pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &Tx) {
-    if !meant(s, session, tx) || s.store().answering(request) {
+    if !meant(s, session, tx) || on_its_way(s, request) {
         return;
     }
     // Whoever doesn't want to answer lets go of what they typed.
+    s.approvals_mut().refused.remove(request);
     let typed = if answer == Answer::Dismiss { None } else { typed(s, request) };
     let ticket = s.send(Command::Answer { request: request.to_owned(), answer });
     let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
@@ -320,6 +335,7 @@ pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, .. } => {
             s.approvals_mut().going.remove(ticket);
             let sent = s.approvals_mut().sent.remove(ticket);
+            s.approvals_mut().refused.extend(sent.iter().map(|sent| sent.request.clone()));
             let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());
             if let Some(typed) = gone.and_then(|sent| sent.typed) {
                 give_back(s, typed, tx);
@@ -404,7 +420,9 @@ fn rooms(state: &mut State) -> bool {
         (room.low, room.buttons) = (low, None);
         ends.remove(&format!("all-in-{session}"));
         // Something else is under the pointer now.
-        if let Some((_, since)) = fronts.get_mut(session) {
+        if let Some((face, since)) = fronts.get_mut(session) {
+            // What scrolled by itself tells anew where it stands.
+            ends.retain(|key, _| !key.ends_with(&format!("-{face}")));
             *since = Some(Instant::now());
         }
         changed = true;
@@ -426,6 +444,7 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
         s.store().used_up().into_iter().map(|by| (used_up::id(by.used_up), ids(by))).collect();
     let state = s.approvals_mut();
     state.given.retain(|request, _| waits.contains(request));
+    state.refused.retain(|request| waits.contains(request));
     state.given.extend(new);
     state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
     let State { ends, fronts, .. } = state;

@@ -190,6 +190,47 @@ fn nothing_is_always_allowed_before_what_it_covers_was_on_screen() {
 }
 
 #[test]
+fn always_allow_works_at_the_end_of_a_card_that_scrolls_whole() {
+    for size in [(320.0, 160.0), (320.0, 200.0), (760.0, 150.0)] {
+        let mut drawn = in_window(approval(Look::dark()), size);
+        let request = first(&drawn.state);
+        assert!(drawn.state.part.low(LIGHTHOUSE_COORDINATOR), "{size:?}");
+        // Not before its end.
+        give_always(&mut drawn, &request);
+        assert_eq!(answered(&drawn), [], "{size:?}");
+        drawn.wheel(size.0 / 2.0, size.1 / 2.0, -5000.0);
+        settle(&mut drawn);
+        give_always(&mut drawn, &request);
+        assert_eq!(answered(&drawn), [(request, Answer::Always)], "{size:?}");
+    }
+}
+
+/// Presses it with the keyboard, which also reaches what is scrolled out of sight.
+fn give_always(drawn: &mut Runtime<Window>, request: &str) {
+    drawn.update(|_, tx| tx.focus(format!("always-{request}"), false));
+    drawn.frame(FRAME);
+    drawn.key(press(Key::Text(" ".into())));
+    drawn.key_up(press(Key::Text(" ".into())));
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_card_that_changes_its_shape_has_to_be_read_again() {
+    for (from, to) in [(500.0, 160.0), (160.0, 500.0)] {
+        let mut drawn = in_window(approval(Look::dark()), (320.0, from));
+        assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+        drawn.set_viewport((320.0, to), 1.0);
+        for _ in 0..4 {
+            drawn.frame(FRAME);
+            drawn.update(|s, tx| {
+                poll(s, tx);
+            });
+        }
+        assert!(!drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR), "from {from} to {to}");
+    }
+}
+
+#[test]
 fn no_button_can_be_seen_before_its_command() {
     for make in [approval, long, question, used_up] {
         for width in [320.0, 760.0] {
@@ -529,6 +570,20 @@ fn a_refused_answer_is_not_lost() {
     assert_eq!(typed(&stage, &request).unwrap().words, "Pictures: A candle");
     send(&mut stage, &request);
     assert_eq!(stage.done.len(), 2, "it can be sent again");
+}
+
+#[test]
+fn a_refusal_alone_makes_the_buttons_work_again() {
+    let mut stage = approval(Look::dark());
+    stage.part.grow_old();
+    let request = first(&stage);
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &Tx::default());
+    told(&mut stage, Update::Answering { request: request.clone(), sent: true });
+    let ticket = *stage.part.sent.keys().next().unwrap();
+    told(&mut stage, Update::Refused { ticket, why: types::Refusal::Failed("no".into()) });
+    let mut drawn = drawn(stage);
+    host::click(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn).len(), 2);
 }
 
 #[test]

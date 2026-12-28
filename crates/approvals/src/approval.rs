@@ -7,7 +7,7 @@ use rune::{El, Tx, col, row};
 use types::{Answer, Approval, Request};
 
 use crate::card::{self, Card};
-use crate::{ApprovalsHost, asks, give};
+use crate::{ApprovalsHost, asks, give, on_its_way};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 220.0;
@@ -65,9 +65,9 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
     card.long(s, "covers", COVERS, "", col().w_full().shrink_by(0.0).gap(space::S).children(facts));
 
-    let live = !store.answering(id);
+    let live = !on_its_way(s, id);
     // Nobody allows something for good while what it covers is still below the edge.
-    let covers_read = s.approvals().ends.get(&format!("covers-{id}")) != Some(&false);
+    let covers_read = s.approvals().covers_read(session, id);
     let answer = |key: &str, says: &str, answer: Answer| {
         let (place, request) = (session.to_owned(), id.to_owned());
         let press = move |s: &mut H, tx: &mut Tx| give(s, &place, &request, answer.clone(), tx);
