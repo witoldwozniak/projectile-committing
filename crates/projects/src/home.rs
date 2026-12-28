@@ -33,7 +33,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         reminders: places.reminders.or_else(|| reminders(s)),
         ..places
     };
-    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", cards(s))];
+    let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
+    let projects = cards(s).into_iter().chain(without).collect();
+    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", projects)];
     all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
     timeline::watch(s, bits::page(look, "home", all))
 }

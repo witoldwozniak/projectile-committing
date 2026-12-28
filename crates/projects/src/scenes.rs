@@ -297,6 +297,7 @@ pub(crate) fn work(look: Look) -> Window {
     for project in ["Lighthouse", "Harbor"] {
         stage.hear(Update::Catalog { directory: sample::folder(project), catalog: Ok(catalog.clone()) });
     }
+    record_removed(&mut stage, sample::folder("Museum"));
     // Harbor has a coordinator and no report. Garden has a report and nobody who could write another.
     for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
         let info = stage.store.session(id).unwrap().clone();

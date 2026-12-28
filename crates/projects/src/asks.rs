@@ -29,6 +29,8 @@ pub struct Asks {
     starting: HashMap<Ticket, String>,
     /// The folders whose catalogs came since the server was away. `None`: it never was.
     read_again: Option<HashSet<String>>,
+    /// The folders of the projects whose record can't be made, because somebody removed it.
+    removed: BTreeSet<String>,
 }
 
 struct Asked {
@@ -116,6 +118,20 @@ pub fn poll<H: ProjectsHost>(s: &H, tx: &mut Tx) {
     if let Some(left) = left {
         tx.wake_after(std::time::Duration::from_millis(left as u64 + 1));
     }
+}
+
+/// The record of the project in the folder `home` was removed, so the window can't make it.
+pub fn removed<H: ProjectsHost>(s: &mut H, home: String) {
+    s.projects_mut().asks.removed.insert(home);
+}
+
+/// Says which projects have no record, for as long as they have none.
+pub fn without_record<H: ProjectsHost>(s: &H) -> Option<String> {
+    let store = s.store();
+    let removed = s.projects().asks.removed.iter().filter(|home| store.records.project_at(home).is_none());
+    let names: Vec<&str> = removed.map(|home| store.projects.name(home)).collect();
+    let names = names.join(", ");
+    (!names.is_empty()).then(|| format!("Removed from the work tracker, so without tasks and reports: {names}."))
 }
 
 /// The folder of the project that a record belongs to.

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use host::Host as _;
 use types::tracker::{Change, Content, Project, ProjectState, Update};
+use types::{Refusal, Ticket};
 
 use crate::app::App;
 
@@ -14,6 +15,8 @@ pub struct Records {
     known: bool,
     /// What was saved already, as the last name of each folder. What was refused isn't tried again.
     saved: HashMap<String, String>,
+    /// The folders of the records that are being made.
+    made: HashMap<Ticket, String>,
 }
 
 /// The same for the same folder, so that two windows make the same record.
@@ -27,8 +30,20 @@ pub fn hear_tracker(s: &mut App, update: &Update) {
     match update {
         Update::All(_) => s.projects.records.known = true,
         Update::Offline(_) => s.projects.records.known = false,
+        Update::Done(ticket) => _ = s.projects.records.made.remove(ticket),
+        Update::Refused { ticket, .. } => {
+            let removed = says_itself(s, update);
+            if let Some(home) = s.projects.records.made.remove(ticket).filter(|_| removed) {
+                projects::record_removed(s, home);
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether `update` refuses to make a record that was there before. Home says that, and every window would.
+pub fn says_itself(s: &App, update: &Update) -> bool {
+    matches!(update, Update::Refused { ticket, why: Refusal::Changed(_) } if s.projects.records.made.contains_key(ticket))
 }
 
 /// Makes the records that are missing, and gives a project the name that it has in the harness now.
@@ -55,9 +70,12 @@ pub fn poll(s: &mut App) {
     };
     let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
     for (home, project, id, revision) in changes {
-        let last = s.projects.records.saved.insert(home, project.name.clone());
+        let last = s.projects.records.saved.insert(home.clone(), project.name.clone());
         if last.as_ref() != Some(&project.name) {
-            s.save(Change::Save { id, content: Content::Project(project), revision });
+            let ticket = s.save(Change::Save { id, content: Content::Project(project), revision });
+            if revision == 0 {
+                s.projects.records.made.insert(ticket, home);
+            }
         }
     }
 }

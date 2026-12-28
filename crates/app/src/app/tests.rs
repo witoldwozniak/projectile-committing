@@ -894,6 +894,28 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     }
 }
 
+/// Every window would try to make it, and an error each time helps nobody.
+#[test]
+fn a_project_whose_record_was_removed_is_no_error() {
+    use types::tracker::{Change, Update};
+    let refused = |why: types::Refusal| {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        told.borrow_mut().news.push(Update::All(Vec::new()));
+        app.poll(0.0, &mut Tx::default());
+        let lamp = |change: &Change| matches!(change, Change::Save { content: types::tracker::Content::Project(project), .. } if project.directory == "/lamp");
+        let nth = told.borrow().sent.iter().position(lamp).unwrap() as u64 + 1;
+        told.borrow_mut().news.push(Update::Refused { ticket: Ticket(nth), why });
+        app.poll(0.0, &mut Tx::default());
+        (app.problem.is_some(), ::projects::without_record(&app))
+    };
+    let (error, home) = refused(types::Refusal::Changed("There was a record, and it was removed.".into()));
+    assert!(!error && home.is_some_and(|words| words.ends_with(": lamp.")));
+    assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
+}
+
 /// The server names a folder without the slash that somebody typed.
 #[test]
 fn a_slash_at_the_end_of_a_folder_makes_no_second_record() {

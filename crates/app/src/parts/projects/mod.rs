@@ -16,7 +16,7 @@ use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
 mod icons;
-mod records;
+pub mod records;
 
 use host::Host as _;
 

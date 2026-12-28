@@ -1,6 +1,7 @@
 //! Whether what can be clicked has been there long enough to be read. What comes, goes or changes moves the buttons below
 //! it, and a click that was meant for one of them must not land on another.
 
+use look::motion;
 use types::tracker::Content;
 
 use crate::{ProjectsHost, asks, notes};
@@ -32,5 +33,5 @@ pub fn poll<H: ProjectsHost>(s: &mut H) {
 }
 
 pub fn settled<H: ProjectsHost>(s: &H) -> bool {
-    s.projects().settled.since.is_none_or(|since| s.clock() - since >= approvals::TOO_SOON.as_secs_f64())
+    s.projects().settled.since.is_none_or(|since| s.clock() - since >= motion::TOO_SOON.as_secs_f64())
 }

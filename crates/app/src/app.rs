@@ -178,7 +178,7 @@ impl App {
                 told
             }
         };
-        if let Some(told) = told {
+        if let Some(told) = told.filter(|_| !projects::records::says_itself(self, update)) {
             self.problem = Some(told);
         }
     }
