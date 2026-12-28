@@ -33,6 +33,8 @@ fn face(s: &App) -> Option<String> {
 
 /// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let focused = s.focused;
+    s.approvals.state.focus(focused);
     let changed = ::approvals::poll(s, tx) | dock::permission::sync(s);
     let face = face(s);
     let waits = face.is_some();
@@ -129,7 +131,7 @@ impl DockHost for App {
             other => unreachable!("OpenCode knows no decision {other}"),
         };
         let here = self.here().to_owned();
-        approvals::give(self, &here, id, answer);
+        approvals::give(self, &here, id, answer, &Tx::default());
     }
     fn dock_submit_form(&mut self, _: &str) {
         unreachable!("OpenCode's questions aren't drawn")
@@ -139,5 +141,81 @@ impl DockHost for App {
     }
     fn dock_waiting(&self, id: &str) -> bool {
         self.store.request(id).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode::testing::{approval, session};
+    use rune::{AppSpec, Env, Key, Runtime};
+
+    use super::*;
+    use crate::kept::Kept;
+    use crate::launch::{Conversation, Launch};
+
+    const ROOT: &str = "ses_root";
+    const CARD: &str = "request-per_ses_root";
+
+    /// The window, drawn as [`crate::view::view`] has it, on a conversation that exists.
+    fn window() -> Runtime<App> {
+        let (agents, _) = opencode::testing::opencode();
+        let conversation = Conversation::Open(ROOT.into());
+        let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
+        let mut app = App::new(Launch { agents, directory: "/work".into(), conversation, start: false, kept });
+        app.agents.hear_info(session(ROOT, None, "/work", 1));
+        let size = (1000.0, 700.0);
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            ..AppSpec::new("test", size, || unreachable!("the state is made here"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+        frame(&mut drawn);
+        drawn
+    }
+
+    fn frame(drawn: &mut Runtime<App>) {
+        for _ in 0..3 {
+            let now = drawn.state.clock + 0.1;
+            drawn.update(|s, tx| {
+                s.poll(now, tx);
+            });
+            drawn.frame(0.1);
+        }
+    }
+
+    fn event(drawn: &mut Runtime<App>, ty: &str, mut data: serde_json::Value) {
+        data["sessionID"] = ROOT.into();
+        drawn.state.agents.hear_event(ty, &data);
+        frame(drawn);
+    }
+
+    fn press(drawn: &mut Runtime<App>, key: Key) {
+        let key = KeyEvent { key, mods: rune::Mods::default() };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        frame(drawn);
+    }
+
+    #[test]
+    fn an_approval_stands_in_the_text_boxs_place_and_gets_the_keyboard() {
+        let mut drawn = window();
+        assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
+        press(&mut drawn, Key::Text("Hel".into()));
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        assert!(drawn.find("prompt").is_none() && drawn.find(CARD).is_some());
+        drawn.state.approvals.state.grow_old();
+        // What was meant for the text box goes nowhere, and presses no button.
+        [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        assert_eq!(drawn.state.writing().edit.text, "Hel");
+        assert!(!drawn.state.store.answering("per_ses_root"));
+        // From the card, Tab goes to its first button.
+        press(&mut drawn, Key::Tab);
+        press(&mut drawn, Key::Enter);
+        assert!(drawn.state.store.answering("per_ses_root"));
+        event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
+        assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
+        press(&mut drawn, Key::Text("lo".into()));
+        assert_eq!(drawn.state.writing().edit.text, "Hello");
     }
 }

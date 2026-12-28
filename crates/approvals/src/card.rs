@@ -117,6 +117,9 @@ pub fn main(look: &Look, button: El) -> El {
 /// A line of code in its box: what scrolls gets this low and no lower.
 const LEAST: f32 = 27.0;
 
+/// How tall the line that says who asks gets before it scrolls: names can be long.
+pub const HEAD: f32 = 66.0;
+
 /// The room under the buttons, down to the end of the foot.
 pub const UNDER: f32 = space::M + size::LINE + space::S;
 

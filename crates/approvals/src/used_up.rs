@@ -8,7 +8,7 @@ use rune::{El, Tx, col, row, spacer};
 use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, UsedUpBy};
 
 use crate::card::{self, Card, Pick};
-use crate::{ApprovalsHost, time};
+use crate::{ApprovalsHost, meant, time};
 
 /// How many threads there are before they scroll, and how tall the choices get.
 const THREADS: f32 = 5.2;
@@ -144,7 +144,8 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let projects: HashSet<&str> = by.sessions.iter().map(|session| home(s, session)).collect();
     let line = |session: Option<&Session>| {
         let on = plan.picked.as_deref() == session.map(|session| &*session.id);
-        let name = session.map_or_else(|| "All of them".to_owned(), |session| format!("# {}", s.name(&session.id)));
+        let name = session
+            .map_or_else(|| "All of them".to_owned(), |session| format!("# {}", card::plain(&s.name(&session.id))));
         let project = session.filter(|_| projects.len() > 1).map(|session| home(s, session));
         let (says, costs) = match session {
             Some(session) => told(s, by, &session.id, plan.way(&session.id, used_up).as_ref()),
@@ -256,7 +257,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let color = if costs > 0 { look.waits } else { look.muted };
     card.add(card::note(look, money).color(color).shrink_by(0.0));
     let (place, which) = (place.to_owned(), id.clone());
-    let press = move |s: &mut H, _: &mut Tx| go_on(s, &place, &which);
+    let press = move |s: &mut H, tx: &mut Tx| go_on(s, &place, &which, tx);
     let button = card::button(look, format!("go-on-{id}"), "Confirm", (live && ready).then_some(press));
     card.view::<H>(vec![card::main(look, button)])
 }
@@ -266,8 +267,8 @@ fn threads(count: usize, one: &str, more: &str) -> String {
 }
 
 /// Sends what was chosen for each thread that the limit `id` stopped.
-fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str) {
-    if !s.approvals().settled_in(place) {
+fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &Tx) {
+    if !meant(s, place, tx) {
         return;
     }
     let commands: Vec<Command> = {

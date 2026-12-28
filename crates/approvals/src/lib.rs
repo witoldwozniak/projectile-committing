@@ -7,9 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use host::{Host, Scene};
+use host::{Host, Insert, Place, Scene};
 use look::{space, text};
-use rune::{El, KeyEvent, Tx, col, row};
+use question::Given;
+use rune::{El, KeyEvent, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
 use types::{Answer, Ask, Command, Request, Ticket, Update, UsedUpBy, tracker};
 
@@ -30,11 +31,13 @@ pub const TOO_SOON: Duration = Duration::from_millis(400);
 pub struct State {
     shown: Option<String>,
     since: Option<Instant>,
+    /// Since when the window has the focus.
+    front: Option<Instant>,
     /// What stands first in each session where something waits, since when. A thread can be on the display while its
     /// conversation is in the chat, and each changes by itself.
     fronts: HashMap<String, (String, Option<Instant>)>,
     /// By [`Request::id`].
-    given: HashMap<String, question::Given>,
+    given: HashMap<String, Given>,
     /// By [`used_up::id`].
     plans: HashMap<String, used_up::Plan>,
     /// Sessions that were told how to go on, until the harness answered.
@@ -43,8 +46,23 @@ pub struct State {
     ends: HashMap<String, bool>,
     /// The room for what waits, by the session it stands in.
     rooms: HashMap<String, Room>,
+    /// Answers on their way, until the harness took or refused them.
+    sent: HashMap<Ticket, Sent>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
+}
+
+/// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
+struct Sent {
+    request: String,
+    typed: Option<Typed>,
+}
+
+/// What somebody wrote as an answer, and the session where it was asked.
+#[derive(Clone)]
+struct Typed {
+    session: Option<String>,
+    words: String,
 }
 
 /// Where things were laid out, to find out whether the buttons are on screen. Usually what is above them scrolls when the
@@ -96,15 +114,25 @@ impl State {
         self.settled() && self.fronts.get(session).is_none_or(|(_, since)| old(*since))
     }
 
+    /// The window has the focus now, or lost it. What stands there may have changed since the person last looked, so the
+    /// time for reading starts again. To call before each frame.
+    pub fn focus(&mut self, focused: bool) {
+        if focused != self.front.is_some() {
+            self.front = focused.then(Instant::now);
+            self.since = Some(Instant::now());
+        }
+    }
+
     /// For tests: what stands there has been there for long.
     pub fn grow_old(&mut self) {
         let long_ago = Instant::now().checked_sub(TOO_SOON);
         self.since = long_ago;
+        self.front = self.front.and(long_ago);
         self.fronts.values_mut().for_each(|(_, since)| *since = long_ago);
     }
 
     fn choice(&mut self, request: &str, question: &str) -> Option<&mut question::Choice> {
-        self.given.get_mut(request)?.get_mut(question)
+        self.given.get_mut(request)?.choice_mut(question)
     }
 
     fn goes_on(&self, session: &str) -> bool {
@@ -220,18 +248,95 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
         .children(what)
 }
 
-/// Answers `request`, which stands in `session`, unless the click came too soon to be meant for it.
-pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer) {
+/// Whether a click in what waits in `session` was meant for it.
+fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
+    // It only brought the window to the front, and nobody could read the card before. Linux and browsers can't tell: there
+    // the first click since then is "unknown", however long ago that was, so the time decides.
+    let only_front = match tx.press_activation() {
+        Some(PressActivation::Activating) => true,
+        Some(PressActivation::Unknown) => s.approvals().front.is_none_or(|since| !old(Some(since))),
+        Some(PressActivation::Ordinary) | None => false,
+    };
+    if only_front {
+        s.approvals_mut().since = Some(Instant::now());
+        return false;
+    }
     // The second click of a double click must not answer the request that just took the first one's place.
-    if s.approvals().settled_in(session) && !s.store().answering(request) {
-        s.send(Command::Answer { request: request.to_owned(), answer });
+    s.approvals().settled_in(session)
+}
+
+/// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
+pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &Tx) {
+    if !meant(s, session, tx) || s.store().answering(request) {
+        return;
+    }
+    // Whoever doesn't want to answer lets go of what they typed.
+    let typed = if answer == Answer::Dismiss { None } else { typed(s, request) };
+    let ticket = s.send(Command::Answer { request: request.to_owned(), answer });
+    let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
+    let sent = &mut s.approvals_mut().sent;
+    // The harness needn't say that it took an answer.
+    sent.retain(|_, sent| waits.contains(&sent.request));
+    sent.insert(ticket, Sent { request: request.to_owned(), typed });
+}
+
+/// What was typed for the questions of `request`, also when another answer is picked now.
+fn typed<H: ApprovalsHost>(s: &H, request: &str) -> Option<Typed> {
+    let given = s.approvals().given.get(request)?;
+    Some(Typed { session: given.session.clone(), words: given.typed()? })
+}
+
+/// Puts what was typed for a question that is gone into the text box, and says so.
+fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
+    let Typed { session, words } = typed;
+    let here = match s.place() {
+        Place::Session(here) => Some(here),
+        _ => None,
+    };
+    // A thread has no text box, and its conversation has one only when it was opened.
+    let root = session.or_else(|| here.clone()).map(|session| s.store().root(&session).to_owned());
+    match root.filter(|root| here.as_ref() == Some(root) || s.draft(root).is_some()) {
+        Some(root) => {
+            s.insert(&root, Insert::Text(words), tx);
+            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its conversation" };
+            s.say(format!(
+                "The question is gone: it was answered elsewhere or taken back. What you wrote is in {whose}."
+            ));
+        }
+        None => {
+            s.say(format!("The question is gone: it was answered elsewhere or taken back. You wrote: {words}"));
+        }
     }
 }
 
 /// Takes in what the store doesn't keep, such as an answer that was refused.
-pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, _: &mut Tx) {
-    if let Update::Done(ticket) | Update::Refused { ticket, .. } = update {
-        s.approvals_mut().going.remove(ticket);
+pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    match update {
+        Update::Done(ticket) => {
+            s.approvals_mut().going.remove(ticket);
+            s.approvals_mut().sent.remove(ticket);
+        }
+        // The window says why. An approval that still waits can be answered again, and so can a question.
+        Update::Refused { ticket, .. } => {
+            s.approvals_mut().going.remove(ticket);
+            let sent = s.approvals_mut().sent.remove(ticket);
+            let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());
+            if let Some(typed) = gone.and_then(|sent| sent.typed) {
+                give_back(s, typed, tx);
+            }
+        }
+        // It didn't get through, so what was typed is only in the card again.
+        Update::Answering { request, sent: false } => {
+            s.approvals_mut().sent.retain(|_, sent| sent.request != *request);
+        }
+        Update::Answered(request) => {
+            let ours = s.approvals().sent.values().any(|sent| sent.request == *request);
+            if let Some(typed) = typed(s, request).filter(|_| !ours) {
+                give_back(s, typed, tx);
+            }
+            s.approvals_mut().given.remove(request);
+        }
+        _ => {}
     }
 }
 
@@ -309,24 +414,19 @@ fn rooms(state: &mut State) -> bool {
 
 /// Makes room for the answers to what waits, and lets go of the others.
 fn keep_answers<H: ApprovalsHost>(s: &mut H) {
-    let mut keys: HashMap<String, Vec<String>> = HashMap::new();
-    for request in s.store().requests() {
-        if let Ask::Questions(questions) = &request.ask {
-            keys.insert(request.id.clone(), questions.questions.iter().map(|question| question.key.clone()).collect());
-        }
-    }
+    let new = |request: &&Request| !s.approvals().given.contains_key(&request.id);
+    let new = s.store().requests().iter().filter(new).filter_map(|request| match &request.ask {
+        Ask::Questions(questions) => Some((request.id.clone(), Given::new(request.session.clone(), questions))),
+        Ask::Approval(_) => None,
+    });
+    let new: Vec<(String, Given)> = new.collect();
     let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
     let ids = |by: UsedUpBy| by.sessions.iter().map(|session| session.id.clone()).collect();
     let limits: HashMap<String, HashSet<String>> =
         s.store().used_up().into_iter().map(|by| (used_up::id(by.used_up), ids(by))).collect();
     let state = s.approvals_mut();
-    state.given.retain(|request, _| keys.contains_key(request));
-    for (request, questions) in keys {
-        let given = state.given.entry(request).or_default();
-        for question in questions {
-            given.entry(question).or_default();
-        }
-    }
+    state.given.retain(|request, _| waits.contains(request));
+    state.given.extend(new);
     state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
     let State { ends, fronts, .. } = state;
     ends.retain(|key, _| {

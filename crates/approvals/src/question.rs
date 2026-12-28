@@ -1,8 +1,6 @@
 //! Questions of an agent. All of one request stand below each other, so picking an answer never puts another question under
 //! the pointer. Nothing is sent before the button is pressed.
 
-use std::collections::HashMap;
-
 use look::{badge, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row, text_input};
 use serde_json::{Map, Value};
@@ -14,8 +12,38 @@ use crate::{ApprovalsHost, asks, give};
 /// How tall the questions get before they scroll.
 const QUESTIONS: f32 = 400.0;
 
-/// What was picked and written for one question, by [`Question::key`]. Nobody has it yet.
-pub type Given = HashMap<String, Choice>;
+/// What was picked and written for the questions of a request. Nobody has it yet.
+#[derive(Default)]
+pub struct Given {
+    /// Who asked.
+    pub session: Option<String>,
+    /// In the order of the questions: the [`Question::key`], what the question is called, and the choice.
+    choices: Vec<(String, String, Choice)>,
+}
+
+impl Given {
+    pub fn new(session: Option<String>, questions: &Questions) -> Given {
+        let choice = |question: &Question| (question.key.clone(), name(question).to_owned(), Choice::default());
+        Given { session, choices: questions.questions.iter().map(choice).collect() }
+    }
+
+    fn choice(&self, question: &str) -> Option<&Choice> {
+        self.choices.iter().find(|(key, ..)| key == question).map(|(.., choice)| choice)
+    }
+
+    pub fn choice_mut(&mut self, question: &str) -> Option<&mut Choice> {
+        self.choices.iter_mut().find(|(key, ..)| key == question).map(|(.., choice)| choice)
+    }
+
+    /// All that was typed, with the names of the questions when there are several.
+    pub fn typed(&self) -> Option<String> {
+        let typed = self.choices.iter().map(|(_, name, choice)| (name, choice.own.text.trim()));
+        let typed: Vec<_> = typed.filter(|(_, own)| !own.is_empty()).collect();
+        let several = self.choices.len() > 1;
+        let line = |(name, own): (&String, &str)| if several { format!("{name}: {own}") } else { own.to_owned() };
+        (!typed.is_empty()).then(|| typed.into_iter().map(line).collect::<Vec<_>>().join("\n"))
+    }
+}
 
 #[derive(Default)]
 pub struct Choice {
@@ -52,6 +80,12 @@ impl Choice {
             Some(_) => {}
             None => self.picks.push(value.to_owned()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn write_for_test(&mut self, words: &str) {
+        self.own = TextEdit::new(words);
+        self.write(QuestionKind::Many);
     }
 
     fn write(&mut self, question: QuestionKind) {
@@ -95,7 +129,8 @@ fn name(question: &Question) -> &str {
 fn answers(questions: &Questions, given: Option<&Given>) -> Result<Map<String, Value>, String> {
     let mut answers = Map::new();
     for question in &questions.questions {
-        let answer = given.and_then(|given| given.get(&question.key)).map_or(Ok(None), |given| given.answer(question));
+        let answer =
+            given.and_then(|given| given.choice(&question.key)).map_or(Ok(None), |given| given.answer(question));
         match answer.map_err(|wrong| format!("“{}” {wrong}", name(question)))? {
             Some(answer) => drop(answers.insert(question.key.clone(), answer)),
             None if question.required => return Err(format!("“{}” needs an answer", name(question))),
@@ -114,7 +149,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     let count = questions.questions.len();
 
     let mut card = Card::new(s, session, id);
-    card.add(asks(s, session, request, if count == 1 { "asks a question" } else { "asks questions" }, None));
+    let verb = if count == 1 { "asks a question" } else { "asks questions" };
+    card.long(s, "asks", card::HEAD, "", asks(s, session, request, verb, None));
     if count == 0 {
         card.add(card::words(look, "It asks for something that this app can't show. Answer it in OpenCode's own app."));
     } else {
@@ -132,7 +168,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
 
     let answer = |answer: Answer| {
         let (place, request) = (session.to_owned(), id.to_owned());
-        move |s: &mut H, _: &mut Tx| give(s, &place, &request, answer.clone())
+        move |s: &mut H, tx: &mut Tx| give(s, &place, &request, answer.clone(), tx)
     };
     let mut buttons =
         vec![card::button(look, format!("dismiss-{id}"), "Don't answer", live.then(|| answer(Answer::Dismiss)))];
@@ -159,7 +195,7 @@ fn how_many(question: &Question) -> Option<String> {
 
 fn one<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: Option<&Given>, live: bool) -> El {
     let look = s.look();
-    let given = given.and_then(|given| given.get(&question.key));
+    let given = given.and_then(|given| given.choice(&question.key));
     let kind = question.kind;
     let title = (!question.title.is_empty() && !question.text.is_empty()).then(|| badge(look, &question.title));
     let how_many = how_many(question).map(|says| card::note(look, says));
@@ -314,10 +350,10 @@ mod tests {
         let other = Question { key: "other".into(), title: "Pictures".into(), ..question(QuestionKind::Many) };
         let questions = Questions { title: String::new(), questions: vec![needed, other] };
         assert_eq!(answers(&questions, None), Err("“Lamp” needs an answer".into()));
-        let mut given = Given::new();
-        given.entry("other".into()).or_default().pick(QuestionKind::Many, "big");
+        let mut given = Given::new(None, &questions);
+        given.choice_mut("other").unwrap().pick(QuestionKind::Many, "big");
         assert_eq!(answers(&questions, Some(&given)), Err("“Lamp” needs an answer".into()));
-        given.entry("k".into()).or_default().pick(QuestionKind::Text, "small");
+        given.choice_mut("k").unwrap().pick(QuestionKind::Text, "small");
         let answers = answers(&questions, Some(&given)).unwrap();
         assert_eq!(Value::Object(answers), json!({"k": "small", "other": ["big"]}));
     }

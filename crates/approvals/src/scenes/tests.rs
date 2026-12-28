@@ -7,10 +7,18 @@ use serde_json::json;
 const FRAME: f64 = 1.0 / 60.0;
 const SIZE: (f32, f32) = (760.0, 700.0);
 
+/// In a window that has had the focus for long.
+fn in_front(mut stage: Window, size: (f32, f32), view: fn(&Window, &mut Cx<Window>) -> El) -> Runtime<Window> {
+    stage.part.front = Instant::now().checked_sub(TOO_SOON);
+    let mut drawn = host::draw(stage, size, view);
+    drawn.window_focus(true);
+    drawn
+}
+
 /// On screen for long enough to be read.
 fn drawn(mut stage: Window) -> Runtime<Window> {
     stage.part.grow_old();
-    let mut drawn = host::draw(stage, SIZE, draw);
+    let mut drawn = in_front(stage, SIZE, draw);
     // A text that doesn't fit is known after it was laid out.
     drawn.frame(FRAME);
     drawn
@@ -38,7 +46,7 @@ fn a_click_right_after_an_approval_appeared_is_ignored() {
     let request = stage.store.requests()[0].id.clone();
     assert!(stage.part.shows(Some(request.clone())));
     assert!(!stage.part.shows(Some(request.clone())), "it stood there already");
-    let mut drawn = host::draw(stage, (760.0, 280.0), draw);
+    let mut drawn = in_front(stage, (760.0, 280.0), draw);
     host::click(&mut drawn, &format!("once-{request}"));
     assert_eq!(drawn.state.done, []);
     drawn.state.part.grow_old();
@@ -60,7 +68,13 @@ fn a_request_waits_where_it_was_asked() {
 fn an_approval_says_what_where_and_for_how_long() {
     let mut drawn = drawn(approval(Look::dark()));
     let words = host::words(&mut drawn);
-    let wanted = ["ls docs", FOLDER, "this one time", "ls *", "For every agent in the project Lighthouse, from now on"];
+    let wanted = [
+        "ls docs",
+        FOLDER,
+        "this one time",
+        "ls *",
+        "For every agent in the project Lighthouse and in other clones of it, from now on",
+    ];
     // The recording's project has its folder's name.
     for wanted in wanted {
         assert!(words.to_lowercase().contains(&wanted.to_lowercase()), "{wanted} isn't in:\n{words}");
@@ -104,7 +118,7 @@ fn a_long_name_of_a_tool_fits_a_narrow_column() {
     let mut stage = approval_as(Look::dark(), |approval| approval.action = "the_harbor_server_".repeat(6));
     stage.part.grow_old();
     let once = format!("once-{}", first(&stage));
-    let mut drawn = host::draw(stage, (320.0, 700.0), draw);
+    let mut drawn = in_front(stage, (320.0, 700.0), draw);
     assert!(host::words(&mut drawn).contains(&"the_harbor_server_".repeat(6)));
     let (x, y) = drawn.find(&once).unwrap();
     assert!(x < 320.0 && y < 700.0, "{x}, {y}");
@@ -130,7 +144,7 @@ fn settle(drawn: &mut Runtime<Window>) {
 }
 
 fn in_window(stage: Window, size: (f32, f32)) -> Runtime<Window> {
-    let mut drawn = host::draw(stage, size, below_messages);
+    let mut drawn = in_front(stage, size, below_messages);
     settle(&mut drawn);
     drawn
 }
@@ -225,7 +239,7 @@ fn a_request_is_answered_once_until_the_answer_fails() {
     let mut stage = approval(Look::dark());
     stage.part.grow_old();
     let request = first(&stage);
-    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once);
+    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &Tx::default());
     let on_its_way = |sent| Update::Answering { request: request.clone(), sent };
     answer(&mut stage);
     stage.hear(on_its_way(true));
@@ -291,6 +305,94 @@ fn another_request_that_joins_moves_no_button() {
         assert_eq!(places(&mut drawn), before);
     }
     assert!(host::words(&mut drawn).contains("1 more"));
+}
+
+#[test]
+fn a_thread_is_named_with_its_own_folder() {
+    let mut stage = two(Look::dark());
+    let request = first(&stage);
+    stage.hear(Update::Answered(request));
+    let words = host::words(&mut drawn(ready(stage)));
+    assert!(words.contains("# measure-the-wind"), "{words}");
+    assert!(words.lines().any(|line| line == "/work/lighthouse-wind"), "{words}");
+    assert!(!words.lines().any(|line| line == FOLDER || line == "coordinator"), "{words}");
+}
+
+#[test]
+fn nothing_hides_in_the_card() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        approval.action = "sh\u{200b}ell".into();
+        approval.message = "me\u{202e}ssage".into();
+        approval.resources = vec!["rm \u{202e}a".into()];
+        approval.input = vec![("na\u{2066}me".into(), "val\u{feff}ue".into())];
+        approval.always = vec!["rm\u{a0}*".into()];
+    });
+    let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    (asker.title, asker.directory) = ("coor\u{202e}dinator".into(), "/work\u{200f}/lighthouse".into());
+    stage.hear(Update::Session(Box::new(asker)));
+    let words = host::words(&mut drawn(ready(stage)));
+    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F"];
+    assert!(hidden.iter().all(|code| words.contains(&format!("⟨U+{code}⟩"))), "{words}");
+    assert_eq!(card::plain(&words), words);
+}
+
+#[test]
+fn long_names_and_messages_leave_the_buttons_on_screen() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        approval.message = "It wants to look at the lamps. ".repeat(60);
+        approval.action = "the_harbor_server_".repeat(20);
+    });
+    let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    asker.title = "Look at every lamp ".repeat(40);
+    stage.hear(Update::Session(Box::new(asker)));
+    for size in [(760.0, 330.0), (320.0, 420.0)] {
+        let mut again = Stage::new(State::default(), Look::dark(), &[], stage.place.clone());
+        again.store = stage.store.clone();
+        let drawn = in_window(again, size);
+        let (button, about) = main_button(&drawn.state);
+        assert!(visible(&drawn, &button, size.1) >= size::ROW, "{size:?}");
+        assert!(visible(&drawn, &about, size.1) >= 27.0, "{size:?}");
+    }
+}
+
+/// The window gets the focus with this click, or got it `before`. Linux says no more than that it is unknown.
+fn focus_and_click(drawn: &mut Runtime<Window>, key: &str) {
+    let (x, y) = drawn.find(key).unwrap();
+    drawn.window_focus(true);
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_click_that_brings_the_window_to_the_front_does_not_count() {
+    for stage in [approval(Look::dark()), used_up(Look::dark())] {
+        let mut drawn = drawn(stage);
+        let (key, _) = main_button(&drawn.state);
+        drawn.window_focus(false);
+        drawn.state.part.focus(false);
+        drawn.state.part.grow_old();
+        focus_and_click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, []);
+        drawn.state.part.focus(true);
+        host::click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, [], "the second click of a double click comes too soon after it");
+        drawn.state.part.grow_old();
+        host::click(&mut drawn, &key);
+        assert!(!drawn.state.done.is_empty());
+    }
+}
+
+#[test]
+fn the_first_click_counts_when_the_window_was_in_front_for_long() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let (key, _) = main_button(&drawn.state);
+    drawn.window_focus(false);
+    drawn.window_focus(true);
+    drawn.state.part.focus(true);
+    drawn.state.part.grow_old();
+    focus_and_click(&mut drawn, &key);
+    assert_eq!(answered(&drawn).len(), 1);
 }
 
 // Questions
@@ -361,6 +463,90 @@ fn a_touch_beside_the_text_of_the_field_writes_in_it() {
     assert_eq!(answered(&drawn), [(request, Answer::Answers(json!({"q0": "A candle"})))]);
 }
 
+fn typing(words: &str) -> (Window, String) {
+    let mut stage = question(Look::dark());
+    let request = first(&stage);
+    stage.part.grow_old();
+    stage.part.choice(&request, "q1").unwrap().write_for_test(words);
+    (stage, request)
+}
+
+/// The harness says something, as the window hears it.
+fn told(stage: &mut Window, update: Update) {
+    stage.hear(update.clone());
+    hear(stage, &update, &mut Tx::default());
+    poll(stage, &mut Tx::default());
+}
+
+fn given_back(stage: &Window) -> bool {
+    let words = Insert::Text("Pictures: A candle".into());
+    let inserted = stage.done.contains(&Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), words));
+    let said = stage.done.iter().any(|done| matches!(done, Done::Said(says) if says.contains("in the text box")));
+    assert_eq!(inserted, said);
+    inserted
+}
+
+fn send(stage: &mut Window, request: &str) {
+    give(stage, LIGHTHOUSE_COORDINATOR, request, Answer::Answers(json!({"q1": ["A candle"]})), &Tx::default());
+    stage.hear(Update::Answering { request: request.into(), sent: true });
+}
+
+#[test]
+fn what_was_typed_for_a_question_that_is_gone_goes_into_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    told(&mut stage, Update::Answered(request));
+    assert!(given_back(&stage));
+}
+
+#[test]
+fn what_was_sent_stays_out_of_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+#[test]
+fn a_refused_answer_is_not_lost() {
+    let refused = |stage: &Window| Update::Refused {
+        ticket: *stage.part.sent.keys().next().expect("it was sent"),
+        why: types::Refusal::Failed("gone".into()),
+    };
+    // Somebody else was faster.
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    told(&mut stage, Update::Answered(request));
+    let why = refused(&stage);
+    told(&mut stage, why);
+    assert!(given_back(&stage));
+    // The question still waits, and so does what was typed.
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    let why = refused(&stage);
+    told(&mut stage, Update::Answering { request: request.clone(), sent: false });
+    told(&mut stage, why);
+    assert!(!given_back(&stage));
+    assert_eq!(typed(&stage, &request).unwrap().words, "Pictures: A candle");
+    send(&mut stage, &request);
+    assert_eq!(stage.done.len(), 2, "it can be sent again");
+}
+
+#[test]
+fn whoever_does_not_answer_gets_nothing_back() {
+    let (mut stage, request) = typing("A candle");
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Dismiss, &Tx::default());
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+#[test]
+fn without_a_text_box_the_words_are_said() {
+    let (mut stage, request) = typing("A candle");
+    stage.place = Place::Home;
+    told(&mut stage, Update::Answered(request));
+    assert!(matches!(&stage.done[..], [Done::Said(says)] if says.contains("Pictures: A candle")));
+}
+
 // A used-up limit
 
 fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
@@ -399,6 +585,27 @@ fn a_used_up_limit_is_asked_about_once_for_all_threads() {
     drawn.frame(FRAME);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     assert_eq!(went_on(&drawn).len(), 6);
+}
+
+#[test]
+fn a_click_right_after_the_question_about_a_limit_appeared_is_ignored() {
+    let mut drawn = in_front(used_up(Look::dark()), SIZE, draw);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.grow_old();
+    // One more thread changes what the button does.
+    drawn.update(|s, tx| {
+        let mut another = s.store.session("ses_maps").unwrap().clone();
+        another.id = "ses_another".into();
+        s.hear(Update::Session(Box::new(another)));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn), []);
+    drawn.state.part.grow_old();
+    host::click(&mut drawn, &format!("go-on-{LIMIT}"));
+    assert_eq!(went_on(&drawn).len(), 4);
 }
 
 #[test]
@@ -454,7 +661,7 @@ fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
     for less in [false, true] {
         let mut stage = quiet(Look::dark());
         stage.part.grow_old();
-        let mut drawn = host::draw(stage, (760.0, 300.0), draw_quiet);
+        let mut drawn = in_front(stage, (760.0, 300.0), draw_quiet);
         drawn.set_system_reduced_motion(less);
         drawn.frame(FRAME);
         host::click(&mut drawn, "ask");
@@ -480,7 +687,7 @@ fn keys_that_were_meant_for_the_text_box_press_nothing() {
     let mut stage = approval(Look::dark());
     stage.part.grow_old();
     let request = first(&stage);
-    let mut drawn = host::draw(stage, SIZE, draw);
+    let mut drawn = in_front(stage, SIZE, draw);
     drawn.update(|_, tx| tx.focus(format!("request-{request}"), false));
     drawn.frame(FRAME);
     for key in [Key::Text(" ".into()), Key::Text("a".into()), Key::Enter] {
