@@ -548,6 +548,38 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
 }
 
 #[test]
+fn a_suggested_rule_waits_for_the_user() {
+    let rule = |project: Option<&str>, text: &str, state: &str| {
+        let mut fields = json!({ "text": text, "state": state, "from": { "session": ROOM, "message": "m01" } });
+        project.into_iter().for_each(|project| fields["project"] = project.into());
+        json!({ "revision": 1, "kind": "rule", "fields": fields })
+    };
+    let said = "Look at the guide before you change a lamp.";
+    let mut drawn = scene("conversation/rule");
+    let shown = words(&mut drawn);
+    assert!(shown.contains(said) && !shown.contains("Lamps are small."), "only what is suggested: {shown}");
+    click(&mut drawn, "rule-here-rule_1");
+    assert_eq!(stored(&drawn), rule(Some("project_1"), said, "on"));
+    click(&mut drawn, "rule-all-rule_1");
+    assert_eq!(stored(&drawn), rule(None, said, "on"));
+
+    click(&mut drawn, "rule-edit-rule_1");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " Always.");
+    enter(&mut drawn, Mods::NONE);
+    let changed = format!("{said} Always.");
+    assert_eq!(stored(&drawn), rule(None, &changed, "suggested"), "other words don't make it a rule");
+    click(&mut drawn, "rule-edit-rule_1");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " Always.");
+    click(&mut drawn, "rule-here-rule_1");
+    assert_eq!(stored(&drawn), rule(Some("project_1"), &changed, "on"), "what was typed counts");
+
+    click(&mut drawn, "rule-away-rule_1");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_1".into() })));
+}
+
+#[test]
 fn a_click_beside_the_menu_and_escape_close_it() {
     let mut drawn = all_of_m08();
     assert!(has(&drawn, &format!("menu-{ROOM}")));

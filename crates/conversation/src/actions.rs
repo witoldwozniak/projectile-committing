@@ -8,7 +8,9 @@ use rune::{Align, El, Icon, Side, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Kit, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::agents::When;
-use types::tracker::{Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, new_id};
+use types::tracker::{
+    Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
+};
 use types::{Command, Message, Prompt, Time};
 
 use crate::page::{Marks, Page, Row, What, said};
@@ -189,6 +191,52 @@ pub(crate) fn focused(words: &str) -> TextEdit {
     let mut edit = TextEdit::new(words);
     edit.focused = true;
     edit
+}
+
+// Rules out of corrections
+
+/// The rule `id` with its revision, and with the wording that the person is changing.
+fn rule<H: ConversationHost>(s: &mut H, session: &str, id: &str) -> Option<(u64, Rule)> {
+    let record = s.store().records.get(id)?;
+    let Content::Rule(rule) = &record.content else { panic!("{id} is no rule") };
+    let (revision, mut rule) = (record.revision, rule.clone());
+    let room = s.conversation_mut().room_mut(session);
+    if let Some((_, edit)) = room.rule.take_if(|(known, _)| known == id)
+        && !edit.text.trim().is_empty()
+    {
+        rule.text = edit.text.trim().to_owned();
+    }
+    Some((revision, rule))
+}
+
+pub(crate) fn begin_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
+    if let Some((_, rule)) = rule(s, session, id) {
+        s.conversation_mut().room_mut(session).rule = Some((id.to_owned(), focused(&rule.text)));
+    }
+}
+
+/// Keeps the wording. It stays a suggestion until the user accepts it.
+pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
+    if let Some((revision, rule)) = rule(s, session, id) {
+        s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+    }
+}
+
+/// Makes the suggestion a rule, for this project or for `all`.
+pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, all: bool) {
+    let home = s.store().home(session);
+    let project = home.and_then(|home| s.store().records.project_at(home)).map(|record| record.id.clone());
+    if project.is_none() && !all {
+        return s.say("The tracker doesn't know this project yet, so the rule can't be kept for it alone.".into());
+    }
+    let Some((revision, rule)) = rule(s, session, id) else { return };
+    let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
+    s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+}
+
+pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
+    s.conversation_mut().room_mut(session).rule.take_if(|(known, _)| known == id);
+    s.save(Change::Remove { id: id.to_owned() });
 }
 
 // The bar

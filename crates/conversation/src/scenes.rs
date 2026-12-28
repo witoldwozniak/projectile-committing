@@ -28,7 +28,7 @@ impl ConversationHost for Window {
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 12] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 13] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -38,6 +38,7 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 12] = [
     ("conversation/writing", "A table, code, a list and links", (760.0, 860.0), writing),
     ("conversation/thread", "An open reply thread with its field", (760.0, 620.0), thread),
     ("conversation/edited", "Edited, deleted, being edited, and gone back", (760.0, 560.0), edited),
+    ("conversation/rule", "A rule that an agent suggests out of a correction", (760.0, 420.0), rule),
     ("conversation/menu", "The bar over a message and all that can be done", (760.0, 640.0), menu),
     ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
@@ -346,6 +347,29 @@ fn edited(look: Look) -> Window {
     let words = crate::actions::focused("The harbour comes next.");
     s.part.room_mut(ROOM).edit = Some(("m05".into(), words));
     s
+}
+
+/// A correction with a suggested rule, and one that was accepted already.
+pub(crate) fn rule(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 1, "No, the lamps are always small. Look at the guide first."),
+        reply("m02", 2, 3, vec![text("I changed them back.")]),
+    ];
+    let rule = |id: &str, words: &str, state| {
+        let from = on("m01");
+        record(id, agent(), Content::Rule(tracker::Rule { project: None, text: words.into(), state, from }))
+    };
+    let project = tracker::Project {
+        name: "Lighthouse".into(),
+        directory: "/work/lighthouse".into(),
+        state: tracker::ProjectState::Active,
+    };
+    let records = vec![
+        rule("rule_1", "Look at the guide before you change a lamp.", tracker::RuleState::Suggested),
+        rule("rule_2", "Lamps are small.", tracker::RuleState::On),
+        record("project_1", Author::User, Content::Project(project)),
+    ];
+    with(look, messages, records)
 }
 
 fn menu(look: Look) -> Window {

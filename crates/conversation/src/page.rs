@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use types::tracker::{Author, Content, MessageRef, Records};
+use types::tracker::{Author, Content, MessageRef, Records, RuleState};
 use types::{Change, Failure, Message, Part, Reply, Session, Step, Store, Talk, Time};
 
 /// The rows of one conversation, from the top to the bottom.
@@ -59,6 +59,8 @@ pub(crate) struct Marks {
     pub reminders: Vec<Time>,
     /// The newest correction: its revision, its record, and what the message says now, or `None` when it was deleted.
     pub edit: Option<(u64, String, Option<String>)>,
+    /// The records of the rules that an agent suggests out of this message, with their wording.
+    pub rules: Vec<(String, String)>,
     /// The message it answers in the main chat.
     pub answers: Option<String>,
 }
@@ -226,6 +228,14 @@ fn shown(talk: &Talk, session: &Session) -> Option<usize> {
 fn marks(records: &Records, session: &str, links: &mut HashMap<String, (Author, String)>) -> HashMap<String, Marks> {
     let mut all: HashMap<String, Marks> = HashMap::new();
     for record in records.iter() {
+        // A rule names the message it comes from, and doesn't belong to it like a reaction does.
+        if let Content::Rule(rule) = &record.content {
+            if rule.from.session == session && rule.state == RuleState::Suggested {
+                let marks = all.entry(rule.from.message.clone()).or_default();
+                marks.rules.push((record.id.clone(), rule.text.clone()));
+            }
+            continue;
+        }
         let Some(MessageRef { session: of, message }) = record.content.on() else { continue };
         if of != session {
             continue;

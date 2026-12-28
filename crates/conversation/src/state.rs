@@ -65,6 +65,8 @@ pub(crate) struct Room {
     pub edit: Option<(String, TextEdit)>,
     /// The reply thread that the person writes in, by the message it is on.
     pub reply: Option<(String, TextEdit)>,
+    /// A suggested rule whose wording is changed, by its record, and what it says so far.
+    pub rule: Option<(String, TextEdit)>,
     /// The changes of the steps that were opened.
     pub diffs: HashMap<String, DiffState>,
 }

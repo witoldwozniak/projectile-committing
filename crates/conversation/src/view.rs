@@ -491,8 +491,63 @@ fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
             .on_press(move |s: &mut H, _: &mut Tx| actions::open(s, &on, Kind::Emoji));
         below.push(row().flex_wrap().gap(space::XS).pt(space::XS).children(chips).child(more));
     }
+    let rules = d.page.marks.get(id).map(|marks| marks.rules.as_slice()).unwrap_or_default();
+    below.extend(rules.iter().map(|(rule, words)| suggestion(s, d, rule, words)));
     below.extend(thread(s, d, id));
     below
+}
+
+/// The note about a rule that an agent suggests out of a correction. Nothing becomes a rule without the user.
+fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) -> El {
+    let look = s.look();
+    let does = |act: fn(&mut H, &str, &str)| {
+        let (session, id) = (Rc::clone(&d.session), id.to_owned());
+        move |s: &mut H, _: &mut Tx| act(s, &session, &id)
+    };
+    let edit = s.conversation().room(&d.session).rule.as_ref().filter(|(known, _)| known == id);
+    let words = match edit {
+        Some((_, edit)) => {
+            let (field, stop) = (Rc::clone(&d.session), Rc::clone(&d.session));
+            let area = TextArea::new(edit)
+                .label("What the rule says")
+                .auto_grow(1, 6)
+                .width(None)
+                .on_edit_opt(move |s: &mut H| s.conversation_mut().room_mut(&field).rule.as_mut().map(|(_, it)| it))
+                .on_submit(does(actions::save_wording))
+                .build(&d.kit)
+                .key(format!("wording-{id}"));
+            el().w_full()
+                .child(area)
+                .on_escape(move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stop).rule = None)
+        }
+        None => {
+            let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).selectable(true);
+            row().w_full().child(words.wrap_anywhere().shrink().min_w(0.0))
+        }
+    };
+    let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
+    let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
+    let buttons = row()
+        .w_full()
+        .flex_wrap()
+        .gap(space::XS)
+        .child(button("rule-here", "For this project", |s, session, id| actions::accept_rule(s, session, id, false)))
+        .child(button("rule-all", "For all projects", |s, session, id| actions::accept_rule(s, session, id, true)))
+        .children(edit.is_none().then(|| button("rule-edit", "Change the wording", actions::begin_wording)))
+        .child(button("rule-away", "No", actions::wave_away));
+    col()
+        .key(format!("suggestion-{id}"))
+        .w_full()
+        .max_w(CARD)
+        .mt(space::S)
+        .padding(space::M)
+        .gap(space::S)
+        .radius(corner::ROW)
+        .fill(look.sunken)
+        .transition(motion::arrive())
+        .child(title.wrap())
+        .child(words)
+        .child(buttons)
 }
 
 fn givers<H: ConversationHost>(s: &H, given: &[(Author, String)]) -> String {
