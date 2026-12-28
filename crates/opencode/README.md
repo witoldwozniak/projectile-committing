@@ -102,7 +102,12 @@ What to know about the rest:
   writing there is a moment that nobody watches.
 - **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
   and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
-  `Approval::replaces` names it.
+  `Approval::replaces` names it. OpenCode says "there is no such file" also of a link that leads out of the folder and of
+  what is behind it, and would write there. So the adapter has the server run a command that looks whether anything is at
+  the path. No word of the path stands in that command, only numbers, because an agent chose it. What is found this way
+  can't be compared, so it is in `uncompared` too. When the command can't be run, or the shell isn't one that knows `[`,
+  the file is in `uncompared` alone: it may exist. **A new file behind a linked folder doesn't say that it ends up
+  elsewhere.**
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes

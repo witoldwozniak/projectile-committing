@@ -1589,6 +1589,11 @@ fn a_change_is_not_allowed_silently_when_the_file_was_changed_since() {
         assert!(!live.store.answering(&request), "{tool}");
         std::fs::write(&file, by_hand.replace("Line 31\n", "And more\n")).unwrap();
         assert!(!answer(&mut live, types::Answer::Anyway), "{tool}: nobody was told of that");
+        let why = live.told.iter().rev().find_map(|told| match &told.update {
+            Update::Refused { why, .. } => Some(why.words().to_owned()),
+            _ => None,
+        });
+        assert!(why.unwrap().contains("changed again"), "{tool}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("And more"), "{tool}");
         assert!(answer(&mut live, types::Answer::Anyway), "{tool}");
         until_said(&mut live, &session, "Done.");
@@ -1676,7 +1681,7 @@ fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_fro
     assert_eq!(once(&mut live, &request), ["src/b.rs"]);
     std::fs::remove_file(live.project.join("src/b.rs")).unwrap();
     std::fs::write(live.project.join("src/a.rs"), format!("{code}// By hand\n")).unwrap();
-    assert_eq!(once(&mut live, &request), ["src/b.rs"], "the change knows it by this name");
+    assert_eq!(once(&mut live, &request), ["src/a.rs"], "nothing is in the other place yet");
     assert_eq!(to(&live), None);
 
     // A file that the patch calls new is there already.
@@ -1735,6 +1740,71 @@ fn a_change_that_nobody_disturbed_is_allowed_at_once() {
         assert_eq!(live.answer(ticket), Update::Done(ticket), "{case}");
         until_said(&mut live, &session, "Done.");
         assert_eq!(std::fs::read_to_string(live.project.join(file)).unwrap(), text, "{case}");
+    }
+}
+
+/// The server says of a link that leads out of the folder, and of a file there, that there is none. OpenCode writes to it.
+#[test]
+fn what_a_new_file_would_replace_outside_the_folder_is_said() {
+    let patch = |parts: &str| json!({"patchText": format!("*** Begin Patch\n{parts}*** End Patch")});
+    let add = |path: &str| patch(&format!("*** Add File: {path}\n+New\n"));
+    let moved = "*** Update File: a.md\n*** Move to: link.md\n@@\n-Old\n+New\n";
+    // The change, the file that it names, and whether something is there.
+    let cases = [
+        ("patch", add("link.md"), "link.md", true),
+        ("patch", add("folder/there.md"), "folder/there.md", true),
+        ("patch", add("../outside/there.md"), "../outside/there.md", true),
+        ("patch", patch(moved), "link.md", true),
+        ("patch", add("nowhere.md"), "nowhere.md", true),
+        ("patch", add("it's $(new).md"), "it's $(new).md", false),
+        ("patch", add("folder/new.md"), "folder/new.md", false),
+        ("write", json!({"path": "../outside/new.md", "content": "New\n"}), "../outside/new.md", false),
+    ];
+    for (tool, input, name, is_there) in cases {
+        let case = input.to_string();
+        let model = if tool == "patch" { "gpt-standin" } else { "standin" };
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": tool, "input": input}]}, {"text": "Done."}]},
+        ]});
+        let settings = json!({
+            "permissions": [
+                {"action": "edit", "resource": "*", "effect": "ask"},
+                {"action": "external_directory", "resource": "*", "effect": "allow"},
+            ],
+            "model": format!("standin/{model}"), "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let mut live = Live::start(&rules, "project", &[("a.md", "Old\n"), ("opencode.json", &settings.to_string())]);
+        let outside = live.project.join("../outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("there.md"), "Mine\n").unwrap();
+        std::os::unix::fs::symlink("../outside/there.md", live.project.join("link.md")).unwrap();
+        std::os::unix::fs::symlink("../outside", live.project.join("folder")).unwrap();
+        // What is written to it ends up where it leads.
+        std::os::unix::fs::symlink("../outside/none.md", live.project.join("nowhere.md")).unwrap();
+        let session = live.say_first("Do it");
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].clone();
+        let Ask::Approval(approval) = request.ask else { panic!("a question") };
+        // One outside of the project can have its whole path.
+        let above = live.project.parent().unwrap().to_str().unwrap().to_owned();
+        let whole = name.replacen("..", &above, 1);
+        let shown = if approval.step.unwrap().changes[0].path == whole { &whole } else { name };
+        let named = if is_there { vec![shown.to_owned()] } else { Vec::new() };
+        assert_eq!((&approval.replaces, &approval.uncompared), (&named, &named), "{case}");
+        if !is_there {
+            // Somebody puts something there while the agent waits.
+            std::fs::write(live.project.join(name), "Mine\n").unwrap();
+            let ticket = live.send(Command::Answer { request: request.id.clone(), answer: types::Answer::Once });
+            let answer = live.answer(ticket);
+            assert!(
+                matches!(&answer, Update::Refused { why: Refusal::Outdated { files, .. }, .. } if files == &[shown]),
+                "{case}: {answer:?}"
+            );
+        }
+        let answer = if is_there { types::Answer::Once } else { types::Answer::Anyway };
+        live.carry_out(Command::Answer { request: request.id, answer });
+        until_said(&mut live, &session, "Done.");
+        assert_eq!(std::fs::read_to_string(live.project.join(name)).unwrap(), "New\n", "{case}: so it has to be said");
     }
 }
 

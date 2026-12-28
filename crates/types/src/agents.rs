@@ -369,7 +369,8 @@ pub enum Refusal {
         unclear: Vec<String>,
     },
     /// These files were changed since the agent asked to change them, and allowing it would undo that. So the request wasn't
-    /// answered and goes on waiting. The paths are those in [`crate::Approval::step`]. It can be allowed all the same with
+    /// answered and goes on waiting. The paths are those in [`crate::Approval::step`], and [`crate::Moved::from`] for a file
+    /// that would be moved. It can be allowed all the same with
     /// [`crate::Answer::Anyway`].
     Outdated {
         why: String,
