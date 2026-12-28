@@ -19,6 +19,8 @@ interface Recipe {
 	name: string
 	doc?: string | null
 	private?: boolean
+	/** `[private]` stands only here. */
+	attributes?: unknown[]
 	parameters?: { name: string; default: unknown; kind: string }[]
 }
 
@@ -40,7 +42,7 @@ async function recipesOf(folder: string, env: Env): Promise<ProjectCommand[]> {
 	if (said.exit !== 0) throw new Problem(`\`just\` can't read ${join(folder, file)}: ${said.errors.trim().slice(0, 500)}`)
 	const recipes = Object.values((JSON.parse(said.out) as { recipes: Record<string, Recipe> }).recipes)
 	return recipes
-		.filter((recipe) => !recipe.private && !recipe.name.startsWith("_"))
+		.filter((recipe) => !recipe.private && !recipe.attributes?.includes("private") && !recipe.name.startsWith("_"))
 		.map(({ name, doc, parameters }) => {
 			const wants = (parameters ?? []).map((one) => (one.kind === "star" ? `[${one.name}…]` : one.kind === "plus" ? `${one.name}…` : one.default === null ? one.name : `[${one.name}]`))
 			return { name, about: [doc ?? `Runs \`just ${name}\``, ...(wants.length > 0 ? [`(${wants.join(" ")})`] : [])].join(" "), run: `just ${name} "$@"`, from: "justfile" }

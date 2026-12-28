@@ -223,7 +223,7 @@ test("a rule holds for nobody until the user accepts it, and then for those it i
 	expect(server.callers).toContain(session)
 }, LIMIT)
 
-const recipes = { recipes: { test: { name: "test", doc: "Runs the tests", parameters: [{ name: "only", default: null, kind: "star" }] }, fail: { name: "fail", doc: null }, _hidden: { name: "_hidden" }, secret: { name: "secret", private: true } } }
+const recipes = { recipes: { test: { name: "test", doc: "Runs the tests", parameters: [{ name: "only", default: null, kind: "star" }] }, fail: { name: "fail", doc: null }, _hidden: { name: "_hidden" }, secret: { name: "secret", private: false, attributes: ["private"] } } }
 
 test("a recipe of the justfile and a command that is set run from the slash commands", async () => {
 	const project = server.project("recipes", { justfile: "test:\n", "just.json": JSON.stringify(recipes) })
