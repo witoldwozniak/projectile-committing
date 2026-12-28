@@ -1,7 +1,7 @@
 use host::{Done, click, words};
 use look::Look;
 use types::tracker::{Author, Content, Record, Report, TaskState, sample};
-use types::{Catalog, Limit, ModelChoice, Plan, Session};
+use types::{Catalog, Halt, Halted, Limit, ModelChoice, Plan, Session, UsedUp};
 
 use super::*;
 use crate::policy::{MINUTE, STATEMENT};
@@ -210,6 +210,14 @@ fn nothing_is_asked_when_a_limit_is_nearly_used_up() {
     };
     assert_eq!(count(vec![plan("standin", limit("Week", 90.0, &[], None))]), (0, true));
     assert_eq!(count(vec![plan("standin", limit("Week", 95.0, &["standin"], Some(NOW + MINUTE)))]), (0, true));
+    // Nor when all that is known of it is a session that it stopped.
+    let mut stage = window(Look::dark(), vec![first("Garden", "Beds.")]);
+    let used_up = UsedUp { provider: "standin".into(), limit: Some("Week".into()), renews: None };
+    let halted = Some(Halted { why: Halt::UsedUp(used_up), until: None });
+    let session = stage.store.session(&coordinator("Harbor")).unwrap().clone();
+    stage.hear(Update::Session(Box::new(Session { halted, ..session })));
+    looks(&mut stage);
+    assert_eq!(asked(&stage), []);
     let used_up = Limit { name: "Week".into(), used_up: true, ..Limit::default() };
     assert_eq!(count(vec![plan("standin", used_up)]), (0, true));
     // Room left, another subscription, another model, and one that has renewed since.
@@ -272,13 +280,17 @@ fn a_model_that_fails_is_left_alone_for_a_while_and_the_page_says_why() {
     pass(&mut stage, 301);
     assert_eq!(asked(&stage).len(), 2);
     refuse(&mut stage, Refusal::Unsure("The connection broke.".into()));
-    // The user's click doesn't wait.
+    // The user's click doesn't wait, but it is for one try.
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
     let said = words(&mut drawn);
     assert!(said.contains("failed: The connection broke. It is tried again in 15 min."), "{said}");
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 3);
+    refuse(&mut drawn.state, Refusal::Failed("No.".into()));
+    pass(&mut drawn.state, 60);
+    assert_eq!(asked(&drawn.state).len(), 3);
+    pass(&mut drawn.state, 900);
     answer(&mut drawn.state, "It stands.");
     assert_eq!(drawn.state.part.kept.failed, None);
 }
@@ -321,6 +333,62 @@ fn two_windows_ask_once() {
     pass(&mut two, 6);
     assert_eq!(two.part.kept.said[&project_id("Lighthouse")].text, "The lamp turns.");
     assert!(asked(&two).iter().all(|(_, prompt, _)| !prompt.contains("Lamp.")));
+}
+
+#[test]
+fn what_another_window_wrote_in_the_meantime_is_not_asked_again() {
+    let (mut one, mut two) = (three(), three());
+    poll(&mut two, &mut TX());
+    looks(&mut one);
+    answer(&mut one, "The lamp turns.");
+    two.kept = one.kept;
+    pass(&mut two, 4);
+    pass(&mut two, 1);
+    assert!(asked(&two).iter().all(|(_, prompt, _)| !prompt.contains("Lamp.")));
+    assert_eq!(asked(&two).len(), 1, "it goes on with the next one");
+}
+
+#[test]
+fn a_click_is_forgotten_when_the_user_goes_elsewhere() {
+    let mut stage = three();
+    stage.kept.insert(PART.into(), serde_json::json!({"only_on_click": true, "from_a_newer_version": 1}));
+    looks(&mut stage);
+    (stage.part.wanted, stage.part.next) = (true, 0.0);
+    pass(&mut stage, 1);
+    stage.place = Place::Usage;
+    pass(&mut stage, 1);
+    answer(&mut stage, "It stands.");
+    stage.place = Place::Home;
+    looks(&mut stage);
+    pass(&mut stage, 60);
+    assert_eq!(asked(&stage).len(), 1);
+    assert_eq!(stage.kept[PART]["from_a_newer_version"], 1, "what this version doesn't know stays");
+}
+
+#[test]
+fn nothing_is_asked_without_the_server() {
+    let mut stage = three();
+    stage.hear(Update::Offline("Nobody answers.".into()));
+    looks(&mut stage);
+    pass(&mut stage, 600);
+    assert_eq!(asked(&stage), []);
+    stage.hear(Update::Connected);
+    hear(&mut stage, &Update::Connected, &mut TX());
+    pass(&mut stage, 1);
+    assert_eq!(asked(&stage).len(), 1);
+}
+
+#[test]
+fn nothing_is_kept_of_a_project_that_is_gone() {
+    let mut stage = window(Look::dark(), vec![first("Garden", "Beds."), first("Harbor", "Boats.")]);
+    looks(&mut stage);
+    answer_all(&mut stage);
+    tell(&mut stage, tracker::Update::Removed { id: project_id("Garden"), revision: 9 });
+    pass(&mut stage, 3600);
+    says(&mut stage, "report_new", "Harbor", "Ferries.");
+    pass(&mut stage, 1);
+    answer(&mut stage, "It stands.");
+    assert_eq!(stage.part.kept.said.keys().collect::<Vec<_>>(), [&project_id("Harbor")]);
 }
 
 #[test]
@@ -392,11 +460,14 @@ fn without_a_report_there_is_nothing_and_without_the_tracker_what_was_there() {
 
 #[test]
 fn a_statement_goes_with_its_report() {
-    let mut stage = window(Look::dark(), vec![first("Garden", "Beds."), first("Harbor", "Boats.")]);
+    let mut newer = first("Garden", "Paths.");
+    (newer.id, newer.made.at) = ("report_newer".into(), NOW);
+    let mut stage = window(Look::dark(), vec![first("Garden", "Beds."), newer]);
     looks(&mut stage);
-    answer(&mut stage, "The beds are done.");
-    tell(&mut stage, tracker::Update::Removed { id: "report_Garden".into(), revision: 9 });
-    assert!(!shown(stage).contains("The beds are done."));
+    answer(&mut stage, "The paths are done.");
+    tell(&mut stage, tracker::Update::Removed { id: "report_newer".into(), revision: 9 });
+    let said = shown(stage);
+    assert!(said.contains("Not summed up yet.") && !said.contains("The paths are done."), "{said}");
 }
 
 /// What a model or an agent says changes nothing about whose words they are, where a click leads and what waits.
@@ -425,12 +496,21 @@ fn what_waits_and_where_it_leads_comes_from_the_program() {
         "{said}"
     );
     assert!(said.contains("from a report by #coordinator") && said.contains("A model wrote: All is well"), "{said}");
+    assert!(drawn.find(&format!("overview-model-{}", folder("Harbor"))).is_some(), "it is marked for the eye too");
     click(&mut drawn, &format!("overview-{}", folder("Harbor")));
     let went: Vec<&Done> = drawn.state.done.iter().filter(|done| !matches!(done, Done::Sent(_))).collect();
     assert_eq!(went, [&Done::Went(Place::Project(folder("Harbor")))]);
 
-    need.state = TaskState::Done;
-    let done = Record { revision: 2, ..sample("task_1", by("Harbor"), NOW, Content::Task(Box::new(need))) };
+    // The task of the session that asks is no second thing that waits.
+    need.session = Some(coordinator("Harbor"));
+    let same = Record { revision: 2, ..sample("task_1", by("Harbor"), NOW, Content::Task(Box::new(need.clone()))) };
+    tell(&mut drawn.state, tracker::Update::Record(Box::new(same)));
+    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+    let said = words(&mut drawn);
+    assert!(said.contains("1 waits for you"), "{said}");
+
+    (need.session, need.state) = (None, TaskState::Done);
+    let done = Record { revision: 3, ..sample("task_1", by("Harbor"), NOW, Content::Task(Box::new(need))) };
     tell(&mut drawn.state, tracker::Update::Record(Box::new(done)));
     assert!(shown(drawn.state).contains("1 waits for you"));
 }

@@ -160,7 +160,7 @@ fn project<H: OverviewHost>(s: &H, home: &str, said: Option<&Said>, waits: usize
     let says = says.into_iter().flatten().collect::<Vec<_>>().join("\n");
     let title = rune::text(name.clone()).font(text::NAME).color(look.text).truncate();
     // On each row, because what stands there without it looks like the app's own words.
-    let whose = said.map(|_| look::badge(look, "Model's words"));
+    let whose = said.map(|_| look::badge(look, "Model's words").key(format!("overview-model-{home}")));
     let head = row()
         .w_full()
         .items_center()
