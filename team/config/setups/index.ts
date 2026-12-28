@@ -133,8 +133,7 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				const refusing = shims.refusing(never)
-				if (refusing) env.PATH = `${refusing}:${env.PATH ?? ""}`
+				env.PATH = `${shims.refusing(never, env.PATH ?? "")}:${env.PATH ?? ""}`
 				return { env, secret, envrc }
 			}
 

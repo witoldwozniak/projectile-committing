@@ -8,7 +8,7 @@ use crate::rules::section_of;
 use crate::{Block, Differs, Found, State, ToolsHost, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
-const SIZE: (f32, f32) = (1100.0, 2400.0);
+const SIZE: (f32, f32) = (1100.0, 2440.0);
 
 /// What the pages asked of the window beyond [`host::Done`].
 #[derive(Default)]

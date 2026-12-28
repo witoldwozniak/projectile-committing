@@ -4,6 +4,7 @@
 
 import { basename } from "node:path"
 import known from "./known.json"
+import { startsItself, WHY as ITSELF } from "./itself.ts"
 import { HOLE, type Word } from "./read.ts"
 import { Budget, TooLong, walk } from "./walk.ts"
 
@@ -130,6 +131,7 @@ class Judge {
 		}
 		return worst(
 			walk(source, { itself, whole: this.whole, budget: this.#budget }).map((step) => {
+				if (startsItself(step, this.real)) return { rank: DENY, why: ITSELF }
 				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words

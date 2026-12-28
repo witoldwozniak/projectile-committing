@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
+import { HARMLESS, WHY as ITSELF } from "./itself.ts"
 
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
@@ -66,10 +67,13 @@ export class Shims {
 		return path
 	}
 
-	/** A folder for the front of `PATH`, with a program in place of each of these tools that only says no. */
-	refusing(tools: string[]) {
-		if (tools.length === 0) return undefined
-		const set = `never-${Bun.hash(tools.join("\n")).toString(36)}`
+	/** A folder for the front of `PATH`, with a program in place of each of these tools that only says no. `opencode` is
+	 * always among them, and lets through what itself.ts calls harmless. `path` is where the programs are. */
+	refusing(tools: string[], path: string) {
+		const real = Bun.which("opencode", { PATH: path })
+		const set = `never-${Bun.hash([real, ...tools].join("\n")).toString(36)}`
+		const passes = real && `case "$*" in ${HARMLESS.map((words) => `"${words}"`).join("|")}) exec ${quoted(real)} "$@";; esac\n`
+		this.#write(set, "opencode", `${passes ?? ""}echo ${quoted(ITSELF)} >&2\nexit 126`)
 		for (const tool of tools) this.#write(set, tool, `echo ${quoted(`${tool}: agents may not use this in this project. The user decides that on the page of the project's setup.`)} >&2\nexit 126`)
 		return join(this.#folder!, set)
 	}

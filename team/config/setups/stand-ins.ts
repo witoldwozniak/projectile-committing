@@ -48,6 +48,7 @@ export class Server {
 	#process: Bun.Subprocess | undefined
 	#url = ""
 	#said = 0
+	#service = false
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
@@ -71,8 +72,8 @@ export class Server {
 		})
 	}
 
-	/** `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true, agents }: { settings?: object; plugin?: boolean; agents?: string } = {}) {
+	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents, service = false }: { settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -88,8 +89,19 @@ export class Server {
 		}
 		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
+		server.#service = service
+		// A service reads its password here, and the command that finds it does too.
+		if (service) for (const folder of ["config", ".config/opencode"]) {
+			mkdirSync(join(home, folder), { recursive: true })
+			writeFileSync(join(home, folder, "service.json"), JSON.stringify({ password: PASSWORD }))
+		}
 		await server.#serve(plugin)
 		return server
+	}
+
+	/** What the server was started with, as every program of the user can see it. */
+	commandLine() {
+		return readFileSync(`/proc/${this.#process!.pid}/cmdline`, "utf8").replaceAll("\0", " ")
 	}
 
 	get url() {
@@ -112,7 +124,7 @@ export class Server {
 	async #serve(ours: boolean) {
 		const port = 20_000 + Math.floor(Math.random() * 20_000)
 		this.#url = `http://127.0.0.1:${port}`
-		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
+		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,

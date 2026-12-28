@@ -11,6 +11,7 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Keeps what is denied denied | `denied.ts` applies the rules of the agent that acts, with those of the settings, and leaves out the session's, which OpenCode would let win. It also looks at every other word of a command that a denied one could begin with, leaves out a tool's own options (`git -C . push` is `git push`), takes a call of `gh api` for the command that it replaces (`api.ts`), and asks where it can't tell what runs. `walk.ts` finds the commands inside `sh -c`, `env`, `xargs` and the like, for the judge too |
 | Remembers what is denied | `settings.ts` reads OpenCode's settings files before each action. A denial holds at once, before OpenCode has taken it in, and what a file denied stays denied while it can't be read, also over a restart. With nothing to remember, only what looks is allowed |
 | Protects the settings | Changing OpenCode's settings or a plugin always asks |
+| Keeps agents from acting as the user | `itself.ts`: OpenCode's own program finds the running server and signs in on its own, so with `opencode api` an agent could write as the user or answer its own approvals. It is refused for every agent, whatever the setup says: by the text of a command, and by its name on the `PATH`. Only `--version`, `--help` and `debug paths` run |
 | Knows common tools | `known.json`: how each starts, what only looks, what always asks, how it says whether it is signed in, and where that is documented. `crates/tools` reads the same file |
 | Gives commands variables | The general ones, then those of an allowed `.envrc`, then the project's own. The later one wins |
 | Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. The shell that hides them fetches them itself, over a socket that only the user can open. OpenCode takes that shell for commands of agents and for those that the user runs with `!`, and not for automations. There the variable isn't set, because a script would send whatever stood in it as its token. An automation that names a secret is refused with the reason, and agents are told at the start of a thread So nothing gets a secret without the shell that hides it |
@@ -28,6 +29,8 @@ No agent may read or change anything in these folders, with any tool:
 - `~/.local/share/projectile-committing`: the sign-ins of the tracker, of Proton Pass and of `gh`, and OpenCode's database with
   every conversation. Free in it is what agents need (`NEEDED` in `guard.ts`): `project`, on which the team works, and in
   `data/opencode` the folders `worktree`, `scratch` for threads without a project, and `shell` and `tool-output` with long outputs.
+- Where OpenCode writes down how to sign in to its server, and the sign-ins that it keeps: `~/.local/state/opencode`,
+  `~/.config/opencode/service.json`, and `opencode.db` and `auth.json` in `~/.local/share/opencode`.
 - `~/.config/direnv` and `~/.local/share/direnv/allow`: what `direnv` trusts.
 
 Where `XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_DATA_HOME` name another place, the folder there is kept too.
@@ -40,7 +43,8 @@ plugin starts in a folder, the answer is `rpc.unavailable`.
 
 Reading a command's text is a help against mistakes, not a wall. The firm limits are "Not at all", for which `shims.ts` puts a
 program that only says no in front of the tool on the `PATH`, and secrets that aren't handed over. So the ordinary ways around
-are closed, and programs that hide what they do aren't chased. What that leaves open is on the page itself (`LIMITS` in
+are closed, and programs that hide what they do aren't chased. That goes for OpenCode's own program too: a script that starts it
+by its full path or through `npx`, or that reads the server's password out of a closed file, can still act as the user. What that leaves open is on the page itself (`LIMITS` in
 `crates/tools/src/page.rs`).
 
 ## A sign-in for agents at Proton Pass
