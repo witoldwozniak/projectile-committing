@@ -976,6 +976,28 @@ fn a_window_that_still_saves_waits_says_so_and_closes_by_itself() {
 }
 
 #[test]
+fn a_window_that_closes_waits_for_the_files_that_the_user_typed_in() {
+    let mut app = app();
+    let left = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": "1"}]);
+    app.keep(::display::PART, json!({"unsaved": left, "pages": {}}));
+    let tx = &mut Tx::default();
+    ::display::hear(&mut app, &Update::Connected, tx);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    // Only the question that waits for it takes an answer, whichever its ticket is.
+    let mut answer = |app: &mut App, update: &dyn Fn(Ticket) -> Update| {
+        (0..1_000).for_each(|ticket| ::display::hear(app, &update(Ticket(ticket)), tx));
+        app.poll(0.0, tx);
+    };
+    let file = types::Attachment { data: Some(String::new()), ..Default::default() };
+    answer(&mut app, &|ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+    assert!(!closing::ends(&app), "it was read, and isn't written yet");
+    answer(&mut app, &|ticket| Update::Written { ticket, version: "2".into() });
+    assert!(closing::ends(&app));
+}
+
+#[test]
 fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
     let mut app = closes_with_a_change(Default::default());
     assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);

@@ -42,7 +42,13 @@ An editor that is a web page, served by its part on this computer, is drawn with
   When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
   up to the part that serves it.
 - Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
-- A link in it that opens with `window.open` goes where the user's links go. Only the web and mail are followed.
+- **It can't be left.** A plain link, a form or `location` that leads to another server is stopped, and its address goes
+  where the user's links go, like that of `window.open`. Only the web and mail are followed. Its own server's pages may
+  replace each other. If a page of another server gets there all the same, such as from a frame, the user sees a note with
+  "Back to the editor" in its place, which loads the page's first address again.
+- A file that it saves (`<a download>`) asks the user where to.
+- Its server must refuse every call without the secret, from whomever it comes, and can still be called for up to 15 seconds
+  after the window is gone.
 - `display::shown(s)` says which files are on which display, and `None` for a display that isn't loaded. So a lost
   connection isn't taken for a closed tab.
 
@@ -61,7 +67,8 @@ server:
 
 What the user typed is never dropped. When it can't be saved (the answer is missing, the file can't be read or isn't text any
 more), closing the tab says so, the text stays for when the file is opened again, and agents stop waiting. The window writes
-what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks.
+what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
+several windows left of one file comes in one after the other, each against the version it was made from.
 
 ## The browser
 
