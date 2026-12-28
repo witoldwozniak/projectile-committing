@@ -13,8 +13,7 @@ use std::process::ExitCode;
 use opencode_ui::popup;
 use rune::{AppSpec, KeyEvent, Tx};
 
-use app::{App, Page};
-use parts::{approvals, text_box};
+use app::App;
 
 /// Names the window to the desktop, which finds its icon and launcher by it.
 const APP_ID: &str = "dev.witoldwozniak.projectile-committing";
@@ -25,13 +24,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 /// Keys the focused control left alone: the topmost thing that's open gets them first.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if popup::key(s, ev, tx) {
-        return true;
-    }
-    if s.page == Page::Start {
-        return false;
-    }
-    text_box::picker_key(s, ev, tx) || approvals::key(s, ev, tx) || text_box::key(s, ev, tx)
+    popup::key(s, ev, tx) || s.key(ev, tx)
 }
 
 fn main() -> ExitCode {

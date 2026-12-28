@@ -10,7 +10,7 @@ use rune_knobs::Knobs;
 use session_view::composer::{ComposerHost, is_stop_shortcut_tx};
 use session_view::dock;
 use text_box::{State, TextBoxHost};
-use types::{Command, ModelChoice, Session, Update};
+use types::{Command, ModelChoice, Session, Update, tracker};
 
 use crate::app::App;
 
@@ -54,7 +54,16 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.stop(tx);
         return true;
     }
-    s.writes() && dock::shown(s).is_none() && PickerHost::picker_key(s, ev, tx)
+    let picked = s.writes() && dock::shown(s).is_none() && PickerHost::picker_key(s, ev, tx);
+    picked || ::text_box::key(s, ev, tx)
+}
+
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::text_box::hear_tracker(s, update, tx);
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    ::text_box::poll(s, tx)
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {

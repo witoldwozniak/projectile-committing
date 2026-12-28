@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use host::{Beside, Host, Insert, Place};
 use look::Look;
 use opencode::Opencode;
-use rune::{TextEdit, Tx, Waker};
+use rune::{KeyEvent, TextEdit, Tx, Waker};
 use serde_json::Value;
 use session_view::ViewState;
 use text_box::Draft;
@@ -141,11 +141,23 @@ impl App {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
         let mut changed = self.listen(tx);
-        changed |= projects::poll(self);
+        changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx);
         self.mark_viewed();
-        changed | approvals::poll(self, tx)
+        changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
+    }
+
+    /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
+    pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let talks = self.page == Page::Talk;
+        let taken = talks
+            && (text_box_part::picker_key(self, ev, tx)
+                || approvals::key(self, ev, tx)
+                || text_box_part::key(self, ev, tx)
+                || conversation::key(self, ev, tx)
+                || display::key(self, ev, tx));
+        taken || projects::key(self, ev, tx)
     }
 
     // What is heard
@@ -162,7 +174,12 @@ impl App {
             if let types::tracker::Update::Refused { why, .. } = &update {
                 self.problem = Some(why.words().to_owned());
             }
-            self.store.records.apply(update);
+            self.store.records.apply(update.clone());
+            conversation::hear_tracker(self, &update, tx);
+            text_box_part::hear_tracker(self, &update, tx);
+            approvals::hear_tracker(self, &update, tx);
+            projects::hear_tracker(self, &update, tx);
+            display::hear_tracker(self, &update, tx);
         }
         changed | display::watch(self)
     }
@@ -195,8 +212,10 @@ impl App {
             Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
         }
+        conversation::hear(self, update, tx);
         text_box_part::hear(self, update, tx);
-        approvals::hear(self, update);
+        approvals::hear(self, update, tx);
+        projects::hear(self, update, tx);
         display::hear(self, update, tx);
     }
 

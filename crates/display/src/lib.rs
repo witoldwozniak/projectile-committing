@@ -5,7 +5,7 @@
 use host::{Host, Scene};
 use look::{size, space, text};
 use rune::{El, KeyEvent, Tx, col, row};
-use types::{Item, Update};
+use types::{Item, Update, tracker};
 
 mod canvas;
 mod scenes;
@@ -92,6 +92,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
     };
     problem.into_iter().for_each(|problem| s.say(problem));
 }
+
+/// Takes in what the tracker says about a change of this part. New records are in the store already.
+pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(_: &mut H, _: &mut Tx) -> bool {

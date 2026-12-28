@@ -3,11 +3,11 @@
 use conversation::{ConversationHost, State};
 use opencode_kit::model::{ModelRef, Transcript};
 use opencode_ui::palette::Pal;
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 use session_view::working::Waiting;
-use types::{Ask, Command};
+use types::{Ask, Command, Update, tracker};
 
 use crate::app::{App, Page, now_ms};
 
@@ -25,6 +25,22 @@ impl ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
     }
+}
+
+pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    ::conversation::hear(s, update, tx);
+}
+
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::conversation::hear_tracker(s, update, tx);
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    ::conversation::poll(s, tx)
+}
+
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    ::conversation::key(s, ev, tx)
 }
 
 /// The messages of `session`, under `header`.

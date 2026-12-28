@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use host::{Host, Scene};
 use look::{corner, size, space, text};
 use rune::{El, KeyEvent, Tx, col, el, row};
-use types::{Answer, Ask, Command, Request, Update};
+use types::{Answer, Ask, Command, Request, Update, tracker};
 
 mod scenes;
 
@@ -104,6 +104,9 @@ pub fn give<H: ApprovalsHost>(s: &mut H, request: String, answer: Answer) {
 
 /// Takes in what the store doesn't keep, such as an answer that was refused.
 pub fn hear<H: ApprovalsHost>(_: &mut H, _: &Update, _: &mut Tx) {}
+
+/// Takes in what the tracker says about a change of this part. New records are in the store already.
+pub fn hear_tracker<H: ApprovalsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ApprovalsHost>(_: &mut H, _: &mut Tx) -> bool {

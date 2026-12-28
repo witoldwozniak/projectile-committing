@@ -5,7 +5,7 @@
 use host::{Host, Insert, Scene};
 use look::{corner, size, space, text};
 use rune::{El, KeyEvent, Tx, el, row};
-use types::Update;
+use types::{Update, tracker};
 
 mod draft;
 mod scenes;
@@ -99,6 +99,9 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, _: &mut Tx) {
         _ => {}
     }
 }
+
+/// Takes in what the tracker says about a change of this part. New records are in the store already.
+pub fn hear_tracker<H: TextBoxHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(_: &mut H, _: &mut Tx) -> bool {

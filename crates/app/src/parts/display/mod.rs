@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use display::{Ask, DisplayHost, Missing, Question, State};
 use opencode_feature_files::watch as follow_files;
-use rune::{Tx, Waker};
-use types::{Item, Update};
+use rune::{KeyEvent, Tx, Waker};
+use types::{Item, Update, tracker};
 
 use crate::app::{App, Page};
 use files::Files;
@@ -65,6 +65,14 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     }
 }
 
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::display::hear_tracker(s, update, tx);
+}
+
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    ::display::key(s, ev, tx)
+}
+
 /// Passes the server's events on to OpenCode's file viewer. Returns whether there were any.
 pub fn watch(s: &mut App) -> bool {
     let events = s.agents.raw_events();
@@ -81,7 +89,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Err(left) => tx.wake_after(left),
     }
     ask_again(s, tx);
-    let changed = s.place_files(tx) | opencode_feature_files::poll_files(s, tx);
+    let changed = ::display::poll(s, tx) | s.place_files(tx) | opencode_feature_files::poll_files(s, tx);
     s.aim_files(tx);
     changed
 }

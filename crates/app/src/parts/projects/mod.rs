@@ -13,10 +13,10 @@ use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::style::{DOT, DOT_BADGE, Dot, HEADER_H, busy_glyph, status_dot};
 use project_icon::{Finish, Icons, Look, Palette, Style};
 use projects::ProjectsHost;
-use rune::{El, Icon, Side, Tx, Waker, col, el, row};
+use rune::{El, Icon, KeyEvent, Side, Tx, Waker, col, el, row};
 use rune_kit::SplitPane;
 use rune_knobs::Knobs;
-use types::State;
+use types::{State, Update, tracker};
 
 use crate::app::{App, Page};
 use crate::view::{button, troubles};
@@ -70,8 +70,20 @@ impl ProjectsHost for App {
     }
 }
 
-pub fn poll(s: &App) -> bool {
-    s.projects.icons.take_found()
+pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    ::projects::hear(s, update, tx);
+}
+
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::projects::hear_tracker(s, update, tx);
+}
+
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    ::projects::key(s, ev, tx)
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    s.projects.icons.take_found() | ::projects::poll(s, tx)
 }
 
 pub fn set_scale(s: &App, scale: f32) {

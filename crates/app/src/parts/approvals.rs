@@ -7,7 +7,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Align, Item, Menu, MenuButton as _};
 use rune::{El, KeyEvent, Tx};
 use session_view::dock::{self, Dock, DockHost};
-use types::{Answer, Ask, Questions, Request, Update};
+use types::{Answer, Ask, Questions, Request, Update, tracker};
 
 use crate::app::{App, Page};
 
@@ -34,7 +34,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.page == Page::Start {
         return false;
     }
-    let changed = dock::permission::sync(s) | dock::question::poll(s, s.clock, tx);
+    let changed = ::approvals::poll(s, tx) | dock::permission::sync(s) | dock::question::poll(s, s.clock, tx);
     let face = dock::shown(s);
     if !s.approvals.state.shows(face) {
         return changed;
@@ -62,14 +62,19 @@ pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
     waits
 }
 
-pub fn hear(s: &mut App, update: &Update) {
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::approvals::hear_tracker(s, update, tx);
+}
+
+pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    ::approvals::hear(s, update, tx);
     if let Update::Answered(request) = update {
         s.approvals.dock.forget(request);
     }
 }
 
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    dock::question_key(s, ev, tx)
+    dock::question_key(s, ev, tx) || ::approvals::key(s, ev, tx)
 }
 
 /// The request to answer first in `session`.
