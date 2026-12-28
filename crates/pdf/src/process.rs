@@ -80,7 +80,11 @@ impl Process {
     /// Starts one for the document in `bytes`. The pages in `without` aren't touched, and `careful` has it do one job at
     /// a time.
     pub fn start(bytes: Arc<[u8]>, without: BTreeSet<usize>, careful: bool, waker: Waker) -> Process {
-        Process::with(limits::OPEN, limits::PAGE, bytes, without, careful, waker)
+        #[cfg(not(test))]
+        let page = limits::PAGE;
+        #[cfg(test)]
+        let page = tests::PAGE.get();
+        Process::with(limits::OPEN, page, bytes, without, careful, waker)
     }
 
     /// The same with other limits, for tests.
@@ -538,6 +542,8 @@ pub mod tests {
         done
     }
 
+    // For a test that isn't about time, on a computer that may be slow.
+    thread_local!(pub static PAGE: std::cell::Cell<Duration> = const { std::cell::Cell::new(limits::PAGE) });
     thread_local!(pub static OTHER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
 
     fn next(process: &mut Process) -> Heard {

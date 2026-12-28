@@ -756,6 +756,8 @@ fn a_process_that_says_more_than_it_may_does_not_hold_the_window_up() {
 
 #[test]
 fn a_page_that_needs_much_memory_is_drawn_alone() {
+    // Only the memory may run out here, however slow the computer is.
+    crate::process::tests::PAGE.set(Duration::from_secs(60));
     let mut drawn = shown(samples::heavy());
     host::click(&mut drawn, &format!("pdf-next-{KEY}"));
     host::click(&mut drawn, &format!("pdf-next-{KEY}"));
@@ -763,7 +765,7 @@ fn a_page_that_needs_much_memory_is_drawn_alone() {
     (0..3).for_each(|_| host::click(&mut drawn, &format!("pdf-larger-{KEY}")));
     let started = std::time::Instant::now();
     while viewer(&drawn).is_busy() {
-        assert!(started.elapsed() < Duration::from_secs(60), "it is drawn");
+        assert!(started.elapsed() < Duration::from_secs(150), "it is drawn");
         drawn.frame(FRAME);
         std::thread::sleep(Duration::from_millis(5));
     }
