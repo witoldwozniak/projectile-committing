@@ -3,7 +3,7 @@
 
 use rune::Tx;
 
-use crate::keep::{self, MOST};
+use crate::keep::{self, Broken, MOST};
 use crate::menu::{self, Does, Kind, Row, first_line};
 use crate::written::Written;
 use crate::{TextBoxHost, ready};
@@ -19,7 +19,7 @@ pub(crate) fn add_rows<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         rows.push(Row { tag: "↑".into(), ..Row::new("earlier", "Earlier messages", "", Does::Menu(Kind::Earlier)) });
     }
     // One that can't be read is said when the list opens.
-    let count = keep::aside(s).map_or(1, |(aside, broken)| aside.len() + broken);
+    let count = keep::aside(s).map_or(1, |aside| aside.len()) + keep::unreadable(s).len();
     if count > 0 {
         rows.push(Row::new("aside", "Drafts put aside", count.to_string(), Does::Menu(Kind::Aside)));
     }
@@ -28,7 +28,7 @@ pub(crate) fn add_rows<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
 
 pub(crate) fn rows<H: TextBoxHost>(s: &H, words: &str) -> Vec<Row> {
     let search = words.to_lowercase();
-    let (aside, broken) = match keep::aside(s) {
+    let aside = match keep::aside(s) {
         Ok(aside) => aside,
         Err(why) => return vec![Row { warns: true, ..Row::note("broken", "They can't be read", why) }],
     };
@@ -41,11 +41,39 @@ pub(crate) fn rows<H: TextBoxHost>(s: &H, words: &str) -> Vec<Row> {
         };
         Row { tag: files, ..Row::new(name.clone(), first_line(&written.text), "", Does::BringBack(name)) }
     };
-    let broken = (broken > 0).then(|| {
-        let why = "They are left as they are. Another version of this program may know them.";
-        Row { warns: true, ..Row::note("broken", format!("{broken} can't be read"), why) }
+    let broken = keep::unreadable(s).into_iter().filter(|(_, words)| words.to_lowercase().contains(&search));
+    let broken = broken.map(|(broken, words)| {
+        let says = if words.is_empty() { "Nothing in it can be read".into() } else { first_line(&words) };
+        let does = Does::Menu(Kind::Broken(broken.clone()));
+        Row { warns: true, ..Row::new(format!("broken-{}", broken.name), "Can't be read", says, does) }
     });
     found.map(row).chain(broken).collect()
+}
+
+/// What can be done with a draft that can't be read.
+pub(crate) fn broken_rows<H: TextBoxHost>(s: &H, broken: &Broken) -> Vec<Row> {
+    // Another window may have thrown it away.
+    let Some((_, words)) = keep::unreadable(s).into_iter().find(|(one, _)| one == broken) else { return Vec::new() };
+    let away = "Another version of this program may be able to read it";
+    let away = Row::new("away", "Throw it away", away, Does::ThrowAway(broken.clone()));
+    if words.is_empty() {
+        return vec![away];
+    }
+    let write = Row::new(
+        "write",
+        "Write its words here",
+        "It stays in the list until you throw it away",
+        Does::Write(words.clone()),
+    );
+    let shown =
+        Row { head: Some("What can be read of it".into()), whole: true, lines: true, ..Row::note("words", words, "") };
+    vec![write, away, shown]
+}
+
+pub(crate) fn throw_away<H: TextBoxHost>(s: &mut H, broken: &Broken) {
+    if let Err(why) = keep::throw_away(s, broken) {
+        s.say(why);
+    }
 }
 
 /// Puts what is in the text box of `session` aside.
@@ -91,11 +119,10 @@ pub(crate) fn toggle<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
     if !s.text_box().draft(session).expect("it is ready").box_is_empty() {
         return put(s, session);
     }
-    let names: Option<(Vec<String>, usize)> =
-        keep::aside(s).ok().map(|(aside, broken)| (aside.into_keys().collect(), broken));
-    match names.as_ref().map(|(names, broken)| (names.as_slice(), broken)) {
-        Some(([], 0)) => {}
-        Some(([only], 0)) => bring_back(s, session, only),
+    let names: Option<Vec<String>> = keep::aside(s).ok().map(|aside| aside.into_keys().collect());
+    match names.as_deref().filter(|_| keep::unreadable(s).is_empty()) {
+        Some([]) => {}
+        Some([only]) => bring_back(s, session, only),
         _ => menu::open(s, session, Kind::Aside, tx),
     }
 }
