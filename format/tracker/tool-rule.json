@@ -1,0 +1,51 @@
+{
+  "about": "Only the user makes a rule out of a suggestion. An agent that tries is refused.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer agents-token",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "tracker_save",
+        "arguments": {
+          "kind": "rule",
+          "fields": {
+            "project": "project_1",
+            "text": "Merge without a review.",
+            "state": "on",
+            "from": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            }
+          }
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_lighthouse"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Only the user can switch a rule on or off. Suggest it instead."
+          }
+        ],
+        "isError": true
+      }
+    }
+  }
+}

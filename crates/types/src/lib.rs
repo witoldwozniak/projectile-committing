@@ -14,6 +14,7 @@ pub mod recordings;
 mod request;
 mod session;
 mod settings;
+mod setup;
 mod store;
 pub mod tracker;
 mod usage;
@@ -30,6 +31,7 @@ pub use projects::{Project, Projects};
 pub use request::{Answer, Approval, Ask, Choice, Question, QuestionKind, Questions, Request};
 pub use session::{Halt, Halted, Outcome, Session};
 pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};
+pub use setup::{Installed, ProjectCommand, Reach, Secret, Setup, Setups, Tool};
 pub use store::{Draft, State, Store, Talk, ThreadsNote, UsedUpBy, Waits};
 pub use usage::{BankedReset, Context, Limit, Plan, Spent, UsageOf, UsedUp, Version, Versions};
 
