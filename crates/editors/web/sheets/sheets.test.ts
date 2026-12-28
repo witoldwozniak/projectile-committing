@@ -44,6 +44,9 @@ const saved = (sheet: Sheet) => until(() => sheet.stands().stands === "saved", "
 /** Clicks a cell. The columns are 88 wide and the rows 24 high, right of the row numbers and below the letters. */
 async function click(sheet: Sheet, row: number, column: number) {
   await sheet.page.mouse.click(46 + 88 * column + 44, 124 + 24 * row + 12)
+  // It is picked once its name stands above the sheet.
+  const name = `${String.fromCharCode(65 + column)}${row + 1}`
+  await sheet.page.waitForFunction((name) => [...document.querySelectorAll("input")].some((one) => one.value === name), name)
   await pause()
 }
 
@@ -332,5 +335,22 @@ test("closing takes in the open cell of a file that was deleted", async () => {
   sheet.say("close costs.sheet.json")
   await until(() => existsSync(sheet.path) && sheet.stands().stands === "closed", "it is written anew")
   expect(cell(sheet, 5, 3)?.v).toBe(42)
+  await sheet.close()
+})
+
+test("a cell that has ended but wasn't sent yet counts as open", async () => {
+  const sheet = await halfway()
+  // The page works, and only its change doesn't get through.
+  let held = true
+  await sheet.page.route("**/change?*", async (route) => {
+    while (held) await sleep(50)
+    await route.continue()
+  })
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "unsaved", "it comes back")
+  expect(sheet.said().join()).toContain("in the middle of")
+  held = false
+  await until(() => cell(sheet, 5, 3)?.v === 42, "the cell is saved after all")
+  await saved(sheet)
   await sheet.close()
 })
