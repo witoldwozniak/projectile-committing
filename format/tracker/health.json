@@ -8,7 +8,8 @@
     "status": 200,
     "body": {
       "program": "projectile-committing-tracker",
-      "format": 1
+      "format": 1,
+      "history": "history_1"
     }
   }
 }

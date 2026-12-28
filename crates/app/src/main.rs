@@ -6,6 +6,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod unsaved;
 mod view;
 
 use std::process::ExitCode;
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
     spec.with_state(app)
         .on_focus(|s, focused, _| s.focused = focused)
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
+        .on_quit(|s, _| s.quit())
         .run();
     ExitCode::SUCCESS
 }

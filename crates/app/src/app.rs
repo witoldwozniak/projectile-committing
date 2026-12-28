@@ -2,6 +2,7 @@
 //! part draws and does is in `parts/`.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use host::{Beside, Host, Insert, Place};
 use look::Look;
@@ -10,7 +11,6 @@ use rune::{KeyEvent, TextEdit, Tx, Waker};
 use serde_json::Value;
 use session_view::ViewState;
 use text_box::Draft;
-use tracker::Nowhere;
 use types::agents::{Place as Folder, Start, When};
 use types::tracker::Tracker;
 use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, State, Store, Ticket, Time, Update};
@@ -18,9 +18,15 @@ use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, S
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
+use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
 pub const NAME: &str = "Projectile Committing";
+
+/// How long a window that closes waits for the last changes to be saved.
+const LAST_WAIT: Duration = Duration::from_secs(2);
+/// Where they are kept when that isn't enough.
+const UNSAVED: &str = "tracker";
 
 /// What fills the window beside the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +39,7 @@ pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
     pub agents: Opencode,
     tracker: Box<dyn Tracker>,
+    unsaved: Unsaved,
     /// Everything that both said.
     pub store: Store,
     pub look: Look,
@@ -91,7 +98,8 @@ impl App {
         agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
         let mut app = App {
             agents,
-            tracker: Box::new(Nowhere::default()),
+            tracker: launch.tracker,
+            unsaved: Unsaved::default(),
             store: Store::default(),
             look: colors(launch.kept.settings()),
             kept: launch.kept,
@@ -124,7 +132,53 @@ impl App {
     pub fn connect(&mut self, waker: Waker) {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
+        self.save_what_was_left();
         self.attach(waker);
+    }
+
+    /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until
+    /// then.
+    fn save_what_was_left(&mut self) {
+        match self.kept.part(UNSAVED).map_or(Ok(Vec::new()), unsaved::kept) {
+            Ok(changes) => self.unsaved.take_over(changes),
+            Err(problem) => self.say(problem),
+        }
+    }
+
+    /// Takes in what became of the window's own changes.
+    fn answered(&mut self, update: &types::tracker::Update) {
+        if let types::tracker::Update::All(_) = update {
+            self.unsaved.send_left(|change| self.tracker.send(change));
+        }
+        let offline = self.store.records.offline.is_some();
+        let told = match self.unsaved.heard(update, offline) {
+            None => return,
+            Some(Answered::New(told)) => told,
+            Some(Answered::Kept(told)) => {
+                self.keep(UNSAVED, self.unsaved.still_kept());
+                told
+            }
+        };
+        if let Some(told) = told {
+            self.problem = Some(told);
+        }
+    }
+
+    /// The window closes. Waits a moment for the tracker, and keeps what isn't saved then for the next window.
+    pub fn quit(&mut self) {
+        let start = Instant::now();
+        while self.unsaved.waits() && start.elapsed() < LAST_WAIT {
+            for update in self.tracker.poll() {
+                self.unsaved.heard_at_the_end(&update);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(left) = self.unsaved.to_keep()
+            && let Err(problem) = self.kept.keep(UNSAVED, left)
+        {
+            // There is no window any more to say it in.
+            eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
+        }
     }
 
     fn attach(&mut self, waker: Waker) {
@@ -170,10 +224,8 @@ impl App {
         news.iter().for_each(|update| self.hear(update, tx));
         for update in self.tracker.poll() {
             changed = true;
-            if let types::tracker::Update::Refused { why, .. } = &update {
-                self.problem = Some(why.words().to_owned());
-            }
             self.store.records.apply(update.clone());
+            self.answered(&update);
             conversation::hear_tracker(self, &update, tx);
             text_box_part::hear_tracker(self, &update, tx);
             approvals::hear_tracker(self, &update, tx);
@@ -577,7 +629,9 @@ impl Host for App {
         self.ask(command)
     }
     fn save(&mut self, change: types::tracker::Change) -> Ticket {
-        self.tracker.send(change)
+        let ticket = self.tracker.send(change.clone());
+        self.unsaved.sent(ticket, change);
+        ticket
     }
     fn change_settings(&mut self, settings: Settings) {
         self.look = colors(&settings);
