@@ -29,7 +29,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Page::Talk => {
             let room = cx.window_size().0 - projects::BAR;
-            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s, p))
+            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
         }
     };
     row()
@@ -40,6 +40,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(projects::taskbar(s, p))
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
         .children(session_view::overlays(s, p, cx))
+        .children(display::layer(s))
         .children(popup::view(s, p))
 }
 

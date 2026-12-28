@@ -25,11 +25,11 @@ pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, Shortc
 pub use family::Family;
 pub use item::{Item, Profile};
 pub use message::{
-    Attachment, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Step, StepState, Tokens,
-    UserMessage,
+    Attachment, Author, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Step, StepState,
+    Tokens, UserMessage,
 };
 pub use projects::{Project, Projects};
-pub use request::{Answer, Approval, Ask, Automation, Choice, Question, QuestionKind, Questions, Request, Runs};
+pub use request::{Answer, Approval, Ask, Automation, Choice, Ended, Question, QuestionKind, Questions, Request, Runs};
 pub use session::{Halt, Halted, Outcome, Session};
 pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};
 pub use setup::{AGENTS_TOKEN, Installed, ProjectCommand, Reach, Secret, Setup, Setups, Tool};

@@ -19,6 +19,7 @@ use crate::Opencode;
 use crate::calls::{Call, What};
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
+use crate::files;
 pub use crate::requests::GLOBAL;
 
 /// What marks the end of a queue. The app itself asks for none of these.
@@ -102,6 +103,9 @@ fn call_words(what: &What) -> String {
             format!("go on {}{model}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
+        What::File(files::What::StartTerminal { session, name, command }) => {
+            format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
+        }
         _ => "other call".to_owned(),
     }
 }
@@ -170,6 +174,11 @@ impl Opencode {
     pub fn approvals_grow_old(&mut self) {
         let long_ago = Instant::now().checked_sub(LOOKUP).expect("a computer that has run for 20 seconds");
         self.rests_asked.values_mut().for_each(|asked| *asked = long_ago);
+    }
+
+    /// The number that the next list of requests is asked for with.
+    pub fn requests_read(&mut self) -> u64 {
+        self.requests.next_read()
     }
 
     /// Whether the server still owes an answer, or gave none.

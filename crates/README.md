@@ -145,8 +145,6 @@ What other parts fill or connect later:
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
-- A sign-in on the page of what agents have to work with only names its command. When the display shows terminals, `ToolsHost::terminal`
-  (`crates/app/src/parts/tools.rs`) starts one with `Command::StartTerminal` and shows it.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
   adapter leaves the work alone that a restart cut off.

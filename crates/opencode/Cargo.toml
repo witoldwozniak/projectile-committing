@@ -12,6 +12,10 @@ rune-core.workspace = true
 serde_json.workspace = true
 types.workspace = true
 
+# For the display, and not for the phone's browser (src/terminal.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+terminal.workspace = true
+
 [features]
 # Lets the window's own tests say what the server answers (`testing`).
 testing = []
