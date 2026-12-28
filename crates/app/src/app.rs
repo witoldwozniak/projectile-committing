@@ -17,7 +17,7 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, overview, projects, text_box as text_box_part, tools};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -72,6 +72,7 @@ pub struct App {
     pub projects: projects::Part,
     pub overview: ::overview::State,
     pub display: display::Part,
+    pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub clock: f64,
     tracker_there: Tracked,
@@ -138,6 +139,7 @@ impl App {
             projects: projects::Part::default(),
             overview: ::overview::State::default(),
             display: display::Part::default(),
+            pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
             page,
@@ -172,6 +174,7 @@ impl App {
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
         self.attach(waker);
+        pointing::connect(self);
     }
 
     /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until
@@ -277,6 +280,7 @@ impl App {
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
+        changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
@@ -568,6 +572,7 @@ impl App {
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
         display::forget(self, session);
+        pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);

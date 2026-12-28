@@ -31,6 +31,7 @@ fn scenes() -> Vec<Scene> {
         projects::scenes(),
         overview::scenes(),
         display::scenes(),
+        pointing::scenes(),
         pdf::scenes(),
         editors::scenes(),
         tools::scenes(),

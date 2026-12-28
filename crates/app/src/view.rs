@@ -11,7 +11,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, overview, projects, text_box, tools};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -21,6 +21,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
     let p: &Pal = &pal(cx.system_dark());
+    // Until it is drawn: a narrow window shows only the chat.
+    s.display.hidden.set(true);
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -35,6 +37,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
         }
     };
+    let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
+    let (width, height) = cx.window_size();
+    let covered = !overlays.is_empty() || !popup.is_empty() || closing.is_some() || ::projects::covers(s);
+    s.display.window.set(Some([width, height]));
+    s.display.hidden.set(s.display.hidden.get() || covered);
     row()
         .key("window")
         .w_full()
@@ -42,10 +49,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg_deep)
         .child(projects::taskbar(s, p))
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
-        .children(session_view::overlays(s, p, cx))
+        .children(overlays)
         .children(display::layer(s))
-        .children(popup::view(s, p))
-        .children(closing::layer(s))
+        .children(popup)
+        .children(closing)
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
@@ -57,6 +64,7 @@ fn chat(s: &App, p: &Pal, alone: bool) -> El {
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
         .children(troubles(s, p, s.chat_trouble()))
+        .children(pointing::view(s))
         .child(foot)
 }
 

@@ -16,6 +16,7 @@ look.workspace = true
 opencode.workspace = true
 overview.workspace = true
 pdf.workspace = true
+pointing.workspace = true
 projects.workspace = true
 text-box.workspace = true
 tools.workspace = true
