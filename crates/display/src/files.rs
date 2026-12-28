@@ -453,7 +453,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, id),
-            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words),
+            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words, s.writes()),
             (_, None) => {
                 frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")
             }
@@ -625,7 +625,15 @@ pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     }
 }
 
-fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
+fn editor<H: DisplayHost>(
+    look: &Look,
+    key: &str,
+    session: &str,
+    id: &Id,
+    known: &File,
+    words: &Words,
+    writes: bool,
+) -> El {
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
     let fill = known.lines.map(|(first, last)| {
         GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
@@ -633,6 +641,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
     });
     let editor = CodeEditor::new(&words.edit)
         .key(key.to_owned())
+        .read_only(!writes)
         .language_opt(lang_for_path(&id.1).map(str::to_owned))
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))

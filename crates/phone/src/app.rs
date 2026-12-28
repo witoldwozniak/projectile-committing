@@ -758,6 +758,9 @@ impl display::DisplayHost for App {
     fn bring_forward(&mut self) {
         self.beside = true;
     }
+    fn writes(&self) -> bool {
+        false
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, _: &str, _: display::TerminalConfig) -> Result<display::TerminalSession, String> {
         Err(NO_TERMINALS.into())

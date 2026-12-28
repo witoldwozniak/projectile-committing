@@ -2,6 +2,8 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Locator, Page } from "playwright"
 import { World, touch, until, words } from "./world.ts"
 
@@ -273,7 +275,13 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	expect(shown.status).toBe(200)
 	await touch(page, "button", "Show the display")
 	await says(page, "lamp.txt")
-	await until("its words", async () => (await page.locator("[data-rune-a11y] textarea, [data-rune-a11y] [role=textbox]").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value ?? one.textContent).join())).includes("Lit since 1870") || (await words(page)).includes("Lit since 1870"))
+	const text = async () => (await page.locator("[data-rune-a11y] textarea, [data-rune-a11y] [role=textbox]").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value ?? one.textContent).join())) + (await words(page))
+	await until("its words", async () => (await text()).includes("Lit since 1870"))
+	await page.touchscreen.tap(150, 152)
+	await page.keyboard.insertText("typed")
+	await Bun.sleep(1000)
+	expect(await text()).not.toContain("typed")
+	expect(readFileSync(join(world.project, "lamp.txt"), "utf8")).toBe("Lit since 1870\n")
 	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-beside.png` })
 	await touch(page, "button", "Back to the chat")
 	await says(page, "Where is it written?")
