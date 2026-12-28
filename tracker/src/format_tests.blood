@@ -145,4 +145,6 @@ test "the file with the address and the tokens is read" {
     ] {
         assert (try read_access(wrong)) is .Err(_)
     }
+    let older = try read_access(real.replace("\"proof\"", "\"other\""))
+    assert older is .Err(stop) && stop.message.contains("`proof` is missing")
 }

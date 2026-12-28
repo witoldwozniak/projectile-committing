@@ -57,10 +57,13 @@ answers has proved that it is the tracker:
 
 1. On a new connection, ask `GET /v1/health?challenge=<random>`, without a token (`tracker/health-proof.json`). The challenge
    has 32 to 128 hexadecimal digits in small letters, new and random for each connection.
-2. The field `proof` of the answer has to be the HMAC-SHA256 of `<port>:<challenge>`, in hexadecimal digits, with the `proof`
-   from `tracker.json` as the key. The port is the one of the address in that file. The `proof` from the file itself is never
-   sent.
+2. The field `proof` of the answer has to be the HMAC-SHA256 of `<port>:<challenge>`, in hexadecimal digits. The key is the
+   text of `proof` as it stands in `tracker.json`, byte for byte, also when it looks like hexadecimal digits. The port is the
+   one of the address in that file. The `proof` from the file itself is never sent.
 3. Only then send the call with the token, **on the same connection**. The next connection needs a proof of its own.
+
+Until the proof is there, the answer may be a stranger's. So read at most 10,000 bytes of it, with its head, and wait at most
+5 seconds for all of it, not for each part. Otherwise a stranger can fill the memory or keep the program waiting for ever.
 
 **Known limit:** OpenCode can't ask for the proof and sends the token for agents to whoever is at the address. A program that
 took the port gets it that way. With it, once the tracker is back, it can read every record and act as any agent. It can't

@@ -21,7 +21,7 @@ struct Options {
 }
 
 @derive(std.Json)
-priv struct Access { url: str, tokens: AccessTokens, proof: str }
+priv struct Access { url: str, tokens: AccessTokens, proof: Option<str> }
 
 @derive(std.Json)
 priv struct AccessTokens { window: str, agents: str, delivery: str }
@@ -42,7 +42,7 @@ pub fn read_access(text: str) -> (Tokens, Identity) fails { Stop } {
     // 128 random bits are at least 22 letters.
     if window.len() < 22 || agents.len() < 22 || delivery.len() < 22 { fail Stop { message: "a token is too short" } }
     if window == agents || window == delivery || agents == delivery { fail Stop { message: "two tokens are the same" } }
-    let proof = access.proof
+    let proof = access.proof ?? fail Stop { message: "`proof` is missing, so whatever wrote the file may be an older version" }
     if proof.len() < 22 { fail Stop { message: "the proof is too short" } }
     // It is never sent, so nobody may learn it as a token either.
     if proof == window || proof == agents || proof == delivery { fail Stop { message: "the proof is also a token" } }

@@ -328,8 +328,9 @@ fn unreadable(e: &serde_json::Error) -> String {
 
 fn broken(e: &Broken) -> String {
     match e {
-        Broken::Stranger => {
-            "Another program answers where the work tracker should be. It got nothing from this window.".into()
+        Broken::Stranger { older } => {
+            let hint = if *older { " It may be an older version of the tracker, which has to be updated." } else { "" };
+            format!("Another program answers where the work tracker should be. It got nothing from this window.{hint}")
         }
         Broken::Nobody(e) => format!("The work tracker can't be reached: {e}."),
         Broken::Midway(e) => format!("The connection to the work tracker broke: {e}."),
