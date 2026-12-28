@@ -186,7 +186,12 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if let Some(left) = self.unsaved.to_keep()
+        let left = self.unsaved.to_keep();
+        let written = self.kept.part(UNSAVED).unwrap_or(&Value::Null);
+        // One that can't be read stays when there is nothing to put in its place: nobody else has it.
+        let unreadable = left.is_null() && unsaved::kept(written).is_err();
+        if *written != left
+            && !unreadable
             && let Err(problem) = self.kept.keep(UNSAVED, left)
         {
             // There is no window any more to say it in.

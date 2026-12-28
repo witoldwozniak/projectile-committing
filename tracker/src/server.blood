@@ -26,6 +26,27 @@ pub struct Tokens {
     pub agents: str
 }
 
+/// What shows that this is the tracker from `tracker.json`, and no other program at its port.
+pub struct Identity {
+    pub port: u16
+    /// The key of the proof. It is never sent.
+    pub proof: str
+}
+
+/// The answer to a challenge. The port is in it, so that no program at another port can pass off this answer as its own.
+priv fn prove(identity: Identity, challenge: str) -> str fails { Problem } {
+    let digits = std.bytes.of_str(challenge)
+    let hex = digits.len() >= 32 && digits.len() <= 128
+    for digit in digits {
+        if !((digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f')) { hex = false }
+    }
+    if !hex { fail Problem.Invalid { message: "A challenge has 32 to 128 hexadecimal digits, in small letters." } }
+    let proof = ""
+    let mac = std.crypto.hmac_sha256(std.bytes.of_str(identity.proof), std.bytes.of_str("${identity.port}:$challenge"))
+    std.enc.push_hex(mut proof, mac, 32)
+    proof
+}
+
 /// One that listens to the changes.
 @derive(Copy)
 priv struct Listener {
@@ -176,7 +197,7 @@ priv fn push_change(entry: Entry, mut out: std.bytes.Bytes) {
 
 priv fn clock_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
-pub layer Server(tokens: Tokens): http.Exchange needs { Store, std.sys.Clock, std.sys.Random } {
+pub layer Server(tokens: Tokens, identity: Identity): http.Exchange needs { Store, std.sys.Clock, std.sys.Random } {
     let listeners: std.sync.Mutex<Map<u64, Listener>> = std.sync.Mutex.new(Map.new<u64, Listener>())
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -206,7 +227,12 @@ pub layer Server(tokens: Tokens): http.Exchange needs { Store, std.sys.Clock, st
             }
             if meta.route_id == HEALTH {
                 let history = Store.history() catch { error => fail problem_of(error) }
-                let body = "{\"program\":\"projectile-committing-tracker\",\"format\":$FORMAT,\"history\":${std.json.encode(history)}}"
+                let proven = ""
+                for (name, value) in query_of(req)? {
+                    if name != "challenge" || proven != "" { fail Problem.Invalid { message: "Only one challenge can be asked here." } }
+                    proven = ",\"proof\":\"${prove(identity, value)?}\""
+                }
+                let body = "{\"program\":\"projectile-committing-tracker\",\"format\":$FORMAT,\"history\":${std.json.encode(history)}$proven}"
                 return .Reply(json(200, body))
             }
             if meta.route_id == TOOLS {

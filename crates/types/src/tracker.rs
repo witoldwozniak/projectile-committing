@@ -184,7 +184,8 @@ pub struct Event {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// Who did it. That needn't be who wrote it down: a Coordinator tells what a Worker did.
+    /// Who did it. That needn't be who wrote it down: a Coordinator tells what a Worker did. An agent can only name
+    /// agents here.
     pub who: Author,
     pub what: Happened,
     /// In a sentence, for a person to read.
@@ -605,6 +606,9 @@ impl ProblemKind {
 pub struct Access {
     pub url: String,
     pub tokens: Tokens,
+    /// Known to the tracker and to whoever reads this file, and never sent. The tracker shows with it that it is the
+    /// one, before anybody sends it a token.
+    pub proof: String,
 }
 
 /// Who holds a token decides who made a change ([`Author`]).
