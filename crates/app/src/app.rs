@@ -29,8 +29,8 @@ const LAST_WAIT: Duration = Duration::from_secs(2);
 const UNSAVED: &str = "tracker";
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
 const TRACKER_AWAY: f64 = 3.0;
-/// What the person has to know while the tracker isn't there. The reason follows.
-const NO_TRACKER: &str = "The work tracker isn't running. Until it is, reactions, replies, tasks, reminders and messages \
+/// What the person has to know while the tracker isn't there. The reason comes before it.
+const NO_TRACKER: &str = "Until the work tracker is back, reactions, replies, tasks, reminders and messages \
                           between agents don't work. It is tried again by itself. The logs are delivery.log and tracker.log in \
                           ~/.local/share/projectile-committing.";
 
@@ -670,7 +670,7 @@ impl App {
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
         let missed = self.tracker_there == Tracked::Missed;
-        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
+        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{why} {NO_TRACKER}"));
         let delivery = projects::delivery::trouble(self, tracker.is_some());
         let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
         harness.chain(tracker).chain(delivery).chain(self.tools.trouble()).collect()

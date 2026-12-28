@@ -844,7 +844,7 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker isn't running."];
+    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
@@ -1477,7 +1477,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     assert!(polls(&mut app, 23.0, None), "it is drawn");
     let said = app.chat_trouble();
     assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
         assert!(said[0].contains(words), "{said:?}");
     }
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
