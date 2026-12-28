@@ -154,15 +154,6 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 - They also arrive when the window is closed. While the window has focus, a small note inside it takes their place, which can be turned off, and nothing is said about the thread that is on screen.
 - A project can be muted.
 
-### On the phone
-
-- The same app runs in the phone's browser and stands on its home screen like any other. It is one code: Rune also builds for the browser (WebAssembly), so the parts are shared and only the layout differs.
-- The phone shows one column at a time, with tabs at the bottom: what waits for the user and the timeline, the projects with their channels, and the open chat. The style, colors and motion are the same. Everything that is touched is at least 44 units tall.
-- It is for looking, answering and steering: approvals, questions, messages, reactions, starting and stopping tasks, and what the display can show in a browser, such as changes in the code, documents and pictures. Editors, the terminal and the built-in browser stay on the computer.
-- Notifications reach the phone when it is locked, with the same settings as on the computer. A touch opens the place where the answer is given. What was answered in one place disappears in the other.
-- The computer does all the work and has to be on. Without a connection the phone shows the last known state and says so.
-- The phone reaches the computer only over the user's private network, encrypted, and has to be paired once with a code from the computer. Nothing is reachable from the internet, and a paired phone can be removed.
-
 ### Sounds
 
 - A few small ones go with what happens: a merge, a question, a failure, a finished task, a message from an agent. Each is short, quiet and easy to tell from the others.
@@ -262,13 +253,6 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 - Command names: Proton Drive's is `proton-drive`, Proton VPN's is `protonvpn`. The VPN is one connection for the whole computer, the agents' own included.
 - T3 Code's `docs/user/project-settings.md`, `t3-json.md`, `tools.md` and `secrets.md` describe how a project's settings follow the general ones, scripts for new worktrees, and a private card on which an agent asks for a secret.
 
-### Rune in the browser
-
-- Rune's web target is experimental and builds with `scripts/web-build.sh` (`WEB.md` at the pinned release). It draws with WebGPU and falls back to the processor. For Safari its `jspi` feature has to be off.
-- OpenCode's own app does the same: `packages/desktop/apps/web` is a thin entry over the desktop app, with a manifest, a service worker and pairing, and OpenCode 2.6.4 and later run on iOS 17.4 and later. Which crates have a browser variant can be read from the `wasm32` lines in their `Cargo.toml`: `terminal`, `hex-client`, `opencode-kit` and `session-view` have one.
-- Web push reaches an iPhone only when the page was added to the home screen, comes over HTTPS and the user allowed it by a touch. The computer sends to Apple's push service, and the content is encrypted.
-- `tailscale serve` gives a local port an HTTPS address that only the user's own devices reach ([documentation](https://tailscale.com/kb/1312/serve)).
-
 ### Speech
 
 - **Hearing:** Hex turns a finished recording into text over its local interface (`transcribe` in OpenCode's `hex-client` crate), so the app can record by itself and leave the models to Hex.
@@ -300,7 +284,6 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 - **Web editors run well in OpenCode's browser pane** inside our window, on Linux with Wayland. Unchecked, and a machine without a desktop and graphics card can't settle it. Check: a short trial on a real desktop when Display is ready and before Editors starts. The build has to name where the pane gets its Chromium. If typing, copy and paste or resizing doesn't work, the editors open in the user's own browser.
 - **Hex's Annotate and Baku work on Linux with KDE and Wayland,** and Hex can record this app's window alone. Unchecked. Check: the same trial. If only whole screens can be recorded, marks come without their place.
 - **VoxCPM2 speaks fast enough on an AMD card through Vulkan** for a conversation. Unchecked. Check: the same trial, with the time until it begins to speak. If it is too slow, Polish gets a smaller voice.
-- **Rune's text input, scrolling and speed are good enough in Safari on an iPhone.** Unchecked. Check: open OpenCode's own web app on one, which uses the same Rune, before the Phone part starts. If typing doesn't work well there, the phone gets an ordinary web page over the same data.
 - **An agent told of an edited or deleted message behaves as if it had been written that way.** Unchecked: the original stays in what the model has read. Check: try it with a few models.
 
 ## The swarm
@@ -314,7 +297,6 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 
 ### Rules
 
-- The crates that draw something, the shared types and the adapter also have to build for the browser, because the phone uses them. `check.yml` checks that. What needs the computer itself, such as files, processes and threads, sits behind an interface.
 - `Cargo.toml` of the workspace, `Cargo.lock` and `check.yml` are changed by the coordinator when it merges. A builder writes what it needs in its pull request.
 - Shared types live in one crate that belongs to the "Foundation" part. A builder who needs a change there asks the coordinator, who has it made in a pull request of its own that every branch then takes in.
 - OpenCode and Rune stay at the pinned release until every part is merged.
@@ -341,12 +323,6 @@ flowchart LR
   j --> w["Duel"]
   v --> w
   w --> i
-  d --> y["Phone"]
-  c --> y
-  a --> y
-  t --> y
-  n --> y
-  y --> i
   e --> u["Tools and project setups"]
   t --> u
   n --> u
@@ -368,7 +344,7 @@ flowchart LR
   o --> i
 ```
 
-First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Phone starts when Delivery to agents and the four parts it shows are merged. Then the Overview assistant and Duel, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
+First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Then the Overview assistant and Duel, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
 
 ### The parts
 
@@ -543,16 +519,6 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Order: after Text box, Conversation and OpenCode adapter.
 - Open questions: none. All six models are built in. Until the user chooses, English starts with Phonon, and Polish with VoxCPM2 where it keeps up and otherwise with Supertonic 3. A model that has no way to run from Rust runs as a small program of its own behind the same interface.
 
-**Phone**
-
-- Problem: away from the computer the user can't see what waits, and agents stand still.
-- Check: the app builds for the browser. In a browser the size of a phone, with touch, on a real OpenCode server with the stand-in model: pair, see what waits, answer an approval and a question, write to a Coordinator, react, follow a streamed answer, start and stop a task, and get the state back after the connection was gone. A request without pairing, and one after the phone was removed, is refused. A push message is sent once to a stand-in for the push service, and none for what was answered already. The pull request says how big the first load is. Scenes for each tab, on a small phone and with large text.
-- Scope: the entry for the browser, the phone's layout, the program on the computer that serves it and passes requests on, pairing, and push. No app for an app store.
-- Pointers: "Rune in the browser" under "Facts for builders"; OpenCode's `packages/desktop/apps/web`.
-- Carries out: on the phone.
-- Order: after Conversation, Approvals and questions, Projects, channels and home, Text box, and Delivery to agents.
-- Open questions: none.
-
 **Overview assistant**
 
 - Problem: nobody sums up all projects.
@@ -577,4 +543,5 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - A server or a window written in Blood.
 - A copy of T3 Code.
-- An app for an app store, talking to a Coordinator from any other app than this one, and video made with [Bloodshot](https://github.com/anomalyco/bloodshot), for now.
+- The app on a phone. It would be possible later, because Rune also builds for the browser.
+- Talking to a Coordinator from any other app, and video made with [Bloodshot](https://github.com/anomalyco/bloodshot), for now.
