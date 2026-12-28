@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use host::{Done, Insert, Place};
 use look::Look;
 use rune::{ClipboardContent, Key, KeyEvent, Mods, Tx};
-use types::agents::{Waiting, When};
+use types::agents::{PermissionMode, Waiting, When};
 use types::{Attachment, Command as Ask, Message, Prompt, Refusal, Ticket, Update, UserMessage};
 
 use crate::dictation::{self, Ears, Heard};
@@ -70,6 +70,8 @@ struct World {
     /// The second conversation. It is deleted now and then, and another one takes its place.
     other: String,
     seen: usize,
+    /// What was picked for each word that waits until the turn is over.
+    kept_with: BTreeMap<String, crate::Picked>,
     /// What a dictation said so far.
     spoken: Vec<String>,
     log: Vec<String>,
@@ -124,6 +126,7 @@ impl World {
             changes: BTreeMap::new(),
             other: "ses_maps".into(),
             seen: 0,
+            kept_with: BTreeMap::new(),
             spoken: Vec::new(),
             log: Vec::new(),
         }
@@ -169,7 +172,9 @@ impl World {
         let session = self.here();
         let tx = &mut Tx::default();
         let aside: Vec<String> = keep::aside(&self.s).unwrap().values().flat_map(all_of).collect();
-        let choice = self.dice.upto(38);
+        let choice = self.dice.upto(39);
+        let shown = crate::choice(&self.s, &session);
+        let ids: BTreeSet<String> = self.draft().later().iter().map(|later| later.id.clone()).collect();
         let draft = self.s.part.draft(&session).unwrap();
         let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
         self.log.push(format!("{choice} in {session}, listens: {listens}, changes: {changing:?}"));
@@ -318,9 +323,13 @@ impl World {
                 // Another model, so that the next one can't go into the work that goes on.
                 let model = ["wide", "large"][self.dice.upto(2)];
                 let model = types::ModelChoice { provider: "garden".into(), id: model.into(), effort: None };
-                self.draft().pick.model = Some(model);
+                let mode = [PermissionMode::AskFirst, PermissionMode::FullAccess][self.dice.upto(2)];
+                crate::choice::pick(&mut self.s, &session, |pick| {
+                    (pick.model, pick.permissions) = (Some(model), Some(mode));
+                });
             }
             35 => self.turn(),
+            38 => submit::go_on(&mut self.s, &session, tx),
             36 => {
                 let later: Vec<String> = self.draft().later().iter().map(|later| later.id.clone()).collect();
                 if !later.is_empty() {
@@ -351,9 +360,19 @@ impl World {
         for word in aside.into_iter().filter(|word| !still.contains(word)) {
             self.home.insert(word, session.clone());
         }
-        self.look_at_what_was_done();
+        // What goes out or is kept because of a key is what the buttons showed.
+        let by_key = matches!(choice, 6 | 7 | 30);
+        for later in self.draft().later().iter().filter(|later| by_key && !ids.contains(&later.id)) {
+            assert_eq!(later.pick, shown, "kept with something else");
+        }
+        self.look_at_what_was_done(by_key.then_some(&shown));
+        let later = self.s.part.drafts().flat_map(|draft| draft.later());
+        self.kept_with =
+            later.flat_map(|later| all_of(&later.written).into_iter().map(|word| (word, later.pick.clone()))).collect();
         self.s.clock += self.dice.upto(3) as f64 / 2.0;
         crate::poll(&mut self.s, tx);
+        // What waited goes out by itself, whatever the buttons show now.
+        self.look_at_what_was_done(None);
     }
 
     /// The second conversation is deleted, as the window does it (`App::deleted`).
@@ -410,7 +429,8 @@ impl World {
     }
 
     /// Notes what goes out.
-    fn look_at_what_was_done(&mut self) {
+    /// `shown`: what the buttons showed when the person sent something.
+    fn look_at_what_was_done(&mut self, shown: Option<&crate::Picked>) {
         while self.seen < self.s.done.len() {
             let done = self.s.done[self.seen].clone();
             self.seen += 1;
@@ -419,6 +439,16 @@ impl World {
                 Done::Sent(Ask::Send { session, prompt, .. }) => {
                     let words: Vec<String> =
                         said(&prompt.text).chain(prompt.files.iter().flat_map(|file| said(&file.name))).collect();
+                    let with = |known: Option<&types::Session>| crate::Picked {
+                        agent: prompt.agent.clone().or_else(|| known?.agent.clone()),
+                        model: prompt.model.clone().or_else(|| known?.model.clone()),
+                        permissions: prompt.permissions.or_else(|| known?.permissions),
+                    };
+                    let with = with(self.s.store.session(&session));
+                    match words.iter().find_map(|word| self.kept_with.get(word)) {
+                        Some(kept) => assert_eq!(with, *kept, "{words:?} waited with something else"),
+                        None => assert!(session != HARBOR || shown.is_none_or(|shown| *shown == with), "{words:?}"),
+                    }
                     for word in &words {
                         assert_eq!(self.home[word], session, "{word} goes to the wrong conversation");
                         assert!(self.out.insert(word.clone()), "{word} goes out twice");
@@ -465,6 +495,12 @@ impl World {
         match (ask, how) {
             (Ask::Send { session, prompt, .. }, 0) => {
                 self.arrived.extend(words.iter().cloned());
+                // From here on the session runs with it.
+                if let Some(known) = self.s.store.session(&session).cloned() {
+                    let model = prompt.model.clone().or(known.model.clone());
+                    let permissions = prompt.permissions.or(known.permissions);
+                    self.hear(Update::Session(Box::new(types::Session { model, permissions, ..known })));
+                }
                 self.hear(Update::Sent { session: session.clone(), message: prompt.id.clone() });
                 self.taken.push((session, prompt, words));
             }

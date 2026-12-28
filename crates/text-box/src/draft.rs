@@ -49,6 +49,8 @@ pub struct Draft {
     /// Messages that the harness has, whole, until the agent has read them: up to then they can still come back, such as
     /// when the person stops the agent.
     taken: BTreeMap<String, Written>,
+    /// What was picked for single ones of these two, by their ids. It comes back with them.
+    picked_for: BTreeMap<String, Picked>,
     unsent: Vec<Unsent>,
     /// Messages that wait here because the harness can't keep their choices for them, the next one first.
     later: Vec<Later>,
@@ -231,6 +233,7 @@ impl Draft {
             recalled: None,
             outbox: BTreeMap::new(),
             taken: BTreeMap::new(),
+            picked_for: BTreeMap::new(),
             unsent: Vec::new(),
             later: Vec::new(),
             back: BTreeSet::new(),
@@ -611,33 +614,46 @@ impl Draft {
         later
     }
 
-    /// Keeps `written`, which nobody else holds any more, behind the others.
-    pub(crate) fn send_later(&mut self, written: Written, pick: Picked) {
+    /// Keeps `written`, which nobody else holds any more, behind the others. It goes out with all of `pick`, whatever those
+    /// before it change about the conversation, and `shown` is what the text box goes on with for the same reason.
+    pub(crate) fn send_later(&mut self, written: Written, mut pick: Picked, mut shown: Picked) {
         let id = format!("later-{}", self.next);
         self.next += 1;
+        let given = pick.permissions.is_some() || self.later.iter().any(|later| later.pick.permissions.is_some());
+        if given {
+            // "As set up" can't be asked for again once it was changed. This never allows more than that.
+            for pick in [&mut pick, &mut shown] {
+                pick.permissions.get_or_insert(PermissionMode::AskFirst);
+            }
+        }
+        self.pick = std::mem::take(&mut self.pick).or(shown);
         self.later.push(Later { id, written: written.trimmed(), pick });
         (self.rows, self.touched) = (Rows::Moved, true);
     }
 
+    /// Takes one of them out, as it is in the text box when it is being changed there.
     pub(crate) fn take_later(&mut self, id: &str) -> Option<Later> {
         let at = self.later.iter().position(|later| later.id == id)?;
         (self.rows, self.touched) = (Rows::Moved, true);
+        let later = self.later_now().swap_remove(at);
+        self.later.remove(at);
         if self.changing() == Some(id) {
             self.end_change();
         }
-        Some(self.later.remove(at))
+        Some(later)
+    }
+
+    /// What was picked for the message `id`, which goes out now.
+    pub(crate) fn pick_for(&mut self, id: &str, pick: Picked) {
+        if pick != Picked::default() {
+            self.picked_for.insert(id.to_owned(), pick);
+        }
     }
 
     /// The person takes one back: it is a message like any other that wasn't sent.
     pub(crate) fn take_back_later(&mut self, id: &str) {
-        let Some(later) = self.later_now().into_iter().find(|later| later.id == id) else { return };
-        self.take_later(id);
-        let why = "You took it back.".to_owned();
-        if later.pick == self.pick {
-            self.keep(later.written, why);
-        } else {
-            self.list_with(later.written, why, None, later.pick);
-        }
+        let Some(later) = self.take_later(id) else { return };
+        self.keep_with(later.written, "You took it back.".into(), later.pick);
     }
 
     /// Takes over what was made of one of them. Its files and its choices stay.
@@ -680,7 +696,9 @@ impl Draft {
         for unsent in self.unsent.extract_if(.., here) {
             (self.rows, self.touched) = (Rows::Moved, true);
             // It can still come back, like any other that the agent hasn't read.
-            self.taken.insert(unsent.maybe.expect("just looked at"), unsent.written);
+            let id = unsent.maybe.expect("just looked at");
+            self.picked_for.insert(id.clone(), unsent.pick);
+            self.taken.insert(id, unsent.written);
         }
     }
 
@@ -692,6 +710,7 @@ impl Draft {
     /// The agent has read the messages that `is_read` names. They don't come back any more.
     pub(crate) fn read(&mut self, is_read: impl Fn(&str) -> bool) {
         self.taken.retain(|id, _| !is_read(id));
+        self.picked_for.retain(|id, _| !is_read(id));
     }
 
     /// Message `id` didn't get to the harness.
@@ -714,12 +733,14 @@ impl Draft {
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
         let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
         let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
+        let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {
             // It may run with what went out with it.
-            self.list(back, format!("The server didn't confirm it ({words}). {LOOK}"), Some(id.to_owned()));
+            let why = format!("The server didn't confirm it ({words}). {LOOK}");
+            self.list_with(back, why, Some(id.to_owned()), pick);
         } else {
             self.unconfirmed = Picked::default();
-            self.keep(back, format!("{NOT_SENT}{words}"));
+            self.keep_with(back, format!("{NOT_SENT}{words}"), pick);
         }
     }
 
@@ -739,6 +760,15 @@ impl Draft {
             self.problem = Some(why);
         } else {
             self.list(written, why, None);
+        }
+    }
+
+    /// The same with what was picked for it. In the text box it would go out with what is picked there.
+    fn keep_with(&mut self, written: Written, why: String, pick: Picked) {
+        if pick == Picked::default() || pick == self.pick {
+            self.keep(written, why);
+        } else {
+            self.list_with(written, why, None, pick);
         }
     }
 
@@ -787,9 +817,11 @@ impl Draft {
     pub(crate) fn settle(&mut self, runs: &Session) {
         let before = self.pick.clone();
         let (pick, expected) = (&mut self.pick, &mut self.unconfirmed);
-        settle(&mut pick.agent, &mut expected.agent, &runs.agent);
-        settle(&mut pick.model, &mut expected.model, &runs.model);
-        settle(&mut pick.permissions, &mut expected.permissions, &runs.permissions);
+        // Those that are kept will change it, so what holds now isn't what comes next.
+        let last = self.later.is_empty();
+        settle(&mut pick.agent, &mut expected.agent, &runs.agent, last);
+        settle(&mut pick.model, &mut expected.model, &runs.model, last);
+        settle(&mut pick.permissions, &mut expected.permissions, &runs.permissions, last);
         self.touched |= before != self.pick;
     }
 
@@ -799,7 +831,8 @@ impl Draft {
     /// and what was picked.
     pub fn moved_to(&self, session: String) -> Draft {
         let mut moved = Draft::new(session, self.directory.clone());
-        moved.load(self.saved(|_| ("Its conversation was deleted before it arrived.".into(), None)), Comes::First);
+        let why = "Its conversation was deleted before it arrived.";
+        moved.load(self.saved(|_| (why.into(), None), why), Comes::First);
         for unsent in &mut moved.unsent {
             unsent.maybe = None;
         }
@@ -811,22 +844,27 @@ impl Draft {
 
     /// What to keep for the next window, or `None` when there is nothing.
     pub(crate) fn to_save(&self) -> Option<Saved> {
-        let saved =
-            self.saved(|id| (format!("The window closed before the server confirmed it. {LOOK}"), Some(id.to_owned())));
+        let going =
+            |id: &str| (format!("The window closed before the server confirmed it. {LOOK}"), Some(id.to_owned()));
+        let saved = self.saved(going, "It waited for the agent to be done, and the window closed before that.");
         let nothing = saved.written.is_empty() && saved.unsent.is_empty() && saved.pick == Picked::default();
         (!nothing).then_some(saved)
     }
 
-    /// `on_its_way`: what to say about the message with this id, and under which id the harness may have it.
-    fn saved(&self, on_its_way: impl Fn(&str) -> (String, Option<String>)) -> Saved {
+    /// `on_its_way`: what to say about the message with this id, and under which id the harness may have it. `waited`: what
+    /// to say about one that was kept.
+    fn saved(&self, on_its_way: impl Fn(&str) -> (String, Option<String>), waited: &str) -> Saved {
         let going = self.outbox.iter().map(|(id, written)| {
             let (why, maybe) = on_its_way(id);
-            Unsent { written: written.clone(), why, maybe, ..Unsent::default() }
+            let pick = self.picked_for.get(id).cloned().unwrap_or_default();
+            Unsent { written: written.clone(), why, maybe, pick, ..Unsent::default() }
         });
         // Nobody waits for the agent when the window is closed, so it never goes out by itself at the next start.
-        let later = self.later_now().into_iter().map(|Later { written, pick, .. }| {
-            let why = "It waited for the agent to be done, and the window closed before that.".to_owned();
-            Unsent { written, why, pick, ..Unsent::default() }
+        let later = self.later_now().into_iter().map(|Later { written, pick, .. }| Unsent {
+            written,
+            why: waited.to_owned(),
+            pick,
+            ..Unsent::default()
         });
         let changed = self.lost_change().map(|written| {
             let why = "This change to a message that waited wasn't taken over.".to_owned();
@@ -907,12 +945,12 @@ fn note<T: Clone + PartialEq>(expected: &mut Option<T>, with: &Option<T>, runs: 
     }
 }
 
-fn settle<T: PartialEq>(pick: &mut Option<T>, expected: &mut Option<T>, runs: &Option<T>) {
+fn settle<T: PartialEq>(pick: &mut Option<T>, expected: &mut Option<T>, runs: &Option<T>, last: bool) {
     if expected == runs {
         *expected = None;
     }
     // While something else is on its way, what is picked is the only word on what comes after it.
-    if expected.is_none() && pick == runs {
+    if last && expected.is_none() && pick == runs {
         *pick = None;
     }
 }

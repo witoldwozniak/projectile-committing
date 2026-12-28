@@ -14,6 +14,7 @@ use types::{
 };
 
 use crate::dictation::Heard;
+use crate::draft::Comes;
 use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Picked, State, Written, commands};
 
@@ -763,7 +764,179 @@ fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
     assert_eq!((asked(&drawn).len(), texts(&drawn)), (1, vec!["two".to_owned()]));
     turn_ends(&mut drawn, Outcome::Succeeded, true);
     let prompt = sent(&drawn).0;
-    assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", None, 0));
+    let large = ModelChoice { effort: Some("high".into()), ..model("harbor", "large") };
+    assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", Some(large), 0));
+}
+
+/// The harness has message `prompt`, and the session runs with what it brought.
+fn takes_on(drawn: &mut Drawn, prompt: &Prompt) {
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    let runs = Session {
+        model: prompt.model.clone().or(known.model.clone()),
+        permissions: prompt.permissions.or(known.permissions),
+        ..known
+    };
+    hear(drawn, Update::Session(Box::new(runs)));
+    works(drawn);
+    hear(drawn, Update::Sent { session: HARBOR.into(), message: prompt.id.clone() });
+}
+
+/// Each goes out as the buttons showed it, whatever those before it changed.
+#[test]
+fn a_kept_message_never_takes_over_the_rights_of_the_one_before_it() {
+    use PermissionMode::{AskFirst, FullAccess};
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    works(&mut drawn);
+    let picks = |drawn: &mut Drawn, mode| {
+        drawn.update(|s, _| crate::choice::pick(s, HARBOR, |pick| pick.permissions = Some(mode)));
+        drawn.frame(FRAME);
+    };
+    let shows = |drawn: &Drawn| crate::choice(&drawn.state, HARBOR).permissions;
+    picks(&mut drawn, FullAccess);
+    queues(&mut drawn, "one");
+    picks(&mut drawn, AskFirst);
+    queues(&mut drawn, "two");
+    type_in(&mut drawn, "three");
+    assert_eq!(
+        draft(&drawn).later().iter().map(|later| later.pick.permissions).collect::<Vec<_>>(),
+        [Some(FullAccess), Some(AskFirst)]
+    );
+    for (text, mode) in [("one", FullAccess), ("two", AskFirst)] {
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        let prompt = sent(&drawn).0;
+        assert_eq!((&*prompt.text, prompt.permissions), (text, Some(mode)));
+        takes_on(&mut drawn, &prompt);
+        assert_eq!(shows(&drawn), Some(AskFirst), "what was picked last holds in the text box");
+    }
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    click(&mut drawn, "send-ses_harbor");
+    let known = drawn.state.store.session(HARBOR).unwrap().permissions;
+    let prompt = sent(&drawn).0;
+    assert_eq!((&*prompt.text, prompt.permissions.or(known)), ("three", Some(AskFirst)));
+}
+
+/// A session that follows the settings of the harness can't be told to do so again.
+#[test]
+fn a_message_as_set_up_asks_first_behind_one_with_more_rights() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { permissions: None, ..known })));
+    works(&mut drawn);
+    change(&mut drawn, |draft| {
+        let full = Picked { permissions: Some(PermissionMode::FullAccess), ..Picked::default() };
+        draft.send_later(Written::plain("one"), full, Picked::default());
+    });
+    queues(&mut drawn, "two");
+    let later = draft(&drawn).later();
+    assert_eq!(later[1].pick.permissions, Some(PermissionMode::AskFirst));
+    assert_eq!(draft(&drawn).pick.permissions, Some(PermissionMode::AskFirst));
+}
+
+#[test]
+fn go_on_leaves_a_message_alone_that_is_being_changed() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    turn_ends(&mut drawn, Outcome::Stopped, true);
+    let id = kept_here(&drawn)[0].0.clone();
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, &format!("change-ses_harbor-{id}"));
+    type_in(&mut drawn, " more");
+    click(&mut drawn, "go-on-ses_harbor");
+    assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "one more"));
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("Finish the change")));
+    // Even when something else takes it out, the change goes with it.
+    let id = kept_here(&drawn)[0].0.clone();
+    change(&mut drawn, |draft| assert_eq!(draft.take_later(&id).unwrap().written.text, "one more"));
+}
+
+#[test]
+fn go_on_does_nothing_when_the_agent_works_again() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    turn_ends(&mut drawn, Outcome::Stopped, true);
+    works(&mut drawn);
+    drawn.update(|s, tx| crate::submit::go_on(s, HARBOR, tx));
+    assert_eq!((asked(&drawn).len(), texts(&drawn).len()), (0, 1));
+}
+
+/// The harness didn't get it, and the conversation runs with more rights than were picked for it.
+#[test]
+fn a_kept_message_that_comes_back_still_has_its_choice() {
+    for (why, before) in [("Failed", false), ("Unsure", false), ("Failed", true)] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        let known = drawn.state.store.session(HARBOR).unwrap().clone();
+        let full = Some(PermissionMode::FullAccess);
+        hear(&mut drawn, Update::Session(Box::new(Session { permissions: full, ..known })));
+        works(&mut drawn);
+        change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::AskFirst));
+        queues(&mut drawn, "one");
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        let prompt = sent(&drawn).0;
+        // Somebody picks what the session runs with.
+        change(&mut drawn, |draft| draft.pick = Picked::default());
+        if before {
+            hear(&mut drawn, Update::Sent { session: HARBOR.into(), message: prompt.id.clone() });
+        }
+        let refusal = if why == "Failed" { Refusal::Failed("no".into()) } else { Refusal::Unsure("no".into()) };
+        let (message, files) = (prompt.id.clone(), Vec::new());
+        hear(&mut drawn, Update::NotSent { session: HARBOR.into(), message, text: "one".into(), files, why: refusal });
+        assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("", vec!["one".to_owned()]));
+        assert_eq!(draft(&drawn).listed()[0].pick.permissions, Some(PermissionMode::AskFirst));
+        assert!(words(&mut drawn).contains("asks first"));
+    }
+}
+
+/// The next window lists it, and sending it again from there mustn't give it other rights.
+#[test]
+fn a_kept_message_on_its_way_keeps_its_choice_when_the_window_closes() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::AskFirst));
+    queues(&mut drawn, "one");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    assert_eq!(sent(&drawn).0.text, "one");
+    let mut next = Draft::new(HARBOR.into(), String::new());
+    next.load(draft(&drawn).to_save().unwrap(), Comes::First);
+    let pick = &next.listed()[0].pick;
+    assert_eq!(pick.model, Some(model("garden", "wide")));
+    assert_eq!(pick.permissions, Some(PermissionMode::AskFirst));
+}
+
+/// The question stood there until the turn was over.
+#[test]
+fn send_it_now_after_the_turn_goes_out_with_the_choice() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    type_in(&mut drawn, "one");
+    press(&mut drawn, Key::Enter);
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    settle(&mut drawn);
+    click(&mut drawn, "pick-ses_harbor-now");
+    let prompt = sent(&drawn).0;
+    assert_eq!((&*prompt.text, prompt.model), ("one", Some(model("garden", "wide"))));
+}
+
+/// Then nothing works yet, and the last turn that ended is the one before it.
+#[test]
+fn the_next_one_waits_when_the_news_that_the_agent_works_comes_late() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    queues(&mut drawn, "two");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    let id = sent(&drawn).0.id;
+    hear(&mut drawn, Update::Sent { session: HARBOR.into(), message: id });
+    wait(&mut drawn, 5.0);
+    assert_eq!((asked(&drawn).len(), texts(&drawn)), (1, vec!["two".to_owned()]));
+    works(&mut drawn);
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    assert_eq!(sent(&drawn).0.text, "two");
+}
+
+#[test]
+fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    let moved = draft(&drawn).moved_to("ses_new".into());
+    assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
 }
 
 /// Whoever stopped the agent doesn't want it to start again.

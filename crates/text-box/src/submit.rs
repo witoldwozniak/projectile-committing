@@ -6,7 +6,7 @@ use types::agents::{Place, Start, When};
 use types::{Command as Ask, Outcome, Prompt};
 
 use crate::commands::{self, Own, What};
-use crate::draft::{Draft, Picked, Stands};
+use crate::draft::{CHANGES, Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
 use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
@@ -91,7 +91,7 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
                 return menu::ask(s, session, Kind::Steer);
             }
             empty(s, session);
-            send_with(s, session, message, pick, when, tx);
+            send_with(s, session, message, pick, Picked::default(), when, tx);
         }
     }
 }
@@ -120,11 +120,21 @@ pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mu
     }
     let pick = choice::to_send(s, session);
     empty(s, session);
-    if now {
-        post(s, session, message, Picked::default(), When::Now, tx);
+    if !now {
+        keep_for_later(s, session, message, pick);
+    } else if s.store().works(session) {
+        post(s, session, message, Picked::default(), Picked::default(), When::Now, tx);
     } else {
-        s.text_box_mut().draft_mut(session).expect("it asked").send_later(message, pick);
+        // The turn is over, so the choice counts.
+        post(s, session, message, pick, Picked::default(), When::Now, tx);
     }
+}
+
+/// Keeps `message` until the turn is over, with all that the buttons show and what `pick` changes about that.
+fn keep_for_later<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked) {
+    let shown = choice::now(s, session);
+    let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
+    draft.send_later(message, pick.or(shown.clone()), shown);
 }
 
 /// Sends the next message that was kept, if the agent of its conversation is done. Runs before each frame.
@@ -155,16 +165,22 @@ fn is_done<H: TextBoxHost>(s: &H, session: &str) -> bool {
 fn send_later_now<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut Tx) {
     let draft = s.text_box_mut().draft_mut(session).expect("it keeps the message");
     if let Some(later) = draft.take_later(id) {
-        post(s, session, later.written, later.pick, When::Now, tx);
+        post(s, session, later.written, later.pick.clone(), later.pick, When::Now, tx);
     }
 }
 
 /// "Go on" above the queue: the harness goes on with its own, and otherwise the next one that is kept here goes out.
 pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    // Somebody else was faster, or it is on its way.
+    if s.store().works(session) || s.text_box().draft(session).is_some_and(Draft::sending) {
+        return;
+    }
     let halted = s.store().session(session).is_some_and(|runs| runs.halted.is_some());
     let waits = s.store().talk(session).is_some_and(|talk| !talk.waiting.is_empty());
     let next = s.text_box().draft(session).and_then(|draft| Some(draft.later().first()?.id.clone()));
     match next.filter(|_| !halted && !waits) {
+        // Whoever changes it isn't done with it.
+        Some(id) if s.text_box().draft(session).and_then(Draft::changing) == Some(&id) => s.say(CHANGES.into()),
         Some(id) => send_later_now(s, session, &id, tx),
         None => _ = s.send(Ask::GoOn { session: session.to_owned(), model: None, at: None }),
     }
@@ -196,26 +212,44 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     draft.take_unsent(id).expect("found above");
     // It may have been listed when the agent was allowed more.
-    let pick = pick.within(choice::now(s, session).permissions).or(choice::to_send(s, session));
-    send_with(s, session, message, pick, when(s, session, false), tx);
+    let own = pick.within(choice::now(s, session).permissions);
+    let pick = own.clone().or(choice::to_send(s, session));
+    send_with(s, session, message, pick, own, when(s, session, false), tx);
 }
 
 /// Sends `message`, which nobody else holds any more, or keeps it until it can go out with `pick`. One that is queued
 /// behind a kept one waits with it, so that the order stays.
-fn send_with<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
-    let waits = waits_for_the_end(s, session, &pick);
-    let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
-    if waits || when == When::Queued && !draft.later().is_empty() {
-        draft.send_later(message, pick);
+fn send_with<H: TextBoxHost>(
+    s: &mut H,
+    session: &str,
+    message: Written,
+    pick: Picked,
+    own: Picked,
+    when: When,
+    tx: &mut Tx,
+) {
+    let kept = !s.text_box().draft(session).expect("who sends has a text box").later().is_empty();
+    if waits_for_the_end(s, session, &pick) || when == When::Queued && kept {
+        keep_for_later(s, session, message, pick);
     } else {
-        post(s, session, message, pick, when, tx);
+        post(s, session, message, pick, own, when, tx);
     }
 }
 
-fn post<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
+/// `own`: what was picked for this message alone. It comes back with it.
+fn post<H: TextBoxHost>(
+    s: &mut H,
+    session: &str,
+    message: Written,
+    pick: Picked,
+    own: Picked,
+    when: When,
+    tx: &mut Tx,
+) {
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
+    draft.pick_for(&id, own);
     let prompt = draft.send(id, message, pick, runs.as_ref());
     go(s, session, prompt, when, tx);
 }
@@ -234,6 +268,10 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: 
     let (id, session) = (prompt.id.clone(), session.to_owned());
     // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
     keep::save(s);
+    // Whatever is heard of the turn before says nothing about the one that begins with it.
+    if !s.store().works(&session) {
+        s.text_box_mut().works.remove(&session);
+    }
     // Its answer would be about the conversation as it was before this message.
     s.text_box_mut().question.take_if(|question| question.session == session);
     let ticket = s.send(if !has_begun(s, &session) {
