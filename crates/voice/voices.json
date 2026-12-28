@@ -1,0 +1,421 @@
+{
+  "listening": {
+    "licenses": [
+      {
+        "name": "MIT",
+        "of": "Silero VAD",
+        "url": "https://github.com/snakers4/silero-vad/blob/master/LICENSE"
+      },
+      {
+        "name": "BSD-2-Clause",
+        "of": "Smart Turn",
+        "url": "https://github.com/pipecat-ai/smart-turn/blob/main/LICENSE"
+      }
+    ],
+    "needs": [
+      "onnxruntime"
+    ],
+    "files": [
+      {
+        "to": "silero-vad/model.onnx",
+        "from": "https://huggingface.co/onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/model.onnx",
+        "bytes": 2243022,
+        "sha256": "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808"
+      },
+      {
+        "to": "smart-turn-v3.2-cpu.onnx",
+        "from": "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
+        "bytes": 8679182,
+        "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"
+      }
+    ]
+  },
+  "programs": {
+    "onnxruntime": {
+      "licenses": [
+        {
+          "name": "MIT",
+          "of": "ONNX Runtime",
+          "url": "https://github.com/microsoft/onnxruntime/blob/v1.32.0/LICENSE"
+        }
+      ],
+      "files": [
+        {
+          "to": "onnxruntime-linux-x64-1.32.0",
+          "from": "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz",
+          "bytes": 13425244,
+          "sha256": "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503",
+          "unpack": true
+        }
+      ]
+    },
+    "llama.cpp": {
+      "licenses": [
+        {
+          "name": "MIT",
+          "of": "llama.cpp",
+          "url": "https://github.com/ggml-org/llama.cpp/blob/b13759/LICENSE"
+        }
+      ],
+      "files": [
+        {
+          "to": "llama-b13759",
+          "from": "https://github.com/ggml-org/llama.cpp/releases/download/b13759/llama-b13759-bin-ubuntu-vulkan-x64.tar.gz",
+          "bytes": 29564357,
+          "sha256": "0dc442a5f2968debc1d2cb823c485ba93e603943af046d30ee0c214c50890282",
+          "unpack": true
+        }
+      ]
+    }
+  },
+  "voices": [
+    {
+      "id": "phonon",
+      "name": "Phonon",
+      "language": "en",
+      "speaks": {
+        "phonon": {
+          "model": "phonon-31m-en",
+          "voice": "phonon-31m-en/voices/LMDIYE0Oa377Qh6Z.safetensors"
+        }
+      },
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "of": "Phonon 31M",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ],
+      "files": [
+        {
+          "to": "phonon-31m-en/config.json",
+          "from": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/config.json",
+          "bytes": 4634,
+          "sha256": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85"
+        },
+        {
+          "to": "phonon-31m-en/tokenizer.json",
+          "from": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/tokenizer.json",
+          "bytes": 277967,
+          "sha256": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936"
+        },
+        {
+          "to": "phonon-31m-en/model.q8.gguf",
+          "from": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/model.q8.gguf",
+          "bytes": 64512352,
+          "sha256": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae"
+        },
+        {
+          "to": "phonon-31m-en/default-voice.safetensors",
+          "from": "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/default-voice.safetensors",
+          "bytes": 256136,
+          "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a"
+        },
+        {
+          "to": "phonon-31m-en/voices/LMDIYE0Oa377Qh6Z.safetensors",
+          "from": "https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403/voices/LMDIYE0Oa377Qh6Z.safetensors",
+          "bytes": 256136,
+          "sha256": "45c582673cb20edb04ddcca2b5a8865ddfb0a82599efadb269021e87d20fbdd4"
+        }
+      ]
+    },
+    {
+      "id": "kokoro",
+      "name": "Kokoro",
+      "language": "en",
+      "speaks": {
+        "llama": {
+          "model": "Kokoro-82M-GGUF/Kokoro-82M-F32.gguf",
+          "sound": "Kokoro-82M-GGUF/mmproj-Kokoro-82M-F16.gguf",
+          "voice": "af_heart",
+          "language": "en"
+        }
+      },
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "of": "Kokoro 82M",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ],
+      "needs": [
+        "llama.cpp"
+      ],
+      "files": [
+        {
+          "to": "Kokoro-82M-GGUF/Kokoro-82M-F32.gguf",
+          "from": "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/Kokoro-82M-F32.gguf",
+          "bytes": 61774240,
+          "sha256": "be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e"
+        },
+        {
+          "to": "Kokoro-82M-GGUF/mmproj-Kokoro-82M-F16.gguf",
+          "from": "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/mmproj-Kokoro-82M-F16.gguf",
+          "bytes": 208456512,
+          "sha256": "071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d"
+        }
+      ]
+    },
+    {
+      "id": "zonos",
+      "name": "ZONOS3-Mini",
+      "language": "en",
+      "speaks": {
+        "llama": {
+          "model": "ZONOS3-Mini-GGUF/ZONOS3-Mini-Q8_0.gguf",
+          "sound": "ZONOS3-Mini-GGUF/mmproj-ZONOS3-Mini-F32.gguf",
+          "voice": "Savannah_en-American_F_1",
+          "language": "en"
+        }
+      },
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "of": "ZONOS3-Mini",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ],
+      "needs": [
+        "llama.cpp"
+      ],
+      "files": [
+        {
+          "to": "ZONOS3-Mini-GGUF/ZONOS3-Mini-Q8_0.gguf",
+          "from": "https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF/resolve/932e429e3c75b5eda8325bf9c21f6c3d2b3059e2/ZONOS3-Mini-Q8_0.gguf",
+          "bytes": 854726208,
+          "sha256": "60568efc88e2f9231f4f5c061e246421f575986642d72ab9ae68f77d6cf76be4"
+        },
+        {
+          "to": "ZONOS3-Mini-GGUF/mmproj-ZONOS3-Mini-F32.gguf",
+          "from": "https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF/resolve/932e429e3c75b5eda8325bf9c21f6c3d2b3059e2/mmproj-ZONOS3-Mini-F32.gguf",
+          "bytes": 1142502880,
+          "sha256": "aeeb92325b4b6927bef656390b78e1246148065f947d8b59c2663557a809414d"
+        }
+      ]
+    },
+    {
+      "id": "voxcpm2",
+      "name": "VoxCPM2",
+      "language": "pl",
+      "speaks": {
+        "llama": {
+          "model": "VoxCPM2-GGUF/VoxCPM2-Q8_0.gguf",
+          "sound": "VoxCPM2-GGUF/mmproj-VoxCPM2-BF16.gguf",
+          "language": "pl",
+          "invented": {
+            "voice": "A calm young woman, warm and clear, speaking naturally",
+            "says": "Dzień dobry. Testy już przechodzą, więc możemy spokojnie przejść do następnego zadania."
+          }
+        }
+      },
+      "licenses": [
+        {
+          "name": "Apache-2.0",
+          "of": "VoxCPM2",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ],
+      "needs": [
+        "llama.cpp"
+      ],
+      "files": [
+        {
+          "to": "VoxCPM2-GGUF/VoxCPM2-Q8_0.gguf",
+          "from": "https://huggingface.co/ggml-org/VoxCPM2-GGUF/resolve/7ea3060b0878d56dc14325b24daadd18de7a943c/VoxCPM2-Q8_0.gguf",
+          "bytes": 1565764064,
+          "sha256": "b09cd3afab454f23922632fd474aa0d5d667e128e8bf36e81e77ec7e71fac64b"
+        },
+        {
+          "to": "VoxCPM2-GGUF/mmproj-VoxCPM2-BF16.gguf",
+          "from": "https://huggingface.co/ggml-org/VoxCPM2-GGUF/resolve/7ea3060b0878d56dc14325b24daadd18de7a943c/mmproj-VoxCPM2-BF16.gguf",
+          "bytes": 2007741504,
+          "sha256": "2d0be367461d11e12a8544487491936a8f1d61d70d5313bb25dd50a4693be2ee"
+        }
+      ],
+      "graphics": true,
+      "knows_english": true
+    },
+    {
+      "id": "reverb",
+      "name": "Reverb",
+      "language": "pl",
+      "speaks": {
+        "llama": {
+          "model": "Reverb-TTS-GGUF/Reverb-TTS-Q8_0.gguf",
+          "sound": "Reverb-TTS-GGUF/mmproj-Reverb-TTS-F16.gguf",
+          "voice": "pl_male_standard",
+          "language": "pl"
+        }
+      },
+      "licenses": [
+        {
+          "name": "CC-BY-NC-4.0",
+          "of": "Reverb",
+          "url": "https://creativecommons.org/licenses/by-nc/4.0/"
+        }
+      ],
+      "needs": [
+        "llama.cpp"
+      ],
+      "files": [
+        {
+          "to": "Reverb-TTS-GGUF/Reverb-TTS-Q8_0.gguf",
+          "from": "https://huggingface.co/ggml-org/Reverb-TTS-GGUF/resolve/706226c697997cf13153342a684eb642b7700a37/Reverb-TTS-Q8_0.gguf",
+          "bytes": 350674176,
+          "sha256": "c0b7f76360050d9c1fec0f33ffa9f4adad958919c93ea499e65e20a6d9af4e1b"
+        },
+        {
+          "to": "Reverb-TTS-GGUF/mmproj-Reverb-TTS-F16.gguf",
+          "from": "https://huggingface.co/ggml-org/Reverb-TTS-GGUF/resolve/706226c697997cf13153342a684eb642b7700a37/mmproj-Reverb-TTS-F16.gguf",
+          "bytes": 650962720,
+          "sha256": "eb744678b1ebb052d85c12286146f29a9a118122191031ecf2295dde54beb2c5"
+        }
+      ]
+    },
+    {
+      "id": "supertonic-f",
+      "name": "Supertonic 3, female",
+      "language": "pl",
+      "speaks": {
+        "supertonic": {
+          "model": "supertonic-3/onnx",
+          "style": "supertonic-3/voice_styles/F1.json",
+          "language": "pl"
+        }
+      },
+      "licenses": [
+        {
+          "name": "OpenRAIL-M",
+          "of": "Supertonic 3",
+          "url": "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE"
+        }
+      ],
+      "needs": [
+        "onnxruntime"
+      ],
+      "files": [
+        {
+          "to": "supertonic-3/onnx/duration_predictor.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx",
+          "bytes": 3700147,
+          "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"
+        },
+        {
+          "to": "supertonic-3/onnx/text_encoder.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx",
+          "bytes": 36416150,
+          "sha256": "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"
+        },
+        {
+          "to": "supertonic-3/onnx/tts.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/tts.json",
+          "bytes": 8253,
+          "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"
+        },
+        {
+          "to": "supertonic-3/onnx/unicode_indexer.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json",
+          "bytes": 277676,
+          "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"
+        },
+        {
+          "to": "supertonic-3/onnx/vector_estimator.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx",
+          "bytes": 256534781,
+          "sha256": "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"
+        },
+        {
+          "to": "supertonic-3/onnx/vocoder.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx",
+          "bytes": 101424195,
+          "sha256": "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"
+        },
+        {
+          "to": "supertonic-3/voice_styles/F1.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F1.json",
+          "bytes": 292046,
+          "sha256": "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"
+        }
+      ]
+    },
+    {
+      "id": "supertonic-m",
+      "name": "Supertonic 3, male",
+      "language": "pl",
+      "speaks": {
+        "supertonic": {
+          "model": "supertonic-3/onnx",
+          "style": "supertonic-3/voice_styles/M1.json",
+          "language": "pl"
+        }
+      },
+      "licenses": [
+        {
+          "name": "OpenRAIL-M",
+          "of": "Supertonic 3",
+          "url": "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE"
+        }
+      ],
+      "needs": [
+        "onnxruntime"
+      ],
+      "files": [
+        {
+          "to": "supertonic-3/onnx/duration_predictor.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx",
+          "bytes": 3700147,
+          "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"
+        },
+        {
+          "to": "supertonic-3/onnx/text_encoder.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx",
+          "bytes": 36416150,
+          "sha256": "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"
+        },
+        {
+          "to": "supertonic-3/onnx/tts.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/tts.json",
+          "bytes": 8253,
+          "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"
+        },
+        {
+          "to": "supertonic-3/onnx/unicode_indexer.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json",
+          "bytes": 277676,
+          "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"
+        },
+        {
+          "to": "supertonic-3/onnx/vector_estimator.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx",
+          "bytes": 256534781,
+          "sha256": "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c"
+        },
+        {
+          "to": "supertonic-3/onnx/vocoder.onnx",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx",
+          "bytes": 101424195,
+          "sha256": "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba"
+        },
+        {
+          "to": "supertonic-3/voice_styles/M1.json",
+          "from": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M1.json",
+          "bytes": 291748,
+          "sha256": "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b"
+        }
+      ]
+    }
+  ],
+  "starts_with": {
+    "en": [
+      "phonon"
+    ],
+    "pl": [
+      "voxcpm2",
+      "supertonic-f"
+    ]
+  },
+  "samples": {
+    "en": "The tests pass now. Shall I open a pull request, or do you want to look at the change first?",
+    "pl": "Testy już przechodzą. Otworzyć pull requesta, czy chcesz najpierw zobaczyć zmianę?"
+  }
+}
