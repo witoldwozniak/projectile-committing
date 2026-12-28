@@ -17,6 +17,11 @@ pub struct Record {
     pub id: String,
     /// The number of its last change. Each change in the tracker gets the next number.
     pub revision: u64,
+    /// The revision that its last change was made from: 0 when it was made new, and the number of the removal when it was
+    /// made again. Whoever knows the record at that revision has missed nothing in between. `None`: the tracker is from
+    /// before it said this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_from: Option<u64>,
     pub made: Mark,
     pub changed: Mark,
     #[serde(flatten)]
@@ -627,7 +632,14 @@ pub const SESSION_META: &str = "ai.opencode/sessionID";
 
 /// A record as a test or a scene needs one.
 pub fn sample(id: &str, by: Author, at: Time, content: Content) -> Record {
-    Record { id: id.into(), revision: 1, made: Mark { by: by.clone(), at }, changed: Mark { by, at }, content }
+    Record {
+        id: id.into(),
+        revision: 1,
+        changed_from: Some(0),
+        made: Mark { by: by.clone(), at },
+        changed: Mark { by, at },
+        content,
+    }
 }
 
 #[cfg(test)]
