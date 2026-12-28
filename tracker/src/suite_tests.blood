@@ -125,6 +125,9 @@ fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asse
         assert at(after.body, "fields") == other
         assert at(after.body, "made") == at(made.body, "made")
         assert number_at(after.body, "revision") == revision + 1
+        // Whoever knew the record as it was made sees that nobody came in between.
+        assert at(made.body, "changed_from").as_u64() == Option.Some(0)
+        assert at(after.body, "changed_from").as_u64() == Option.Some(revision)
         assert ids(caller.window(.Get, "/v1/records?kind=$kind").body) == text_at(sample, "id")
     }
 
@@ -148,6 +151,7 @@ fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asse
         let other = changed(kind, fields)
         let after = caller.tool("save", "{\"id\":\"$id\",\"revision\":${number_at(record, "revision")},\"kind\":\"$kind\",\"fields\":${other.encode()}}")
         assert at(json_of(after.text), "fields") == other
+        assert number_at(json_of(after.text), "changed_from") == number_at(record, "revision")
         assert ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
         assert caller.tool("remove", "{\"id\":\"$id\",\"revision\":${number_at(json_of(after.text), "revision")}}").text == "$id is removed."
         assert !ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
@@ -222,6 +226,7 @@ fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfl
     // Whoever knows of the removal can make it again.
     let again = caller.window(.Put, "/v1/records/issue_1", make.replace("\"revision\":0", "\"revision\":4"))
     assert again.status == 200 && number_at(again.body, "revision") == 5
+    assert number_at(again.body, "changed_from") == 4
 }
 
 /// An agent suggests rules, and only the user accepts them.

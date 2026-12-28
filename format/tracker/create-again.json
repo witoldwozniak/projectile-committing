@@ -8,7 +8,7 @@
       "content-type": "application/json"
     },
     "body": {
-      "revision": 16,
+      "revision": 18,
       "kind": "reaction",
       "fields": {
         "on": {
@@ -23,7 +23,8 @@
     "status": 200,
     "body": {
       "id": "reaction_2",
-      "revision": 20,
+      "revision": 22,
+      "changed_from": 18,
       "made": {
         "by": "user",
         "at": 1798468582000
