@@ -16,6 +16,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    projects::ProjectsHost::projects(s).less_motion(cx.is_reduced_motion());
     cx.zoom(s.scale);
     let [top, right, bottom, left] = cx.safe_area();
     let look = &s.look;

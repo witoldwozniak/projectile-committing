@@ -539,6 +539,8 @@ const NO_TERMINALS: &str = "Terminals can't be used from the phone. Do it on the
 /// Why the phone doesn't do it at all. The program on the computer refuses these calls too (`crates/phone-server`).
 fn never(command: &Command) -> Option<&'static str> {
     match command {
+        // It would ask the programs' makers, and the page loads nothing from elsewhere.
+        Command::Versions => Some("New versions are looked for on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } => Some(NO_TERMINALS),
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {

@@ -221,8 +221,6 @@ async function pixels(what: Locator, like: (color: Color) => boolean) {
 test("code is drawn in colors", async () => {
 	const session = await world.say("Hello")
 	const { page, context } = await world.paired()
-	const refused: string[] = []
-	page.on("console", (said) => said.text().includes("Content Security Policy") && refused.push(said.text()))
 	const program = page.waitForResponse((answer) => answer.url().endsWith("/highlights.wasm"))
 	await open(page, session)
 	expect((await program).status()).toBe(200)
@@ -231,7 +229,6 @@ test("code is drawn in colors", async () => {
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
-	expect(refused).toEqual([])
 	await context.close()
 })
 
@@ -285,6 +282,7 @@ test("a file from a link and the display are looked at, and nothing is changed t
 
 // Last, because it is about all of the above. The adapter goes on without the answer to some calls, and then a session can
 // get more rights than the settings give it.
-test("the app never asked for anything that is refused", () => {
+test("the app never asked for anything that is refused, nor for anything from elsewhere", () => {
 	expect(world.log("phone").split("\n").filter((line) => line.startsWith("Refused"))).toEqual([])
+	expect(world.blocked).toEqual([])
 })

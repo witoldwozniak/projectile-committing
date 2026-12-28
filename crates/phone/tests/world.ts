@@ -178,6 +178,8 @@ class Front {
 
 export class World {
 	readonly push = new PushService()
+	/** What the pages tried to load from elsewhere, or to run, and weren't allowed to. */
+	readonly blocked: string[] = []
 	private standInTracker?: StandInTracker
 	private trackerUrl = ""
 	readonly home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-phone-")))
@@ -335,6 +337,7 @@ export class World {
 		context.setDefaultTimeout(15_000)
 		const page = await context.newPage()
 		page.on("pageerror", (problem) => console.error("In the page:", problem.message))
+		page.on("console", (said) => said.text().includes("Content Security Policy") && this.blocked.push(said.text()))
 		page.on("console", (said) => said.type() === "error" && console.error("In the page:", said.text()))
 		return { context, page }
 	}
