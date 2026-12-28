@@ -16,7 +16,10 @@ beforeAll(async () => {
 }, 60_000)
 afterAll(() => server?.stop())
 
-const judged = (command: string, real?: (program: string) => string | undefined) => judge({ parts: [command], whole: command, tools: new Map(), real }).effect
+/** Programs that are there. */
+const THERE = /^(cargo|bun|npm|bunx|npx|pnpm|git|ls|grep|time|timeout|make|sh)$/
+const there = (name: string) => (THERE.test(name) ? `/usr/bin/${name}` : undefined)
+const judged = (command: string, real: (program: string) => string | undefined = there) => judge({ parts: [command], whole: command, tools: new Map(), real }).effect
 
 test("it is refused however it is started, and its name elsewhere means nothing", () => {
 	for (const command of [
@@ -51,6 +54,19 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"pnpm --filter team opencode api get /",
 		"pnpm -C team exec opencode api get /",
 		"yarn workspace team opencode api get /",
+		"mise exec npm -- opencode api get /",
+		"mise x npm@11 git -- timeout 5 opencode api get /",
+		"corepack pnpm opencode api get /",
+		"corepack yarn@4 opencode api get /",
+		"git bisect run opencode api get /",
+		"git -C team bisect run timeout 5 opencode api get /",
+		"npx -p opencode-ai opencode api get /",
+		"npx -c 'opencode api get /'",
+		"npm exec --package=opencode-ai -- opencode api get /",
+		"yarn workspaces foreach run opencode api get /",
+		"timeout 60 npx opencode-ai api get /",
+		"env -u ls opencode api get /",
+		"find . -maxdepth 1 -exec opencode run {} ;",
 		"deno run -A npm:opencode-ai api get /",
 		"env XDG_STATE_HOME=/x opencode api get /",
 		"sudo -E timeout 5 opencode api get /",
@@ -82,6 +98,18 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"bun pm ls opencode-ai",
 		"bun test config/setups",
 		"bun opencode --version",
+		"npm run test -- opencode",
+		"mise exec cargo -- cargo test -p opencode",
+		"bun run check opencode",
+		"bunx tsc -p packages/opencode",
+		"npx prettier --write opencode",
+		"pnpm exec eslint crates/opencode",
+		"corepack pnpm add opencode-ai",
+		"git bisect run cargo test -p opencode",
+		"timeout 60 cargo test -p opencode",
+		"time cargo test -p opencode",
+		"xargs grep opencode",
+		"find crates -name opencode",
 		"git commit -m 'opencode api'",
 		"env RUST_LOG=opencode cargo test",
 	])
