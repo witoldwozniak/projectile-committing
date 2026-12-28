@@ -25,12 +25,13 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `Send` | Into the running turn (`When::Now`), text only, without a permission mode |
 | Everything else | Refused as `NotSupported` |
 
-`Catalog::shortcuts` and `Catalog::providers` are always empty. `Session::halted` and `Session::permissions` are never
-set, and neither is `Failure::used_up`: a used-up limit still looks like any other failure.
+`Catalog::shortcuts` and `Catalog::providers` are always empty. So is `Approval::always`, also where `can_always` is set:
+the server sends the patterns as `save`, but `opencode-kit` keeps only whether there are any. `Session::halted` and
+`Session::permissions` are never set, and neither is `Failure::used_up`: a used-up limit still looks like any other failure.
 
 `Update::Messages` holds the newest 80 messages at most, with `older` saying that there may be more. `Update::Older`,
-`Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Terminals`, `Written`, `Limits`, `Versions`, `Usage` and
-`Done` for the refused commands never come yet.
+`Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Terminals`, `Written`, `Limits`,
+`Versions`, `Usage`, `Setups` and `Done` for the refused commands never come yet.
 
 OpenCode's call to write a file takes no version (`fs.write` in `packages/protocol/src/groups/fs.ts`). So `Write` has to
 read the file and compare it first, and a change in the moment between the two is lost.
