@@ -3,8 +3,8 @@
 use host::{Done, click, words};
 use look::Look;
 use rune::{AppSpec, Env, KeyEvent, Mods, Runtime};
-use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
-use types::{Command, Notifications, Settings};
+use types::Command;
+use types::recordings::LIGHTHOUSE_COORDINATOR;
 
 use super::*;
 use crate::kept::Spot;
@@ -489,76 +489,35 @@ fn the_usage_page_asks_for_projects_and_an_open_one_for_its_threads() {
     assert!(words(&mut drawn).contains("nknown"), "it never guesses");
 }
 
-/// The window once everything was listed, so that what comes now is news.
-fn listed(settings: Settings) -> Window {
+#[test]
+fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
+    let note = |key: &str| Note {
+        key: key.into(),
+        title: format!("Note {key}"),
+        words: "Something waits.".into(),
+        mark: look::Mark::Waits,
+        opens: Place::Session("ses_garden".into()),
+    };
     let mut stage = project(Look::dark());
-    stage.settings = settings;
-    hear(&mut stage, &Update::AllSessions, &mut Tx::default());
-    poll(&mut stage, &mut Tx::default());
-    assert!(stage.part.notes.is_empty(), "what was there at the start is no news");
-    stage
-}
-
-fn tell(s: &mut Window, update: Update) -> Vec<String> {
-    s.hear(update.clone());
-    hear(s, &update, &mut Tx::default());
-    poll(s, &mut Tx::default());
-    s.part.notes.iter().map(|note| note.title.clone()).collect()
-}
-
-fn asks(session: &str) -> Update {
-    Update::Asked(types::Request {
-        id: format!("per_{session}"),
-        session: Some(session.into()),
-        ..recordings::approval()
-    })
-}
-
-#[test]
-fn a_note_comes_for_what_the_settings_say_and_goes_by_itself() {
-    let ends = || Update::Works { session: "ses_land".into(), works: false };
-    let everything = Settings { notifications: Notifications::Everything, ..Settings::default() };
-    let muted = Settings { muted: [folder("Garden")].into(), ..Settings::default() };
-    let off = Settings { notifications: Notifications::Off, ..Settings::default() };
-    let hidden = Settings { notes_in_window: false, ..Settings::default() };
-    assert_eq!(tell(&mut listed(everything), ends()), ["#land"]);
-    assert!(tell(&mut listed(Settings::default()), ends()).is_empty(), "it needs nobody");
-    for quiet in [muted, off, hidden] {
-        assert!(tell(&mut listed(quiet), asks("ses_garden")).is_empty());
+    for key in ["a", "b", "c", "d", "d"] {
+        show_note(&mut stage, note(key));
     }
-    let mut stage = listed(Settings::default());
-    assert!(tell(&mut stage, asks("ses_night_sky")).is_empty(), "it shows in the conversation that is open");
-    assert_eq!(tell(&mut stage, asks("ses_garden")), ["#coordinator"]);
-    stage.clock += 9.0;
-    assert!(poll(&mut stage, &mut Tx::default()));
-    assert!(stage.part.notes.is_empty());
-}
-
-#[test]
-fn a_reminder_and_a_reset_that_expires_are_said_once() {
-    let mut stage = start(Look::dark());
-    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
-    let tx = &mut Tx::default();
-    hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), tx);
-    poll(&mut stage, tx);
-    let titles = |s: &Window| s.part.notes.iter().map(|note| note.title.clone()).collect::<Vec<_>>();
-    assert!(titles(&stage).is_empty());
-    stage.now += 3 * bits::HOUR;
-    poll(&mut stage, tx);
-    assert_eq!(titles(&stage), ["Reminder"]);
-    stage.part.notes.clear();
-    let until = stage.now + 3 * bits::DAY;
-    let plan =
-        types::Plan { name: "Plan".into(), resets: Some(vec![types::BankedReset { until }]), ..Default::default() };
-    assert_eq!(tell(&mut stage, Update::Limits(vec![plan])), ["Plan"], "a week before");
-    stage.part.notes.clear();
-    stage.now = until - bits::HOUR;
-    poll(&mut stage, tx);
-    assert_eq!(titles(&stage), ["Plan"], "and a day before");
-    stage.part.notes.clear();
-    stage.part.stirred = true;
-    poll(&mut stage, tx);
-    assert!(titles(&stage).is_empty());
+    let keys = |s: &Window| s.part.notes.iter().map(|shown| shown.note.key.clone()).collect::<String>();
+    assert_eq!(keys(&stage), "bcd", "the newest three, each once");
+    take_back_note(&mut stage, "c");
+    assert_eq!(keys(&stage), "bd");
+    let mut drawn = drawn(stage);
+    click(&mut drawn, "close-note-b");
+    assert!(drawn.state.done.is_empty() && keys(&drawn.state) == "d");
+    settle(&mut drawn);
+    click(&mut drawn, "note-d");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_garden".into()))]);
+    let mut stage = project(Look::dark());
+    show_note(&mut stage, note("a"));
+    stage.clock += 7.0;
+    assert!(!poll(&mut stage, &mut Tx::default()));
+    stage.clock += 2.0;
+    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.is_empty());
 }
 
 #[test]

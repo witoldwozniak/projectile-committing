@@ -5,7 +5,6 @@ use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
-use types::{Notifications, Settings};
 
 pub(crate) type Window = Stage<State>;
 
@@ -170,22 +169,17 @@ fn search(look: Look) -> Window {
 
 fn notes(look: Look) -> Window {
     let mut stage = project(look);
-    stage.settings = Settings { notifications: Notifications::Everything, ..Settings::default() };
     let tx = &mut Tx::default();
-    hear(&mut stage, &Update::AllSessions, tx);
-    poll(&mut stage, tx);
-    for update in [
-        Update::Works { session: "ses_land".into(), works: false },
-        Update::Asked(types::Request {
-            id: "per_garden".into(),
-            session: Some("ses_garden".into()),
-            ..recordings::approval()
-        }),
-    ] {
-        stage.hear(update.clone());
-        hear(&mut stage, &update, tx);
-    }
-    poll(&mut stage, tx);
+    let note = |key: &str, title: &str, words: &str, mark, opens: &str| {
+        let (key, title, words) = (key.to_owned(), title.to_owned(), words.to_owned());
+        Note { key, title, words, mark, opens: Place::Session(opens.into()) }
+    };
+    let asks = "#first-room\nAsks to use shell: git push origin lamp";
+    show_note(&mut stage, note("request", "Waits for you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
+    show_note(
+        &mut stage,
+        note("done", "Finished in Lighthouse", "#player-guide", look::Mark::Done, "ses_player_guide"),
+    );
     let garden = menu::Of::Project(sample::folder("Garden"));
     menu::open(&mut stage, garden, "project-/work/garden".into(), rune::Side::Right, tx);
     stage

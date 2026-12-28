@@ -28,8 +28,6 @@ pub struct Kept {
     pub share: Option<f32>,
     /// Sections of the channels that are folded or unfolded, against how they start.
     pub turned: BTreeSet<String>,
-    /// Reminders and banked resets that the user was told of.
-    pub told: BTreeSet<String>,
 }
 
 /// One place of the strip.

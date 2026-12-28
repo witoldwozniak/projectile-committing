@@ -125,17 +125,6 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     }
 }
 
-/// The banked resets of each subscription that has any: those that the provider told, or those that the user entered.
-pub fn resets<H: ProjectsHost>(s: &H) -> Vec<(String, Vec<BankedReset>)> {
-    let entered = &s.settings().resets;
-    let plans = s.store().plans.iter().flatten();
-    let resets = plans.map(|plan| {
-        let resets = plan.resets.clone().or_else(|| entered.get(&plan.provider).cloned()).unwrap_or_default();
-        (plan.name.clone(), resets)
-    });
-    resets.filter(|(_, resets)| !resets.is_empty()).collect()
-}
-
 fn percent(limit: &Limit) -> Option<f64> {
     if limit.used_up { Some(100.0) } else { limit.percent.map(|percent| percent.clamp(0.0, 100.0)) }
 }

@@ -30,6 +30,7 @@ use types::{Command, Update, tracker};
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, open as open_finder};
+pub use notes::{Note, show as show_note, take_back as take_back_note};
 pub use scenes::scenes;
 
 use kept::Kept;
@@ -50,15 +51,9 @@ pub struct State {
     finder: Option<finder::Finder>,
     timeline: timeline::State,
     usage: usage::State,
-    notes: Vec<notes::Note>,
-    seen: notes::Seen,
-    /// Something was heard that can be worth a note.
-    stirred: bool,
-    /// When the clock itself can bring news.
-    look_again: types::Time,
+    notes: Vec<notes::Shown>,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
-    focused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,9 +154,6 @@ pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
         Place::Settings => Page::Settings,
         _ => Page::Home,
     };
-    if place == Place::Settings && s.settings().look_for_updates {
-        s.send(Command::Versions);
-    }
     if place == Place::Usage {
         usage::ask(s);
     }
@@ -235,20 +227,10 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
-    let state = s.projects_mut();
-    match update {
-        Update::AllSessions => state.seen.listed = true,
-        // These come with every word that an agent writes, and are no news.
-        Update::Text { .. } | Update::Part { .. } | Update::Message { .. } => return,
-        _ => {}
-    }
-    state.stirred = true;
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: ProjectsHost>(s: &mut H, _: &tracker::Update, _: &mut Tx) {
-    s.projects_mut().stirred = true;
-}
+pub fn hear_tracker<H: ProjectsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
@@ -257,11 +239,6 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed = true;
         read(s);
     }
-    let focused = s.focused();
-    let state = s.projects_mut();
-    // What came up in the background is looked at again when the user is back.
-    state.stirred |= focused && !state.focused;
-    state.focused = focused;
     changed |= timeline::poll(s);
     changed |= read_thread(s);
     changed | notes::poll(s, tx)
@@ -274,7 +251,6 @@ fn read<H: ProjectsHost>(s: &mut H) {
     let kept = found.map(serde_json::from_value::<Kept>).transpose();
     let now = s.now();
     let state = s.projects_mut();
-    state.stirred = true;
     match kept {
         Ok(kept) => {
             state.kept = kept.unwrap_or_default();
