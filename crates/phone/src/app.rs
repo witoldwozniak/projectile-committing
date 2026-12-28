@@ -231,7 +231,7 @@ impl App {
         for update in self.agents.poll() {
             // The time of the last word, not of the note that there are no more.
             if !matches!(update, Update::Offline(_) | Update::Refused { .. } | Update::Trouble(_)) {
-                self.last = self.connected.then(now_ms).or(self.last);
+                self.last = Some(now_ms());
             }
             self.heard.apply(update.clone());
             self.news.push(update);

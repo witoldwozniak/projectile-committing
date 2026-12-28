@@ -104,14 +104,15 @@ mod tests {
             .into_iter()
             .flat_map(|tab| [(tab, 1.0, SMALL), (tab, 1.0, USUAL), (tab, LARGE, USUAL)])
         {
-            let mut drawn = drawn(app(tab, scale), size);
+            let drawn = drawn(app(tab, scale), size);
             let options = A11yAuditOptions::new().min_target_size(look::size::TOUCH);
-            let small: Vec<String> = drawn
-                .a11y_audit_with(&options)
-                .into_iter()
-                .map(|issue| format!("{issue:?}"))
-                .filter(|issue| issue.contains("Target"))
-                .collect();
+            // Rune also wants them that wide. The plan asks for the height only.
+            let low = |issue: &rune::A11yIssue| {
+                let size = issue.detail.strip_prefix("hit target ").and_then(|size| size.split_once('x'));
+                let height = size.and_then(|(_, rest)| rest.split_once(' ')).map(|(height, _)| height);
+                height.is_some_and(|height| height.parse::<f32>().unwrap() < look::size::TOUCH)
+            };
+            let small: Vec<_> = drawn.a11y_audit_with(&options).into_iter().filter(low).collect();
             assert!(small.is_empty(), "{tab:?} at {scale} on {size:?}: {small:#?}");
         }
     }
@@ -138,5 +139,68 @@ mod tests {
         host::click(&mut drawn, "once-per_waits");
         let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
+    }
+
+    const FRAME: f64 = 1.0 / 60.0;
+
+    fn run(drawn: &mut rune::Runtime<App>, frames: usize) {
+        for _ in 0..frames {
+            drawn.frame(FRAME);
+        }
+    }
+
+    #[test]
+    fn a_note_can_be_closed_while_it_still_arrives_and_then_all_is_still() {
+        for less in [false, true] {
+            let mut drawn = drawn(app(Tab::Home, 1.0), USUAL);
+            drawn.set_system_reduced_motion(less);
+            run(&mut drawn, 60);
+            drawn.state.say("The lamp is broken.".into());
+            drawn.invalidate();
+            run(&mut drawn, 3);
+            assert!(host::words(&mut drawn).contains("The lamp is broken."));
+            host::click(&mut drawn, "close-problem");
+            assert_eq!(drawn.state.problem, None, "with less motion: {less}");
+            let busy = (0..600).take_while(|_| drawn.frame(FRAME)).count();
+            assert!(busy < 200, "it asked for {busy} frames");
+        }
+    }
+
+    /// An app that hears `told` at its start, and what it asked.
+    fn hears(told: Vec<Update>, keeper: Memory) -> (App, std::rc::Rc<std::cell::RefCell<Vec<Command>>>) {
+        let recorded = Recorded { says: told.into(), ..Recorded::default() };
+        let asked = recorded.asked.clone();
+        (App::new(Box::new(recorded), Settings::default(), Box::new(keeper)), asked)
+    }
+
+    #[test]
+    fn a_notification_about_something_that_was_answered_says_so_after_a_while() {
+        let told = vec![Update::Connected, Update::Waits(Waits::Known), Update::AllSessions];
+        let (mut app, _) = hears(told, Memory::default());
+        app.follow_address("#request/per_gone");
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        app.poll(9.0, &mut tx);
+        assert_eq!(app.problem, None, "it may still come");
+        app.poll(10.5, &mut tx);
+        assert_eq!(app.problem.as_deref(), Some("This was answered already."));
+    }
+
+    #[test]
+    fn nothing_is_sent_for_what_is_only_remembered() {
+        let store = recordings::store(&recordings::lighthouse());
+        let known = crate::known::Known::of(&store, Some(LIGHTHOUSE_COORDINATOR), 1).write().unwrap();
+        let mut keeper = Memory::default();
+        crate::app::Keeper::write(&mut keeper, "known", &known).unwrap();
+        let (mut app, asked) = hears(Vec::new(), keeper);
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        assert!(app.unreachable().unwrap().starts_with("Connecting…"));
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        assert_eq!(app.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        app.send(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() });
+        app.poll(1.0, &mut tx);
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+        assert!(app.problem.is_some());
     }
 }

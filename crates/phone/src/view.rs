@@ -1,7 +1,7 @@
 //! How the phone is laid out: one column at a time, with tabs at the bottom. The columns are those of the window.
 
 use host::{Host as _, Place};
-use look::{size, space, text};
+use look::{motion, size, space, text};
 use projects::Places;
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row};
 use rune_theme_opencode::icons;
@@ -52,6 +52,7 @@ fn notes(s: &App) -> Vec<El> {
             .items_center()
             .pl(space::L)
             .fill(look.raised)
+            .transition(motion::arrive())
             .child(words)
     };
     let away = s.unreachable().map(|words| line("unreachable", words));
@@ -158,6 +159,7 @@ fn chat(s: &App) -> El {
         return col()
             .key("shown")
             .fill(look.chat)
+            .transition(motion::arrive())
             .child(row().w_full().shrink_by(0.0).fill(look.side).child(close))
             .child(shown.grow(1.0).min_h(0.0));
     }
