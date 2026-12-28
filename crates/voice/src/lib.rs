@@ -8,6 +8,7 @@ pub mod folders;
 pub mod hex;
 pub mod kept;
 pub mod language;
+pub mod lock;
 pub mod phrases;
 pub mod policy;
 pub mod polish;

@@ -2,15 +2,15 @@
 //! sound, and what the window asks. All of it arrives here as one row of events.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use voice_wire::{Ask, Choices, LISTENING, Measured, State, Tell, Voice as Known};
 
-use crate::device::{Devices, Sound, Speaker};
+use crate::device::{Devices, Hear, Microphone, Sound, Speaker};
 use crate::ears::{Detector, EndOfTurn, Runtime};
 use crate::echo::Echo;
 use crate::hex::Hex;
@@ -37,8 +37,12 @@ pub enum Event {
     Ask(Ask),
     /// The window is gone.
     End,
-    /// From the devices that were opened under this number.
+    /// From a device that was opened under this number.
     Device(u64, Sound),
+    /// The screen was locked.
+    Locked,
+    /// The window said something that can't be understood.
+    Unknown(String),
     Judged {
         pause: u64,
         finished: Result<f32, String>,
@@ -102,21 +106,24 @@ struct Program<'a> {
     runtime: Option<Runtime>,
     detector: Option<Detector>,
     echo: Echo,
-    ears: Option<Sender<Hear>>,
+    ears: Option<Sender<Job>>,
     speaking: Sender<Say>,
     /// The line that is still wanted from the voice.
     wanted: Arc<AtomicU64>,
 
-    /// Counts the times the devices were opened, so that sound from before is known as such.
+    /// Counts the devices that were opened, so that sound of one that was closed is known as such.
     opened: u64,
-    speaker: Option<Box<dyn Speaker>>,
+    speaker: Option<(u64, Box<dyn Speaker>)>,
+    microphone: Option<(u64, Box<dyn Microphone>)>,
+    /// Whether there is a conversation. The microphone can be closed in it.
     listens: bool,
+    watches_lock: bool,
     installing: Vec<String>,
     /// The voice of the last sample, which stays loaded beside those that are needed.
     sampled: Option<Entry>,
 }
 
-enum Hear {
+enum Job {
     Judge { pause: u64, sound: Vec<f32> },
     Write { turn: u64, sound: Vec<f32>, language: Option<String> },
 }
@@ -135,8 +142,12 @@ impl Program<'_> {
     fn new(places: Places, devices: &dyn Devices, send: Sender<Event>) -> Result<Program<'_>, String> {
         let kept = Kept::read(&places.choices)?;
         let mut catalog = Catalog::read();
+        let mut tells = Vec::new();
         for voice in &kept.added {
-            catalog.add(voice.clone())?;
+            // One that can't be used any more doesn't take the others away.
+            if let Err(why) = catalog.add(voice.clone()) {
+                tells.push(Tell::Problem { text: format!("A voice that you added is left out. {why}") });
+            }
         }
         let policy = Policy::read();
         let wanted = Arc::new(AtomicU64::new(0));
@@ -152,7 +163,7 @@ impl Program<'_> {
             policy,
             catalog,
             kept,
-            tells: Vec::new(),
+            tells,
             runtime: None,
             detector: None,
             echo: Echo::new(),
@@ -161,7 +172,9 @@ impl Program<'_> {
             wanted,
             opened: 0,
             speaker: None,
+            microphone: None,
             listens: false,
+            watches_lock: false,
             installing: Vec::new(),
             sampled: None,
         })
@@ -179,12 +192,19 @@ impl Program<'_> {
                     self.problem(why);
                 }
             }
-            Event::Device(opened, sound) if opened == self.opened => {
+            Event::Device(number, sound) if self.is_open(number) => {
                 if let Err(why) = self.device(sound) {
                     self.problem(why);
                     self.close();
                 }
             }
+            Event::Locked => {
+                if self.listens {
+                    self.tells.push(Tell::Locked);
+                    self.close();
+                }
+            }
+            Event::Unknown(why) => self.problem(format!("The window said something unknown: {why}")),
             Event::Judged { pause, finished } => match finished {
                 Ok(finished) => self.talk.judged(pause, finished),
                 Err(why) => self.problem(why),
@@ -217,11 +237,11 @@ impl Program<'_> {
 
     fn ask(&mut self, ask: Ask) -> Result<(), String> {
         match ask {
-            Ask::Listen => self.listen()?,
+            Ask::Listen { to } => self.listen(to)?,
             Ask::Stop => self.close(),
             Ask::Hold { down } => self.talk.hold(down),
-            Ask::Answer { id, text } => self.talk.answer(&id, &text),
-            Ask::AnswerDone { id } => self.talk.answer_done(&id),
+            Ask::Answer { answer, part, text } => self.talk.answer(&answer, part, &text),
+            Ask::AnswerDone { answer, part } => self.talk.answer_done(&answer, part),
             Ask::Idle => self.talk.idle(),
             Ask::Doing { what } => self.talk.doing(what),
             Ask::Read { what } => self.talk.read(&what),
@@ -241,19 +261,30 @@ impl Program<'_> {
         Ok(())
     }
 
-    fn listen(&mut self) -> Result<(), String> {
+    fn listen(&mut self, to: String) -> Result<(), String> {
         if self.listens {
+            self.talk.listen(to);
             return Ok(());
+        }
+        if !self.watches_lock {
+            let send = Mutex::new(self.send.clone());
+            let locked = move || drop(send.lock().expect("nobody panics with it").send(Event::Locked));
+            // Without it voice still works, and the user knows that they have to think of it themselves.
+            match self.devices.watch_lock(Box::new(locked)) {
+                Ok(()) => self.watches_lock = true,
+                Err(why) => self.problem(why),
+            }
         }
         let language = self.kept.choices.language.clone();
         Hex::new(self.places.hex.clone()).check(language.as_deref())?;
         self.tells.push(Tell::State { state: State::Starting });
-        if let Err(why) = self.open_ears().and_then(|()| self.open(true)) {
+        if let Err(why) = self.open_ears().and_then(|()| self.open_speaker()) {
             self.tells.push(Tell::State { state: State::Off });
             return Err(why);
         }
+        self.listens = true;
         self.load_voices();
-        self.talk.listen();
+        self.talk.listen(to);
         Ok(())
     }
 
@@ -284,24 +315,50 @@ impl Program<'_> {
         Ok(runtime)
     }
 
-    fn open(&mut self, listen: bool) -> Result<(), String> {
-        self.speaker = None;
+    fn is_open(&self, number: u64) -> bool {
+        self.speaker.as_ref().is_some_and(|(open, _)| *open == number)
+            || self.microphone.as_ref().is_some_and(|(open, _)| *open == number)
+    }
+
+    /// A number for a device, and where it tells what it does.
+    fn next_device(&mut self) -> (u64, Hear) {
         self.opened += 1;
         let (number, out) = (self.opened, self.send.clone());
-        self.speaker =
-            Some(self.devices.open(listen, Box::new(move |sound| out.send(Event::Device(number, sound)).is_ok()))?);
-        self.echo = Echo::new();
-        self.listens = listen;
+        (number, Box::new(move |sound| out.send(Event::Device(number, sound)).is_ok()))
+    }
+
+    fn open_speaker(&mut self) -> Result<(), String> {
+        self.speaker = None;
+        let (number, hear) = self.next_device();
+        self.speaker = Some((number, self.devices.speaker(hear)?));
         for _ in 0..AHEAD {
             self.play();
         }
         Ok(())
     }
 
+    fn set_microphone(&mut self, open: bool) {
+        self.microphone = None;
+        if !open {
+            return;
+        }
+        let (number, hear) = self.next_device();
+        // What it heard before is no help any more.
+        self.echo = Echo::new();
+        match self.devices.microphone(hear) {
+            Ok(microphone) => self.microphone = Some((number, microphone)),
+            Err(why) => {
+                self.problem(why);
+                self.close();
+            }
+        }
+    }
+
     fn close(&mut self) {
+        // What was said until now is still written down.
         self.talk.stop();
         self.speaker = None;
-        self.opened += 1;
+        self.microphone = None;
         self.listens = false;
         self.sampled = None;
     }
@@ -333,7 +390,7 @@ impl Program<'_> {
     fn play(&mut self) {
         let mut sound = vec![0.0; SPOKEN_FRAME];
         self.talk.play(&mut sound);
-        self.speaker.as_mut().expect("it was opened").play(sound);
+        self.speaker.as_mut().expect("it was opened").1.play(sound);
     }
 
     /// Carries out what the conversation wants.
@@ -346,10 +403,11 @@ impl Program<'_> {
             for one in todo {
                 match one {
                     Do::Tell(tell) => self.tells.push(tell),
-                    Do::Judge { pause, sound } => self.hear(Hear::Judge { pause, sound }),
+                    Do::Microphone { open } => self.set_microphone(open),
+                    Do::Judge { pause, sound } => self.hear(Job::Judge { pause, sound }),
                     Do::Write { turn, sound } => {
                         let language = self.kept.choices.language.clone();
-                        self.hear(Hear::Write { turn, sound, language });
+                        self.hear(Job::Write { turn, sound, language });
                     }
                     Do::Forget { line } => {
                         // Only if it isn't another one's turn already.
@@ -373,7 +431,7 @@ impl Program<'_> {
         }
     }
 
-    fn hear(&mut self, job: Hear) {
+    fn hear(&mut self, job: Job) {
         let ears = self.ears.as_ref().expect("they were opened before the microphone");
         ears.send(job).expect("it runs as long as this");
     }
@@ -453,7 +511,7 @@ impl Program<'_> {
         }
         let text = self.catalog.samples.get(&voice.language).unwrap_or(&voice.name).clone();
         if self.speaker.is_none() {
-            self.open(false)?;
+            self.open_speaker()?;
         }
         let language = voice.language.clone();
         self.sampled = Some(voice);
@@ -475,10 +533,10 @@ impl Program<'_> {
             return Err("Another download is running. Try again when it is done.".into());
         }
         self.installing.push(what.clone());
-        let (store, send) = (self.store.clone(), self.send.clone());
+        let (store, catalog, send) = (self.store.clone(), self.catalog.clone(), self.send.clone());
         thread::spawn(move || {
             let mut last = Instant::now();
-            let result = store.install(&pack, &mut |done, total| {
+            let result = store.install(&catalog, &pack, &mut |done, total| {
                 if last.elapsed() > Duration::from_millis(200) || done == total {
                     last = Instant::now();
                     send.send(Event::Progress { what: what.clone(), done, total }).ok();
@@ -551,11 +609,11 @@ impl Program<'_> {
     }
 }
 
-fn hear(jobs: &Receiver<Hear>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>) {
+fn hear(jobs: &Receiver<Job>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>) {
     for job in jobs {
         let event = match job {
-            Hear::Judge { pause, sound } => Event::Judged { pause, finished: end.judge(&sound) },
-            Hear::Write { turn, sound, language } => {
+            Job::Judge { pause, sound } => Event::Judged { pause, finished: end.judge(&sound) },
+            Job::Write { turn, sound, language } => {
                 Event::Written { turn, text: hex.write(&sound, language.as_deref()) }
             }
         };

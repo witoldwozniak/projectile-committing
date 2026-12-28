@@ -32,7 +32,7 @@ fn store() -> Store {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
         for what in ["listening", "phonon", "supertonic-f", "supertonic-m"] {
-            store.install(&Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+            store.install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
         }
     });
     store

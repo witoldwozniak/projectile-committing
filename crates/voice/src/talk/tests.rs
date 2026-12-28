@@ -23,11 +23,13 @@ struct Room {
     /// Holds back what the models answer.
     slow: bool,
     waiting: Vec<Do>,
+    /// Whether the microphone is open.
+    microphone: bool,
 }
 
 fn room() -> Room {
     let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
-    talk.listen();
+    talk.listen("here".into());
     Room {
         talk,
         says: Ok("Run the tests.".into()),
@@ -40,6 +42,7 @@ fn room() -> Room {
         made: Vec::new(),
         slow: false,
         waiting: Vec::new(),
+        microphone: false,
     }
 }
 
@@ -53,6 +56,7 @@ impl Room {
             for one in todo {
                 match one {
                     Do::Tell(tell) => self.told.push(tell),
+                    Do::Microphone { open } => self.microphone = open,
                     one if self.slow => self.waiting.push(one),
                     one => self.carry_out(one),
                 }
@@ -74,7 +78,7 @@ impl Room {
                 self.talk.sound(line, &sound);
                 self.talk.spoken(line, Ok(()));
             }
-            Do::Forget { .. } | Do::Tell(_) => {}
+            Do::Forget { .. } | Do::Tell(_) | Do::Microphone { .. } => {}
         }
     }
 
@@ -91,7 +95,9 @@ impl Room {
         self.work();
         for _ in 0..frames(seconds) {
             let mut out = [0.0; SPOKEN_FRAME];
-            self.talk.frame(&Frame { sound: &[0.1; HEARD_FRAME], speech: Some(speech) });
+            if self.microphone {
+                self.talk.frame(&Frame { sound: &[speech; HEARD_FRAME], speech: Some(speech) });
+            }
             self.talk.play(&mut out);
             // A sound that is cut off fades, so only whole numbers are words.
             for sample in out.iter().filter(|sample| sample.fract() == 0.0) {
@@ -114,12 +120,12 @@ impl Room {
     }
 
     fn answer(&mut self, id: &str, text: &str) {
-        self.talk.answer(id, text);
+        self.talk.answer(id, 0, text);
         self.work();
     }
 
     fn done(&mut self, id: &str) {
-        self.talk.answer_done(id);
+        self.talk.answer_done(id, 0);
         self.work();
     }
 
@@ -127,7 +133,9 @@ impl Room {
         self.told
             .iter()
             .filter_map(|tell| match tell {
-                Tell::Turn { text, heard } => Some((text.as_str(), heard.as_ref().map(|heard| heard.text.as_str()))),
+                Tell::Turn { text, heard, .. } => {
+                    Some((text.as_str(), heard.as_ref().map(|heard| heard.text.as_str())))
+                }
                 _ => None,
             })
             .collect()
@@ -353,7 +361,7 @@ fn an_approval_is_read_first_and_the_answer_goes_on() {
     room.answer("a", "One two. Three four. Five six.");
     room.done("a");
     room.silence(0.1);
-    room.talk.read(&Reading::Approval { of: "publish".into() });
+    room.talk.read(&Reading::Approval { of: "publish".into(), cut: false });
     room.silence(3.0);
     assert_eq!(room.played(), "One two. I need your approval on the screen: publish Three four. Five six.");
 }
@@ -365,15 +373,169 @@ fn a_key_that_is_held_is_the_turn() {
     room.user_talks(2.0);
     room.silence(5.0);
     assert_eq!(room.states(), [State::Listening], "talking alone does nothing");
+    assert!(!room.microphone, "it is closed until the key is pressed");
     room.answer("a", "One two three four five. ");
     room.silence(0.2);
     room.talk.hold(true);
+    room.work();
+    assert!(room.microphone);
     room.silence(8.0);
     room.user_talks(1.0);
     assert_eq!((room.turns().len(), room.played().as_str()), (0, "One two"), "no silence ends it");
     room.talk.hold(false);
     room.work();
     assert_eq!(room.turns(), [("Run the tests.", Some("One two"))]);
+}
+
+/// What was written down, as the length in frames and the loudest sample.
+fn recordings(room: &mut Room) -> Vec<(usize, f32)> {
+    let sound = |one: &Do| match one {
+        Do::Write { sound, .. } => Some((sound.len() / HEARD_FRAME, sound.iter().copied().fold(0.0, f32::max))),
+        _ => None,
+    };
+    room.waiting.iter().filter_map(sound).collect()
+}
+
+#[test]
+fn nothing_is_heard_after_the_key_was_let_go() {
+    let mut room = room();
+    room.talk.choose(Choices { hold: true, ..Choices::default() });
+    room.slow = true;
+    room.pass(1.0, 0.6);
+    room.talk.hold(true);
+    room.pass(1.0, 0.7);
+    room.talk.hold(false);
+    // Somebody else talks, and some of it may still be on its way from the microphone.
+    for _ in 0..200 {
+        room.talk.frame(&Frame { sound: &[0.9; HEARD_FRAME], speech: Some(0.9) });
+    }
+    room.user_talks(2.0);
+    room.silence(4.0);
+    assert!(!room.microphone);
+    assert_eq!(recordings(&mut room), [(100, 0.7)], "neither what came before the key nor what came after it");
+    room.catch_up();
+    assert_eq!(room.turns().len(), 1);
+}
+
+#[test]
+fn the_key_can_be_pressed_again_before_the_first_is_written_down() {
+    let mut room = room();
+    room.talk.choose(Choices { hold: true, ..Choices::default() });
+    room.slow = true;
+    room.answer("a", "One two three four. ");
+    room.catch_up();
+    room.silence(0.2);
+    room.slow = true;
+    for _ in 0..2 {
+        room.talk.hold(true);
+        room.pass(0.5, 0.7);
+        room.talk.hold(false);
+        room.work();
+    }
+    let numbers: Vec<u64> = room
+        .waiting
+        .iter()
+        .filter_map(|one| if let Do::Write { turn, .. } = one { Some(*turn) } else { None })
+        .collect();
+    // The second is ready first, and each keeps its own words.
+    room.talk.written(numbers[1], Ok("Second.".into()));
+    room.talk.written(numbers[0], Ok("First.".into()));
+    room.talk.written(numbers[0], Ok("Again.".into()));
+    room.work();
+    assert_eq!(room.turns(), [("Second.", None), ("First.", Some("One two"))]);
+    assert_eq!(room.played(), "One two", "the answer doesn't go on");
+}
+
+#[test]
+fn a_turn_that_never_ends_is_ended_once() {
+    for hold in [false, true] {
+        let mut room = room();
+        room.talk.policy.longest_turn = 3.0;
+        room.talk.choose(Choices { hold, ..Choices::default() });
+        room.slow = true;
+        room.work();
+        room.talk.hold(true);
+        room.user_talks(20.0);
+        assert_eq!(recordings(&mut room).len(), 1, "hold: {hold}");
+        assert!(!room.microphone);
+        assert_eq!(room.told.iter().filter(|tell| **tell == Tell::TooLong).count(), 1);
+        room.catch_up();
+        room.talk.idle();
+        room.work();
+        assert_eq!(room.turns().len(), 1);
+        if !hold {
+            assert_eq!(room.states().last(), Some(&State::Paused));
+            room.talk.listen("here".into());
+            room.work();
+            assert!(room.microphone);
+        }
+        room.talk.hold(false);
+        assert_eq!(room.states().iter().filter(|state| **state == State::Hearing).count(), 1);
+    }
+}
+
+#[test]
+fn words_belong_to_the_thread_where_they_were_said() {
+    // Hex is still writing, or the sentence isn't even finished, when the thread is left.
+    for silence in [0.0, 1.0] {
+        let mut room = room();
+        room.slow = true;
+        room.user_talks(1.0);
+        room.silence(silence);
+        for one in std::mem::take(&mut room.waiting) {
+            if matches!(one, Do::Judge { .. }) { room.carry_out(one) } else { room.waiting.push(one) }
+        }
+        room.silence(silence);
+        room.talk.stop();
+        room.talk.listen("there".into());
+        room.silence(0.5);
+        room.answer("b", "One two three. ");
+        room.catch_up();
+        room.silence(1.0);
+        let turns: Vec<&Tell> = room.told.iter().filter(|tell| matches!(tell, Tell::Turn { .. })).collect();
+        assert_eq!(turns, [&Tell::Turn { to: "here".into(), text: "Run the tests.".into(), heard: None }], "{silence}");
+        assert_eq!(room.played(), "One two three.", "the answer there isn't cut off by it");
+    }
+}
+
+#[test]
+fn an_interruption_drops_all_that_still_comes_of_the_answer() {
+    let mut room = room();
+    room.talk.answer("a", 0, "One two three four. ");
+    room.silence(0.25);
+    room.user_talks(0.5);
+    room.silence(1.0);
+    assert_eq!(room.turns().len(), 1);
+    room.talk.answer_done("a", 0);
+    // It went on working, and writes another part of the same answer.
+    room.talk.answer("a", 2, "Five six. ");
+    room.talk.answer_done("a", 2);
+    room.silence(1.0);
+    assert!(!room.played().contains("Five"), "{}", room.played());
+    room.talk.answer("b", 0, "Seven. ");
+    room.silence(1.0);
+    assert!(room.played().ends_with("Seven."));
+}
+
+#[test]
+fn what_was_heard_counts_over_all_parts_of_the_answer() {
+    let mut room = room();
+    room.talk.answer("a", 0, "One two. ");
+    room.talk.answer_done("a", 0);
+    room.silence(2.0);
+    room.talk.answer("a", 2, "Three four five six. ");
+    room.silence(0.25);
+    room.user_talks(0.5);
+    room.silence(1.0);
+    assert_eq!(room.turns(), [("Run the tests.", Some("One two. Three four five"))]);
+    // Between two parts nothing is being said, so nothing is interrupted.
+    let mut room = super::tests::room();
+    room.talk.answer("a", 0, "One two. ");
+    room.talk.answer_done("a", 0);
+    room.silence(2.0);
+    room.user_talks(0.5);
+    room.silence(1.0);
+    assert_eq!(room.turns(), [("Run the tests.", None)]);
 }
 
 #[test]
@@ -435,8 +597,8 @@ fn stopping_ends_everything_at_once() {
 #[test]
 fn a_sound_that_is_cut_off_does_not_click() {
     let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
-    talk.listen();
-    talk.answer("a", "One. ");
+    talk.listen("here".into());
+    talk.answer("a", 0, "One. ");
     let Some(Do::Speak { line, .. }) = talk.take().into_iter().find(|one| matches!(one, Do::Speak { .. })) else {
         panic!()
     };

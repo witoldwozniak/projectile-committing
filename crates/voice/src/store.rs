@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -123,54 +123,90 @@ impl Catalog {
         Ok(pack)
     }
 
-    /// Adds one that the user wrote.
-    pub fn add(&mut self, voice: Entry) -> Result<(), String> {
-        if self.voice(&voice.id).is_some() || voice.id == LISTENING {
-            return Err(format!("There is a voice \"{}\" already", voice.id));
+    /// Adds one that the user wrote. It gets a folder of its own, so it can neither replace nor use the files of others.
+    pub fn add(&mut self, mut voice: Entry) -> Result<(), String> {
+        let id = voice.id.clone();
+        if !is_plain(&id) || id.contains('.') {
+            return Err(format!("\"{id}\" can't be the id of a voice: only letters, digits, - and _ are allowed"));
+        }
+        if self.voice(&id).is_some() || id == LISTENING {
+            return Err(format!("There is a voice \"{id}\" already"));
         }
         if voice.licenses.is_empty() {
-            return Err(format!("\"{}\" doesn't name its license", voice.id));
+            return Err(format!("\"{id}\" doesn't name its license"));
         }
-        for file in &voice.files {
-            check(file)?;
-        }
-        let paths = match &voice.speaks {
-            Speaks::Phonon { model, voice } => [model, voice],
-            Speaks::Supertonic { model, style, .. } => [model, style],
-            Speaks::Llama { model, sound, .. } => [model, sound],
+        // What each engine reads as data. None of them runs a file of these kinds.
+        let (kinds, program): (&[&str], _) = match &voice.speaks {
+            Speaks::Phonon { .. } => (&["json", "gguf", "safetensors"], None),
+            Speaks::Supertonic { .. } => (&["json", "onnx"], Some("onnxruntime")),
+            Speaks::Llama { .. } => (&["gguf"], Some("llama.cpp")),
         };
-        for path in paths {
-            inside(path)?;
+        for file in &mut voice.files {
+            check(file, kinds)?;
+            file.to = format!("{ADDED}/{id}/{}", file.to);
         }
-        let before = self.voices.len();
+        let folder = format!("{ADDED}/{id}");
+        let paths = match &mut voice.speaks {
+            // These two read several files of one folder.
+            Speaks::Phonon { model, voice } => {
+                *model = String::new();
+                vec![(model, false), (voice, true)]
+            }
+            Speaks::Supertonic { model, style, .. } => {
+                *model = String::new();
+                vec![(model, false), (style, true)]
+            }
+            Speaks::Llama { model, sound, .. } => vec![(model, true), (sound, true)],
+        };
+        for (path, is_file) in paths {
+            if is_file {
+                if !is_plain(path) {
+                    return Err(format!("\"{path}\" isn't the plain name of one of its files"));
+                }
+                *path = format!("{folder}/{path}");
+                if voice.files.iter().all(|file| file.to != *path) {
+                    return Err(format!("\"{path}\" isn't among its files"));
+                }
+            } else {
+                path.clone_from(&folder);
+            }
+        }
+        // It runs in what the app itself brings.
+        voice.needs = program.map(str::to_owned).into_iter().collect();
         self.voices.push(voice);
-        let known = self.pack(&self.voices[before].id).map(|_| ());
-        if known.is_err() {
-            self.voices.pop();
-        }
-        known
+        Ok(())
+    }
+
+    /// Every file that has this checksum, wherever it belongs to.
+    fn same<'a>(&'a self, file: &'a Source) -> impl Iterator<Item = &'a Source> {
+        let all = self.voices.iter().flat_map(|voice| &voice.files);
+        all.filter(|other| !other.unpack && other.to != file.to && other.sha256.eq_ignore_ascii_case(&file.sha256))
     }
 }
 
-fn check(file: &Source) -> Result<(), String> {
-    inside(&file.to)?;
-    if !file.from.starts_with("https://") {
-        return Err(format!("{} has to come over https", file.to));
-    }
-    if file.sha256.len() != 64 || !file.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("{} has no proper checksum", file.to));
+/// The folder of the voices that the user added.
+const ADDED: &str = "added";
+
+fn check(file: &Source, kinds: &[&str]) -> Result<(), String> {
+    let name = &file.to;
+    if !is_plain(name) || !kinds.iter().any(|kind| name.strip_suffix(kind).is_some_and(|name| name.ends_with('.'))) {
+        return Err(format!("\"{name}\" has to be a plain name that ends in .{}", kinds.join(" or .")));
     }
     if file.unpack {
-        // Programs come only from the list that is built in.
-        return Err(format!("{} is an archive, and only the app's own list may have those", file.to));
+        return Err(format!("{name} is an archive, and only the app's own list may have those"));
+    }
+    if !file.from.starts_with("https://") {
+        return Err(format!("{name} has to come over https"));
+    }
+    if file.sha256.len() != 64 || !file.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("{name} has no proper checksum"));
     }
     Ok(())
 }
 
-fn inside(path: &str) -> Result<(), String> {
-    let parts = Path::new(path);
-    let fine = !path.is_empty() && parts.components().all(|part| matches!(part, Component::Normal(_)));
-    if fine { Ok(()) } else { Err(format!("\"{path}\" isn't a path below the folder of the models")) }
+fn is_plain(name: &str) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(fine)
 }
 
 /// The folder with the models.
@@ -200,8 +236,9 @@ impl Store {
         Files { installed: missing == 0 && pack.files.iter().all(|file| self.has(file)), missing, licenses }
     }
 
-    /// Downloads what is missing. `progress` gets the bytes so far and all of them.
-    pub fn install(&self, pack: &Pack, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+    /// Gets what is missing: from another voice that has the same file, or from the network. `progress` gets the bytes so
+    /// far and all of them.
+    pub fn install(&self, catalog: &Catalog, pack: &Pack, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
         let missing: Vec<&Source> = pack.files.iter().filter(|file| !self.has(file)).collect();
         if missing.iter().any(|file| file.unpack) && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return Err("This runs on Linux with an x86-64 processor only so far".into());
@@ -209,57 +246,58 @@ impl Store {
         let total = missing.iter().map(|file| file.bytes).sum();
         let mut done = 0;
         for file in missing {
-            self.download(file, &mut |more| {
-                done += more;
-                progress(done, total);
-            })
-            .map_err(|why| format!("Downloading {} failed: {why}", file.to))?;
+            let part = self.part(file)?;
+            let known = catalog.same(file).find(|other| self.has(other));
+            let got = match known {
+                Some(known) => fs::copy(self.path(&known.to), &part)
+                    .map(|bytes| {
+                        done += bytes;
+                        progress(done, total);
+                    })
+                    .map_err(|why| why.to_string()),
+                None => download(file, &part, &mut |more| {
+                    done += more;
+                    progress(done, total);
+                }),
+            };
+            let result = got.and_then(|()| self.finish(file, &part));
+            // Nothing of a failed one stays.
+            fs::remove_file(&part).ok();
+            result.map_err(|why| format!("Downloading {} failed: {why}", file.to))?;
         }
         Ok(())
     }
 
-    fn download(&self, file: &Source, more: &mut dyn FnMut(u64)) -> Result<(), String> {
+    /// Where a file is written until it is complete. Two windows never write the same one.
+    fn part(&self, file: &Source) -> Result<PathBuf, String> {
         let to = self.path(&file.to);
         fs::create_dir_all(to.parent().unwrap_or(&self.root)).map_err(|why| why.to_string())?;
-        let part = PathBuf::from(format!("{}.part", to.display()));
-        let mut answer = agent()?.get(&file.from).call().map_err(|why| why.to_string())?;
-        let mut from = answer.body_mut().as_reader();
-        let mut out = File::create(&part).map_err(|why| why.to_string())?;
-        let (mut sum, mut bytes, mut buffer) = (Sha256::new(), 0, vec![0; 1 << 18]);
-        loop {
-            let count = from.read(&mut buffer).map_err(|why| why.to_string())?;
-            if count == 0 {
-                break;
-            }
-            bytes += count as u64;
-            if bytes > file.bytes {
-                fs::remove_file(&part).ok();
-                return Err("it is bigger than it should be".into());
-            }
-            sum.update(&buffer[..count]);
-            out.write_all(&buffer[..count]).map_err(|why| why.to_string())?;
-            more(count as u64);
-        }
-        out.sync_all().map_err(|why| why.to_string())?;
+        Ok(PathBuf::from(format!("{}.{:016x}.part", to.display(), rand::random::<u64>())))
+    }
+
+    /// Gives a file its name, once what is on the disk is what it should be.
+    fn finish(&self, file: &Source, part: &Path) -> Result<(), String> {
+        let to = self.path(&file.to);
+        let mut written = File::open(part).map_err(|why| why.to_string())?;
+        let mut sum = Sha256::new();
+        std::io::copy(&mut written, &mut sum).map_err(|why| why.to_string())?;
         let sum: String = sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         if !sum.eq_ignore_ascii_case(&file.sha256) {
-            fs::remove_file(&part).ok();
             return Err("its checksum is wrong".into());
         }
         if !file.unpack {
-            return fs::rename(&part, &to).map_err(|why| why.to_string());
+            return fs::rename(part, &to).map_err(|why| why.to_string());
         }
-        let folder = PathBuf::from(format!("{}.unpacking", to.display()));
-        if folder.exists() {
-            fs::remove_dir_all(&folder).map_err(|why| why.to_string())?;
-        }
-        let archive = File::open(&part).map_err(|why| why.to_string())?;
-        tar::Archive::new(flate2::read::GzDecoder::new(archive)).unpack(&folder).map_err(|why| why.to_string())?;
-        // The archive has one folder, which gets the name.
-        let name = Path::new(&file.to).file_name().expect("the path was checked");
-        fs::rename(folder.join(name), &to).map_err(|why| why.to_string())?;
+        let folder = part.with_extension("unpacking");
+        let unpack = || -> std::io::Result<()> {
+            tar::Archive::new(flate2::read::GzDecoder::new(File::open(part)?)).unpack(&folder)?;
+            // The archive has one folder, which gets the name.
+            fs::rename(folder.join(to.file_name().expect("the list is tested")), &to)
+        };
+        let result = unpack();
         fs::remove_dir_all(&folder).ok();
-        fs::remove_file(&part).map_err(|why| why.to_string())
+        // Another window can have been quicker. Then it is there, and it is the same.
+        if to.exists() { Ok(()) } else { result.map_err(|why| why.to_string()) }
     }
 
     /// Deletes a voice's files, except for those that others use.
@@ -281,8 +319,28 @@ impl Store {
     }
 }
 
+fn download(file: &Source, part: &Path, more: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let mut answer = agent()?.get(&file.from).call().map_err(|why| why.to_string())?;
+    let mut from = answer.body_mut().as_reader();
+    let mut out = File::create_new(part).map_err(|why| why.to_string())?;
+    let (mut bytes, mut buffer) = (0, vec![0; 1 << 18]);
+    loop {
+        let count = from.read(&mut buffer).map_err(|why| why.to_string())?;
+        if count == 0 {
+            return out.sync_all().map_err(|why| why.to_string());
+        }
+        bytes += count as u64;
+        if bytes > file.bytes {
+            return Err("it is bigger than it should be".into());
+        }
+        out.write_all(&buffer[..count]).map_err(|why| why.to_string())?;
+        more(count as u64);
+    }
+}
+
 fn agent() -> Result<ureq::Agent, String> {
     let mut config = ureq::Agent::config_builder()
+        .https_only(true)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(None);
@@ -314,7 +372,7 @@ mod tests {
             let pack = catalog.pack(&voice.id).unwrap();
             assert!(!pack.licenses.is_empty() && !pack.files.is_empty(), "{}", voice.id);
             for file in voice.files.iter() {
-                check(file).unwrap();
+                assert!(file.from.starts_with("https://") && file.sha256.len() == 64 && !file.to.starts_with(ADDED));
                 assert!(!file.from.contains("/main/"), "{} isn't pinned", file.to);
             }
             assert!(catalog.samples.contains_key(&voice.language));
@@ -326,41 +384,110 @@ mod tests {
         );
     }
 
+    fn example() -> Entry {
+        let readme = include_str!("../README.md");
+        serde_json::from_str(readme.split("```json\n").nth(1).unwrap().split("```").next().unwrap()).unwrap()
+    }
+
     #[test]
-    fn a_voice_that_the_user_adds_cannot_reach_out_of_the_folder_or_bring_programs() {
+    fn the_example_in_the_readme_can_be_added() {
         let mut catalog = Catalog::read();
-        let mut voice = catalog.voice("kokoro").unwrap().clone();
-        assert!(catalog.add(voice.clone()).is_err(), "it is there already");
-        voice.id = "kokoro-m".into();
-        for path in ["../x", "/etc/x", "", "a/../../x"] {
-            let mut bad = voice.clone();
-            bad.files[0].to = path.into();
-            assert!(catalog.add(bad).is_err(), "{path}");
+        catalog.add(example()).unwrap();
+        let new = catalog.voice("kokoro-m").unwrap();
+        assert!(new.files.iter().all(|file| file.to.starts_with("added/kokoro-m/")));
+        assert!(new.files.iter().all(|file| catalog.same(file).count() == 1), "Kokoro has the same files");
+        assert_eq!(new.needs, ["llama.cpp"]);
+    }
+
+    #[test]
+    fn an_added_voice_brings_only_data_and_only_into_its_own_folder() {
+        let library = "onnxruntime-linux-x64-1.32.0/lib/libonnxruntime.so";
+        let names = [
+            "../x.gguf",
+            "/etc/x.gguf",
+            "",
+            "a/x.gguf",
+            library,
+            "libggml-cpu-haswell.so",
+            "x.gguf.so",
+            ".gguf",
+            "gguf",
+        ];
+        for name in names {
+            let mut voice = example();
+            voice.files[0].to = name.into();
+            assert!(Catalog::read().add(voice).is_err(), "{name}");
+            let mut voice = example();
+            let Speaks::Llama { model, .. } = &mut voice.speaks else { panic!() };
+            *model = name.into();
+            assert!(Catalog::read().add(voice).is_err(), "it would be read: {name}");
         }
         for change in [
             (|voice: &mut Entry| voice.files[0].unpack = true) as fn(&mut Entry),
             |voice| voice.files[0].from = "http://example.com/x".into(),
             |voice| voice.files[0].sha256 = "1".into(),
             |voice| voice.licenses.clear(),
-            |voice| voice.needs = vec!["something".into()],
+            |voice| voice.id = "../llama-b13759".into(),
+            |voice| voice.id = "kokoro".into(),
+            |voice| voice.id = "listening".into(),
         ] {
-            let mut bad = voice.clone();
-            change(&mut bad);
-            assert!(catalog.add(bad).is_err());
+            let mut voice = example();
+            change(&mut voice);
+            assert!(Catalog::read().add(voice).is_err());
         }
+        // Whatever it asks for, it gets only the engine of its kind.
+        let mut voice = example();
+        voice.needs = vec!["something".into()];
+        let mut catalog = Catalog::read();
         catalog.add(voice).unwrap();
-        assert!(catalog.voice("kokoro-m").is_some());
+        assert_eq!(catalog.voice("kokoro-m").unwrap().needs, ["llama.cpp"]);
+    }
+
+    fn empty(name: &str) -> Store {
+        let root = std::env::temp_dir().join(format!("voice-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        Store { root }
     }
 
     #[test]
-    fn the_example_in_the_readme_can_be_added() {
-        let readme = include_str!("../README.md");
-        let example = readme.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    fn only_a_file_with_the_right_checksum_gets_its_name() {
+        let store = empty("sums");
+        // The checksum of "abc", from the standard.
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let file = Source { to: "a/x.gguf".into(), from: String::new(), bytes: 3, sha256: sum.into(), unpack: false };
+        for (content, fine) in [("abd", false), ("ab", false), ("abc", true)] {
+            let (one, two) = (store.part(&file).unwrap(), store.part(&file).unwrap());
+            assert_ne!(one, two, "two windows write two files");
+            fs::write(&one, content).unwrap();
+            assert_eq!(store.finish(&file, &one).is_ok(), fine, "{content}");
+            assert_eq!(store.has(&file), fine);
+        }
+        fs::remove_dir_all(store.root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_another_voice_has_is_copied_and_each_is_removed_alone() {
+        let store = empty("copies");
         let mut catalog = Catalog::read();
-        catalog.add(serde_json::from_str(example).unwrap()).unwrap();
-        let (new, known) = (catalog.pack("kokoro-m").unwrap(), catalog.pack("kokoro").unwrap());
-        let sums = |pack: &Pack| pack.files.iter().map(|file| file.sha256.clone()).collect::<Vec<_>>();
-        assert_eq!(sums(&new), sums(&known), "it is Kokoro with another voice");
+        let kokoro = catalog.voices.iter_mut().find(|voice| voice.id == "kokoro").unwrap();
+        let mut added = example();
+        for (index, content) in ["one", "two"].into_iter().enumerate() {
+            let sum: String = Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect();
+            kokoro.files[index].sha256.clone_from(&sum);
+            added.files[index].sha256 = sum;
+            let path = store.path(&kokoro.files[index].to);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        catalog.add(added).unwrap();
+        let files = catalog.voice("kokoro-m").unwrap().files.clone();
+        let pack = Pack { files: files.clone(), ..Pack::default() };
+        store.install(&catalog, &pack, &mut |_, _| {}).unwrap();
+        assert_eq!(fs::read(store.path(&files[1].to)).unwrap(), b"two");
+        store.remove(&catalog, "kokoro-m").unwrap();
+        assert!(files.iter().all(|file| !store.has(file)));
+        assert!(catalog.voice("kokoro").unwrap().files.iter().all(|file| store.has(file)), "the shared model stays");
+        fs::remove_dir_all(store.root).unwrap();
     }
 
     #[test]

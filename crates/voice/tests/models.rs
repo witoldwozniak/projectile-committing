@@ -23,7 +23,7 @@ fn store() -> Store {
 
 fn install(what: &str) -> Store {
     let store = store();
-    store.install(&Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+    store.install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
     store
 }
 

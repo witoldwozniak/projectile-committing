@@ -67,7 +67,8 @@ speaks like that recording of its own. No voice is copied from a person.
 ## Adding a voice
 
 Any model that `llama-server` can speak with works, and other voices of the models above. Copy a description like this one
-and choose "Add a voice from the clipboard" in the voice settings. `voices.json` has more examples.
+and choose "Add a voice from the clipboard" in the voice settings. `voices.json` has more
+examples, with folders in the names, which an added voice doesn't have.
 
 ```json
 {
@@ -76,8 +77,8 @@ and choose "Add a voice from the clipboard" in the voice settings. `voices.json`
   "language": "en",
   "speaks": {
     "llama": {
-      "model": "Kokoro-82M-GGUF/Kokoro-82M-F32.gguf",
-      "sound": "Kokoro-82M-GGUF/mmproj-Kokoro-82M-F16.gguf",
+      "model": "Kokoro-82M-F32.gguf",
+      "sound": "mmproj-Kokoro-82M-F16.gguf",
       "voice": "am_michael",
       "language": "en"
     }
@@ -85,16 +86,15 @@ and choose "Add a voice from the clipboard" in the voice settings. `voices.json`
   "licenses": [
     { "name": "Apache-2.0", "of": "Kokoro 82M", "url": "https://www.apache.org/licenses/LICENSE-2.0" }
   ],
-  "needs": ["llama.cpp"],
   "files": [
     {
-      "to": "Kokoro-82M-GGUF/Kokoro-82M-F32.gguf",
+      "to": "Kokoro-82M-F32.gguf",
       "from": "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/Kokoro-82M-F32.gguf",
       "bytes": 61774240,
       "sha256": "be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e"
     },
     {
-      "to": "Kokoro-82M-GGUF/mmproj-Kokoro-82M-F16.gguf",
+      "to": "mmproj-Kokoro-82M-F16.gguf",
       "from": "https://huggingface.co/ggml-org/Kokoro-82M-GGUF/resolve/ed4a98eab16351c7d803ff011e88267a5b036666/mmproj-Kokoro-82M-F16.gguf",
       "bytes": 208456512,
       "sha256": "071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d"
@@ -103,7 +103,10 @@ and choose "Add a voice from the clipboard" in the voice settings. `voices.json`
 }
 ```
 
-Files come over https, and each needs its checksum. A description can't bring a program of its own.
+Files come over https, and each needs its checksum. They get plain names in a folder of the voice's own, and only kinds
+that the engine reads as data: `.gguf`, and `.json`, `.safetensors` or `.onnx` for the models that run in this program. So
+a description can't bring a program, and removing the voice leaves the files of the others alone. A file that another
+voice has already is copied and not downloaded again.
 
 ## Work on it
 

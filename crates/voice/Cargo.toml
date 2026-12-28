@@ -17,6 +17,8 @@ libc = "0.2"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-20"] }
 ptts = { version = "0.10", features = ["hf"] }
 rand = "0.9"
+# The same Rune as in the workspace.
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rustfft = "6"
 serde.workspace = true
 serde_json.workspace = true

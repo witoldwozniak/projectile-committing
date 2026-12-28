@@ -3300,6 +3300,7 @@ dependencies = [
  "ort",
  "ptts",
  "rand",
+ "rune-dbus",
  "rustfft",
  "serde",
  "serde_json",

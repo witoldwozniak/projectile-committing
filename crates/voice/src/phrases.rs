@@ -10,6 +10,7 @@ use voice_wire::{Doing, Reading};
 #[serde(deny_unknown_fields)]
 struct Phrases {
     on_screen: String,
+    more: String,
     approval: String,
     question: String,
     doing: BTreeMap<Doing, String>,
@@ -38,10 +39,13 @@ pub fn doing(language: &str, doing: Doing) -> (&'static str, String) {
 
 pub fn reading(language: &str, what: &Reading) -> (&'static str, String) {
     let (language, phrases) = phrases(language);
-    let text = match what {
-        Reading::Approval { of } => phrases.approval.replace("{}", of),
-        Reading::Question { text } => phrases.question.replace("{}", text),
+    let (mut text, cut) = match what {
+        Reading::Approval { of, cut } => (phrases.approval.replace("{}", of), *cut),
+        Reading::Question { text, cut } => (phrases.question.replace("{}", text), *cut),
     };
+    if cut {
+        text = format!("{text}. {}", phrases.more);
+    }
     (language, text)
 }
 
@@ -57,6 +61,8 @@ mod tests {
             }
             assert!(phrases.approval.contains("{}") && phrases.question.contains("{}"), "{language}");
         }
+        let cut = Reading::Approval { of: "cargo publish".into(), cut: true };
+        assert!(reading("en", &cut).1.ends_with("cargo publish. There is more of it on the screen."));
         assert_eq!(doing("de", Doing::Running), ("en", "I'm running a command.".into()));
     }
 }

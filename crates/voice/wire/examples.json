@@ -1,13 +1,13 @@
 {
   "ask": [
-    { "ask": "listen" },
+    { "ask": "listen", "to": "1 ses_first" },
     { "ask": "stop" },
     { "ask": "hold", "down": true },
-    { "ask": "answer", "id": "msg_1", "text": "The tests pass. " },
-    { "ask": "answer_done", "id": "msg_1" },
+    { "ask": "answer", "answer": "msg_1", "part": 0, "text": "The tests pass. " },
+    { "ask": "answer_done", "answer": "msg_1", "part": 0 },
     { "ask": "idle" },
     { "ask": "doing", "what": "running" },
-    { "ask": "read", "what": { "approval": { "of": "cargo publish" } } },
+    { "ask": "read", "what": { "approval": { "of": "cargo publish", "cut": false } } },
     { "ask": "quiet" },
     {
       "ask": "choose",
@@ -42,9 +42,11 @@
       ]
     },
     { "tell": "state", "state": "listening" },
-    { "tell": "turn", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" } },
+    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" } },
     { "tell": "interrupted", "heard": { "answer": "msg_1", "text": "The tests" } },
     { "tell": "went_on" },
+    { "tell": "too_long" },
+    { "tell": "locked" },
     { "tell": "installing", "what": "phonon", "done": 1000, "total": 64512352 },
     { "tell": "problem", "text": "Hex isn't running, and it writes down what you say. Start it and try again." }
   ]

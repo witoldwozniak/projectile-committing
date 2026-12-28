@@ -48,6 +48,10 @@ pub enum Do {
     Forget {
         line: u64,
     },
+    /// Opens or closes the microphone. Nothing is heard while it is closed.
+    Microphone {
+        open: bool,
+    },
 }
 
 /// What was heard in 10 ms.
@@ -62,7 +66,12 @@ pub struct Talk {
     policy: Policy,
     choices: Choices,
     pub todo: Vec<Do>,
-    open: bool,
+    /// The thread that is talked with, as [`Talk::listen`] got it. None: nobody is listened to.
+    to: Option<String>,
+    /// Whether the microphone is open.
+    ears: bool,
+    /// The user talked for as long as a turn may be, and is asked before it goes on.
+    paused: bool,
     told: State,
     /// How long it takes until what is played can be heard, in frames.
     delay: usize,
@@ -74,14 +83,19 @@ pub struct Talk {
     voiced: usize,
     speaks: bool,
     turn: Option<Turn>,
+    /// What was said and is over, while it is being written down. Nothing can be added to it.
+    said: Vec<Said>,
     /// Counts turns and pauses, so that an answer that comes too late is known.
     count: u64,
     /// The user had their say, and nothing has come back.
     waits: bool,
 
     writing: Option<Answer>,
-    /// Answers that nothing more is said of.
-    over: BTreeSet<String>,
+    /// Pieces of answers that are complete, and answers that nobody wants to hear more of.
+    complete: BTreeSet<Piece>,
+    dropped: BTreeSet<String>,
+    /// The newest answer.
+    newest: Option<String>,
     /// What is said now, and after it.
     lines: VecDeque<Line>,
     /// What was said of the answer that is being read.
@@ -97,7 +111,22 @@ pub struct Talk {
     quiet: usize,
 }
 
+/// One text of an answer. Between two of them the agent works.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Piece {
+    answer: String,
+    part: usize,
+}
+
+struct Said {
+    number: u64,
+    to: String,
+    over: Option<Heard>,
+}
+
 struct Turn {
+    /// The thread that was open when it began.
+    to: String,
     sound: Vec<f32>,
     /// Frames of silence at the end.
     silent: usize,
@@ -112,7 +141,7 @@ struct Turn {
 }
 
 struct Answer {
-    id: String,
+    piece: Piece,
     sentences: Sentences,
     text: String,
 }
@@ -142,17 +171,22 @@ impl Talk {
             policy,
             choices,
             todo: Vec::new(),
-            open: false,
+            to: None,
+            ears: false,
+            paused: false,
             told: State::Off,
             delay,
             lead: VecDeque::new(),
             voiced: 0,
             speaks: false,
             turn: None,
+            said: Vec::new(),
             count: 0,
             waits: false,
             writing: None,
-            over: BTreeSet::new(),
+            complete: BTreeSet::new(),
+            dropped: BTreeSet::new(),
+            newest: None,
             lines: VecDeque::new(),
             heard: None,
             language: "en".into(),
@@ -167,20 +201,34 @@ impl Talk {
         &self.choices
     }
 
-    /// The microphone is open.
-    pub fn listen(&mut self) {
-        self.open = true;
+    /// Begins to listen for this thread, or goes on after a pause. `to` comes back with whatever is said from now on.
+    pub fn listen(&mut self, to: String) {
+        assert!(self.to.as_ref().is_none_or(|before| *before == to), "the other one is stopped first");
+        self.to = Some(to);
+        self.paused = false;
         self.quiet = 0;
+        // Where a key is held, the microphone opens with the key.
+        self.microphone(!self.choices.hold);
         self.tell_state();
     }
 
+    /// Ends the conversation. What the user had begun to say is still written down, and comes with the thread it was for.
     pub fn stop(&mut self) {
-        self.open = false;
-        self.turn = None;
-        (self.voiced, self.speaks) = (0, false);
-        self.lead.clear();
+        self.close_turn();
+        self.microphone(false);
+        self.to = None;
+        self.paused = false;
         self.quiet();
         self.tell_state();
+    }
+
+    fn microphone(&mut self, open: bool) {
+        (self.voiced, self.speaks) = (0, false);
+        self.lead.clear();
+        if self.ears != open {
+            self.ears = open;
+            self.todo.push(Do::Microphone { open });
+        }
     }
 
     /// Says nothing more of what it has.
@@ -200,6 +248,10 @@ impl Talk {
 
     pub fn choose(&mut self, choices: Choices) {
         let before = std::mem::replace(&mut self.choices, choices);
+        if before.hold != self.choices.hold && self.to.is_some() && !self.paused {
+            self.close_turn();
+            self.microphone(!self.choices.hold);
+        }
         if before.voices != self.choices.voices {
             self.say_again();
         }
@@ -218,42 +270,42 @@ impl Talk {
         self.ask_for_sound();
     }
 
+    /// The key was pressed or let go. Nothing that is heard after that belongs to the turn.
     pub fn hold(&mut self, down: bool) {
-        if !self.open {
+        if self.to.is_none() || !self.choices.hold || down == self.turn.is_some() {
             return;
         }
         if down {
-            match &mut self.turn {
-                Some(turn) => (turn.held, turn.writing) = (true, None),
-                None => self.begin_turn(true),
-            }
-        } else if self.turn.as_ref().is_some_and(|turn| turn.held) {
-            self.end_turn();
+            self.microphone(true);
+            self.begin_turn(true);
+        } else {
+            self.close_turn();
+            self.microphone(false);
         }
         self.tell_state();
     }
 
-    pub fn answer(&mut self, id: &str, text: &str) {
-        if !self.open || self.over.contains(id) {
+    /// More of the text `part` of an answer.
+    pub fn answer(&mut self, answer: &str, part: usize, text: &str) {
+        let piece = Piece { answer: answer.to_owned(), part };
+        if self.to.is_none() || self.dropped.contains(answer) || self.complete.contains(&piece) {
             return;
         }
-        if self.writing.as_ref().is_some_and(|answer| answer.id != id) {
-            let before = self.writing.as_ref().expect("it was there").id.clone();
-            self.answer_done(&before);
+        if let Some(before) = self.writing.as_ref().map(|writing| writing.piece.clone()).filter(|one| *one != piece) {
+            self.answer_done(&before.answer, before.part);
         }
+        self.newest = Some(answer.to_owned());
         self.doing = None;
-        let answer = self.writing.get_or_insert_with(|| Answer {
-            id: id.to_owned(),
-            sentences: Sentences::default(),
-            text: String::new(),
-        });
+        let answer =
+            self.writing.get_or_insert_with(|| Answer { piece, sentences: Sentences::default(), text: String::new() });
         answer.text.push_str(text);
         let sentences = answer.sentences.write(text);
         self.say(sentences);
     }
 
-    pub fn answer_done(&mut self, id: &str) {
-        if self.writing.as_ref().is_none_or(|answer| answer.id != id) {
+    pub fn answer_done(&mut self, answer: &str, part: usize) {
+        let piece = Piece { answer: answer.to_owned(), part };
+        if self.writing.as_ref().is_none_or(|writing| writing.piece != piece) {
             return;
         }
         let rest = self.writing.as_mut().map(|answer| answer.sentences.end()).unwrap_or_default();
@@ -263,7 +315,7 @@ impl Talk {
             let (language, text) = phrases::on_screen(&self.fallback());
             self.push(Kind::Aside, text, language.into(), None, self.lines.len());
         }
-        self.over.insert(answer.id);
+        self.complete.insert(piece);
         // An answer without a word, such as one that failed, leaves nothing to wait for.
         self.waits &= !self.lines.is_empty();
         self.tell_state();
@@ -283,11 +335,11 @@ impl Talk {
 
     /// Says what the agent waits for, before anything else.
     pub fn read(&mut self, what: &Reading) {
-        if !self.open {
+        if self.to.is_none() {
             return;
         }
         let known = match what {
-            Reading::Question { text } => language::of(text).map(str::to_owned),
+            Reading::Question { text, .. } => language::of(text).map(str::to_owned),
             Reading::Approval { .. } => None,
         };
         let (language, text) = phrases::reading(&known.unwrap_or_else(|| self.fallback()), what);
@@ -311,11 +363,15 @@ impl Talk {
 
     /// What was said, in letters.
     pub fn written(&mut self, number: u64, text: Result<String, String>) {
-        if self.turn.as_ref().is_none_or(|turn| turn.writing != Some(number)) {
+        let said = if let Some(at) = self.said.iter().position(|said| said.number == number) {
+            self.said.remove(at)
+        } else if self.turn.as_ref().is_some_and(|turn| turn.writing == Some(number)) {
+            let turn = self.turn.take().expect("it is being written down");
+            Said { number, to: turn.to, over: turn.over }
+        } else {
             // They went on talking, so this was only the beginning.
             return;
-        }
-        let turn = self.turn.take().expect("it is being written down");
+        };
         let text = match text {
             Ok(text) => text.trim().to_owned(),
             Err(why) => {
@@ -323,30 +379,48 @@ impl Talk {
                 String::new()
             }
         };
-        if text.chars().any(char::is_alphanumeric) {
-            if let Some(heard) = &turn.over {
-                self.over.insert(heard.answer.clone());
-                if self.writing.as_ref().is_some_and(|answer| answer.id == heard.answer) {
-                    self.writing = None;
-                }
-                let id = heard.answer.clone();
-                self.forget(|line| line.kind == Kind::Answer(id.clone()));
+        if !text.chars().any(char::is_alphanumeric) {
+            self.was_no_one(said.over);
+            self.tell_state();
+            return;
+        }
+        if self.to.as_ref() == Some(&said.to) {
+            if let Some(heard) = &said.over {
+                self.drop_answer(&heard.answer.clone());
             }
             // What was read out and talked over isn't repeated either.
             self.forget(|line| line.kind == Kind::Aside && line.played > 0);
             self.heard = None;
             self.waits = true;
-            self.todo.push(Do::Tell(Tell::Turn { text, heard: turn.over }));
-        } else if turn.over.is_some() || !self.lines.is_empty() {
-            // It was no one. The sentence that was cut off is said from its beginning.
-            if let Some(line) = self.lines.front_mut() {
-                line.played = 0;
-            }
-            if turn.over.is_some() {
-                self.todo.push(Do::Tell(Tell::WentOn));
-            }
         }
+        self.todo.push(Do::Tell(Tell::Turn { to: said.to, text, heard: said.over }));
         self.tell_state();
+    }
+
+    /// The sentence that was cut off for nothing is said from its beginning.
+    fn was_no_one(&mut self, over: Option<Heard>) {
+        // Unless somebody talks again already. Then it is that turn which has cut it off.
+        if let Some(next) =
+            self.said.first_mut().map(|said| &mut said.over).or(self.turn.as_mut().map(|turn| &mut turn.over))
+        {
+            *next = next.take().or(over);
+            return;
+        }
+        if let Some(line) = self.lines.front_mut() {
+            line.played = 0;
+        }
+        if over.is_some() {
+            self.todo.push(Do::Tell(Tell::WentOn));
+        }
+    }
+
+    /// Nobody wants to hear more of this answer, whatever still comes of it.
+    fn drop_answer(&mut self, answer: &str) {
+        self.dropped.insert(answer.to_owned());
+        if self.writing.as_ref().is_some_and(|writing| writing.piece.answer == answer) {
+            self.writing = None;
+        }
+        self.forget(|line| line.kind == Kind::Answer(answer.to_owned()));
     }
 
     /// More sound for a line, at [`SPEAKS`].
@@ -378,19 +452,28 @@ impl Talk {
     /// The next 10 ms that were heard.
     pub fn frame(&mut self, heard: &Frame) {
         assert_eq!(heard.sound.len(), HEARD_FRAME);
-        if self.open {
+        if self.ears {
             self.hear(heard);
         }
-        let calm = self.turn.is_none() && self.lines.is_empty();
+        self.tell_state();
+    }
+
+    /// Passes 10 ms, which are counted by what is played.
+    fn wait(&mut self) {
+        let calm = !self.is_interrupted() && self.lines.is_empty();
         self.quiet = if calm { self.quiet + 1 } else { 0 };
-        if self.open && calm && self.quiet >= frames(self.policy.doing_after) {
+        if self.to.is_some() && calm && !self.paused && self.quiet >= frames(self.policy.doing_after) {
             self.quiet = 0;
             if let Some(what) = self.doing.take() {
                 let (language, text) = phrases::doing(&self.fallback(), what);
                 self.push(Kind::Aside, text, language.into(), None, 0);
             }
         }
-        self.tell_state();
+    }
+
+    /// Whether the user has the word, so that nothing is said.
+    fn is_interrupted(&self) -> bool {
+        self.turn.is_some() || !self.said.is_empty()
     }
 
     fn hear(&mut self, heard: &Frame) {
@@ -411,10 +494,15 @@ impl Talk {
             return;
         };
         turn.sound.extend_from_slice(heard.sound);
+        if turn.sound.len() >= frames(self.policy.longest_turn) * HEARD_FRAME {
+            // It ends once, and nothing more is heard until the user wants it.
+            self.close_turn();
+            self.microphone(false);
+            self.paused = !self.choices.hold;
+            self.todo.push(Do::Tell(Tell::TooLong));
+            return;
+        }
         if turn.held {
-            if turn.sound.len() >= frames(self.policy.longest_turn) * HEARD_FRAME {
-                self.end_turn();
-            }
             return;
         }
         if self.speaks {
@@ -440,17 +528,19 @@ impl Talk {
         }
         let pause = self.policy.pause(self.choices.patience);
         let needed = if turn.finished { pause.pause } else { pause.longest };
-        if turn.silent >= frames(needed) || turn.sound.len() >= frames(self.policy.longest_turn) * HEARD_FRAME {
+        if turn.silent >= frames(needed) {
             self.end_turn();
         }
     }
 
     fn begin_turn(&mut self, held: bool) {
-        let over = self.stop_speaking();
+        // Someone who talks again before it is written down has cut nothing off anew.
+        let over = if self.said.is_empty() { self.stop_speaking() } else { None };
         if let Some(heard) = &over {
             self.todo.push(Do::Tell(Tell::Interrupted { heard: heard.clone() }));
         }
         self.turn = Some(Turn {
+            to: self.to.clone().expect("the microphone is open for someone"),
             sound: self.lead.iter().copied().collect(),
             silent: 0,
             pause: None,
@@ -461,17 +551,38 @@ impl Talk {
         });
     }
 
+    /// They seem to have finished. If they go on, it is still the same turn.
     fn end_turn(&mut self) {
         self.count += 1;
         let turn = self.turn.as_mut().expect("someone is talking");
         turn.writing = Some(self.count);
-        turn.held = false;
         self.todo.push(Do::Write { turn: self.count, sound: turn.sound.clone() });
+    }
+
+    /// The turn is over for good.
+    fn close_turn(&mut self) {
+        let Some(turn) = self.turn.take() else { return };
+        if turn.sound.is_empty() {
+            // The key was only touched.
+            self.was_no_one(turn.over);
+            return;
+        }
+        let number = turn.writing.unwrap_or_else(|| {
+            self.count += 1;
+            self.todo.push(Do::Write { turn: self.count, sound: turn.sound });
+            self.count
+        });
+        self.said.push(Said { number, to: turn.to, over: turn.over });
     }
 
     /// How much of the answer was heard, if it is being read. It isn't played on while there is a turn.
     fn stop_speaking(&self) -> Option<Heard> {
-        let mut heard = self.heard.clone();
+        let read = |answer: &str| {
+            self.writing.as_ref().is_some_and(|writing| writing.piece.answer == answer)
+                || self.lines.iter().any(|line| line.kind == Kind::Answer(answer.to_owned()))
+        };
+        // One that was heard to its end wasn't interrupted.
+        let mut heard = self.heard.clone().filter(|heard| read(&heard.answer));
         if let Some(line) = self.lines.front()
             && let Kind::Answer(id) = &line.kind
             && line.played > 0
@@ -494,7 +605,7 @@ impl Talk {
 
     fn say(&mut self, sentences: Vec<String>) {
         let Some(answer) = &self.writing else { return };
-        let id = answer.id.clone();
+        let id = answer.piece.answer.clone();
         let language = language::of(&answer.text).map_or_else(|| self.fallback(), str::to_owned);
         for text in sentences {
             self.push(Kind::Answer(id.clone()), text, language.clone(), None, self.lines.len());
@@ -543,12 +654,11 @@ impl Talk {
     }
 
     fn end_answers(&mut self) {
-        if let Some(answer) = self.writing.take() {
-            self.over.insert(answer.id);
-        }
+        self.writing = None;
+        self.dropped.extend(self.newest.take());
         for line in &self.lines {
             if let Kind::Answer(id) = &line.kind {
-                self.over.insert(id.clone());
+                self.dropped.insert(id.clone());
             }
         }
     }
@@ -569,8 +679,9 @@ impl Talk {
     pub fn play(&mut self, out: &mut [f32]) {
         assert_eq!(out.len(), SPOKEN_FRAME);
         out.fill(0.0);
+        self.wait();
         let mut filled = 0;
-        while filled < out.len() && self.turn.is_none() {
+        while filled < out.len() && !self.is_interrupted() {
             if self.gap > 0 {
                 let silent = self.gap.min(out.len() - filled);
                 self.gap -= silent;
@@ -609,12 +720,6 @@ impl Talk {
 
     fn was_heard(&mut self, line: Line) {
         let Kind::Answer(id) = line.kind else { return };
-        let goes_on = self.writing.as_ref().is_some_and(|answer| answer.id == id)
-            || self.lines.iter().any(|line| line.kind == Kind::Answer(id.clone()));
-        if !goes_on {
-            self.heard = None;
-            return;
-        }
         if self.heard.as_ref().is_none_or(|heard| heard.answer != id) {
             self.heard = Some(Heard { answer: id, text: String::new() });
         }
@@ -624,11 +729,13 @@ impl Talk {
     fn tell_state(&mut self) {
         let speaking = self.lines.front().is_some_and(|line| !line.sound.is_empty());
         let state = match &self.turn {
-            _ if !self.open && self.lines.is_empty() => State::Off,
+            _ if self.to.is_none() && self.lines.is_empty() => State::Off,
             Some(turn) if turn.writing.is_none() => State::Hearing,
             Some(_) => State::Thinking,
+            None if !self.said.is_empty() => State::Thinking,
             None if speaking || (self.gap > 0 && !self.lines.is_empty()) => State::Speaking,
             None if self.waits || !self.lines.is_empty() => State::Thinking,
+            None if self.paused => State::Paused,
             None => State::Listening,
         };
         if state != self.told {

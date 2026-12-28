@@ -1,6 +1,7 @@
 {
   "en": {
     "on_screen": "The answer is on the screen.",
+    "more": "There is more of it on the screen.",
     "approval": "I need your approval on the screen: {}",
     "question": "I have a question. You can answer it on the screen: {}",
     "doing": {
@@ -14,6 +15,7 @@
   },
   "pl": {
     "on_screen": "Odpowiedź jest na ekranie.",
+    "more": "Reszta jest na ekranie.",
     "approval": "Potrzebuję twojej zgody na ekranie: {}",
     "question": "Mam pytanie. Możesz na nie odpowiedzieć na ekranie: {}",
     "doing": {

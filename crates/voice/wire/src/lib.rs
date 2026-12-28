@@ -15,22 +15,28 @@ pub use program::Program;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
-    /// Opens the microphone.
-    Listen,
-    /// Closes the microphone and stops the voice.
+    /// Begins to listen, or goes on after [`State::Paused`]. `to` names the thread, and comes back with whatever is said
+    /// from now on. Another thread needs [`Ask::Stop`] first.
+    Listen {
+        to: String,
+    },
+    /// Closes the microphone and stops the voice. What the user has begun to say still comes as a [`Tell::Turn`].
     Stop,
-    /// The key that is held to talk, instead of waiting for the end of a sentence.
+    /// The key that is held to talk, instead of waiting for the end of a sentence. The microphone is open only while it is
+    /// held.
     Hold {
         down: bool,
     },
-    /// More of an answer, as the agent wrote it.
+    /// More of an answer, as the agent wrote it. It can have several parts, with work between them.
     Answer {
-        id: String,
+        answer: String,
+        part: usize,
         text: String,
     },
-    /// Nothing more comes of it.
+    /// Nothing more comes of this part.
     AnswerDone {
-        id: String,
+        answer: String,
+        part: usize,
     },
     /// The agent has finished its work, so nothing more comes that was waited for.
     Idle,
@@ -92,9 +98,12 @@ pub enum Reading {
     Approval {
         /// Such as the command that wants to run.
         of: String,
+        /// Whether that is only its beginning.
+        cut: bool,
     },
     Question {
         text: String,
+        cut: bool,
     },
 }
 
@@ -113,8 +122,10 @@ pub enum Tell {
     State {
         state: State,
     },
-    /// What the user said, once they have finished. `heard` is there when they talked over an answer.
+    /// What the user said, once they have finished, with the `to` of the [`Ask::Listen`] that it began under. It can
+    /// come after that thread was left. `heard` is there when they talked over an answer.
     Turn {
+        to: String,
         text: String,
         heard: Option<Heard>,
     },
@@ -124,6 +135,10 @@ pub enum Tell {
     },
     /// It was no one after all, and the voice goes on.
     WentOn,
+    /// The user talked for longer than one turn may be. What they said is sent, and the microphone is closed.
+    TooLong,
+    /// The screen was locked, so the conversation has ended. It doesn't begin again by itself.
+    Locked,
     Installing {
         what: String,
         done: u64,
@@ -147,6 +162,8 @@ pub enum State {
     /// The user has finished, and nothing is there to be said yet.
     Thinking,
     Speaking,
+    /// The microphone is closed until the next [`Ask::Listen`].
+    Paused,
 }
 
 /// How much of an answer came out of the speaker.
@@ -271,7 +288,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 7));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 9));
     }
 
     #[test]

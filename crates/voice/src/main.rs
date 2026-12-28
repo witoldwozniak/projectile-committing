@@ -25,10 +25,8 @@ fn main() -> std::process::ExitCode {
         for line in stdin().lock().lines().map_while(Result::ok) {
             let event = match serde_json::from_str(&line) {
                 Ok(ask) => Event::Ask(ask),
-                Err(why) => {
-                    eprintln!("This can't be understood: {why}: {line}");
-                    continue;
-                }
+                // Without the line itself, which can hold what the agent wrote.
+                Err(why) => Event::Unknown(why.to_string()),
             };
             if asks.send(event).is_err() {
                 return;
