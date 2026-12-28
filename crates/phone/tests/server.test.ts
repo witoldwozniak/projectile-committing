@@ -2,10 +2,10 @@
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { request } from "node:http"
-import { connect } from "node:net"
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { type AddressInfo, connect, createServer } from "node:net"
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { World, until } from "./world.ts"
+import { ACCESS, World, health, until } from "./world.ts"
 
 setDefaultTimeout(60_000)
 
@@ -219,27 +219,75 @@ test("the program listens on this computer only, and its files are the user's", 
 	expect(readFileSync(join(data, "phones.json"), "utf8")).not.toContain(cookie.split("=")[1]!)
 })
 
-test("the tracker gets the window's token, and nothing of the browser's", async () => {
+test("the tracker gets the window's token, nothing of the browser's, and only after it proved who it is", async () => {
 	const { cookie } = await paired()
-	const got: Request[] = []
+	const signed: Request[] = []
+	let honest = false
 	const tracker = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch(request) {
-			got.push(request.clone() as Request)
-			return Response.json({ revision: 0, records: [] })
+			if (request.headers.has("authorization")) signed.push(request.clone() as Request)
+			const url = new URL(request.url)
+			if (url.pathname !== "/v1/health") return Response.json({ revision: 0, records: [] })
+			return honest ? health(url) : Response.json({ program: "projectile-committing-tracker", format: 1, history: "history_1", proof: "00".repeat(32) })
 		},
 	})
 	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
-	const none = await send(world.direct, "GET", "/v1/records", { cookie })
-	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The tracker isn't running on the computer."])
-	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${tracker.port}`, tokens: { window: "window-token", agents: "a", delivery: "d" } }))
-	const answer = await send(world.direct, "GET", "/v1/records?kind=task", { cookie, ...page(own()) })
-	expect(answer.status).toBe(200)
-	const headers = got[0]!.headers
-	expect([headers.get("authorization"), headers.get("origin"), headers.get("cookie")]).toEqual(["Bearer window-token", null, null])
-	expect(new URL(got[0]!.url).search).toBe("?kind=task")
+	const list = () => send(world.direct, "GET", "/v1/records?kind=task", { cookie, ...page(own()) })
+	const none = await list()
+	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The work tracker isn't running on the computer."])
+	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${tracker.port}`, ...ACCESS }))
+
+	const stranger = await list()
+	expect(stranger.status).toBe(502)
+	expect(JSON.parse(stranger.text).message).toContain("Another program answers where the work tracker should be.")
+	expect(signed).toEqual([])
+
+	honest = true
+	expect((await list()).status).toBe(200)
+	const [asked] = signed.filter((request) => new URL(request.url).search === "?kind=task")
+	const { headers } = asked!
+	expect([headers.get("authorization"), headers.get("origin"), headers.get("cookie")]).toEqual([`Bearer ${ACCESS.tokens.window}`, null, null])
 	await tracker.stop(true)
+	rmSync(file)
+})
+
+test("a change is said to be unsure when the tracker goes away in the middle of it, and a stream ends with the phone", async () => {
+	const { cookie, name } = await paired()
+	const stream = "GET /v1/changes?after=0"
+	const tracker = createServer((socket) => {
+		socket.on("error", () => {})
+		socket.on("data", async (data) => {
+			const head = data.toString()
+			const path = head.split(" ")[1]!
+			if (path.startsWith("/v1/health")) {
+				const text = await health(new URL(path, `http://127.0.0.1:${port}`)).text()
+				return socket.write(`HTTP/1.1 200 OK\r\ncontent-length: ${text.length}\r\n\r\n${text}`)
+			}
+			if (!head.startsWith(stream)) return socket.destroy()
+			socket.write("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n: here\n\n")
+		})
+	})
+	await new Promise<void>((done) => tracker.listen(0, "127.0.0.1", done))
+	const { port } = tracker.address() as AddressInfo
+	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
+	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${port}`, ...ACCESS }))
+	const change = await send(world.direct, "PUT", "/v1/records/issue_1", { cookie, ...page(own()) }, "{}")
+	expect([change.status, JSON.parse(change.text).error]).toEqual([502, "unsure"])
+
+	const open = await fetch(`${world.direct}/v1/changes?after=0`, { headers: { cookie } })
+	const reader = open.body!.getReader()
+	expect(new TextDecoder().decode((await reader.read()).value)).toContain(": here")
+	const start = Date.now()
+	expect(world.command("remove", name).ok).toBe(true)
+	for (;;) {
+		const { done } = await reader.read().catch(() => ({ done: true }))
+		if (done) break
+	}
+	expect(Date.now() - start).toBeLessThan(2000)
+	tracker.close()
+	rmSync(file)
 })
 
 test("a large or a slow request doesn't hold the program up", async () => {

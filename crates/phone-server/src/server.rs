@@ -8,6 +8,7 @@
 //! 5. Only the calls in `calls.rs` go on, as new requests with nothing of the phone's in them but the call.
 
 use std::convert::Infallible;
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -25,7 +26,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tracker::http::{self as line, Broken};
+use types::tracker::{Access, FORMAT};
 
 use crate::address::Addresses;
 use crate::calls::{self, Care};
@@ -69,14 +72,16 @@ pub struct Server {
 }
 
 /// The content of an answer: whole, or in pieces as they come.
+type Pieces = mpsc::Receiver<io::Result<Frame<Bytes>>>;
+
 pub enum Content {
     Whole(Full<Bytes>),
-    Pieces(mpsc::Receiver<Result<Frame<Bytes>, hyper::Error>>),
+    Pieces(Pieces),
 }
 
 impl Body for Content {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = io::Error;
 
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         match self.get_mut() {
@@ -156,18 +161,6 @@ async fn small<T: DeserializeOwned>(body: Incoming) -> Result<T, No> {
 struct Pair {
     code: String,
     name: String,
-}
-
-/// `tracker.json`, as far as it is needed (format/tracker/access.json).
-#[derive(Deserialize)]
-struct Tracker {
-    url: String,
-    tokens: Tokens,
-}
-
-#[derive(Deserialize)]
-struct Tokens {
-    window: String,
 }
 
 impl Server {
@@ -348,10 +341,11 @@ impl Server {
         let headers = request.headers().clone();
         let body = whole(request.into_body(), LARGE).await?;
 
-        let (name, host, auth) = if to_tracker {
-            let (host, auth) = self.tracker()?;
-            ("The tracker", host, Some(auth))
-        } else {
+        if to_tracker {
+            let path = if query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
+            return self.ask_tracker(method, path, body, phone).await;
+        }
+        let (name, host, auth) = {
             // Above a project only names are shown, and only on the way up or where the settings are.
             let above = (path == "/api/fs/list").then(|| calls::listed(&query)).flatten();
             let named = match &above {
@@ -443,8 +437,73 @@ impl Server {
         Ok(answer)
     }
 
+    /// Asks the tracker with the window's token, which goes out only after the tracker has proved that it is the one.
+    async fn ask_tracker(&self, method: Method, path: String, body: Bytes, phone: Phone) -> Result<Answer, No> {
+        let access = self.tracker()?;
+        let body = String::from_utf8(body.into()).map_err(|_| no(StatusCode::BAD_REQUEST, "This isn't text."))?;
+        let reads = method == Method::GET;
+        let stream = path.starts_with("/v1/changes");
+        let (head, asked) = oneshot::channel();
+        let (pieces, rest) = mpsc::channel(8);
+        // The connection waits for each line, so it gets a thread. That ends with the next line after nobody listens any
+        // more, and the tracker says something every 15 seconds.
+        std::thread::spawn(move || {
+            let answered = line::open(&access).and_then(|(line, health)| {
+                if let Some(problem) = other_format(&health) {
+                    return Ok(Err(problem));
+                }
+                line.call(&access.tokens.window, method.as_str(), &path, &body).map(Ok)
+            });
+            let answer = match answered {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(problem)) => return head.send(Err((problem, false))).unwrap_or(()),
+                Err(problem) => {
+                    let midway = matches!(problem, Broken::Midway(_));
+                    return head.send(Err((problem.to_string(), midway))).unwrap_or(());
+                }
+            };
+            if head.send(Ok(answer.status)).is_err() {
+                return;
+            }
+            for line in answer.lines() {
+                let piece = line.map(|line| Frame::data(Bytes::from(line + "\n")));
+                let broke = piece.is_err();
+                if pieces.blocking_send(piece).is_err() || broke {
+                    return;
+                }
+            }
+        });
+        let status = match asked.await.unwrap_or_else(|_| Err(("It stopped.".into(), true))) {
+            // The page would take this for its own sign-in.
+            Ok(401) => Err(("The work tracker refused the token in tracker.json.".to_owned(), false)),
+            Ok(status) => Ok(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY)),
+            Err(problem) => Err(problem),
+        };
+        let status = match status {
+            Ok(status) => status,
+            Err((problem, midway)) => {
+                eprintln!("{problem}");
+                // The change may have been made, and the phone tells the user that.
+                let error = if midway && !reads { "unsure" } else { "unreachable" };
+                let text = json!({ "error": error, "message": problem }).to_string();
+                return Ok(data(StatusCode::BAD_GATEWAY, "application/json", Content::Whole(Full::new(text.into()))));
+            }
+        };
+        if status == StatusCode::NO_CONTENT {
+            return Ok(data(status, "application/json", Content::Whole(Full::default())));
+        }
+        let mime = if stream && status == StatusCode::OK { "text/event-stream" } else { "application/json" };
+        let mut answer = data(status, mime, Content::Pieces(self.while_paired(Content::Pieces(rest), phone)));
+        answer.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+        Ok(answer)
+    }
+
     /// Hands `body` on in pieces, and breaks off at once when `phone` is removed.
-    fn while_paired(&self, mut body: Incoming, phone: Phone) -> mpsc::Receiver<Result<Frame<Bytes>, hyper::Error>> {
+    fn while_paired<B>(&self, mut body: B, phone: Phone) -> Pieces
+    where
+        B: Body<Data = Bytes> + Send + Unpin + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>> + Send,
+    {
         let (pieces, receiver) = mpsc::channel(8);
         let mut changes = self.phones().changes();
         let phones = self.phones.clone();
@@ -458,7 +517,7 @@ impl Server {
                     changed = changes.changed() => if changed.is_err() { return },
                     () = pieces.closed() => return,
                     frame = body.frame() => match frame {
-                        Some(frame) => if pieces.send(frame).await.is_err() { return },
+                        Some(frame) => if pieces.send(frame.map_err(io::Error::other)).await.is_err() { return },
                         None => return,
                     },
                 }
@@ -467,17 +526,24 @@ impl Server {
         receiver
     }
 
-    /// The tracker's host and the window's token. The file is read each time, because it is a new one after a restart.
-    fn tracker(&self) -> Result<(String, String), No> {
-        let missing = || no(StatusCode::BAD_GATEWAY, "The tracker isn't running on the computer.");
-        let found = files::read::<Tracker>(&self.tracker).map_err(|problem| {
+    /// Where the tracker is, and how to sign in. The file is read each time, because it is a new one after a restart.
+    fn tracker(&self) -> Result<Access, No> {
+        let missing = || no(StatusCode::BAD_GATEWAY, "The work tracker isn't running on the computer.");
+        let found = files::read(&self.tracker).map_err(|problem| {
             eprintln!("{problem}");
             missing()
         })?;
-        let found = found.ok_or_else(missing)?;
-        let host = found.url.strip_prefix("http://").map(|host| host.trim_end_matches('/').to_owned());
-        Ok((host.ok_or_else(missing)?, format!("Bearer {}", found.tokens.window)))
+        found.ok_or_else(missing)
     }
+}
+
+/// Why this program can't go on with a tracker that answered `health`.
+fn other_format(health: &str) -> Option<String> {
+    let format = serde_json::from_str::<Value>(health).unwrap_or_default()["format"].as_u64();
+    let wrong = format != Some(FORMAT.into());
+    wrong.then(|| {
+        "The work tracker speaks another version of the format than this program. Update the older one.".into()
+    })
 }
 
 fn kept_settings(file: &std::path::Path) -> Result<Option<types::Settings>, No> {
