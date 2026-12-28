@@ -1,0 +1,42 @@
+{
+	"$schema": "https://opencode.ai/config.json",
+	"default_agent": "coordinator",
+	"update": "disable",
+	"share": "disabled",
+	"instructions": [
+		"~/.config/opencode/AGENTS.md",
+		"~/.local/share/command-center-team/project/AGENTS.md",
+		"~/.local/share/command-center-team/project/CLAUDE.md"
+	],
+	"plugins": [
+		{
+			"package": "./pull-requests",
+			"options": {
+				"base": "main",
+				"check": "check.yml",
+				"rounds": 3
+			}
+		},
+		{ "package": "./canvas", "options": { "panes": 6 } }
+	],
+	"permissions": [
+		{ "action": "review_pull", "resource": "*", "effect": "deny" },
+		{ "action": "merge_pull", "resource": "*", "effect": "deny" },
+		{ "action": "shell", "resource": "gh pr merge *", "effect": "deny" },
+		{ "action": "shell", "resource": "gh pr review *", "effect": "deny" },
+		{ "action": "shell", "resource": "gh release *", "effect": "deny" },
+		{ "action": "shell", "resource": "gh -*pr merge*", "effect": "deny" },
+		{ "action": "shell", "resource": "gh -*pr review*", "effect": "deny" },
+		{ "action": "shell", "resource": "gh -*release *", "effect": "deny" },
+		{ "action": "shell", "resource": "gh pr -*merge*", "effect": "deny" },
+		{ "action": "shell", "resource": "gh pr -*review*", "effect": "deny" },
+		{ "action": "shell", "resource": "git push * main", "effect": "deny" },
+		{ "action": "shell", "resource": "git push * main *", "effect": "deny" },
+		{ "action": "shell", "resource": "git push *:main", "effect": "deny" },
+		{ "action": "shell", "resource": "git push *:main *", "effect": "deny" },
+		{ "action": "shell", "resource": "git push *refs/heads/main*", "effect": "deny" },
+		{ "action": "shell", "resource": "git push *--tags*", "effect": "deny" },
+		{ "action": "shell", "resource": "git tag *", "effect": "deny" },
+		{ "action": "shell", "resource": "pass-cli *", "effect": "deny" }
+	]
+}

@@ -1,0 +1,18 @@
+{
+	"name": "command-center-team",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "bun start.ts",
+		"install-app": "bun install.ts",
+		"check": "tsc --noEmit && bun test"
+	},
+	"dependencies": {
+		"@opencode/cli-linux-x64": "2.6.7"
+	},
+	"devDependencies": {
+		"@opencode/plugin": "2.6.7",
+		"@types/bun": "1.3.14",
+		"typescript": "5.9.3"
+	}
+}

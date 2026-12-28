@@ -1,0 +1,109 @@
+# The team
+
+Three roles that work on this repository through the command center. You talk to the **coordinator**. It hands the work
+to a **builder**, who opens a pull request, and to a **reviewer**, who reads it with fresh eyes. The coordinator merges
+it when the reviewer has approved and the tests have passed. Nobody waits for you on the way.
+
+Every commit, review and merge names the role and the conversation it came from.
+
+OpenCode runs the agents. This folder only holds their instructions, their tools and a start script.
+
+## Set it up
+
+On the computer where you'll use it, Linux with an x64 processor:
+
+1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, `git`, `gh`
+   and `pass-cli`. In this folder, run `bun install`.
+2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
+   only, with these permissions and no others (GitHub adds *Metadata* by itself):
+
+   | Permission | Access | For |
+   |---|---|---|
+   | Contents | Read and write | Pushing branches, merging |
+   | Pull requests | Read and write | Opening and reviewing pull requests |
+   | Actions | Read | Seeing whether the tests passed |
+
+   Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` with a field `token`. The start
+   script reads it from there and doesn't write it down.
+3. **Models.** Run `bun start connect` once for each provider and pick it from the list:
+   - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
+     *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
+     provider itself with its key instead.
+     OpenCode saves these sign-ins and keys unencrypted, in a file that only your user can read.
+   - **Claude Agent**, for a Claude subscription. It uses the Claude Code on this computer, 2.1.248 or newer, so run
+     `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
+     providers, because "Only your providers" blocks this one.
+
+4. **The app.** Run `bun run install-app`. It builds the window, which takes several minutes the first time, and puts
+   **Command center** in the app menu.
+
+## Use it
+
+Open **Command center** from the app menu. It starts the team and opens the start screen, with the team's project in the
+taskbar. Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
+taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
+
+Pick a model under the text box, then write what you want done. The coordinator shows you what it talks about on the
+canvas beside the chat, and each builder and reviewer has a canvas in its own thread. The builder and the reviewer use the coordinator's
+model. When you close the window, the team finishes what it's working on and then ends. Opening the app before that
+brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
+running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
+shows in a window, such as a Proton Pass that is signed out.
+
+The app is a copy in `~/.local/share/command-center-team/app`. After a `git pull`, run `bun install` and
+`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.command-center.desktop` in
+`~/.local/share/applications`, and `dev.witoldwozniak.command-center.svg` in
+`~/.local/share/icons/hicolor/scalable/apps`.
+
+To run this folder as it is instead, install the window with `cargo install --path .. --locked` and start the team in a
+terminal:
+
+```sh
+bun start          # the start screen, with the team's project in the taskbar
+bun start --new    # a new conversation with the coordinator
+bun start stop     # stops the team, also one that was started from the app menu
+```
+
+There, the team keeps running when you close the window, and the terminal shows what each conversation has cost. A
+subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. Only one team runs at a time: a second
+start opens a window of the one that runs.
+
+Everything the team keeps is in `~/.local/share/command-center-team`: its own copy of the repository, its conversations,
+OpenCode's sign-ins, and the server's log in `server.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+
+The team follows this repository's `CLAUDE.md` and your own `~/.config/opencode/AGENTS.md`. An `opencode.json` or
+`.opencode` folder in the repository doesn't count for it, because a builder could give itself more rights there.
+
+## What stops a bad merge
+
+`review_pull` and `merge_pull` are the only way the roles are meant to approve and merge, and each role sees only its own
+tool. They refuse unless all of this is true:
+
+- The reviewer approved exactly the newest commit, and that session made none of the commits.
+- Every commit names the role and session that made it.
+- `check.yml` passed on that commit. It skips pull requests that change only Markdown, so those come to you.
+
+After three reviews that ask for changes, the coordinator asks you.
+
+These are rules, not walls. All roles share one GitHub token, and the builder's commands run as you on this computer, so
+a builder that ignores its instructions could get around them. Only a container and a separate GitHub sign-in for each
+role would prevent that. The token does limit it to this repository, and without the *Workflows* permission it can't
+change the tests' workflow file.
+
+## Change it
+
+| File | What it holds |
+|---|---|
+| `config/agents/` | What each role is told and may use. `config/roles.test.ts` tests the rights in OpenCode itself |
+| `config/opencode.json` | The branch, the workflow and the number of rounds, and what no role may do |
+| `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
+| `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
+| `config/test-server.ts` | A real OpenCode server for the tests |
+| `start.ts` | Starts the server and the window |
+| `control.ts` | How a second start reaches the team that runs |
+| `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
+
+`bun run check` checks the types and runs the tests. A change works after the team is started again, in the installed app
+after `bun run install-app`. One that the team merges reaches your checkout with `git pull`. The version of OpenCode in `package.json` should be the one that the
+window is built with (`Cargo.toml`).

@@ -1,0 +1,395 @@
+// Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
+// How to set it up and use it is in README.md.
+
+import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { busy, claim, send, type Request } from "./control.ts"
+import { Problem } from "./problem.ts"
+import { REPOSITORY } from "./repository.ts"
+
+/** Where Proton Pass keeps the GitHub token of the team. */
+const TOKEN = "pass://Agents/command-center-github/token"
+/** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
+const PORT = Number(process.env.COMMAND_CENTER_PORT ?? 4097)
+/** They hold `review_pull` and `merge_pull`, and the canvas. */
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas"]
+const ROLES = ["coordinator", "builder", "reviewer"]
+/** What Ctrl+C, signing out and closing the terminal send. */
+const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]
+const USAGE = `bun start           opens the start screen, with the team's project in the taskbar
+bun start --new     starts a new conversation with the coordinator
+bun start stop      stops the team
+bun start connect   connects a model provider, such as OpenCode Console or Claude Agent`
+
+const home = join(homedir(), ".local/share/command-center-team")
+const project = join(home, "project")
+const log = join(home, "server.log")
+const control = join(home, "control.sock")
+const url = `http://127.0.0.1:${PORT}`
+const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
+
+/** Started from the app menu: there is no terminal to read or to type in. */
+const DESKTOP = "--desktop"
+const desktop = process.argv.includes(DESKTOP)
+/** From the app menu, the team ends when it's had no window and no work for this long. The tests don't wait as long. */
+const QUIET_MS = Number(process.env.COMMAND_CENTER_QUIET_MS ?? 15_000)
+/** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
+const PASS_MS = 120_000
+/** How long the server may take for an answer while it starts. */
+const ANSWER_MS = 10_000
+/** How much of a program's error output a message holds. */
+const ERRORS = 2000
+
+type Env = Record<string, string | undefined>
+
+async function main(args: string[]) {
+	const [command, ...rest] = args.filter((arg) => arg !== DESKTOP)
+	if (rest.length > 0 || (command !== undefined && !["--new", "stop", "connect"].includes(command))) throw new Problem(USAGE)
+	mkdirSync(home, { recursive: true, mode: 0o700 })
+	if (command === "stop") {
+		if (await send(control, { kind: "stop" })) return
+		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
+	} else if (command === "connect") await connect()
+	else await team({ kind: "open", fresh: command === "--new", token: process.env.XDG_ACTIVATION_TOKEN })
+}
+
+/** Connects a model provider. */
+async function connect() {
+	const { server, env, password } = await start()
+	try {
+		await ready(server, password)
+		await run([opencode, "auth", "login", "--server", url], { cwd: project, env: { ...env, OPENCODE_PASSWORD: password } })
+	} finally {
+		server.kill()
+		await server.exited
+	}
+}
+
+/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing. */
+async function start(signal?: AbortSignal) {
+	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
+	need("git", "Install it with `sudo dnf install git`.")
+	need("gh", "Install it with `sudo dnf install gh`.")
+	const password = crypto.randomUUID()
+	const env = await environment(await token(signal), password)
+	if (!existsSync(project)) {
+		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
+		// Under its own name only when it's complete.
+		const partial = `${project}.new`
+		rmSync(partial, { recursive: true, force: true })
+		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
+		renameSync(partial, project)
+	}
+	return { server: await serve(env, signal), env, password }
+}
+
+/** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
+async function team(first: Request) {
+	need("command-center", "Install it with `cargo install --path . --locked` in the folder above.")
+	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
+	const running = new Team()
+	const claimed = await claim(control, first, (request) => running.take(request))
+	if (!claimed) {
+		console.log("The team runs already. Its window opens.")
+		return
+	}
+	for (const signal of ENDS) process.on(signal, () => running.stop())
+	try {
+		running.take(first)
+		await running.run(() => claimed.close())
+	} finally {
+		// Before a problem is shown, so that the next start doesn't wait for that window.
+		claimed.release()
+	}
+}
+
+/** The server and its windows. The agents keep working while no window is open. */
+class Team {
+	readonly #end = Promise.withResolvers<void>()
+	readonly #windows = new Set<Bun.Subprocess>()
+	/** What was asked for before the server was ready. */
+	readonly #early: Request[] = []
+	#server: Bun.Subprocess | undefined
+	/** Set when the server is ready. */
+	#password: string | undefined
+	/** Nobody can type Enter anymore. */
+	#inputEnded = false
+
+	stop() {
+		this.#end.resolve()
+	}
+
+	take(request: Request) {
+		if (request.kind === "stop") this.stop()
+		else if (this.#password === undefined) this.#early.push(request)
+		else this.#window(request, this.#password).catch(this.#end.reject)
+	}
+
+	/** `ending` is called when no more requests can be taken. */
+	async run(ending: () => void) {
+		const abort = new AbortController()
+		const started = this.#start(abort.signal)
+		try {
+			await Promise.race([started, this.#end.promise])
+			await this.#end.promise
+		} finally {
+			ending()
+			abort.abort()
+			this.#server?.kill()
+			// What a start was doing ends with it. The problem that this causes isn't one, and another was thrown already.
+			await started.catch(() => {})
+			const open = [...this.#windows]
+			this.#windows.clear()
+			for (const window of open) window.kill()
+			this.#server?.kill()
+			await this.#server?.exited
+		}
+	}
+
+	async #start(signal: AbortSignal) {
+		const { server, password } = await start(signal)
+		this.#server = server
+		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
+		await ready(server, password, signal)
+		this.#password = password
+		for (const request of this.#early.splice(0)) this.take(request)
+		if (!desktop) this.#typed().catch(this.#end.reject)
+	}
+
+	/** Enter in the terminal opens the window again, and Ctrl+D there stops the team once the window is closed. */
+	async #typed() {
+		for await (const _ of console) if (this.#windows.size === 0) this.take({ kind: "open", fresh: false })
+		this.#inputEnded = true
+		if (this.#windows.size === 0) this.stop()
+	}
+
+	/** One window, until it's closed. */
+	async #window(request: Request & { kind: "open" }, password: string) {
+		const child = Bun.spawn(["command-center", ...(request.fresh ? ["--new"] : []), project], {
+			env: {
+				...process.env,
+				COMMAND_CENTER_GITHUB_TOKEN: undefined,
+				OPENCODE_SERVER_URL: url,
+				OPENCODE_SERVER_PASSWORD: password,
+				XDG_ACTIVATION_TOKEN: request.token,
+			},
+			stdio: ["ignore", "inherit", "pipe"],
+		})
+		this.#windows.add(child)
+		const errors = await output(child.stderr)
+		const code = await child.exited
+		// Closed by `run`, because the team ends.
+		if (!this.#windows.delete(child)) return
+		// A window that crashed doesn't end the work of the agents. Signing out ends a window too, maybe before this process.
+		const ended = child.signalCode !== null && ENDS.includes(child.signalCode)
+		if (code !== 0 && !ended) await tell(`The window stopped with an error.${desktop ? `\n\n${errors}` : ""}`)
+		if (this.#windows.size > 0) return
+		if (desktop) return this.#untilQuiet(password)
+		await costs(password)
+		if (this.#inputEnded) return this.stop()
+		console.log("The team keeps working. Enter opens the window again, Ctrl+C stops the team.")
+	}
+
+	/** Stops a team without a window when its agents and the commands they left running are done, because nothing on the
+	 * screen shows that it runs. */
+	async #untilQuiet(password: string) {
+		const working = async () => {
+			// First the commands: one that ends in between wakes its agent.
+			const commands = await ask<unknown[]>("shell", password)
+			const agents = await ask<Record<string, unknown>>("session/active", password)
+			return commands.length > 0 || Object.keys(agents).length > 0
+		}
+		if (await working()) await notify("The team keeps working", "Open Command center again to see it.")
+		let since = Date.now()
+		while (this.#windows.size === 0) {
+			if (Date.now() - since >= QUIET_MS) return this.stop()
+			await Bun.sleep(1000)
+			if (await working()) since = Date.now()
+		}
+	}
+}
+
+function need(program: string, advice: string) {
+	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
+}
+
+/** The team's own GitHub token, never the one that `gh` is signed in with. */
+async function token(signal?: AbortSignal) {
+	const given = process.env.COMMAND_CENTER_GITHUB_TOKEN
+	if (given) return given
+	need("pass-cli", `The team's GitHub token is read from ${TOKEN}.`)
+	const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+	if (!/^(github_pat|ghp|ghs)_\w+$/.test(found)) throw new Problem(`${TOKEN} doesn't hold a GitHub token. README.md says how to make one.`)
+	return found
+}
+
+/** What the server and the commands of its agents get. */
+async function environment(token: string, password: string): Promise<Env> {
+	const identity = async (name: string) => {
+		const value = (await run(["git", "config", "--global", name], { capture: true })).trim()
+		return `\t${name.split(".")[1]} = ${JSON.stringify(value)}\n`
+	}
+	// The team's git signs in with the token only, so it can't use the SSH keys and saved sign-ins of this computer.
+	const gitconfig = join(home, "gitconfig")
+	writeFileSync(
+		gitconfig,
+		`[user]\n${await identity("user.name")}${await identity("user.email")}` +
+			"[credential]\n\thelper =\n\thelper = !gh auth git-credential\n" +
+			'[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n',
+	)
+	return {
+		...process.env,
+		OPENCODE_CONFIG_DIR: join(import.meta.dir, "config"),
+		// The working copy holds what a builder wrote. A config file in it could hand a role the tools of another one.
+		OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+		// Apart from the OpenCode that is used for other things here: its own conversations, sign-ins and settings.
+		XDG_DATA_HOME: join(home, "data"),
+		XDG_STATE_HOME: join(home, "state"),
+		OPENCODE_SERVER_PASSWORD: password,
+		// Work goes only to the providers that were connected on purpose.
+		OPENCODE_DISABLE_FREE_MODELS: "1",
+		GH_TOKEN: token,
+		GH_CONFIG_DIR: join(home, "gh"),
+		GH_PROMPT_DISABLED: "1",
+		GIT_CONFIG_GLOBAL: gitconfig,
+		GIT_TERMINAL_PROMPT: "0",
+		COMMAND_CENTER_GITHUB_TOKEN: undefined,
+		GITHUB_TOKEN: undefined,
+		SSH_AUTH_SOCK: undefined,
+		// With a key here, Claude Code would bill the key instead of the subscription.
+		ANTHROPIC_API_KEY: undefined,
+	}
+}
+
+async function serve(env: Env, signal?: AbortSignal) {
+	const taken = await fetch(url, { signal }).then(
+		() => true,
+		() => false,
+	)
+	if (taken) throw new Problem(`Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`)
+	signal?.throwIfAborted()
+	const output = openSync(log, "w", 0o600)
+	return Bun.spawn([opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
+		cwd: project,
+		env,
+		stdin: "ignore",
+		stdout: output,
+		stderr: output,
+	})
+}
+
+async function ask<T>(path: string, password: string, signal?: AbortSignal): Promise<T> {
+	const query = new URLSearchParams({ "location[directory]": project })
+	const response = await fetch(`${url}/api/${path}?${query}`, {
+		signal,
+		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` },
+	})
+	if (!response.ok) throw new Error(`The server answered ${response.status} to ${path}: ${await response.text()}`)
+	return ((await response.json()) as { data: T }).data
+}
+
+/** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */
+async function ready(server: Bun.Subprocess, password: string, signal?: AbortSignal) {
+	const end = Date.now() + 60_000
+	let last: unknown
+	while (Date.now() < end) {
+		signal?.throwIfAborted()
+		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
+		if (server.exitCode !== null) throw new Problem(`The server stopped. Its log is in ${log}`)
+		try {
+			const agents = await ask<{ id: string }[]>("agent", password, patience)
+			const roles = ROLES.filter((role) => !agents.some((agent) => agent.id === role))
+			const plugins = await ask<{ id?: string; state: { status: string; error?: string } }[]>("plugin", password, patience)
+			const failed = plugins.find((plugin) => plugin.state.status === "failed")
+			if (failed) throw new Problem(`A plugin of the team doesn't load: ${failed.state.error}\nThe log is in ${log}`)
+			const tools = PLUGINS.filter((id) => !plugins.some((plugin) => plugin.id === id))
+			if (roles.length === 0 && tools.length === 0) return
+			last = `These roles and plugins aren't loaded: ${[...roles, ...tools].join(", ")}.`
+		} catch (problem) {
+			if (problem instanceof Problem) throw problem
+			last = problem
+		}
+		await Bun.sleep(250)
+	}
+	throw new Problem(`The server isn't ready after a minute. ${last}\nIts log is in ${log}`)
+}
+
+/** What each conversation has cost. A subscription shows as 0. */
+async function costs(password: string) {
+	const sessions = await ask<{ agent?: string; title?: string; cost: number }[]>("session", password)
+	for (const session of sessions)
+		console.log(`$${session.cost.toFixed(2).padStart(6)}  ${(session.agent ?? "").padEnd(12)} ${session.title ?? ""}`)
+}
+
+interface RunOptions {
+	cwd?: string
+	env?: Env
+	capture?: boolean
+	limit?: number
+	signal?: AbortSignal
+	/** The program starts others, and `signal` ends them too. It can't ask anything in the terminal then. */
+	group?: boolean
+}
+
+async function run(command: string[], options: RunOptions) {
+	options.signal?.throwIfAborted()
+	// Without a signal, Ctrl+C in the terminal has to reach the program.
+	const group = options.group === true && options.signal !== undefined
+	const child = Bun.spawn(command, {
+		cwd: options.cwd,
+		signal: group ? undefined : options.signal,
+		detached: group,
+		env: options.env ?? process.env,
+		stdin: "inherit",
+		stdout: options.capture ? "pipe" : "inherit",
+		stderr: desktop ? "pipe" : "inherit",
+		timeout: options.limit,
+	})
+	if (group) options.signal?.addEventListener("abort", () => child.exitCode ?? child.signalCode ?? process.kill(-child.pid))
+	const [found, errors] = await Promise.all([
+		child.stdout ? new Response(child.stdout).text() : "",
+		child.stderr ? output(child.stderr) : "",
+	])
+	if ((await child.exited) === 0) return found
+	const name = `\`${command.slice(0, 3).join(" ")}\``
+	const what = child.signalCode === "SIGTERM" ? `${name} took too long.` : `${name} failed.`
+	const signIn = command[0] === "pass-cli" ? "\nIf Proton Pass is signed out, run `pass-cli login` in a terminal and try again." : ""
+	throw new Problem(`${what}${signIn}${errors && `\n\n${errors}`}`)
+}
+
+/** Passes a program's error output on, and returns the end of it. */
+async function output(stream: ReadableStream<Uint8Array>) {
+	const decoder = new TextDecoder()
+	let end = ""
+	for await (const part of stream) {
+		process.stderr.write(part)
+		end = (end + decoder.decode(part, { stream: true })).slice(-ERRORS)
+	}
+	return Bun.stripANSI(end).trim()
+}
+
+/** Shows a message where the person looks: in the terminal, or in a window of its own. */
+async function tell(message: string) {
+	console.error(message)
+	if (!desktop) return
+	const shown = Bun.which("command-center") !== null && (await Bun.spawn(["command-center", "--problem", message]).exited) === 0
+	// What keeps the team's window from opening may keep this one from opening too.
+	if (!shown) await notify("Command center has a problem", message, "--urgency=critical")
+}
+
+async function notify(title: string, text: string, ...options: string[]) {
+	const command = ["notify-send", "--app-name=Command center", "--icon=dev.witoldwozniak.command-center", ...options, "--", title, text]
+	const code = await Bun.spawn(command, { stdout: "ignore" }).exited
+	if (code !== 0) console.error(`notify-send failed with ${code}: ${title}. ${text}`)
+}
+
+try {
+	await main(process.argv.slice(2))
+	process.exit(0)
+} catch (problem) {
+	if (problem instanceof Problem) await tell(problem.message)
+	else if (desktop) await tell(`Something went wrong that the command center didn't expect.\n\n${(problem as Error).stack ?? problem}`)
+	else throw problem
+	process.exit(1)
+}

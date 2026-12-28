@@ -1,0 +1,64 @@
+// OpenCode itself with the files in this folder, for tests. Nothing it does leaves its temporary home.
+
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas"]
+const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
+
+export class TestServer {
+	private constructor(
+		readonly home: string,
+		private readonly url: string,
+		private readonly process: Bun.Subprocess,
+	) {}
+
+	static async start(): Promise<TestServer> {
+		const home = realpathSync(mkdtempSync(join(tmpdir(), "command-center-test-")))
+		const port = 20_000 + Math.floor(Math.random() * 20_000)
+		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
+			cwd: home,
+			env: {
+				PATH: process.env.PATH,
+				HOME: home,
+				OPENCODE_CONFIG_DIR: import.meta.dir,
+				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+				OPENCODE_DISABLE_MODELS_FETCH: "1",
+				OPENCODE_SERVER_PASSWORD: "test",
+				GH_TOKEN: "test",
+			},
+			stdout: "ignore",
+			stderr: "ignore",
+		})
+		const server = new TestServer(home, `http://127.0.0.1:${port}`, child)
+		let last: unknown
+		for (let tries = 0; tries < 100; tries++) {
+			try {
+				const plugins = await server.list("plugin")
+				const active = PLUGINS.filter((id) => plugins.some((plugin) => plugin.id === id && plugin.state.status === "active"))
+				if (active.length === PLUGINS.length && (await server.list("agent")).some((agent) => agent.id === "coordinator")) return server
+				last = `Only these plugins are active: ${active.join(", ")}`
+			} catch (problem) {
+				last = problem
+			}
+			await Bun.sleep(200)
+		}
+		await server.stop()
+		throw new Error(`OpenCode doesn't load the roles and the plugins. ${last}`)
+	}
+
+	async list(path: string): Promise<any[]> {
+		return ((await (await this.call("GET", path)).json()) as { data: any[] }).data
+	}
+
+	call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+		return fetch(`${this.url}/api/${path}`, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) })
+	}
+
+	async stop() {
+		this.process.kill()
+		await this.process.exited
+		rmSync(this.home, { recursive: true, force: true })
+	}
+}

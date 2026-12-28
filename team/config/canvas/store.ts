@@ -1,0 +1,57 @@
+// Keeps the canvas of each conversation and thread, and changes one at a time.
+
+import { type Canvas, EMPTY } from "./layout.ts"
+
+/** The storage of a plugin, as far as it's needed here. */
+export interface Storage {
+	get(key: string): Promise<unknown>
+	set(key: string, value: any): Promise<void>
+	remove(key: string): Promise<void>
+	scan(options: { prefix: string; after?: string }): Promise<{ entries: readonly { key: string }[]; next?: string }>
+}
+
+export class Store {
+	readonly #storage: Storage
+	readonly #changed: (session: string, canvas: Canvas) => Promise<void>
+	/** The last change that was asked for. The next one waits for it, so none is lost. */
+	#last: Promise<unknown> = Promise.resolve()
+
+	constructor(storage: Storage, changed: (session: string, canvas: Canvas) => Promise<void>) {
+		this.#storage = storage
+		this.#changed = changed
+	}
+
+	async read(session: string): Promise<Canvas> {
+		return ((await this.#storage.get(session)) as Canvas | undefined) ?? EMPTY
+	}
+
+	change(session: string, change: (canvas: Canvas) => Canvas): Promise<Canvas> {
+		return this.#inTurn(async () => {
+			const canvas = change(await this.read(session))
+			await this.#storage.set(session, canvas)
+			await this.#changed(session, canvas)
+			return canvas
+		})
+	}
+
+	forget(session: string): Promise<void> {
+		return this.#inTurn(() => this.#storage.remove(session))
+	}
+
+	/** Forgets the conversations that were deleted while no plugin listened: it's loaded only while a project is in use. */
+	async forgetUnless(exists: (session: string) => Promise<boolean>): Promise<void> {
+		let after: string | undefined
+		do {
+			const { entries, next } = await this.#storage.scan({ prefix: "", ...(after !== undefined && { after }) })
+			for (const { key } of entries) if (!(await exists(key))) await this.forget(key)
+			after = next
+		} while (after !== undefined)
+	}
+
+	#inTurn<T>(work: () => Promise<T>): Promise<T> {
+		const turn = this.#last.then(work)
+		// Whoever asked for it hears of a failure. The next one goes ahead anyway.
+		this.#last = turn.catch(() => {})
+		return turn
+	}
+}
