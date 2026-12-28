@@ -2,7 +2,7 @@
 
 use host::{Done, Host as _, Place, click, draw as drawn_as, words};
 use look::Look;
-use rune::{Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
 use types::tracker::{self, Author, Change, Content};
@@ -487,6 +487,41 @@ fn all_of_m08() -> Runtime<Window> {
     drawn.secondary_up(x + 20.0, y + 40.0);
     run(&mut drawn, 60);
     drawn
+}
+
+fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
+    drawn.touch(7, TouchPhase::Started, x, y, 0.0);
+    run(drawn, held);
+    drawn.touch(7, TouchPhase::Ended, x, y, held as f64 * FRAME);
+    run(drawn, 30);
+}
+
+#[test]
+fn a_tap_shows_what_can_be_done_and_holding_selects_text() {
+    let mut drawn = scene("conversation/chat");
+    let text = |drawn: &Runtime<Window>, words: &str| {
+        let is = |element: &rune::ElementInfo| element.text.as_deref().is_some_and(|text| text.starts_with(words));
+        drawn.elements().into_iter().find(is).expect("it is drawn").rect
+    };
+    let [x, y, ..] = text(&drawn, "We changed the map");
+    touch(&mut drawn, x + 30.0, y + 8.0, 1);
+    assert!(has(&drawn, "bar-m08"), "a tap on the words of a message");
+    let [x, y, ..] = text(&drawn, "Is the lamp test done?");
+    touch(&mut drawn, x + 30.0, y - 12.0, 1);
+    assert!(has(&drawn, "bar-m10") && !has(&drawn, "bar-m08"), "a tap beside the name of another");
+    click(&mut drawn, "yes-m10");
+    assert_eq!(stored(&drawn)["fields"]["on"]["message"], "m10");
+
+    let mut drawn = scene("conversation/chat");
+    let [x, y, ..] = text(&drawn, "We changed the map");
+    drawn.set_on_popup_menu(Some(|_, _, tx| tx.resolve_popup_menu(Some("copy"))));
+    touch(&mut drawn, x + 30.0, y + 8.0, 45);
+    assert!(drawn.state.part.menu.is_none(), "no menu stands in the way");
+    let copied = drawn.take_copy_request().expect("a word was selected").to_string();
+    assert_eq!(copied, "changed");
+    drawn.set_on_popup_menu(Some(|_, _, tx| tx.resolve_popup_menu(Some("more"))));
+    touch(&mut drawn, x + 30.0, y + 8.0, 45);
+    assert!(has(&drawn, "do-delete-m08"), "the menu of the words leads to all the rest");
 }
 
 #[test]

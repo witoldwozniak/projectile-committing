@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use host::{Beside, Place};
 use look::{Look, Mark, corner, motion, size, space, text};
-use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
+use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, MessageRef};
@@ -25,6 +25,8 @@ const BEHIND: f32 = 400.0;
 const STEPS: usize = 40;
 /// How long a new word takes to appear, in seconds.
 const WORD: f32 = 0.18;
+/// Names what the menu of selected words adds.
+const MORE: &str = "more";
 /// The widest that a card gets.
 const CARD: f32 = 440.0;
 
@@ -280,9 +282,21 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, id: &str, block
     let shows = room.pointed.as_deref() == Some(id) || s.conversation().menu_on(&d.session, id).is_some();
     let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
     let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id);
-    let (over, enter, right, long) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
-    block
+    // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
+    let words = on.clone();
+    let block = block.selection_menu(
+        |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
+        move |s: &mut H, picked, _, _: &mut Tx| {
+            if picked == MORE {
+                actions::open_all(s, &words);
+            }
+        },
+    );
+    col()
+        .w_full()
+        .child(block)
         .key(key)
         .motion(motion::TOUCH)
         .focusable(true)
@@ -304,7 +318,11 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, id: &str, block
             opens
         })
         .on_secondary_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &right))
-        .on_long_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &long))
+        // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
+        })
+        .role("group")
         .children(bar)
 }
 

@@ -250,7 +250,7 @@ fn close<H: ConversationHost>(s: &mut H) {
     s.conversation_mut().menu = None;
 }
 
-/// Opens everything that can be done with the message: for a right click, the menu key and a long touch.
+/// Opens everything that can be done with the message: for a right click and the keyboard.
 pub(crate) fn open_all<H: ConversationHost>(s: &mut H, on: &On) {
     open(s, on, Kind::More);
 }
