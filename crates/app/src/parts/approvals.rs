@@ -170,6 +170,7 @@ mod tests {
             ..AppSpec::new("test", size, || unreachable!("the state is made here"), crate::view::view)
         };
         let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+        drawn.window_focus(true);
         frame(&mut drawn);
         drawn
     }
@@ -211,7 +212,7 @@ mod tests {
         assert!(!drawn.state.store.answering("per_ses_root"));
         // From the card, Tab goes to its first button.
         press(&mut drawn, Key::Tab);
-        press(&mut drawn, Key::Enter);
+        press(&mut drawn, Key::Text(" ".into()));
         assert!(drawn.state.store.answering("per_ses_root"));
         event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
         assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
