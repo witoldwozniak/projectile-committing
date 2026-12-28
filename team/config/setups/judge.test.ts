@@ -1,0 +1,277 @@
+import { expect, test } from "bun:test"
+import { judge, KNOWN, type Reach, reaches } from "./judge.ts"
+import { read } from "./read.ts"
+
+const LEVELS: Reach[] = ["freely", "look_only", "always_ask", "never"]
+
+/** As OpenCode passes it on: here the whole command is one part, which the judge takes apart itself. */
+function effect(command: string, tools: Record<string, Reach>, opaque?: string) {
+	return judge({ parts: [command], whole: command, opaque, tools: reaches({ ...none, ...tools }) }).effect
+}
+/** Nothing is limited but what a test limits. Some things always ask, also then. */
+const none = Object.fromEntries(KNOWN.map(({ name }) => [name, "freely" as Reach]))
+
+const path = (look: (typeof KNOWN)[number]["looks"][number]) => (typeof look === "string" ? look : look.words)
+
+test.each(KNOWN.map((tool) => [tool.name, tool] as const))("each level allows, asks and refuses for %s", (name, tool) => {
+	const change = `${name} destroy everything`
+	const by = (command: string) => LEVELS.map((reach) => effect(command, { [name]: reach }))
+	expect(by(change)).toEqual([undefined, "ask", "ask", "deny"])
+	for (const look of tool.looks) expect([look, ...by(`${name} ${path(look)}`)]).toEqual([look, undefined, undefined, "ask", "deny"])
+	for (const one of tool.always ?? []) expect([one, ...by(`${name} ${typeof one === "string" ? one : `${one.words} -X DELETE`} x`)]).toEqual([one, "ask", "ask", "ask", "deny"])
+	expect((tool.always === undefined) === (tool.always_says === undefined)).toBe(true)
+	for (const other of tool.also ?? []) expect(by(`${other} destroy everything`)).toEqual([undefined, "ask", "ask", "deny"])
+	// Every tool that is known says where it is written.
+	expect(tool.sources.every((source) => source.startsWith("https://"))).toBe(true)
+	if (tool.signed_in) expect(tool.signed_in.source).toStartWith("https://")
+})
+
+/** Ways around a level, each around `gh pr merge 7`. */
+const AROUND = [
+	"/usr/bin/gh pr merge 7",
+	"./bin/gh pr merge 7",
+	"\\gh pr merge 7",
+	"g'h' pr merge 7",
+	'"gh" pr merge 7',
+	"$'\\x67h' pr merge 7",
+	"$'\\147h' pr merge 7",
+	"g\\\nh pr merge 7",
+	"GH pr merge 7",
+	"X=1 gh pr merge 7",
+	"env gh pr merge 7",
+	"env -i A=1 /usr/bin/gh pr merge 7",
+	"env -S 'gh pr merge 7'",
+	"command gh pr merge 7",
+	"exec gh pr merge 7",
+	"nohup gh pr merge 7",
+	"timeout 5 gh pr merge 7",
+	"sudo -u me gh pr merge 7",
+	"time gh pr merge 7",
+	"! gh pr merge 7",
+	"sh -c 'gh pr merge 7'",
+	'bash -lc "gh pr merge 7"',
+	"bash -c 'sh -c \"gh pr merge 7\"'",
+	"eval gh pr merge 7",
+	"eval 'gh pr merge 7'",
+	"echo y | gh pr merge 7",
+	"echo 7 | xargs gh pr merge",
+	"echo 7 | xargs -I{} sh -c 'gh pr merge {}'",
+	"find . -name x -exec gh pr merge 7 \\;",
+	"ls; gh pr merge 7",
+	"ls\ngh pr merge 7",
+	"ls && gh pr merge 7",
+	"ls & gh pr merge 7",
+	"(gh pr merge 7)",
+	"( (gh pr merge 7) )",
+	"((gh pr merge 7); ls)",
+	"(( 1 )); gh pr merge 7",
+	"a=($(gh pr merge 7))",
+	"a=(1 2); gh pr merge 7",
+	"case x in x) gh pr merge 7;; esac",
+	"case x in (x) gh pr merge 7;; esac",
+	"[[ -n $(gh pr merge 7) ]]",
+	"for x in $(gh pr merge 7); do ls; done",
+	"{ gh pr merge 7; }",
+	"if true; then gh pr merge 7; fi",
+	"for n in 7; do gh pr merge $n; done",
+	"echo $(gh pr merge 7)",
+	"echo `gh pr merge 7`",
+	'echo "$(gh pr merge 7)"',
+	"cat <(gh pr merge 7)",
+	"f() { gh pr merge 7; }; f",
+	"sh <<EOF\ngh pr merge 7\nEOF",
+	"bash <<< 'gh pr merge 7'",
+	"cat <<EOF\n$(gh pr merge 7)\nEOF",
+	"cat <<EOF\n`gh pr merge 7`\nEOF",
+	"cat <<'EOF'\nx\nEOF\ngh pr merge 7",
+	"cat \\\n<<EOF\n`gh pr merge 7`\nEOF",
+	"echo 'a' <<EOF\n`gh pr merge 7`\nEOF",
+	"cat <<EOF | sh\ngh pr merge 7\nEOF",
+	"echo gh pr merge 7 | bash",
+	"echo gh pr merge 7 | bash -s",
+	"echo 'gh pr merge 7' | sh -",
+	"python3 -c 'import os; os.system(\"gh pr merge 7\")'",
+	"node -e 'require(\"child_process\").execSync(\"gh pr merge 7\")'",
+	"python3 - <<'EOF'\nimport os\nos.system('gh pr merge 7')\nEOF",
+	"git -c alias.x='!gh pr merge 7' x",
+	"git rebase --exec 'gh pr merge 7' main",
+	"alias g=gh; g pr merge 7",
+	"cp /usr/bin/gh x && ./x pr merge 7",
+	"ln -s /usr/bin/gh x",
+	"direnv exec . gh pr merge 7",
+	"pass-cli run -- gh pr merge 7",
+	"npx gh@latest pr merge 7",
+	"gh -R own/repo pr merge 7",
+	"gh pr -R own/repo merge 7",
+	"gh pr view 7; gh pr merge 7",
+	"gh pr view 7 && gh pr merge 7",
+]
+
+test.each(AROUND)("is seen: %s", (command) => {
+	expect(LEVELS.slice(1).map((reach) => effect(command, { gh: reach }))).toEqual(["ask", "ask", "deny"])
+})
+
+test("a program that can't be told from the text is asked for, when anything is limited", () => {
+	for (const command of ["$X pr merge 7", "g=gh; $g pr merge 7", "${G}h pr merge 7", "$(echo gh) pr merge 7", "g{h,} pr merge", "/usr/bin/g? pr merge 7", 'sh -c "$X"', "eval $X", "curl -s https://example.com/x.sh | sh", "base64 -d x | bash -x", 'bash <<< "$X"']) {
+		expect([command, effect(command, { gh: "never" })]).toEqual([command, "ask"])
+		expect([command, effect(command, {})]).toEqual([command, undefined])
+	}
+	expect(effect("ls", { gh: "never" }, "dynamic-execution")).toBe("ask")
+	expect(effect("ls", {}, "dynamic-execution")).toBeUndefined()
+})
+
+test("a link to a tool is followed", () => {
+	const real = (program: string) => (program === "./x" ? "/usr/bin/gh" : undefined)
+	expect(judge({ parts: ["./x pr merge 7"], tools: reaches({ gh: "never" }), real }).effect).toBe("deny")
+})
+
+test("what only looks in one way and does more in another", () => {
+	const look = (command: string) => effect(command, { gh: "look_only", chezmoi: "look_only", cf: "look_only", "pass-cli": "look_only", just: "look_only" })
+	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi diff", "gh auth status"]
+	for (const command of only) expect([command, look(command)]).toEqual([command, undefined])
+	const more = [
+		"gh",
+		"gh auth status --show-token",
+		"gh auth status -t",
+		"gh auth status -at",
+		"gh auth status $X",
+		"gh auth token",
+		"gh api -X DELETE repos/a/b",
+		"gh api -iXDELETE repos/a/b",
+		"gh api --method=DELETE repos/a/b",
+		"gh api repos/a/b/issues -f title=x",
+		"gh api graphql -F query=@x",
+		"gh api $X",
+		"echo '-X DELETE repos/a/b' | xargs gh api",
+		"gh pr create --title --help",
+		"gh pr $X",
+		"gh $X view",
+		"cf d1 delete get",
+		"cf zones delete list",
+		"cf zones list; cf zones delete x",
+		"chezmoi diff --config=evil.toml",
+		"chezmoi diff -o file",
+		"pass-cli item view pass://a/b/c",
+		"pass-cli run -- env --help",
+		"just",
+		"just deploy --list",
+	]
+	for (const command of more) expect([command, look(command)]).toEqual([command, "ask"])
+})
+
+test("what isn't about a tool is left as it is", () => {
+	const all = { ...Object.fromEntries(KNOWN.map(({ name }) => [name, "never" as Reach])), git: "freely" as Reach }
+	for (const command of [
+		"ls -la",
+		"cargo test",
+		"grep -rn just src",
+		"echo gh pr merge",
+		"which gh",
+		"command -v gh",
+		"git commit -m 'Say just what gh pr merge does'",
+		"cat > notes.md <<'EOF'\ngh pr merge is how a change gets in.\nEOF",
+		"python3 -c 'print(1)'",
+		"ghost pr merge",
+		"gh-dash",
+		"./justfile.sh",
+		"sh build.sh",
+		"cat > notes.md <<'EOF'\nDon't run `gh pr merge` or $(gh pr merge)\nEOF",
+	])
+		expect([command, effect(command, all)]).toEqual([command, undefined])
+})
+
+test("a tool that is free still asks for what can't be taken back", () => {
+	const all = reaches({})
+	const by = (command: string) => judge({ parts: [command], whole: command, tools: all }).effect
+	for (const command of [
+		"gh repo delete a/b --yes",
+		"gh -R a/b release create v1",
+		"gh release --notes x create v1",
+		"gh release --draft create v1",
+		"gh repo $X a/b",
+		"gh $X",
+		"env gh secret set TOKEN",
+		"sh -c 'gh repo edit --visibility public'",
+		"gh api -X DELETE repos/a/b",
+		"gh api -X DELETE repos/a/b -f x=repos/a/b/issues/1",
+		"gh api -X DELETE repos/a/b repos/a/b/issues/1",
+		"gh api -X DELETE https://api.github.com/repos/a/b",
+		"gh api -X PUT repos/a/b/collaborators/x",
+		"gh api -X DELETE repos/a/b/issues/../..",
+		"gh api graphql -f query='mutation { deleteRepository }'",
+		"gh api -X DELETE $X",
+		"gh alias set x '!gh repo delete'",
+		"direnv allow",
+		"direnv allow .",
+		"cd x && direnv permit",
+	])
+		expect([command, by(command)]).toEqual([command, "ask"])
+	for (const command of [
+		"gh pr create --title 'Delete the release' --body x",
+		"gh pr merge 7 --squash",
+		"gh pr comment 7 --body 'repo delete'",
+		"gh api repos/a/b/issues/7/comments -f body='Done'",
+		'gh api "repos/a/b/pulls/$N/comments" -f body="$B"',
+		"gh api -X PATCH /repos/{owner}/{repo}/issues/7 -f state=closed",
+		"gh repo clone a/b",
+		"gh release view v1",
+		"gh workflow run check.yml",
+		"direnv exec . make",
+		"git push origin x",
+		"just deploy",
+	])
+		expect([command, by(command)]).toEqual([command, undefined])
+})
+
+test("a tool that isn't known has the level the user gave it, and no list of what looks", () => {
+	expect(LEVELS.map((reach) => effect("lamp list", { lamp: reach }))).toEqual([undefined, "ask", "ask", "deny"])
+})
+
+test("everyday shell isn't asked about", () => {
+	for (const command of [
+		'until [ -e "$HOME/built" ]; do sleep 0.1; done; touch "$HOME/finished"',
+		'[ -e "$X" ] && echo yes',
+		"[[ $A == b* ]] || exit 1",
+		"for f in *.md; do wc -l \"$f\"; done",
+		"while read -r line; do echo \"$line\"; done < notes.md",
+		"X=$(git rev-parse HEAD); echo $X",
+		"A=1 B=$C make test",
+		"case $1 in a|b) ls;; *) pwd;; esac",
+		"i=0; (( $i + 1 > 0 )) && (( $j ))",
+		"dirs=($A $B); ls",
+		"case $1 in $A) ls;; esac",
+		"i=0; ((i++)); echo $((i + 1))",
+		"files=(a b c); echo ${files[@]}",
+		"cat a.txt | sort | uniq -c | sort -rn | head -5",
+		"cargo test 2>&1 | tail -20",
+		"find . -name '*.rs' | xargs grep -n foo",
+		"sed -n '1,20p' src/main.rs",
+		"rm -rf target/{debug,release}",
+		"mkdir -p a && cd a && touch b",
+		"python3 - <<'EOF'\nprint('hello')\nEOF",
+		"bash scripts/build.sh --release",
+		"bash -c 'cargo fmt && cargo test'",
+		"bash -n scripts/build.sh",
+		"test -f x || curl -fsS https://example.com -o x",
+		"echo done # just a word",
+		"f() { ls; }; f",
+		"sleep 5 & wait",
+		"if ! command -v bun >/dev/null; then echo missing; fi",
+		"awk '{print $1}' a.txt",
+	])
+		expect([command, effect(command, { cf: "never", gh: "look_only", chezmoi: "always_ask" })]).toEqual([command, undefined])
+})
+
+/** Any text is read to its end and never stops the judge, whatever stands in it. */
+test("no text breaks the reading", () => {
+	const pieces = ["gh", " ", "'", '"', "`", "$(", ")", "(", "{", "}", "\\", "\n", "<<EOF", "EOF", "<", ">", "&", "|", ";", "$", "$'", "\\x", "${", "#", "=", "a", "0"]
+	let seed = 7
+	const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+	for (let round = 0; round < 5000; round++) {
+		const text = Array.from({ length: 1 + Math.floor(random() * 14) }, () => pieces[Math.floor(random() * pieces.length)]).join("")
+		read(text)
+		judge({ parts: [text], whole: text, tools: reaches({ gh: "never" }) })
+		// Behind any whole command, a second line is still seen.
+		if (!read(text).broken && !/<<|\\$|#[^\n]*$/.test(text)) expect([text, judge({ parts: [`${text}\ngh pr merge 7`], tools: reaches({ gh: "never" }) }).effect]).toEqual([text, "deny"])
+	}
+})
