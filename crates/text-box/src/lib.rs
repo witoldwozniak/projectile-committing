@@ -1,25 +1,105 @@
-//! Where the person writes. This crate belongs to the "Text box" part of docs/plan.md. The window still shows OpenCode's
-//! text box and pickers (`crates/app/src/parts/text_box.rs`). They write into the [`Draft`]s here already, and the view
-//! here is the shape that ours gets.
+//! Where the person writes: Markdown that is formatted while it is typed, with chips, files, commands and dictation, who
+//! answers and with what, and the messages that wait. This crate belongs to the "Text box" part of docs/plan.md.
+//!
+//! | File | What it holds |
+//! |---|---|
+//! | `draft.rs`, `written.rs` | What was written for each session, and its way to the harness and back. Every change to it goes through here |
+//! | `keep.rs`, `window.rs`, `aside.rs` | What stays when the window closes, whose it is, and drafts that were put aside |
+//! | `submit.rs`, `keyboard.rs` | Sending, and the keys |
+//! | `menu.rs` | The lists above the text box, for what is typed and for the buttons |
+//! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
+//! | `choice.rs` | Agent, provider, model, effort and permission mode |
+//! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
+//! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
-use host::{Host, Insert, Scene};
-use look::{corner, size, space, text};
-use rune::{El, KeyEvent, Tx, el, row};
-use types::{Update, tracker};
+use std::collections::HashMap;
 
+use host::{Host, Insert, Place, Scene};
+use look::{Look, corner, size, space, text};
+use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Mark, MarkRange, Tx, Waker, col, el, icon, row};
+use rune_kit::TextArea;
+use rune_theme_opencode::icons;
+use types::agents::When;
+use types::{Ticket, Update, tracker};
+
+mod aside;
+mod choice;
+pub mod commands;
+pub mod dictation;
 mod draft;
+mod files;
+mod keep;
+mod keyboard;
+#[cfg(test)]
+mod lost;
+mod markdown;
+mod menu;
+mod queue;
 mod scenes;
+mod submit;
+#[cfg(test)]
+mod tests;
+mod window;
+mod written;
 
-pub use draft::Draft;
+pub use choice::now as choice;
+pub use draft::{Draft, Picked, Unsent};
+pub use keep::{restore, save};
+pub use menu::{Kind, open};
 pub use scenes::scenes;
+pub use submit::send;
+pub use written::{Attached, Chip, Written};
 
 /// What the text box itself keeps, for every session it is drawn for.
-#[derive(Default)]
 pub struct State {
-    drafts: std::collections::HashMap<String, Draft>,
+    drafts: HashMap<String, Draft>,
+    /// The list that a button opened. There is one at a time.
+    menu: Option<menu::Open>,
+    /// The row that Enter picks in the list for what is typed.
+    at: usize,
+    /// Escape closed that list, for this session and this text.
+    closed: Option<(String, String)>,
+    found: Found,
+    /// Commands whose answer this crate acts on.
+    asked: HashMap<Ticket, Asked>,
+    /// Records on their way to the tracker: the session, what was written for it, and what to say once it is there.
+    saving: HashMap<Ticket, (String, String, String)>,
+    reading: files::Reading,
+    ears: Box<dyn dictation::Ears>,
+    listening: Option<dictation::Listening>,
+    /// Why nothing listens, for the session where the microphone was pressed.
+    deaf: Option<(String, String)>,
+    /// A copy of a conversation that is ready, while the user looks at another one.
+    copy: Option<String>,
+    keeping: keep::Keeping,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State::with_ears(dictation::ears())
+    }
 }
 
 impl State {
+    /// With something else than Hex to listen.
+    pub fn with_ears(ears: Box<dyn dictation::Ears>) -> State {
+        State {
+            drafts: HashMap::new(),
+            menu: None,
+            at: 0,
+            closed: None,
+            found: Found::default(),
+            asked: HashMap::new(),
+            saving: HashMap::new(),
+            reading: files::Reading::default(),
+            ears,
+            listening: None,
+            deaf: None,
+            copy: None,
+            keeping: keep::Keeping::default(),
+        }
+    }
+
     /// Every conversation that was opened has one, most of them empty.
     pub fn drafts(&self) -> impl Iterator<Item = &Draft> {
         self.drafts.values()
@@ -34,11 +114,56 @@ impl State {
     }
 
     pub fn insert(&mut self, draft: Draft) {
+        self.keeping.note(&draft.session);
         self.drafts.insert(draft.session.clone(), draft);
     }
 
     pub fn remove(&mut self, session: &str) -> Option<Draft> {
+        self.menu.take_if(|open| open.session == session);
+        self.keeping.note(session);
         self.drafts.remove(session)
+    }
+}
+
+/// What the answer to a command means here.
+enum Asked {
+    /// If the harness refuses the command, the message goes back into the text box. [`Update::NotSent`] tells of one that
+    /// it took and then couldn't deliver.
+    Send { session: String, message: String },
+    /// The copy opens, if the user is still where they asked for it.
+    Fork { from: String },
+    /// If the harness refuses, what was written comes back as a message of its own.
+    Rewrite { session: String, written: Written },
+}
+
+/// The files that were found for the last words.
+#[derive(Default)]
+struct Found {
+    asked: Option<(Ticket, String, String)>,
+    directory: String,
+    words: String,
+    paths: Vec<String>,
+    /// The harness can't look for files, so it isn't asked again until it connects anew.
+    refused: bool,
+}
+
+impl Found {
+    fn ask(&mut self, ticket: Ticket, directory: String, words: String) {
+        self.asked = Some((ticket, directory, words));
+    }
+
+    fn knows(&self, directory: &str, words: &str) -> bool {
+        self.directory == directory && self.words == words
+    }
+
+    /// The files for `words`. Until the answer for them is here, those of the last words that still fit.
+    fn paths(&self, directory: &str, words: &str) -> Vec<String> {
+        if self.knows(directory, words) {
+            return self.paths.clone();
+        }
+        let still = !words.is_empty() && self.directory == directory && !self.words.is_empty();
+        let words = words.to_lowercase();
+        self.paths.iter().filter(|path| still && path.to_lowercase().contains(&words)).cloned().collect()
     }
 }
 
@@ -46,69 +171,599 @@ impl State {
 pub trait TextBoxHost: Host {
     fn text_box(&self) -> &State;
     fn text_box_mut(&mut self) -> &mut State;
+
+    /// Wakes the window from any thread, so that [`poll`] runs.
+    fn waker(&self) -> Waker;
+
+    /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
+    fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
 }
 
-/// The text box of `session`. It can be drawn for a thread on the display while the chat has its own, so every key in it
-/// has to name the session.
+/// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
+fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
+    let ready = s.text_box().draft(session).expect("an open session has a text box").ready();
+    if let Err(why) = ready {
+        s.say(why.into());
+    }
+    ready.is_ok()
+}
+
+/// Gives the keyboard to the text box of `session`.
+pub fn focus(session: &str, tx: &mut Tx) {
+    tx.focus_in(format!("text-box-{session}"), PROMPT, false);
+}
+
+/// How high a line of the text box is.
+fn line(look: &Look) -> f32 {
+    look.icon + space::S
+}
+
+/// How large something small is: `size` with a mouse, and what a finger needs on the phone.
+fn least(look: &Look, size: f32) -> f32 {
+    if for_touch(look) { look.icon } else { size }
+}
+
+fn for_touch(look: &Look) -> bool {
+    look.icon >= size::TOUCH
+}
+
+/// The key of the text area. It is the same in every text box, so it is only looked for inside `text-box-` and the
+/// session. OpenCode's approvals give the keyboard back to an element with this name.
+const PROMPT: &str = "prompt";
+
+/// The text box of `session`, with what waits above it. It can be drawn for a thread on the display while the chat has
+/// its own, so every key in it has to name the session.
 pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
     let look = s.look();
-    let written = s.text_box().draft(session).map(|draft| draft.edit.text.clone()).unwrap_or_default();
-    let words = if written.is_empty() { format!("Message #{}", s.name(session)) } else { written.clone() };
-    let color = if written.is_empty() { look.muted } else { look.text };
-    let words = rune::text(words).font(text::BODY).color(color);
-    el().w_full().padding(space::S).fill(look.chat).child(
+    let Some(draft) = s.text_box().draft(session) else {
+        return el().w_full();
+    };
+    // A list grows up from the top of the text box, over the messages.
+    let menu = menu::view(s, session).map(|menu| {
+        el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
+    });
+    let dropped = session.to_owned();
+    let field = row()
+        .key(format!("text-box-{session}"))
+        .role("form")
+        .label(format!("Message #{}", s.name(session)))
+        .w_full()
+        .flex_wrap()
+        .items_end()
+        .px(space::S)
+        .radius(corner::ROW)
+        .border(size::LINE, look.line)
+        .fill(look.raised)
+        .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
+            files::attach(s, &dropped, files.to_vec());
+        })
+        .children(attached::<H>(s, draft))
+        .child(add_button::<H>(look, session))
+        .child(area(s, draft))
+        .child(picked(s, draft))
+        .child(buttons(s, draft));
+    col()
+        .key(format!("writing-{session}"))
+        .w_full()
+        .padding(space::S)
+        .gap(space::XS)
+        .fill(look.chat)
+        .children(copy(s, session))
+        .children(queue::unsent(s, session))
+        .children(queue::view(s, session))
+        .children(menu)
+        .child(field)
+        .children(below(s, draft))
+}
+
+/// The copy that the user asked for before they went elsewhere.
+fn copy<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let copy = s.text_box().copy.clone().filter(|_| s.place() == Place::Session(session.to_owned()))?;
+    let look = s.look();
+    let words = rune::text("The copy of the conversation is ready.").font(text::SMALL).color(look.muted).truncate();
+    let open = small_button(look, &format!("copy-open-{session}"), "Open").on_press(move |s: &mut H, tx: &mut Tx| {
+        s.text_box_mut().copy = None;
+        s.go(Place::Session(copy.clone()), tx);
+    });
+    let close =
+        glyph_button(look, &format!("copy-close-{session}"), "Close this note", &icons::CLOSE_SMALL, look.muted)
+            .on_press(|s: &mut H, _: &mut Tx| s.text_box_mut().copy = None);
+    let line = row().key(format!("copy-{session}")).role("status").w_full().items_center().px(space::S).gap(space::XS);
+    Some(line.child(words.shrink().min_w(0.0)).child(rune::spacer()).child(open).child(close))
+}
+
+fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
+    let look = s.look();
+    let session = &draft.session;
+    let caret = draft.edit.focused.then(|| draft.edit.range());
+    let chips: Vec<_> = draft.edit.pills().map(|(at, _)| at).collect();
+    let drawn = markdown::draw(look, &draft.edit.text, &chips, caret);
+    // A text area strikes out only what is marked. The marks are on what is drawn, and never in the text itself.
+    let struck = (!drawn.struck.is_empty()).then(|| {
+        let mut edit = draft.edit.view_snapshot();
+        let strikes = drawn.struck.iter().map(|at| MarkRange { start: at.start, end: at.end, mark: Mark::Strike });
+        edit.set_marks(draft.edit.marks().iter().cloned().chain(strikes).collect());
+        edit
+    });
+    let listens = draft.listens;
+    let placeholder = match (draft.changing(), listens) {
+        (_, true) => "Speak now".to_owned(),
+        (Some(_), _) => "Change the message that waits".to_owned(),
+        _ => format!("Message #{}", s.name(session)),
+    };
+    let [edits, submits, changes, keys, pastes] = [(); 5].map(|()| session.clone());
+    let area = TextArea::new(struck.as_ref().unwrap_or(&draft.edit))
+        .plain()
+        .auto_grow(1, 10)
+        .scroll_bar(true)
+        .width(None)
+        .label(placeholder.clone())
+        .placeholder(placeholder)
+        .read_only(listens)
+        .spans(drawn.spans)
+        .conceal(drawn.hidden)
+        .pill_colors(look.selected, Some(look.link))
+        .on_edit_opt(move |s: &mut H| s.text_box_mut().draft_mut(&edits).map(|draft| &mut draft.edit))
+        .on_submit(move |s: &mut H, tx: &mut Tx| submit::submit(s, &submits, false, tx))
+        .on_change(move |s: &mut H, _: &mut Tx| submit::changed(s, &changes))
+        .on_key_preview(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| submit::preview(s, &keys, ev, tx))
+        .on_input_paste(move |s: &mut H, pasted: &ClipboardContent, _: &mut Tx| files::paste(s, &pastes, pasted))
+        .build(&look.kit());
+    // F6 leads here. The text area can't be marked itself, but a group of only it can.
+    let area = area.key(PROMPT).focus_group().landmark_entry();
+    // Below this width the buttons go to a line of their own.
+    area.min_h(line(look)).justify_center().grow(1000.0).flex_basis(220.0).min_w(0.0)
+}
+
+fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
+    let here = session.to_owned();
+    let add = look::icon_button(look, &format!("add-{session}"), "Add files or a draft", &icons::PLUS)
+        .press_scale(look::motion::PRESSED)
+        .on_press(move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Add, tx));
+    row().key(format!("add-line-{session}")).h(line(look)).shrink_by(0.0).items_center().child(add)
+}
+
+/// The files that go out with the message.
+fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let reading = s.text_box().reading.of(&draft.session);
+    if draft.files.is_empty() && reading == 0 {
+        return None;
+    }
+    let look = s.look();
+    let files = draft.files.iter().enumerate().map(|(at, file)| {
+        let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
+        let session = draft.session.clone();
+        let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
+            .size(least(look, 20.0), least(look, 20.0))
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                let draft = s.text_box_mut().draft_mut(&session).expect("it is drawn");
+                draft.files.remove(at);
+                draft.typed();
+                focus(&session, tx);
+            });
         row()
-            .key(format!("text-box-{session}"))
-            .w_full()
-            .min_h(44.0)
+            .key(format!("file-{}-{}", draft.session, file.name))
+            .label(file.name.clone())
+            .h(look.icon)
+            .max_w_full()
             .items_center()
-            .px(space::L)
+            .gap(space::XS)
+            .pl(space::S)
+            .pr(space::XS)
             .radius(corner::ROW)
-            .border(size::LINE, look.line)
-            .fill(look.raised)
-            .child(words),
+            .fill(look.selected)
+            .transition(look::motion::pop())
+            .child(icon(glyph, 14.0).color(look.muted))
+            .child(rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate().shrink())
+            .child(rune::text(files::size(file)).font(text::SMALL).color(look.muted).nowrap())
+            .child(remove)
+    });
+    let reading = (reading > 0).then(|| rune::text("Reading…").font(text::SMALL).color(look.muted));
+    Some(
+        row()
+            .key(format!("files-{}", draft.session))
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS)
+            .pt(space::S)
+            .children(files)
+            .children(reading),
     )
+}
+
+/// The microphone, and the buttons to send or to stop.
+fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
+    group(s.look(), format!("buttons-{}", draft.session))
+        .shrink_by(0.0)
+        .child(microphone(s, &draft.session))
+        .children(other_button(s, draft))
+        .children(send_button(s, draft))
+}
+
+/// Things that stay together at the end of a line of the text box.
+fn group(look: &Look, key: String) -> El {
+    // Beside the text it takes what it needs, and alone on a line it fills it.
+    row().key(key).grow(1.0).max_w_full().justify_end().min_h(line(look)).items_center().gap(2.0)
+}
+
+/// Who answers, and how full the conversation is.
+fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
+    let look = s.look();
+    let session = &draft.session;
+    let now = choice::now(s, session);
+    let picks = |kind: Kind, name: &str, says: String, help: String| {
+        let here = session.clone();
+        let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
+        small_button(look, &format!("{name}-{here}"), &says)
+            .label(format!("{help}: {says}"))
+            .help(help)
+            .expanded(expanded)
+            .shrink_by(0.0)
+            .on_press(move |s: &mut H, tx: &mut Tx| open(s, &here, kind.clone(), tx))
+    };
+    let agents = choice::agents(s, session);
+    let agent = (agents.len() > 1).then(|| {
+        let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
+        picks(Kind::Agent, "agent", name, "Who answers".into())
+    });
+    let help = format!("Provider and model ({})", keyboard::MODEL.shown());
+    let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
+    let efforts = !choice::efforts(s, session, "").is_empty();
+    let effort = efforts.then(|| {
+        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
+        picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
+    });
+    let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();
+    let help = format!("What the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
+    let mode = picks(Kind::Permissions, "permissions", mode, help);
+    group(look, format!("picked-{session}"))
+        .children(agent)
+        .child(model.shrink_by(1.0).min_w(0.0))
+        .children(effort)
+        .child(mode)
+        .children(fullness(s, session))
+}
+
+fn small_button(look: &Look, key: &str, words: &str) -> El {
+    let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
+    pressable(look, key).h(least(look, 24.0)).px(space::XS).child(words)
+}
+
+fn glyph_button(look: &Look, key: &str, says: &str, glyph: &'static Icon, color: Color) -> El {
+    let glyph = icon(glyph, 16.0).color(color);
+    pressable(look, key)
+        .size(look.icon, look.icon)
+        .shrink_by(0.0)
+        .center()
+        .label(says.to_owned())
+        .help(says.to_owned())
+        .child(glyph)
+}
+
+fn pressable(look: &Look, key: &str) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .focusable(true)
+        .items_center()
+        .radius(corner::ROW)
+        .hover(look.selected)
+        .press_scale(look::motion::PRESSED)
+        .focus_ring(2.0, 0.0, look.accent)
+}
+
+/// How many tokens the conversation has, and how many the model of the next message can hold.
+fn context<H: TextBoxHost>(s: &H, session: &str) -> Option<(u64, Option<u64>)> {
+    let context = s.store().talk(session)?.context?;
+    let model = choice::now(s, session).model;
+    let model = model.and_then(|model| commands::catalog(s, session)?.model(&model)?.holds);
+    Some((context.used, model.or(context.holds).filter(|holds| *holds > 0)))
+}
+
+fn fullness_words<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
+    let (used, holds) = context(s, session)?;
+    let used = choice::tokens(used);
+    Some(
+        holds.map_or(format!("{used} tokens used"), |holds| format!("{used} of {} tokens used", choice::tokens(holds))),
+    )
+}
+
+/// How full the conversation is, when that is known.
+fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let look = s.look();
+    let (used, holds) = context(s, session)?;
+    let percent = holds.map(|holds| used * 100 / holds);
+    let words = percent.map_or(format!("{} used", choice::tokens(used)), |percent| format!("{percent}% full"));
+    let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
+    let says = fullness_words(s, session)?;
+    let here = session.to_owned();
+    let words = rune::text(words).font(text::SMALL).color(color).nowrap();
+    let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);
+    let open = move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Full, tx);
+    Some(button.label(says.clone()).help(says).child(words).on_press(open))
+}
+
+fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
+    let look = s.look();
+    let listening = s.text_box().listening.as_ref().filter(|listening| listening.session == session);
+    let elsewhere = s.text_box().listening.is_some() && listening.is_none();
+    let says = match (listening.is_some(), elsewhere) {
+        (true, _) => "Stop listening".to_owned(),
+        (_, true) => "Another text box listens".to_owned(),
+        _ => format!("Dictate ({})", keyboard::DICTATE.shown()),
+    };
+    let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
+    let here = session.to_owned();
+    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color).on_press(
+        move |s: &mut H, tx: &mut Tx| {
+            dictation::toggle(s, &here);
+            // Enter and Escape end it.
+            focus(&here, tx);
+        },
+    )
+}
+
+/// What Escape and Ctrl+Enter do, for those who have only a finger: it leaves a dictation or a change, or sends in the
+/// other way while the agent works.
+fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let session = draft.session.clone();
+    let key = format!("other-{session}");
+    if draft.listens {
+        let button = small_button(s.look(), &key, "Discard").shrink_by(0.0).help("Take the spoken words out again");
+        return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
+            dictation::discard(s);
+            focus(&session, tx);
+        }));
+    }
+    if draft.changing().is_some() {
+        let button = small_button(s.look(), &key, "Cancel").shrink_by(0.0).help("Leave the message as it was");
+        return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
+            submit::stop_change(s, &session);
+            focus(&session, tx);
+        }));
+    }
+    if draft.box_is_empty() || !s.store().works(&session) {
+        return None;
+    }
+    let (words, help) = match submit::when(s, &session, true) {
+        When::Now => ("Steer", "Send it into the work that goes on (Ctrl+Enter)"),
+        When::Queued => ("Queue", "Keep it until the work is finished (Ctrl+Enter)"),
+    };
+    let button = small_button(s.look(), &key, words).shrink_by(0.0).help(help);
+    Some(button.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, true, tx)))
+}
+
+/// Sends when there is something to send. Otherwise it stops the agent while that works.
+fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let look = s.look();
+    let session = draft.session.clone();
+    if !draft.box_is_empty() {
+        let says = match (draft.changing(), submit::when(s, &session, false)) {
+            (Some(_), _) => "Take the change over",
+            (None, When::Now) => "Send",
+            (None, When::Queued) => "Send it into the queue",
+        };
+        let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
+        let send = send.fill(look.accent).hover(look.accent);
+        return Some(send.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, false, tx)));
+    }
+    let stop = s.store().works(&session).then(|| {
+        glyph_button(look, &format!("stop-{session}"), "Stop the agent (Escape)", &icons::STOP, look.text)
+            .fill(look.selected)
+    })?;
+    Some(stop.on_press(move |s: &mut H, _: &mut Tx| _ = submit::stop(s, &session)))
+}
+
+/// What there is to say under the text box: what the microphone does, or what Enter does.
+fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let look = s.look();
+    let (words, problem) = if let Some(words) = dictation::words(s, &draft.session) {
+        words
+    } else if draft.changing().is_some() {
+        let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
+        (format!("{enter} changes the message that waits. {escape} leaves it as it was."), false)
+    } else if s.store().works(&draft.session) {
+        let does = |when| match when {
+            When::Now => "sends into the work that goes on",
+            When::Queued => "keeps the message until the work is finished",
+        };
+        let [enter, ctrl] = [false, true].map(|other| does(submit::when(s, &draft.session, other)));
+        // On the phone there are only the buttons.
+        let (first, second) = match (for_touch(look), submit::when(s, &draft.session, true)) {
+            (false, _) => ("Enter", "Ctrl+Enter"),
+            (true, When::Queued) => ("The arrow", "Queue"),
+            (true, When::Now) => ("The arrow", "Steer"),
+        };
+        (format!("{first} {enter}. {second} {ctrl}."), false)
+    } else {
+        return None;
+    };
+    let color = if problem { look.failed } else { look.muted };
+    let words = rune::text(words).font(text::SMALL).color(color).wrap().min_w(0.0).shrink();
+    let line = row().key(format!("below-{}", draft.session)).w_full().px(space::S).child(words);
+    Some(if problem { line.role("alert") } else { line.role("status") })
 }
 
 /// Puts something behind what is in the text box of `session`.
 pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut Tx) {
-    let words = match insert {
-        Insert::Text(text) => text,
-        Insert::File(path) => path,
-        Insert::Comment { path, lines: (first, last), text } => format!("{path}:{first}-{last}: {text}"),
-        Insert::Attachment(_) => return s.say("The text box can't hold files yet.".into()),
-    };
-    let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
-    let before = draft.edit.text.trim_end().to_owned();
-    let focused = draft.edit.focused;
-    draft.edit = rune::TextEdit::new(&if before.is_empty() { words } else { format!("{before}\n{words}") });
-    draft.edit.focused = focused;
+    commands::insert(s, session, insert);
 }
 
 /// Takes in what the store doesn't keep, such as a message that comes back.
-pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, _: &mut Tx) {
+pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
+        Update::Gone(session) => gone(s, session),
+        Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {
+            forget_sending(s, message);
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.sent(message));
+            forget_read(s, session);
         }
-        Update::NotSent { session, message, text, why } => {
+        Update::Messages { session, messages, .. } | Update::Older { session, messages, .. } => {
+            arrived(s, session, said(messages));
+        }
+        Update::Message { session, message } => arrived(s, session, said(std::slice::from_ref(message))),
+        Update::NotSent { session, message, text, files: _, why } => {
+            forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);
             draft.into_iter().for_each(|draft| draft.give_back(message, text, why));
+        }
+        Update::Session(runs) => {
+            let draft = s.text_box_mut().draft_mut(&runs.id);
+            draft.into_iter().for_each(|draft| draft.settle(runs));
+        }
+        Update::Queue { session, waiting } => {
+            let ids: Vec<&str> = waiting.iter().map(|waiting| &*waiting.message.id).collect();
+            s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| {
+                draft.queue_is(&ids);
+                draft.arrived(&ids);
+            });
+            forget_read(s, session);
+        }
+        Update::Found { ticket, paths } => {
+            let found = &mut s.text_box_mut().found;
+            if let Some((_, directory, words)) = found.asked.take_if(|(asked, _, _)| asked == ticket) {
+                (found.directory, found.words, found.paths) = (directory, words, paths.clone());
+            }
+        }
+        Update::Forked { ticket, session } => {
+            if let Some(Asked::Fork { from }) = s.text_box_mut().asked.remove(ticket) {
+                if s.place() == Place::Session(from) {
+                    s.go(Place::Session(session.clone()), tx);
+                } else {
+                    s.text_box_mut().copy = Some(session.clone());
+                }
+            }
+        }
+        Update::Done(ticket) => _ = s.text_box_mut().asked.remove(ticket),
+        Update::Refused { ticket, why } => {
+            let state = s.text_box_mut();
+            if state.found.asked.take_if(|(asked, _, _)| asked == ticket).is_some() {
+                state.found.refused = true;
+            }
+            match state.asked.remove(ticket) {
+                Some(Asked::Rewrite { session, written }) => {
+                    let why = format!("The message that waits wasn't changed: {}", why.words());
+                    commands::put_back(s, &session, written, &why);
+                }
+                Some(Asked::Send { session, message }) => {
+                    // A conversation that was deleted handed its messages on.
+                    let draft = state.draft_mut(&session);
+                    draft.into_iter().for_each(|draft| draft.take_back(&message, why));
+                }
+                Some(Asked::Fork { .. }) | None => {}
+            }
         }
         _ => {}
     }
 }
 
+/// The conversation `session` was deleted. What still comes in for it goes to the one that stands in for it.
+fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
+    let state = s.text_box_mut();
+    state.copy.take_if(|copy| copy == session);
+    let instead = state.drafts.values().find(|draft| draft.instead_of.as_deref() == Some(session));
+    let instead = instead.map(|draft| draft.session.clone());
+    if let Some(instead) = &instead {
+        state.reading.move_to(session, instead);
+        state
+            .saving
+            .values_mut()
+            .filter(|(saving, ..)| saving == session)
+            .for_each(|(saving, ..)| saving.clone_from(instead));
+        for asked in state.asked.values_mut() {
+            if let Asked::Rewrite { session: asked, .. } = asked
+                && asked == session
+            {
+                asked.clone_from(instead);
+            }
+        }
+    }
+    dictation::move_to(s, session, instead.as_deref());
+}
+
+/// The harness said what became of `message`, so its command has nothing more to tell.
+fn forget_sending<H: TextBoxHost>(s: &mut H, message: &str) {
+    let this = |asked: &Asked| matches!(asked, Asked::Send { message: sent, .. } if sent == message);
+    s.text_box_mut().asked.retain(|_, asked| !this(asked));
+}
+
+/// The ids of the messages of people among `messages`.
+fn said(messages: &[types::Message]) -> Vec<&str> {
+    let of_people = messages.iter().filter_map(|message| match message {
+        types::Message::User(said) => Some(&*said.id),
+        _ => None,
+    });
+    of_people.collect()
+}
+
+/// The ids of the messages that the harness has in `talk`.
+fn ids_of(talk: &types::Talk) -> Vec<String> {
+    let waiting = talk.waiting.iter().map(|waiting| &*waiting.message.id);
+    said(&talk.messages).into_iter().chain(waiting).map(str::to_owned).collect()
+}
+
+fn arrived<H: TextBoxHost>(s: &mut H, session: &str, ids: Vec<&str>) {
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.arrived(&ids));
+}
+
+/// Whether the harness has the conversation `session`. Its list arrives after the window opened.
+fn has_begun<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    s.store().session(session).is_some() || s.text_box().draft(session).is_some_and(|draft| draft.begun)
+}
+
+/// The agent has read what stands before a reply of its own.
+fn forget_read<H: TextBoxHost>(s: &mut H, session: &str) {
+    let Some(talk) = s.store().talk(session) else { return };
+    let last = talk.messages.iter().rposition(|message| matches!(message, types::Message::Reply(_)));
+    let read = talk.messages[..last.unwrap_or(0)].iter().filter_map(|message| match message {
+        types::Message::User(said) => Some(&said.id),
+        _ => None,
+    });
+    let waits = |id: &String| talk.waiting.iter().any(|waiting| waiting.message.id == *id);
+    let read: std::collections::HashSet<String> = read.filter(|id| !waits(id)).cloned().collect();
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.read(|id| read.contains(id)));
+}
+
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: TextBoxHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
+pub fn hear_tracker<H: TextBoxHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
+    match update {
+        tracker::Update::Done(ticket) => {
+            let Some((session, _, done)) = s.text_box_mut().saving.remove(ticket) else { return };
+            let draft = s.text_box_mut().draft_mut(&session);
+            draft.into_iter().for_each(|draft| draft.notice = Some(done.clone()));
+        }
+        tracker::Update::Refused { ticket, why } => {
+            let Some((session, written, _)) = s.text_box_mut().saving.remove(ticket) else { return };
+            commands::put_back(s, &session, Written::plain(&written), why.words());
+        }
+        _ => {}
+    }
+}
+
+/// Lets go of what was thrown away, and of clicks on rows that stand still again.
+fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let now = s.clock();
+    let ticks: Vec<_> = s.text_box_mut().drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    if let Some(next) = ticks.iter().filter_map(|(next, _)| *next).min_by(f64::total_cmp) {
+        tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
+    }
+    ticks.iter().any(|(_, changed)| *changed)
+}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: TextBoxHost>(_: &mut H, _: &mut Tx) -> bool {
-    false
+pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
+    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | tick(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
-pub fn key<H: TextBoxHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
-    false
+pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Place::Session(session) = s.place() else { return false };
+    if s.text_box().draft(&session).is_none() {
+        return false;
+    }
+    let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
+    submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
 }

@@ -8,13 +8,15 @@ use std::time::Instant;
 
 use opencode_kit::async_task::async_queue;
 pub use opencode_kit::client::{DeltaKind, Incoming, SESSION_INDEX_PATH, StreamDelta};
-use opencode_kit::client::{Request as Read, Server, Write};
+use opencode_kit::client::{Request as Read, Server};
 pub use opencode_kit::model::{OptTimestamp, SessionInfo, SessionOutcome, parse_project, parse_session};
 pub use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::Ticket;
+use types::agents::Place;
 
 use crate::Opencode;
+use crate::calls::{Call, What};
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
 pub use crate::requests::GLOBAL;
@@ -29,14 +31,10 @@ pub struct Asked(Receiver<String>);
 pub fn opencode() -> (Opencode, Asked) {
     let mut opencode = Opencode::new(Server::new("http://127.0.0.1:9"));
     let (sender, asked) = channel();
-    let (written, drawn) = (sender.clone(), sender.clone());
+    let (drawn, called) = (sender.clone(), sender.clone());
     // A test that doesn't care what is asked for has let go of the other end.
     let reads = async_queue("reads", move |request: Read| {
         sender.send(read_words(request)).ok();
-        std::future::ready(ControlFlow::Continue(()))
-    });
-    let writes = async_queue("writes", move |write: Write| {
-        written.send(write_words(&write)).ok();
         std::future::ready(ControlFlow::Continue(()))
     });
     let display = async_queue("display", move |question: Question| {
@@ -48,7 +46,11 @@ pub fn opencode() -> (Opencode, Asked) {
         std::future::ready(ControlFlow::Continue(()))
     });
     let (inbox, display_inbox) = (channel().1, channel().1);
-    opencode.attach(Link { reads, writes, inbox, display, display_inbox, waker: std::sync::Arc::new(|| {}) });
+    let calls = Box::new(move |call: Call| {
+        called.send(call_words(&call.what)).ok();
+    });
+    let (calls_inbox, waker) = (channel().1, std::sync::Arc::new(|| {}));
+    opencode.attach(Link { reads, inbox, display, display_inbox, calls, calls_inbox, waker });
     (opencode, Asked(asked))
 }
 
@@ -59,7 +61,6 @@ fn without_session(mut input: Value) -> Value {
 
 fn read_words(request: Read) -> String {
     match request {
-        Read::Session(id) => format!("page {id}"),
         Read::Pending { session, directory, .. } if session == GLOBAL => format!("requests in {}", directory.unwrap()),
         Read::Pending { session, .. } => format!("requests {session}"),
         Read::Active { .. } => "running".to_owned(),
@@ -72,15 +73,33 @@ fn read_words(request: Read) -> String {
     }
 }
 
-fn write_words(write: &Write) -> String {
-    match write {
-        Write::StartAs { session, directory, .. } => format!("start {session} in {directory}"),
-        Write::Send { session, .. } => format!("send {session}"),
-        Write::View { session, .. } => format!("view {session}"),
-        Write::Interrupt(session) => format!("stop {session}"),
-        Write::Permission { session, .. } => format!("answer {session}"),
-        Write::Cancel { .. } => END.to_owned(),
-        _ => "other write".to_owned(),
+fn call_words(what: &What) -> String {
+    match what {
+        What::Page { session, .. } => format!("page {session}"),
+        What::Older { session, cursor } => format!("older {session} {cursor}"),
+        What::Queue { session, .. } => format!("queue {session}"),
+        What::Context { session } => format!("context {session}"),
+        What::Details { session } => format!("details {session}"),
+        What::AllDetails { .. } => "details".to_owned(),
+        What::Failure { session } => format!("failure {session}"),
+        What::Guard { session, .. } => format!("guard {session}"),
+        What::Answer { session, .. } => format!("answer {session}"),
+        What::Viewed { session, .. } => format!("view {session}"),
+        What::Holds { directory } => format!("holds {directory}"),
+        What::Approval { id, .. } => format!("approval {id}"),
+        What::Resumed { session } => format!("resumed {session}"),
+        What::Start(new) => match &new.place {
+            Place::Folder(directory) => format!("start {} in {directory}", new.session),
+            Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
+        },
+        What::Send { session, .. } => format!("send {session}"),
+        What::Stop { session, .. } => format!("stop {session}"),
+        What::GoOn(go_on) => {
+            let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
+            format!("go on {}{model}", go_on.session)
+        }
+        What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
+        _ => "other call".to_owned(),
     }
 }
 
@@ -88,13 +107,12 @@ impl Asked {
     /// What was asked for since the last time, in order of the alphabet.
     pub fn take(&self, opencode: &Opencode) -> Vec<String> {
         opencode.read(Read::Worktrees { project: END.into(), root: String::new() });
-        opencode.write(Write::Cancel { session: String::new(), item: String::new() });
         let (session, method) = (END.to_owned(), String::new());
         let question = Question { ticket: Ticket(0), session, directory: String::new(), method, input: json!({}) };
         opencode.link().display.send(question).expect("the queue stopped");
         let mut ends = 0;
         let mut all = Vec::new();
-        while ends < 3 {
+        while ends < 2 {
             let asked = self.0.recv().expect("the queue stopped");
             if asked == END { ends += 1 } else { all.push(asked) }
         }
@@ -139,7 +157,14 @@ impl Opencode {
     /// The questions about sessions and threads were asked so long ago that no answer will come.
     pub fn questions_grow_old(&mut self) {
         let long_ago = Instant::now().checked_sub(LOOKUP).expect("a computer that has run for 20 seconds");
+        self.halts_grow_old(long_ago);
         self.looked_up.values_mut().chain(self.threads_asked.values_mut()).for_each(|asked| *asked = long_ago);
+    }
+
+    /// The time that an approval waits for its call is up.
+    pub fn approvals_grow_old(&mut self) {
+        let long_ago = Instant::now().checked_sub(LOOKUP).expect("a computer that has run for 20 seconds");
+        self.rests_asked.values_mut().for_each(|asked| *asked = long_ago);
     }
 
     /// Whether the server still owes an answer, or gave none.
