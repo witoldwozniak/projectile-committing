@@ -134,6 +134,10 @@ impl App {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
+        match delivery::files::data() {
+            Ok(folder) => self.projects.delivery.connect(folder, waker.clone()),
+            Err(problem) => self.say(problem),
+        }
         self.attach(waker);
     }
 
@@ -558,7 +562,8 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
-        self.store.offline.iter().chain(&self.store.trouble).cloned().collect()
+        let delivery = &self.projects.delivery.problems;
+        self.store.offline.iter().chain(&self.store.trouble).chain(delivery).cloned().collect()
     }
 
     /// Everything to say above the text box.

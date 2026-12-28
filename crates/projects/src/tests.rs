@@ -575,12 +575,13 @@ fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
         words: "Something waits.".into(),
         mark: look::Mark::Waits,
         opens: Place::Session("ses_garden".into()),
+        choices: Vec::new(),
     };
     let mut stage = project(Look::dark());
     for key in ["a", "b", "c", "d", "d"] {
         show_note(&mut stage, note(key));
     }
-    let keys = |s: &Window| s.part.notes.iter().map(|shown| shown.note.key.clone()).collect::<String>();
+    let keys = |s: &Window| s.part.notes.all.iter().map(|shown| shown.note.key.clone()).collect::<String>();
     assert_eq!(keys(&stage), "bcd", "the newest three, each once");
     take_back_note(&mut stage, "c");
     assert_eq!(keys(&stage), "bd");
@@ -595,7 +596,7 @@ fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
     stage.clock += 7.0;
     assert!(!poll(&mut stage, &mut Tx::default()));
     stage.clock += 2.0;
-    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.is_empty());
+    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.all.is_empty());
 }
 
 #[test]
@@ -1394,4 +1395,99 @@ fn a_command_that_can_do_nothing_now_says_why_and_does_nothing() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     click(&mut drawn, "found-0");
     assert!(drawn.state.done.is_empty() && drawn.state.part.finder.is_some());
+}
+
+#[test]
+fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
+    let mut stage = start(Look::dark());
+    let note = crate::scenes::question();
+    let key = note.key.clone();
+    show_note(&mut stage, note.clone());
+    let news = Note { key: "news".into(), choices: Vec::new(), ..note.clone() };
+    for nth in 0..5 {
+        show_note(&mut stage, Note { key: format!("news {nth}"), ..news.clone() });
+    }
+    assert_eq!(notes::questions(&stage), 1, "others don't push it out");
+    let mut drawn = drawn(stage);
+    // The others go by themselves.
+    drawn.frame(20.0);
+    let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
+    settle(&mut drawn);
+    assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"]);
+    // Closed, it is still on Home, and stays closed when it comes again.
+    click(&mut drawn, &format!("close-note-{key}"));
+    drawn.update(|s, _| show_note(s, note.clone()));
+    settle(&mut drawn);
+    assert!(drawn.find(&corner).is_none() && drawn.find(&home).is_some());
+    click(&mut drawn, &home);
+    click(&mut drawn, &format!("home-go_on-{key}"));
+    assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "stop".into() }], "once");
+    assert!(chosen_in_notes(&mut drawn.state).is_empty());
+    assert!(drawn.state.done.is_empty(), "a button doesn't open what the note is about");
+    // It didn't arrive, so it can be given again.
+    drawn.update(|s, _| not_passed_on(s, &key));
+    settle(&mut drawn);
+    click(&mut drawn, &format!("home-go_on-{key}"));
+    assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "go_on".into() }]);
+    drawn.update(|s, _| take_back_note(s, &key));
+    settle(&mut drawn);
+    assert!(drawn.find(&home).is_none());
+    assert_eq!(says(&drawn, "Home"), ["Home: 1 waits for you"]);
+}
+
+#[test]
+fn versions_that_somebody_else_looks_for_are_no_news_twice() {
+    let tx = &mut Tx::default();
+    let new = types::ModelChoice { provider: "p".into(), id: "new".into(), effort: None };
+    let one = types::Version { program: "One".into(), installed: Some("1.0".into()), newest: Some("1.0".into()) };
+    let found = types::Versions { programs: vec![one], models: vec![new] };
+    let mut stage = project(Look::dark());
+    delivers(&mut stage, true);
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    assert!(!stage.done.contains(&Done::Sent(Command::Versions)), "the other program asks");
+    let fresh = |s: &Window| s.part.kept.updates.models.values().filter(|at| s.now - **at < bits::DAY).count();
+    delivered_versions(&mut stage, found.clone(), true);
+    poll(&mut stage, tx);
+    assert_eq!(fresh(&stage), 1);
+    let looked = stage.part.kept.updates.at;
+    // Each window that starts is told the same, for as long as that program runs.
+    stage.now += 30 * bits::DAY;
+    delivered_versions(&mut stage, found, false);
+    poll(&mut stage, tx);
+    assert_eq!((fresh(&stage), stage.part.kept.updates.at), (0, looked));
+    // Without it the window looks itself, but not while everything rests.
+    delivers(&mut stage, false);
+    rest(&mut stage, true);
+    poll(&mut stage, tx);
+    assert!(!stage.done.contains(&Done::Sent(Command::Versions)));
+    rest(&mut stage, false);
+    poll(&mut stage, tx);
+    assert!(stage.done.contains(&Done::Sent(Command::Versions)));
+}
+
+#[test]
+fn a_look_without_a_network_counts_for_nothing_and_is_made_again_soon() {
+    let tx = &mut Tx::default();
+    let told = |newest: Option<&str>| {
+        let (program, installed, newest) = ("One".into(), Some("1.0".into()), newest.map(str::to_owned));
+        Update::Versions(types::Versions {
+            programs: vec![types::Version { program, installed, newest }],
+            models: Vec::new(),
+        })
+    };
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Versions)).count();
+    let mut stage = project(Look::dark());
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    for (answer, wait, times) in [(Some("1.1"), bits::DAY, 2), (None, bits::HOUR, 3), (Some("1.2"), bits::HOUR, 3)] {
+        hear(&mut stage, &told(answer), tx);
+        poll(&mut stage, tx);
+        let known = stage.part.kept.updates.programs["One"].newest.clone();
+        assert_eq!(known.as_deref(), answer.or(Some("1.1")), "what was known stays");
+        stage.now += wait;
+        poll(&mut stage, tx);
+        assert_eq!(asked(&stage), times, "after {answer:?}");
+    }
 }

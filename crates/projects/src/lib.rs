@@ -35,8 +35,12 @@ pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
-pub use notes::{Note, show as show_note, take_back as take_back_note};
+pub use notes::{
+    Choice, Chosen, Note, choose, chosen as chosen_in_notes, not_passed_on, questions, questions_gone,
+    show as show_note, take_back as take_back_note,
+};
 pub use scenes::scenes;
+pub use settings::{delivered as delivered_versions, delivers, rest};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -58,7 +62,7 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
-    notes: Vec<notes::Shown>,
+    notes: notes::Notes,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,

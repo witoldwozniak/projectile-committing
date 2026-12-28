@@ -11,6 +11,7 @@ use session_view::dock;
 use text_box::commands::{self, Own, What};
 use types::{State, Update, tracker};
 
+mod delivery;
 mod icons;
 
 use host::Host as _;
@@ -33,6 +34,7 @@ pub struct Part {
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
+    pub delivery: delivery::Link,
 }
 
 impl Part {
@@ -141,7 +143,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for (home, bytes) in s.projects.icons.found() {
         projects::found_icon(s, &home, bytes);
     }
-    ::projects::poll(s, tx)
+    let changed = delivery::poll(s, tx);
+    changed | ::projects::poll(s, tx)
 }
 
 /// Whether less motion is asked for, by the system or by the setting.
