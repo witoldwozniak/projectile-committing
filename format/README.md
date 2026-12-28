@@ -178,4 +178,5 @@ anything else. `crates/types/src/setup.rs` explains the fields.
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
 (`setups/look.json`). `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is
-refused with its reason. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+refused with its reason. `version` (`setups/version.json`)
+says that a server has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.

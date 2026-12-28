@@ -155,5 +155,5 @@ test("the settings of a project count where the server reads them, in OpenCode's
 test("whoever connects can tell that the plugin is there", async () => {
 	await server.look(project)
 	const { output } = await server.call("POST", `rpc/projectile-committing.setups/version?location%5Bdirectory%5D=${encodeURIComponent(project)}`, { input: {} })
-	expect(output).toEqual({ version: 1 })
+	expect(output).toEqual(JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/version.json"), "utf8")).response.output)
 }, LIMIT)
