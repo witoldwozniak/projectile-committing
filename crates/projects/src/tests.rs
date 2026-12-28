@@ -1,0 +1,1201 @@
+//! The window used like a person uses it: with the pointer and the keyboard.
+
+use host::{Done, click, words};
+use look::Look;
+use rune::{AppSpec, Env, KeyEvent, Mods, Runtime};
+use types::Command;
+use types::recordings::LIGHTHOUSE_COORDINATOR;
+
+use super::*;
+use crate::kept::{Dragged, Item};
+use crate::sample::{self, folder};
+use crate::scenes::{Window, draw, project, start, usage};
+
+const SIZE: (f32, f32) = (1600.0, 900.0);
+
+fn drawn(stage: Window) -> Runtime<Window> {
+    drawn_in(stage, SIZE)
+}
+
+/// The keys that nothing with the focus takes come to [`key`], as in the window.
+fn drawn_in(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let spec = AppSpec {
+        fonts: look::FONTS,
+        families: look::FAMILIES,
+        on_key: Some(key),
+        poll: Some(|s: &mut Window, now, tx: &mut Tx| {
+            s.clock = now;
+            poll(s, tx)
+        }),
+        ..AppSpec::new("test", size, || unreachable!("the state is made below"), draw)
+    };
+    let mut drawn = spec.with_state(stage).headless_runtime(size, Env::new(true, 1.0));
+    drawn.frame(0.0);
+    drawn
+}
+
+/// Draws until nothing moves any more.
+fn settle(drawn: &mut Runtime<Window>) {
+    (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+}
+
+fn press(drawn: &mut Runtime<Window>, key: Key, mods: Mods) {
+    drawn.key(KeyEvent { key, mods });
+    drawn.frame(1.0 / 60.0);
+}
+
+fn write(drawn: &mut Runtime<Window>, words: &str) {
+    press(drawn, Key::Text(words.into()), Mods::NONE);
+}
+
+fn ctrl(drawn: &mut Runtime<Window>, letter: char) {
+    press(drawn, Key::Command(letter), Mods { cmd: true, ctrl: true, ..Mods::NONE });
+}
+
+/// The strip in a line: `Li(GaHa)Or` has two projects in a folder.
+fn strip_of(s: &Window) -> String {
+    let short = |home: &String| look::letters(s.store.projects.name(home));
+    let spots = s.part.kept.shown(s.store.projects.order());
+    let one = |spot: &Item| match spot {
+        Item::Project(home) => short(home),
+        Item::Folder(folder) => format!("({})", folder.projects.iter().map(short).collect::<String>()),
+    };
+    spots.iter().map(one).collect()
+}
+
+fn drag(drawn: &mut Runtime<Window>, from: &str, to: &str, down: f32) {
+    let (x, y) = drawn.find(from).unwrap();
+    let (to_x, to_y) = drawn.find(to).unwrap();
+    drawn.pointer_down(x, y);
+    for step in 1..=8 {
+        let part = step as f32 / 8.0;
+        drawn.pointer_move(x + (to_x - x) * part, y + (to_y + down - y) * part);
+        drawn.frame(1.0 / 60.0);
+    }
+    drawn.pointer_up(to_x, to_y + down);
+    settle(drawn);
+}
+
+#[test]
+fn an_icon_dropped_on_another_makes_a_folder_and_beside_it_moves() {
+    let mut drawn = drawn(project(Look::dark()));
+    assert_eq!(strip_of(&drawn.state), "Li(GaHa)OrMu");
+    drag(&mut drawn, "project-/work/museum", "project-/work/orchard", 0.0);
+    assert_eq!(strip_of(&drawn.state), "Li(GaHa)(OrMu)");
+    drag(&mut drawn, "project-/work/garden", "project-/work/lighthouse", -18.0);
+    assert_eq!(strip_of(&drawn.state), "GaLi(Ha)(OrMu)");
+    assert!(drawn.state.part.drag.is_none(), "nothing is dragged any more");
+    // It is there in the next window.
+    let kept: Kept = serde_json::from_value(drawn.state.kept[kept::PART].clone()).unwrap();
+    assert_eq!(
+        (kept.places, kept.folders),
+        (drawn.state.part.kept.places.clone(), drawn.state.part.kept.folders.clone())
+    );
+    assert!(drawn.state.done.is_empty(), "a drag isn't a click: {:?}", drawn.state.done);
+}
+
+#[test]
+fn a_folder_opens_closes_and_still_says_that_something_is_new() {
+    let mut drawn = drawn(project(Look::dark()));
+    click(&mut drawn, "folder-1");
+    settle(&mut drawn);
+    assert!(drawn.find("project-/work/garden").is_none());
+    let said = words(&mut drawn);
+    assert!(said.contains("Outside: 2 new replies"), "{said}");
+    click(&mut drawn, "folder-1");
+    settle(&mut drawn);
+    assert!(drawn.find("project-/work/garden").is_some());
+}
+
+#[test]
+fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut drawn = drawn(stage);
+    let to_folder = |drawn: &mut Runtime<Window>| {
+        click(drawn, "project-menu");
+        settle(drawn);
+        click(drawn, "menu-folder");
+        settle(drawn);
+    };
+    to_folder(&mut drawn);
+    click(&mut drawn, "folder-name");
+    write(&mut drawn, " and water");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(words(&mut drawn).contains("and water"), "{}", words(&mut drawn));
+    assert!(drawn.state.part.menu.is_none());
+    to_folder(&mut drawn);
+    click(&mut drawn, "menu-apart");
+    assert_eq!(strip_of(&drawn.state), "LiGaHaOrMu");
+}
+
+#[test]
+fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
+    let stage = project(Look::dark());
+    let found = channels::channels(&stage, &folder("Lighthouse"));
+    assert_eq!(found.main.as_deref(), Some(LIGHTHOUSE_COORDINATOR));
+    assert_eq!((found.workers.len(), found.others.len(), found.away.len()), (5, 0, 12));
+    let mut drawn = drawn(stage);
+    let (_, main) = drawn.find(&format!("channel-{LIGHTHOUSE_COORDINATOR}")).unwrap();
+    let (_, worker) = drawn.find("channel-ses_land").unwrap();
+    assert!(main < worker);
+    click(&mut drawn, "channel-ses_land");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
+}
+
+#[test]
+fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens() {
+    let home = folder("Lighthouse");
+    let away = |s: &Window| channels::channels(s, &home).away.contains(&"ses_player_guide".to_owned());
+    let mut drawn = drawn(project(Look::dark()));
+    assert!(!away(&drawn.state));
+    assert!(drawn.find("put-ses_land").is_none(), "one that works can't be put away");
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state));
+    assert!(drawn.find("channel-ses_player_guide").is_none());
+    click(&mut drawn, "section-away");
+    settle(&mut drawn);
+    click(&mut drawn, "put-ses_player_guide");
+    assert!(!away(&drawn.state));
+
+    // Put away again, it comes back by itself once it has worked.
+    let mut stage = drawn.state;
+    channels::put(&mut stage, "ses_player_guide", true, &mut Tx::default());
+    assert!(away(&stage));
+    let guide = stage.store.session("ses_player_guide").unwrap().clone();
+    stage.hear(Update::Works { session: guide.id.clone(), works: true });
+    assert!(!away(&stage));
+    stage.hear(Update::Works { session: guide.id.clone(), works: false });
+    stage.hear(Update::Session(Box::new(types::Session { idle: guide.idle.map(|idle| idle + 1), ..guide })));
+    assert!(!away(&stage), "it has something new to say");
+    // Nobody has to put away what has been quiet for long.
+    stage.now += 2 * bits::DAY;
+    poll(&mut stage, &mut Tx::default());
+    stage.place = Place::Session("ses_player_guide".into());
+    poll(&mut stage, &mut Tx::default());
+    assert!(away(&stage), "it was read and is old");
+}
+
+#[test]
+fn chat_and_display_swap_and_a_click_in_the_middle_turns_them_around() {
+    for less in [false, true] {
+        let mut drawn = drawn(project(Look::dark()));
+        drawn.set_system_reduced_motion(less);
+        settle(&mut drawn);
+        let place = |drawn: &mut Runtime<Window>| {
+            (drawn.find("chat-column").unwrap().0, drawn.find("display-column").unwrap().0)
+        };
+        let before = place(&mut drawn);
+        assert!(before.0 < before.1);
+        click(&mut drawn, "swap");
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let middle = place(&mut drawn).0;
+        // Less motion puts both there at once.
+        assert!(middle > before.0 + 5.0 && (less || middle < before.1), "{middle}, with less motion: {less}");
+        click(&mut drawn, "swap");
+        assert!(!drawn.state.part.kept.swapped, "the button works while both glide");
+        settle(&mut drawn);
+        assert_eq!(place(&mut drawn), before);
+        ctrl(&mut drawn, '\\');
+        settle(&mut drawn);
+        let after = place(&mut drawn);
+        assert!(after.0 > after.1);
+    }
+}
+
+#[test]
+fn the_line_between_chat_and_display_can_be_moved() {
+    let mut drawn = drawn(project(Look::dark()));
+    let (x, y) = drawn.find("divider").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_move(x + 60.0, y);
+    drawn.pointer_move(x + 120.0, y);
+    drawn.pointer_up(x + 120.0, y);
+    settle(&mut drawn);
+    assert!((drawn.find("divider").unwrap().0 - x - 120.0).abs() < 2.0);
+    assert!(drawn.state.part.kept.share.is_some() && drawn.state.part.share.is_none());
+}
+
+#[test]
+fn f6_goes_from_area_to_area_and_arrows_move_within() {
+    let mut drawn = drawn(project(Look::dark()));
+    let at = |drawn: &mut Runtime<Window>| {
+        let mut at = String::new();
+        drawn.update(|_, tx| at = tx.focused().unwrap_or_default().to_owned());
+        at
+    };
+    let f6 = |drawn: &mut Runtime<Window>, shift| press(drawn, Key::Function(6), Mods { shift, ..Mods::NONE });
+    f6(&mut drawn, false);
+    assert!(at(&mut drawn).ends_with("project-/work/lighthouse"), "{}", at(&mut drawn));
+    press(&mut drawn, Key::Down, Mods::NONE);
+    assert!(at(&mut drawn).ends_with("folder-1"), "{}", at(&mut drawn));
+    f6(&mut drawn, false);
+    assert!(at(&mut drawn).ends_with(&format!("channel-{LIGHTHOUSE_COORDINATOR}")), "{}", at(&mut drawn));
+    f6(&mut drawn, false);
+    assert!(at(&mut drawn).ends_with("text-box"), "{}", at(&mut drawn));
+    f6(&mut drawn, true);
+    f6(&mut drawn, true);
+    assert_eq!(at(&mut drawn), "folder-1", "the keyboard comes back to where it was");
+    press(&mut drawn, Key::Down, Mods { alt: true, ..Mods::NONE });
+    let next = channels::channels(&drawn.state, &folder("Lighthouse")).workers[0].clone();
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session(next))]);
+}
+
+#[test]
+fn the_palette_runs_what_is_picked_with_the_keyboard() {
+    let mut drawn = drawn(project(Look::dark()));
+    ctrl(&mut drawn, 'k');
+    write(&mut drawn, "swap");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(drawn.state.part.kept.swapped && drawn.state.part.finder.is_none());
+    ctrl(&mut drawn, 'k');
+    write(&mut drawn, "garden");
+    // The project comes first, because its name begins with the word, and its channel after it.
+    press(&mut drawn, Key::Down, Mods::NONE);
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_garden".into()))], "the second, not the first");
+    ctrl(&mut drawn, 'k');
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    assert!(drawn.state.part.finder.is_none());
+}
+
+#[test]
+fn every_command_does_what_its_button_does() {
+    let mut stage = project(Look::dark());
+    let here = LIGHTHOUSE_COORDINATOR.to_owned();
+    let act = |s: &mut Window, words: &str| {
+        let found = finder::found(s, Mode::Commands, words).remove(0);
+        finder::run(s, found.act, &mut Tx::default());
+        s.done.pop()
+    };
+    let compact = Command::Compact { session: here.clone() };
+    assert_eq!(act(&mut stage, "/compact"), Some(Done::Sent(compact)));
+    let words = host::Insert::Text("/model ".into());
+    assert_eq!(act(&mut stage, "/model"), Some(Done::Inserted(here, words)));
+    assert_eq!(act(&mut stage, "/usage"), Some(Done::Went(Place::Usage)));
+}
+
+#[test]
+fn the_search_finds_messages_channels_and_what_happened() {
+    let mut stage = start(Look::dark());
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    stage.done.clear();
+    let found = |s: &Window, words: &str| -> Vec<String> {
+        finder::found(s, Mode::Search, words).into_iter().map(|found| found.title).collect()
+    };
+    assert!(found(&stage, "night-sky").contains(&"#night-sky".to_owned()));
+    assert!(found(&stage, "gulls roof").contains(&"Let the gulls land on the roof".to_owned()));
+    assert!(found(&stage, "nothing says this").is_empty());
+    let mut drawn = drawn(stage);
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "write a guide for the first");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::Message(sample::first_message()))]);
+    // A message that was deleted isn't found, and a corrected one by its new words.
+    let edit = |text: Option<&str>| {
+        let edit = tracker::Edit { on: sample::first_message(), text: text.map(str::to_owned) };
+        let record = tracker::sample("edit_1", tracker::Author::User, 1, tracker::Content::Edit(edit));
+        tracker::Update::Record(Box::new(record))
+    };
+    let mut stage = drawn.state;
+    stage.hear_tracker(edit(Some("Paint the boat")));
+    assert_eq!(found(&stage, "paint the boat").len(), 1);
+    let before = "Write a guide for the first room.".to_owned();
+    assert!(!found(&stage, "write a guide").contains(&before));
+    stage.hear_tracker(edit(None));
+    assert!(found(&stage, "paint the boat").is_empty());
+}
+
+#[test]
+fn a_folder_becomes_a_project_by_its_whole_path() {
+    let mut drawn = drawn(project(Look::dark()));
+    click(&mut drawn, "add-project");
+    write(&mut drawn, "notes");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(words(&mut drawn).contains("Write the whole path"));
+    let mut drawn = self::drawn(drawn.state);
+    drawn.update(|s, tx| {
+        finder::open(s, Mode::Folder, tx);
+        finder::write(s, "/work/new/");
+    });
+    drawn.frame(0.1);
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/new".into()))]);
+}
+
+#[test]
+fn a_night_becomes_entries_below_a_count_and_above_the_line() {
+    let night = sample::night();
+    let events = night.iter().filter(|record| matches!(record.content, tracker::Content::Event(_)));
+    assert_eq!(events.count(), sample::EVENTS);
+    let stage = start(Look::dark());
+    let entries = timeline::entries(&stage);
+    assert_eq!(entries.iter().map(|entry| entry.events.len()).sum::<usize>(), sample::EVENTS);
+    assert!(entries.len() < sample::EVENTS / 2, "a task is one entry");
+    let line = stage.now - 12 * bits::HOUR;
+    let said = timeline::summary(&stage, &entries, line);
+    assert!(said.contains("merged") && said.contains("failed") && said.ends_with("1 waits for you"), "{said}");
+    assert!(words(&mut drawn(stage)).contains("You left off here"));
+}
+
+/// The user is on `place` for `long` and moves the pointer. `acts`: they click there too.
+fn stay(s: &mut Window, place: Place, long: types::Time, acts: bool) {
+    s.place = place;
+    timeline::poll(s, &mut Tx::default());
+    timeline::pointed(s, (0.0, 0.0));
+    timeline::pointed(s, (9.0, 9.0));
+    if acts {
+        timeline::touch(s);
+    }
+    for _ in 0..2 {
+        s.now += long / 2;
+        s.clock += long as f64 / 2_000.0;
+    }
+    timeline::poll(s, &mut Tx::default());
+}
+
+#[test]
+fn the_line_moves_only_when_the_user_was_really_there() {
+    let mut stage = start(Look::dark());
+    let kept::Looked { last: left, line: before, .. } = stage.part.kept.timeline;
+    assert_eq!(timeline::line(&stage), left, "what is new since the user left");
+    // Windows that open on the page and close again, or are left for another place at once, read nothing.
+    for _ in 0..3 {
+        let kept = stage.part.kept.clone();
+        stage.part.timeline = Default::default();
+        stay(&mut stage, Place::Home, 4_000, false);
+        stay(&mut stage, Place::Settings, bits::HOUR, true);
+        assert_eq!(stage.part.kept, kept);
+    }
+    // Nor does one that nobody is at.
+    stage.part.away = true;
+    stay(&mut stage, Place::Home, bits::HOUR, false);
+    assert_eq!(stage.part.kept.timeline.last, left);
+    stage.part.away = false;
+
+    // Someone who looks long enough was there. The line stands where they left off, now and after a short absence.
+    stay(&mut stage, Place::Home, 12_000, false);
+    assert_eq!(timeline::line(&stage), left);
+    stay(&mut stage, Place::Settings, bits::MINUTE, true);
+    stay(&mut stage, Place::Home, 12_000, true);
+    assert_eq!(timeline::line(&stage), left);
+    // After a long one it stands where they left off then. One touch is enough.
+    let was = stage.part.kept.timeline.last;
+    stay(&mut stage, Place::Settings, bits::HOUR, true);
+    stay(&mut stage, Place::Home, 2_000, true);
+    assert_eq!(timeline::line(&stage), was);
+    assert!(was > left);
+
+    // The oldest line of the last day is one click away.
+    let mut drawn = drawn(stage);
+    let since = format!("Since {}", bits::when(drawn.state.now, before));
+    assert!(words(&mut drawn).contains(&since), "{}", words(&mut drawn));
+    click(&mut drawn, "earlier");
+    assert_eq!(timeline::line(&drawn.state), before);
+    click(&mut drawn, "earlier");
+    assert_eq!(timeline::line(&drawn.state), was);
+}
+
+#[test]
+fn a_time_that_is_still_to_come_hides_nothing() {
+    let looked = |last, line, lines: [(i64, i64); 1]| kept::Looked { last, line, lines: lines.into() };
+    let mut ahead = looked(900, 800, [(750, 700)]);
+    timeline::mend(&mut ahead, 100);
+    assert_eq!(ahead, kept::Looked { last: 100, line: 0, ..Default::default() });
+    let mut fine = looked(90, 80, [(75, 70)]);
+    timeline::mend(&mut fine, 100);
+    assert_eq!(fine, looked(90, 80, [(75, 70)]));
+}
+
+#[test]
+fn home_says_that_the_tracker_cannot_be_reached() {
+    let mut stage = start(Look::dark());
+    for update in [tracker::Update::Offline("no answer".into()), tracker::Update::All(Vec::new())] {
+        stage.hear_tracker(update);
+        if stage.store.records.offline.is_some() {
+            assert!(words(&mut drawn(project_again(&stage))).contains("The tracker can't be reached"));
+        }
+    }
+}
+
+/// The same window, for a second drawing.
+fn project_again(s: &Window) -> Window {
+    let mut stage = start(Look::dark());
+    if let Some(why) = &s.store.records.offline {
+        stage.hear_tracker(tracker::Update::Offline(why.clone()));
+    }
+    stage
+}
+
+#[test]
+fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    let count = |drawn: &mut Runtime<Window>| {
+        let said = words(drawn);
+        said.lines().filter(|line| line.ends_with("steps") || line.starts_with("Told #coordinator")).count()
+    };
+    let all = count(&mut drawn);
+    click(&mut drawn, "kind-Failures");
+    settle(&mut drawn);
+    let failures = count(&mut drawn);
+    assert!(failures > 0 && failures < all, "{failures} of {all}");
+    click(&mut drawn, "kind-Failures");
+    click(&mut drawn, "of-project_lighthouse");
+    click(&mut drawn, "kind-Messages");
+    settle(&mut drawn);
+    let key = "entry-event_023";
+    assert!(drawn.find(key).is_some() || words(&mut drawn).contains("Told #coordinator"));
+    let mut stage = drawn.state;
+    let on = tracker::MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message: "msg_1".into() };
+    let entries = timeline::entries(&stage);
+    let told = entries.iter().flat_map(|entry| &entry.events).find(|e| e.what == tracker::Happened::Wrote).unwrap();
+    assert_eq!(timeline::place_of(&stage, told), Some(Place::Message(on)));
+    stage.part.timeline.query = rune::TextEdit::new("no such words");
+    let mut drawn = self::drawn(stage);
+    assert!(words(&mut drawn).contains("Nothing fits."));
+}
+
+#[test]
+fn home_leads_to_what_waits_and_marks_a_reminder_done() {
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    click(&mut drawn, "waits-per_waits");
+    assert_eq!(drawn.state.done.pop(), Some(Done::Went(Place::Request("per_waits".into()))));
+    let mut stage = start(Look::dark());
+    // Without the night the page is short enough for one screen.
+    let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
+    stage.hear_tracker(tracker::Update::All(few.collect()));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let said = words(&mut drawn);
+    for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
+        assert!(said.contains(title), "{title} is missing from:\n{said}");
+    }
+    assert!(!said.contains("What happened") && !said.contains("Overview"), "an empty place has no heading");
+    click(&mut drawn, "unmark-bookmark_1");
+    let removed = tracker::Change::Remove { id: "bookmark_1".into(), revision: 1 };
+    assert_eq!(drawn.state.done.pop(), Some(Done::Saved(removed)));
+    click(&mut drawn, "done-reminder_1");
+    let Some(Done::Saved(tracker::Change::Save { content, .. })) = drawn.state.done.pop() else { panic!("not saved") };
+    assert!(matches!(content, tracker::Content::Reminder(reminder) if reminder.done));
+}
+
+#[test]
+fn every_switch_on_the_settings_page_changes_its_setting() {
+    let mut stage = project(Look::dark());
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    let keys = [
+        "colors-1",
+        "less-motion",
+        "enter-1",
+        "web-links-1",
+        "file-links-1",
+        "notifications-2",
+        "notes",
+        "all-sounds",
+        "stay-awake",
+        "go-on",
+        "updates",
+        "rest",
+        "mute-/work/garden",
+    ];
+    for key in keys {
+        let before = drawn.state.settings.clone();
+        click(&mut drawn, key);
+        assert_ne!(drawn.state.settings, before, "{key}");
+    }
+    assert!(drawn.state.done.contains(&Done::Sent(Command::GoOnAfterRestart(false))));
+    assert!(drawn.state.settings.muted.contains(&folder("Garden")));
+    click(&mut drawn, "all-sounds");
+    click(&mut drawn, "sound-Merge");
+    assert!(drawn.state.settings.silent.contains(&types::Sound::Merge));
+}
+
+#[test]
+fn a_model_is_picked_for_one_project() {
+    let mut stage = project(Look::dark());
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    let catalog = types::Catalog { models: vec![model], ..Default::default() };
+    stage.hear(Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(catalog) });
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    click(&mut drawn, "model-/work/garden");
+    settle(&mut drawn);
+    click(&mut drawn, "menu-model-1");
+    let choice = types::ModelChoice { provider: "p".into(), id: "m".into(), effort: None };
+    assert_eq!(drawn.state.settings.project_models, [(folder("Garden"), choice)].into());
+    assert!(drawn.state.part.menu.is_none());
+}
+
+#[test]
+fn a_banked_reset_is_entered_on_the_usage_page() {
+    let mut drawn = drawn(usage(Look::dark()));
+    click(&mut drawn, "add-reset-claude");
+    settle(&mut drawn);
+    write(&mut drawn, "2001-01-31");
+    click(&mut drawn, "save-reset");
+    assert!(words(&mut drawn).contains("Write the last day as"), "it is over already");
+    drawn.state.part.usage.write_date("2030-01-31");
+    drawn.frame(0.2);
+    click(&mut drawn, "save-reset");
+    settle(&mut drawn);
+    assert_eq!(drawn.state.settings.resets["claude"].len(), 1);
+    assert!(drawn.find("add-reset-chatgpt").is_none(), "this one tells its resets itself");
+    click(&mut drawn, "drop-reset-claude-0");
+    assert!(drawn.state.settings.resets["claude"].is_empty());
+}
+
+#[test]
+fn the_usage_page_asks_for_projects_and_an_open_one_for_its_threads() {
+    let mut stage = project(Look::dark());
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Usage;
+    let asked = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Usage { .. }))).count();
+    assert_eq!(asked(&stage), 1 + sample::PROJECTS.len());
+    let mut drawn = drawn(stage);
+    click(&mut drawn, "usage-/work/lighthouse");
+    // The Coordinator, the five Workers, and nine that ended within the week.
+    assert!(asked(&drawn.state) > 1 + sample::PROJECTS.len() + 6, "{}", asked(&drawn.state));
+    let ticket = drawn.state.part.usage.waiting()[0];
+    let why = types::Refusal::NotSupported("Not yet.".into());
+    drawn.update(|s, tx| hear(s, &Update::Refused { ticket, why: why.clone() }, tx));
+    drawn.frame(0.2);
+    assert!(words(&mut drawn).contains("nknown"), "it never guesses");
+}
+
+#[test]
+fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
+    let note = |key: &str| Note {
+        key: key.into(),
+        title: format!("Note {key}"),
+        words: "Something waits.".into(),
+        mark: look::Mark::Waits,
+        opens: Place::Session("ses_garden".into()),
+    };
+    let mut stage = project(Look::dark());
+    for key in ["a", "b", "c", "d", "d"] {
+        show_note(&mut stage, note(key));
+    }
+    let keys = |s: &Window| s.part.notes.iter().map(|shown| shown.note.key.clone()).collect::<String>();
+    assert_eq!(keys(&stage), "bcd", "the newest three, each once");
+    take_back_note(&mut stage, "c");
+    assert_eq!(keys(&stage), "bd");
+    let mut drawn = drawn(stage);
+    click(&mut drawn, "close-note-b");
+    assert!(drawn.state.done.is_empty() && keys(&drawn.state) == "d");
+    settle(&mut drawn);
+    click(&mut drawn, "note-d");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_garden".into()))]);
+    let mut stage = project(Look::dark());
+    show_note(&mut stage, note("a"));
+    stage.clock += 7.0;
+    assert!(!poll(&mut stage, &mut Tx::default()));
+    stage.clock += 2.0;
+    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.is_empty());
+}
+
+#[test]
+fn what_cannot_be_read_is_said_and_left_alone() {
+    let mut stage = project(Look::dark());
+    stage.part = State::default();
+    let broken = serde_json::json!({ "places": 5 });
+    stage.kept.insert(kept::PART.into(), broken.clone());
+    poll(&mut stage, &mut Tx::default());
+    assert!(matches!(stage.done.last(), Some(Done::Said(_))));
+    columns::swap(&mut stage, &mut Tx::default());
+    assert_eq!(stage.kept[kept::PART], broken);
+    assert!(stage.part.kept.swapped, "it holds until the window closes");
+}
+
+#[test]
+fn a_window_in_which_nobody_works_is_still() {
+    let mut stage = project(Look::dark());
+    for session in ["ses_land", "ses_night_sky"] {
+        stage.hear(Update::Works { session: session.into(), works: false });
+    }
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    assert!((0..60).all(|_| !drawn.frame(1.0 / 60.0)));
+}
+
+#[test]
+fn a_finger_can_hit_everything_that_can_be_pressed() {
+    let look = || Look::dark().for_touch();
+    let stages = [
+        project(look()),
+        start(look()),
+        usage(look()),
+        crate::scenes::settings(look()),
+        crate::scenes::palette(look()),
+    ];
+    for stage in stages {
+        let place = stage.place.clone();
+        let drawn = drawn_in(stage, (1300.0, 4000.0));
+        let tree = drawn.accessibility_tree();
+        let mut found = 0;
+        for (_, node) in &tree.nodes {
+            let says = node.label().unwrap_or_default().to_owned();
+            // The line between chat and display isn't on the phone, which shows one column.
+            if !node.supports_action(rune::a11y::Action::Click) || says.starts_with("Resize") {
+                continue;
+            }
+            let Some(at) = node.bounds() else { continue };
+            found += 1;
+            assert!(
+                at.y1 - at.y0 >= f64::from(look::size::TOUCH) - 0.5,
+                "{says} is {} tall on {place:?}",
+                at.y1 - at.y0
+            );
+        }
+        assert!(found > 5, "{found} on {place:?}");
+    }
+}
+
+#[test]
+fn a_project_keeps_the_color_that_was_chosen_and_the_picture_it_has() {
+    let mut stage = project(Look::dark());
+    assert_eq!(icons::color(&stage, &folder("Museum")), stage.look.tints[5].fill, "yellow, in our colors");
+    assert_eq!(icons::color(&stage, &folder("Orchard")), stage.look.tint("Orchard").fill);
+    let garden = folder("Garden");
+    assert!(icons::picture(&stage, &garden).is_some() && icons::picture(&stage, &folder("Harbor")).is_none());
+    // One that can't be read leaves the letters.
+    let mut broken = stage.store.projects.at(&garden).unwrap().clone();
+    broken.picture = Some("data:image/png;base64,aGk=".into());
+    let update = Update::Projects(vec![broken]);
+    stage.hear(update.clone());
+    hear(&mut stage, &update, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.pictures.wait());
+    assert!(icons::picture(&stage, &garden).is_none());
+}
+
+#[test]
+fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
+    let mut stage = project(Look::dark());
+    let tx = &mut Tx::default();
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Limits)).count();
+    assert_eq!(asked(&stage), 0, "nobody was heard yet");
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 1);
+    stage.now += 6 * bits::MINUTE;
+    stage.part.away = true;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 1, "nobody is at the window");
+    stage.part.away = false;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 2);
+    // A harness that has no way to tell isn't asked again, and the page says why.
+    let ticket = types::Ticket(stage.done.len() as u64);
+    let refused = Update::Refused { ticket, why: types::Refusal::NotSupported("Not yet.".into()) };
+    assert!(shows_itself(&stage, &refused));
+    hear(&mut stage, &refused, tx);
+    stage.now += bits::HOUR;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 2);
+    stage.place = Place::Usage;
+    stage.part.page = Page::Usage;
+    assert!(words(&mut drawn(stage)).contains("Unknown: Not yet."));
+}
+
+#[test]
+fn a_card_is_never_wider_than_the_page() {
+    for width in [240.0, 390.0, 900.0] {
+        // The page alone, as the phone shows it, which large text makes narrower still.
+        let page = |s: &Window, _: &mut rune::Cx<Window>| view_page(s, Places::default());
+        let drawn = host::draw(start(Look::dark()), (width, 3000.0), page);
+        let tree = drawn.accessibility_tree();
+        let cards = tree.nodes.iter().filter(|(_, node)| node.label().is_some_and(|says| says.starts_with("Open ")));
+        let places: Vec<_> = cards.filter_map(|(_, node)| node.bounds()).collect();
+        assert_eq!(places.len(), 5);
+        let widths: Vec<f64> = places.iter().map(|at| at.width().round() + 2.0 * f64::from(look::space::XS)).collect();
+        let room = f64::from(width - 2.0 * look::space::XL);
+        assert!(widths.iter().all(|one| *one <= room), "{widths:?} in {room}");
+        assert!(widths[0] >= room.min(240.0), "squeezed: {widths:?} in {room}");
+        assert!(widths.iter().all(|one| *one == widths[0]), "all are as wide: {widths:?}");
+    }
+}
+
+/// What the icon `key` says to a screen reader, which is what its marks say to the eye.
+fn says(drawn: &Runtime<Window>, start: &str) -> Vec<String> {
+    let tree = drawn.accessibility_tree();
+    let labels = tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned));
+    labels.filter(|label| label.starts_with(start)).collect()
+}
+
+/// A window on the project `open`, with something that waits in Garden.
+fn waits_in_garden(open: Place) -> Window {
+    let mut stage = project(Look::dark());
+    let request =
+        types::Request { id: "per_garden".into(), session: Some("ses_garden".into()), ..types::recordings::approval() };
+    stage.hear(Update::Asked(request));
+    stage.place = open;
+    stage
+}
+
+#[test]
+fn a_closed_folder_says_what_waits_in_it_wherever_the_user_is() {
+    // Harbor is open and in the same folder.
+    let mut stage = waits_in_garden(Place::Session("ses_harbor".into()));
+    keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = false));
+    let drawn = drawn(stage);
+    assert!(says(&drawn, "Outside")[0].contains("1 waits for you"), "{:?}", says(&drawn, "Outside"));
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"], "the first room waits too");
+}
+
+#[test]
+fn a_muted_project_says_only_that_it_waits() {
+    let mut stage = waits_in_garden(Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    stage.settings.muted.extend([folder("Garden"), folder("Harbor")]);
+    for open in [true, false] {
+        keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = open));
+        let mut again = waits_in_garden(stage.place.clone());
+        (again.settings, again.part.kept) = (stage.settings.clone(), stage.part.kept.clone());
+        let drawn = drawn(again);
+        if open {
+            assert_eq!(says(&drawn, "Garden"), ["Garden: 1 waits for you"]);
+            assert_eq!(says(&drawn, "Harbor"), ["Harbor, muted"]);
+        } else {
+            assert_eq!(says(&drawn, "Outside"), ["Outside: 1 waits for you"]);
+        }
+    }
+}
+
+#[test]
+fn a_request_counts_in_the_sum_of_its_project_once() {
+    let stage = waits_in_garden(Place::Home);
+    let sums = doing::sums(&stage, &doing::goings(&stage));
+    assert_eq!((sums[&folder("Garden")].waits, sums[&folder("Lighthouse")].waits), (1, 1));
+    assert_eq!(doing::Sum::waits(&sums), 2);
+}
+
+#[test]
+fn a_conversation_that_was_put_away_leaves_no_dot() {
+    let mut stage = project(Look::dark());
+    let news = |s: &Window| doing::sums(s, &doing::goings(s))[&folder("Garden")].news();
+    assert!(news(&stage));
+    channels::put(&mut stage, "ses_garden", true, &mut Tx::default());
+    assert!(!news(&stage));
+}
+
+#[test]
+fn a_folded_section_says_what_waits_or_is_new_in_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    let color = |s: &Window| channels::folded(s, &folder("Lighthouse"));
+    click(&mut drawn, "section-workers");
+    settle(&mut drawn);
+    assert!(says(&drawn, "Workers")[0].ends_with("waits for you"), "{:?}", says(&drawn, "Workers"));
+    assert_eq!(color(&drawn.state), (true, true));
+    let id = drawn.state.store.requests()[0].id.clone();
+    drawn.update(|s, _| s.hear(Update::Answered(id.clone())));
+    drawn.frame(0.1);
+    assert!(!says(&drawn, "Workers")[0].contains("waits"));
+    assert_eq!(color(&drawn.state), (false, true), "a thread ended that the user hasn't seen");
+}
+
+#[test]
+fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
+    let mut drawn = drawn_in(crate::scenes::edges(Look::dark()), (1300.0, 290.0));
+    settle(&mut drawn);
+    for (mark, back, row) in [
+        ("strip-below", "strip-above", "project-/work/museum"),
+        ("channels-below", "channels-above", "channel-ses_stairs"),
+    ] {
+        assert!(drawn.find(back).is_none());
+        click(&mut drawn, mark);
+        settle(&mut drawn);
+        assert!(drawn.find(mark).is_none(), "{row} is in sight");
+        let (_, y) = drawn.find(row).unwrap();
+        assert!((0.0..290.0).contains(&y), "{row} at {y}");
+    }
+}
+
+#[test]
+fn usage_and_settings_are_one_click_away_everywhere() {
+    for place in [Place::Home, Place::Session("ses_garden".into()), Place::Usage] {
+        let mut stage = project(Look::dark());
+        stage.place = place;
+        let mut drawn = drawn(stage);
+        click(&mut drawn, "to-usage");
+        click(&mut drawn, "to-settings");
+        assert_eq!(drawn.state.done, [Done::Went(Place::Usage), Done::Went(Place::Settings)]);
+    }
+}
+
+#[test]
+fn home_says_what_the_server_did_not() {
+    let mut stage = start(Look::dark());
+    let id = stage.store.requests()[0].id.clone();
+    stage.hear(Update::Answered(id));
+    stage.hear(Update::Waits(types::Waits::Unsure));
+    let said = words(&mut drawn(stage));
+    assert!(said.contains("Something else may wait") && !said.lines().any(|line| line == "Nothing."), "{said}");
+}
+
+#[test]
+fn the_panel_shows_the_limit_that_is_closest_and_never_guesses() {
+    let limit = |name: &str, percent| types::Limit { name: name.into(), percent, ..Default::default() };
+    let plan = |name: &str, limits| types::Plan { provider: name.into(), name: name.into(), limits, resets: None };
+    let mut stage = project(Look::dark());
+    let plans = vec![
+        plan("One", vec![limit("Day", Some(20.0)), limit("Week", None)]),
+        plan("Two", vec![limit("Day", Some(30.0)), limit("Week", Some(81.0))]),
+        plan("Three", vec![limit("Month", Some(60.0))]),
+    ];
+    stage.hear(Update::Limits(plans));
+    let first = drawn(stage);
+    assert!(says(&first, "Two, Week: 81% used").len() == 1);
+    let mut stage = project(Look::dark());
+    stage.hear(Update::Limits(vec![plan("One", vec![limit("Week", None)])]));
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Usage;
+    let said = words(&mut drawn(stage));
+    assert!(said.contains("unknown") && !said.contains("% left") && !said.contains("% used"), "{said}");
+}
+
+#[test]
+fn a_banked_reset_that_expired_counts_no_more() {
+    let mut stage = usage(Look::dark());
+    let resets = [-bits::DAY, bits::DAY].map(|from| types::BankedReset::new(stage.now + from));
+    stage.settings.resets.insert("claude".into(), resets.to_vec());
+    let mut drawn = drawn(stage);
+    let said = words(&mut drawn);
+    assert!(said.contains("1 banked reset, lost on"), "{said}");
+    click(&mut drawn, "drop-reset-claude-0");
+    assert_eq!(drawn.state.settings.resets["claude"], resets[..1], "the right one is removed");
+}
+
+#[test]
+fn a_thread_that_waits_cannot_be_put_away() {
+    for (thread, can) in [("ses_player_guide", true), ("ses_first_room", false), ("ses_land", false)] {
+        let mut stage = project(Look::dark());
+        let of = menu::Of::Channel(thread.into());
+        menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
+        assert_eq!(words(&mut drawn(stage)).contains("Put away"), can, "{thread}");
+    }
+}
+
+#[test]
+fn nothing_behind_the_palette_moves() {
+    let mut drawn = drawn(project(Look::dark()));
+    ctrl(&mut drawn, 'k');
+    ctrl(&mut drawn, '\\');
+    ctrl(&mut drawn, ',');
+    assert!(!drawn.state.part.kept.swapped && drawn.state.done.is_empty());
+    assert!(drawn.state.part.finder.is_some());
+}
+
+#[test]
+fn less_motion_fades_the_swap() {
+    let mut drawn = drawn(project(Look::dark()));
+    drawn.set_system_reduced_motion(true);
+    settle(&mut drawn);
+    click(&mut drawn, "swap");
+    assert!(drawn.state.part.covered.is_some(), "both change places behind a cover");
+    settle(&mut drawn);
+    assert!(drawn.state.part.covered.is_none());
+    assert!(!drawn.frame(1.0 / 60.0), "and then all is still");
+}
+
+#[test]
+fn a_message_is_found_by_words_that_stand_far_apart() {
+    let mut stage = start(Look::dark());
+    let text = format!("The lamp {} is out, says the boat", "goes on and on and ".repeat(20));
+    let message = types::UserMessage { id: "msg_far".into(), created: Some(stage.now), text, files: Vec::new() };
+    let message = Box::new(types::Message::User(message));
+    stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
+    let on = tracker::MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message: "msg_far".into() };
+    let found = finder::found(&stage, Mode::Search, "boat lamp");
+    assert!(found.iter().any(|found| found.act == finder::Act::Go(Place::Message(on.clone()))));
+    let mut drawn = drawn(stage);
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "no such words anywhere");
+    let said = words(&mut drawn);
+    assert!(said.contains("Nothing fits.") && said.contains("since the window started"), "{said}");
+}
+
+#[test]
+fn what_comes_in_while_the_search_is_open_is_found() {
+    let mut drawn = drawn(start(Look::dark()));
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "zebra");
+    assert!(words(&mut drawn).contains("Nothing fits."));
+    let message = types::UserMessage { id: "msg_new".into(), text: "A zebra".into(), ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    let update = Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message };
+    drawn.update(|s, tx| {
+        s.hear(update.clone());
+        hear(s, &update, tx);
+    });
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("A zebra"));
+}
+
+fn heavy() -> Window {
+    let (told, records) = sample::heaps();
+    let mut stage = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+    told.into_iter().for_each(|update| stage.hear(update));
+    stage.store.arrange(&[]);
+    stage.hear_tracker(tracker::Update::All(records));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+#[test]
+fn a_page_looks_at_everything_a_few_times_however_much_there_is() {
+    const SESSIONS: usize = 530;
+    let mut stage = heavy();
+    assert_eq!((stage.store.sessions().count(), stage.store.records.iter().count()), (SESSIONS, 1_834));
+    for place in [Place::Home, Place::Usage, Place::Settings, Place::Session("ses_00".into())] {
+        turn_to(&mut stage, place.clone());
+        stage.place = place.clone();
+        stage.part.usage.open_threads("/work/00");
+        _ = ["state", "records", "model", "message"].map(work::count);
+        _ = side(&stage);
+        if !matches!(place, Place::Session(_)) {
+            _ = view_page(&stage, Places::default());
+        }
+        let [states, records, models, messages] = ["state", "records", "model", "message"].map(work::count);
+        assert!(states <= 4 * SESSIONS, "{states} states on {place:?}");
+        assert!(records <= 8, "all records {records} times on {place:?}");
+        assert!(models <= 30 * 400, "{models} models on {place:?}");
+        assert_eq!(messages, 0, "{place:?}");
+    }
+}
+
+#[test]
+fn a_key_in_the_search_only_compares_words() {
+    let mut stage = heavy();
+    let everything = ["state", "records", "message"];
+    _ = everything.map(work::count);
+    finder::open(&mut stage, Mode::Search, &mut Tx::default());
+    let [_, records, messages] = everything.map(work::count);
+    assert!(records <= 3 && messages == 5_000, "{records} and {messages}, once when it opens");
+    for words in ["b", "bo", "boat", "boat 4999"] {
+        finder::write(&mut stage, words);
+        _ = finder::view(&stage);
+        assert_eq!(everything.map(work::count), [0; 3], "for {words}");
+    }
+    assert_eq!(stage.part.finder.as_ref().unwrap().found().len(), 1);
+}
+
+#[test]
+fn a_window_starts_from_what_another_one_kept() {
+    let mut stage = project(Look::dark());
+    // The other window moved a project and folded a section.
+    let mut other = stage.part.kept.clone();
+    let order = stage.store.projects.order().to_vec();
+    let top = kept::Target::between(&other.shown(&order), 0);
+    other.put(&order, &Dragged::Project(folder("Museum")), &top, 9);
+    other.turned.insert("away".into());
+    stage.kept.insert(kept::PART.into(), serde_json::to_value(&other).unwrap());
+    columns::swap(&mut stage, &mut Tx::default());
+    assert_eq!(stage.part.kept, Kept { swapped: true, ..other });
+}
+
+#[test]
+fn a_place_from_an_old_menu_works_on_the_strip_of_another_window() {
+    // This window still shows Orchard and Museum apart, and moves Orchard down below Museum.
+    let mut drawn = drawn(project(Look::dark()));
+    drawn.update(|s, tx| {
+        menu::open(s, menu::Of::Project(folder("Orchard")), "project-/work/orchard".into(), rune::Side::Right, tx);
+    });
+    settle(&mut drawn);
+    let order = drawn.state.store.projects.order().to_vec();
+    let mut other = drawn.state.part.kept.clone();
+    for name in ["Museum", "Lighthouse"] {
+        other.put(&order, &Dragged::Project(folder(name)), &kept::Target::With(folder("Garden")), 7);
+    }
+    drawn.state.kept.insert(kept::PART.into(), serde_json::to_value(&other).unwrap());
+    click(&mut drawn, "menu-down");
+    settle(&mut drawn);
+    assert_eq!(strip_of(&drawn.state), "(GaLiMuHa)Or", "Museum isn't there any more, so it goes to the end");
+}
+
+#[test]
+fn what_a_newer_version_kept_outlives_this_window() {
+    let mut stage = project(Look::dark());
+    stage.kept.get_mut(kept::PART).unwrap()["later"] = 7.into();
+    columns::swap(&mut stage, &mut Tx::default());
+    columns::swap(&mut stage, &mut Tx::default());
+    assert_eq!(stage.kept[kept::PART]["later"], 7);
+}
+
+#[test]
+fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
+    let there = |act: fn(&mut Runtime<Window>)| {
+        let mut drawn = drawn_in(start(Look::dark()), (1300.0, 500.0));
+        let left = drawn.state.part.kept.timeline.last;
+        act(&mut drawn);
+        drawn.frame(1.0 / 60.0);
+        drawn.state.part.kept.timeline.last != left
+    };
+    assert!(!there(|_| {}));
+    assert!(!there(|drawn| {
+        (0..20).for_each(|step| {
+            drawn.pointer_move(600.0 + step as f32, 300.0);
+            drawn.frame(1.0 / 60.0);
+        });
+    }));
+    assert!(!there(|drawn| click(drawn, "to-usage")), "that is on the strip");
+    assert!(there(|drawn| {
+        drawn.pointer_down(700.0, 20.0);
+        drawn.pointer_up(700.0, 20.0);
+    }));
+    assert!(there(|drawn| press(drawn, Key::Down, Mods::NONE)));
+    assert!(there(|drawn| {
+        drawn.pointer_move(700.0, 300.0);
+        drawn.wheel(700.0, 300.0, -120.0);
+        settle(drawn);
+    }));
+}
+
+#[test]
+fn a_night_stays_within_reach_after_several_short_visits() {
+    let mut stage = start(Look::dark());
+    let evening = stage.part.kept.timeline.last;
+    for _ in 0..4 {
+        stay(&mut stage, Place::Home, 2_000, true);
+        stay(&mut stage, Place::Settings, bits::HOUR, true);
+    }
+    stay(&mut stage, Place::Home, 2_000, true);
+    assert!(timeline::line(&stage) > evening);
+    stage.part.timeline.earlier = true;
+    assert!(timeline::line(&stage) <= evening, "everything of the night is above it");
+    // A day later it is gone.
+    stay(&mut stage, Place::Settings, bits::DAY, true);
+    stay(&mut stage, Place::Home, 2_000, true);
+    assert_eq!(stage.part.kept.timeline.lines.len(), 1, "only the last visit's");
+}
+
+#[test]
+fn icons_carry_the_number_that_waits_and_the_dot_of_what_is_new() {
+    // Harbor is open and in the closed folder, beside Garden.
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_harbor".into());
+    keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = false));
+    let quiet = drawn(stage);
+    assert!(quiet.find("folder-1-dot").is_some(), "Garden has a new reply");
+    assert!(quiet.find("folder-1-waits").is_none());
+    assert!(quiet.find("project-/work/lighthouse-news").is_some());
+    assert!(quiet.find("project-/work/orchard-news").is_none());
+    let mut stage = waits_in_garden(Place::Session("ses_harbor".into()));
+    keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = false));
+    let drawn = drawn(stage);
+    for key in ["to-home-waits", "folder-1-waits", "project-/work/lighthouse-waits"] {
+        assert!(drawn.find(key).is_some(), "{key}");
+    }
+    assert!(drawn.find("folder-1-dot").is_none(), "the number takes its place");
+}
+
+#[test]
+fn old_limits_say_from_when_they_are_and_why() {
+    let limit = types::Limit { name: "Week".into(), percent: Some(64.0), ..Default::default() };
+    let plan = types::Plan { provider: "one".into(), name: "One".into(), limits: vec![limit], resets: None };
+    let tx = &mut Tx::default();
+    let mut stage = project(Look::dark());
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    let known = Update::Limits(vec![plan]);
+    stage.hear(known.clone());
+    hear(&mut stage, &known, tx);
+    let from = bits::when(stage.now, stage.now);
+    stage.now += 6 * bits::MINUTE;
+    poll(&mut stage, tx);
+    let ticket = types::Ticket(stage.done.len() as u64);
+    let refused = Update::Refused { ticket, why: types::Refusal::Failed("The server is busy.".into()) };
+    assert!(shows_itself(&stage, &refused));
+    let panel = |s: Window| {
+        let drawn = drawn(s);
+        (says(&drawn, "One, Week"), drawn.state)
+    };
+    let (said, mut stage) = panel(stage);
+    assert!(!said[0].contains("from"), "it was only just asked again: {said:?}");
+    hear(&mut stage, &refused, tx);
+    let (said, mut stage) = panel(stage);
+    assert!(said[0].contains(&format!("64% used, from {from}")), "{said:?}");
+    // Asking again takes nothing back, until there is an answer.
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Usage;
+    let mut drawn = drawn(stage);
+    let wanted = format!("The limits are from {from}. They couldn't be read again: The server is busy.");
+    assert!(words(&mut drawn).contains(&wanted), "{}", words(&mut drawn));
+    drawn.update(|s, tx| hear(s, &known, tx));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("The limits are from"));
+}
+
+#[test]
+fn nothing_moves_in_the_palette_when_something_changes_behind_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    drawn.state.hear(Update::Works { session: LIGHTHOUSE_COORDINATOR.into(), works: true });
+    ctrl(&mut drawn, 'k');
+    let titles = |s: &Window| -> Vec<String> {
+        s.part.finder.as_ref().unwrap().found().iter().map(|found| found.title.clone()).collect()
+    };
+    let before = titles(&drawn.state);
+    let at = before.iter().position(|title| title == "Stop the agent").expect("it works");
+    (0..at).for_each(|_| press(&mut drawn, Key::Down, Mods::NONE));
+    let done = Update::Works { session: LIGHTHOUSE_COORDINATOR.into(), works: false };
+    let told = types::Session { id: "ses_new".into(), title: "tides".into(), ..Default::default() };
+    let told = Update::Session(Box::new(types::Session { directory: folder("Garden"), ..told }));
+    drawn.update(|s, tx| {
+        for update in [&done, &told] {
+            s.hear(update.clone());
+            hear(s, update, tx);
+        }
+    });
+    drawn.frame(0.1);
+    let after = titles(&drawn.state);
+    assert_eq!(after[..before.len()], before[..], "every row is where it was");
+    assert!(after[before.len()..].contains(&"#tides".to_owned()), "what is new comes after them");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Sent(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() })]);
+}
+
+#[test]
+fn a_night_with_nobody_at_the_window_stays_new() {
+    // Home stays in front all night, and in the second case it comes to the front again while everybody sleeps.
+    for comes_again in [false, true] {
+        let mut stage = start(Look::dark());
+        let later = |s: &mut Window, by: types::Time| {
+            s.now += by;
+            s.clock += by as f64 / 1_000.0;
+            timeline::poll(s, &mut Tx::default());
+        };
+        stay(&mut stage, Place::Home, 12_000, false);
+        let evening = stage.now;
+        later(&mut stage, bits::HOUR);
+        let event = stage.now;
+        if comes_again {
+            stage.part.away = true;
+            later(&mut stage, bits::HOUR);
+            stage.part.away = false;
+        }
+        (0..60).for_each(|_| later(&mut stage, bits::MINUTE));
+        assert!(timeline::line(&stage) <= evening);
+        // In the morning somebody clicks.
+        timeline::touch(&mut stage);
+        assert!(timeline::line(&stage) <= evening && evening < event, "it came to the front again: {comes_again}");
+    }
+}
+
+#[test]
+fn a_pointer_that_moved_and_ten_seconds_are_a_look() {
+    // One report of where it is isn't a move.
+    for (moves, counts) in [(0, false), (1, false), (2, true)] {
+        let mut drawn = drawn(start(Look::dark()));
+        let left = drawn.state.part.kept.timeline.last;
+        (0..moves).for_each(|step| {
+            drawn.pointer_move(700.0 + step as f32, 300.0);
+            drawn.frame(1.0 / 60.0);
+        });
+        (0..12).for_each(|_| {
+            drawn.frame(1.0);
+        });
+        assert_eq!(drawn.state.part.kept.timeline.last != left, counts, "{moves} moves");
+    }
+}
