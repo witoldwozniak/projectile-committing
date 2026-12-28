@@ -1608,6 +1608,68 @@ fn many_files_leave_the_answers_in_sight() {
     }
 }
 
+/// The rules that were saved, with the state that they got.
+fn rules(drawn: &Runtime<Window>) -> Vec<(String, tracker::RuleState)> {
+    let one = |done: &Done| match done {
+        Done::Saved(Change::Save { id, content: Content::Rule(rule), .. }) => Some((id.clone(), rule.state)),
+        _ => None,
+    };
+    drawn.state.done.iter().filter_map(one).collect()
+}
+
+#[test]
+fn the_more_special_rule_wins_in_its_project_and_otherwise_the_new_one() {
+    let (on, off) = (("rule_1".to_owned(), tracker::RuleState::On), ("rule_2".to_owned(), tracker::RuleState::Off));
+    let new_one_alone = std::slice::from_ref(&on);
+    let general = "This rule for all projects says something else. Taken for Lighthouse, the new one is an exception";
+    let special = "This rule for Lighthouse says something else. Taken for Lighthouse, the new one takes its place.";
+    for (project, says, button, goes) in [
+        (None, general, "rule-all-rule_1", true),
+        (None, general, "rule-here-rule_1", false),
+        (Some("project_1"), special, "rule-here-rule_1", true),
+        (Some("project_1"), special, "rule-all-rule_1", false),
+    ] {
+        let mut drawn = open(against(Look::dark(), project));
+        let shown = words(&mut drawn);
+        assert!(shown.contains(says) && shown.contains("Lamps are small."), "{shown}");
+        click(&mut drawn, button);
+        assert_eq!(rules(&drawn), new_one_alone, "the old one holds until the tracker has the new one");
+        done(&mut drawn, 1);
+        let both = [on.clone(), off.clone()];
+        assert_eq!(rules(&drawn), if goes { &both[..] } else { new_one_alone }, "{project:?} {button}");
+    }
+}
+
+#[test]
+fn no_rule_goes_without_one_in_its_place() {
+    let mut drawn = open(against(Look::dark(), None));
+    click(&mut drawn, "rule-all-rule_1");
+    refuse(&mut drawn, 1);
+    assert_eq!(rules(&drawn).len(), 1);
+    // Other words don't make it a rule yet.
+    click(&mut drawn, "rule-edit-rule_1");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " Always.");
+    enter(&mut drawn, Mods::NONE);
+    done(&mut drawn, 2);
+    assert_eq!(rules(&drawn).last(), Some(&("rule_1".to_owned(), tracker::RuleState::Suggested)));
+    assert_eq!(rules(&drawn).len(), 2);
+}
+
+#[test]
+fn a_rule_of_another_project_stays_an_exception() {
+    let mut s = against(Look::dark(), Some("project_2"));
+    let other = tracker::Project {
+        name: "Harbor".into(),
+        directory: "/work/harbor".into(),
+        state: tracker::ProjectState::Active,
+    };
+    let record = record("project_2", Author::User, Content::Project(other));
+    s.hear_tracker(tracker::Update::Record(Box::new(record)));
+    let shown = words(&mut open(s));
+    assert!(shown.contains("This rule for Harbor says something else. Taken for all projects"), "{shown}");
+}
+
 #[test]
 fn a_suggested_rule_waits_for_the_user() {
     let rule = |project: Option<&str>, text: &str, state: &str| {
