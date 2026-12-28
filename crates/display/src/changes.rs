@@ -110,7 +110,8 @@ impl All {
     ) {
         let id = Id::Asked(request.to_owned(), path.to_owned());
         let Parts { parts, mut notes, names, all } = parts(patch);
-        let known = asks.map(|asks| known(asks, path)).unwrap_or_default();
+        let is_new = parts.first().is_some_and(|part| of_patch(path, part).change == ChangeKind::Added);
+        let known = asks.map(|asks| known(asks, path, is_new)).unwrap_or_default();
         let is_moved = asks.is_some_and(|asks| asks.moves.iter().any(|moved| moved.to == path));
         // A heading is worth a guess only as long as nobody knows.
         let headings = names.iter().filter(|_| !is_moved);
@@ -267,40 +268,33 @@ fn moved((before, after): (&str, &str), path: &str, folder: Option<&str>) -> Opt
     let other = |name: &&String| *name != "/dev/null" && *name != path && Some(*name) != whole.as_ref();
     let old = [&before, &after].into_iter().find(other)?;
     let (from, to) = (unseen::spelled(old), unseen::spelled(path));
-    Some(match unsure(old, path) {
-        Some(told) => told,
-        None => format!(
+    // "/work/x/a.md" can be "a.md" in another folder, or the same one by another way to it.
+    Some(if old.ends_with(&format!("/{path}")) {
+        format!("This is written to {to}, and its heading names {from}. If that is another file, it goes away.")
+    } else {
+        format!(
             "The file moves: {from} goes away. {to} gets all of its content, not only these lines, and replaces a file \
              that is there."
-        ),
+        )
     })
 }
 
-/// "/work/x/a.md" can be "a.md" in another folder, or the same one by another way to it.
-fn unsure(old: &str, path: &str) -> Option<String> {
-    let (from, to) = (unseen::spelled(old), unseen::spelled(path));
-    old.ends_with(&format!("/{path}")).then(|| {
-        format!("This is written to {to}, and its heading names {from}. If that is another file, it goes away.")
-    })
-}
-
-/// What the harness found out about the change of `path` that its lines don't say.
-fn known(asks: &Approval, path: &str) -> Vec<String> {
+/// What the harness found out about the change of `path` that its lines don't say. The card that asks says the same in the
+/// same words (`unseen` in `crates/approvals/src/approval.rs`).
+fn known(asks: &Approval, path: &str, is_new: bool) -> Vec<String> {
     let to = unseen::spelled(path);
-    let mut told = Vec::new();
-    for moved in asks.moves.iter().filter(|moved| moved.to == path) {
-        // One without a "/" in front is in the session's folder for sure.
-        let doubt = moved.from.starts_with('/').then(|| unsure(&moved.from, path)).flatten();
-        told.push(doubt.unwrap_or_else(|| {
-            let from = unseen::spelled(&moved.from);
-            format!("The file moves: {from} goes away. {to} gets all of its content, not only these lines.")
-        }));
-    }
+    let from = asks.moves.iter().filter(|moved| moved.to == path).map(|moved| unseen::spelled(&moved.from));
+    let mut told: Vec<_> =
+        from.map(|from| format!("{from} is moved to {to}. All of its content moves, not only these lines.")).collect();
     let has = |paths: &[String]| paths.iter().any(|one| one == path);
     if has(&asks.replaces) {
-        told.push(format!("Something is at {to} already. All of it is replaced, and the lines here don't show it."));
-    } else if !told.is_empty() && has(&asks.uncompared) {
-        told.push(format!("Nobody could tell whether something is at {to} already. If so, all of it is replaced."));
+        told.push(format!("{to} is there already. Allowing replaces it."));
+    } else if has(&asks.uncompared) {
+        told.push(if is_new || !told.is_empty() {
+            format!("It isn't known whether {to} is there already. If it is, allowing replaces it.")
+        } else {
+            format!("It isn't known whether {to} was changed after the agent asked.")
+        });
     }
     told
 }
@@ -706,8 +700,11 @@ mod tests {
             all.0[&id()].told().join("|")
         };
         let heading = "--- /work/old.txt\n+++ /work/old.txt\n";
-        let moves = "The file moves: old.txt goes away. a.md gets all of its content, not only these lines.";
-        let (there, maybe) = ("Something is at a.md already", "Nobody could tell whether something is at a.md");
+        let moves = "old.txt is moved to a.md. All of its content moves, not only these lines.";
+        let (there, maybe) = (
+            "a.md is there already. Allowing replaces it.",
+            "It isn't known whether a.md is there already. If it is, allowing replaces it.",
+        );
         // Only what is true of this one, and a sure move without a word of what may be there.
         assert_eq!(told(heading, Approval { moves: from("old.txt"), ..Approval::default() }), moves);
         let replaces = vec!["a.md".to_owned()];
@@ -718,17 +715,21 @@ mod tests {
         assert!(told(heading, unseen).starts_with(&format!("{moves}|{maybe}")));
         // A file that the change calls new, although one is there.
         assert!(told("", Approval { replaces: replaces.clone(), ..Approval::default() }).starts_with(there));
-        assert_eq!(told("", Approval { uncompared: replaces, ..Approval::default() }), "");
+        let unseen = Approval { uncompared: replaces.clone(), ..Approval::default() };
+        assert_eq!(told("", unseen.clone()), "It isn't known whether a.md was changed after the agent asked.");
+        let mut new = All::default();
+        new.arrived_asked("per_1", "a.md", "@@ -0,0 +1 @@\n+b\n", Some("/work"), Some(&unseen));
+        assert_eq!(new.0[&id()].told(), [maybe]);
+        // What is sure goes before what isn't.
+        let both = Approval { uncompared: replaces.clone(), replaces, ..Approval::default() };
+        assert_eq!(told("", both), there);
         // Other files of the same request.
         let elsewhere = vec![Moved { from: "a.md".into(), to: "b.md".into() }];
         assert_eq!(told("", Approval { moves: elsewhere, replaces: vec!["b.md".into()], ..Approval::default() }), "");
         // The harness couldn't look: the heading is all there is.
         assert!(told(heading, Approval::default()).contains("/work/old.txt goes away"));
-        // Maybe the same file by another way to it, and characters that nobody sees.
-        let link = told("", Approval { moves: from("/link/a.md"), ..Approval::default() });
-        assert!(link.contains("If that is another file"), "{link}");
-        assert!(told("", Approval { moves: from("x/a.md"), ..Approval::default() }).contains("x/a.md goes away"));
-        assert!(told("", Approval { moves: from("\u{202e}x"), ..Approval::default() }).contains("⟨U+202E⟩x goes away"));
+        let odd = Approval { moves: from("\u{202e}x"), ..Approval::default() };
+        assert!(told("", odd).starts_with("⟨U+202E⟩x is moved to a.md"));
     }
 
     #[test]

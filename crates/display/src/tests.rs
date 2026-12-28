@@ -619,6 +619,26 @@ fn a_change_that_nobody_knows_any_more_says_why() {
 }
 
 #[test]
+fn without_the_plugin_the_dialog_has_the_change_and_offers_no_tab() {
+    let mut stage = asked_change(Look::dark());
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let offers = |stage| {
+        let page = &mut drawn(stage, (1240.0, 760.0));
+        assert!(words(page).contains("from_secs(12)"));
+        page.find("over-move").is_some()
+    };
+    let mut without = asked_change(Look::dark());
+    without.part.over = stage.part.over.clone();
+    without.part.canvases.gap();
+    read(&mut without);
+    let ticket = Some(Ticket(without.done.len() as u64));
+    let answer = Err(types::agents::DisplayRefusal::NoPlugin);
+    hear(&mut without, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    assert_eq!((offers(stage), offers(without)), (true, false));
+}
+
+#[test]
 fn a_change_stays_while_only_the_dialog_has_it() {
     let mut stage = asked_change(Look::dark());
     let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
@@ -661,8 +681,8 @@ fn what_the_harness_found_out_stays_after_the_answer() {
     hear(&mut stage, &answered, &mut Tx::default());
     assert!(stage.store.request(&id).is_none());
     let words = words(&mut drawn(stage, LONE));
-    assert!(words.contains("The file moves: src/old.rs goes away"), "{words}");
-    assert!(words.contains("Something is at src/lamp.rs already"), "{words}");
+    assert!(words.contains("src/old.rs is moved to src/lamp.rs."), "{words}");
+    assert!(words.contains("src/lamp.rs is there already. Allowing replaces it."), "{words}");
     assert!(words.contains("No longer waits"), "{words}");
 }
 
