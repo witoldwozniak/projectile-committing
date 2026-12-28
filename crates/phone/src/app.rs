@@ -178,8 +178,6 @@ impl App {
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
-        // A card that came while the phone was locked can't be answered by the touch that wakes it.
-        self.approvals.focus(self.visible);
         let mut changed = self.listen(tx);
         changed |= self.arrive(tx);
         self.mark_viewed();
@@ -192,9 +190,15 @@ impl App {
             tx.wake_after(MINUTE);
             changed = true;
         }
-        changed |= projects::poll(self, tx) | display::poll(self, tx) | approvals::poll(self, tx);
-        let face = self.face();
-        changed |= self.approvals.shows(face);
+        changed |= projects::poll(self, tx) | display::poll(self, tx);
+        // A card that came while the phone was locked can't be answered by the touch that wakes it.
+        let on_screen = approvals::OnScreen { sessions: self.on_screen(), focused: self.visible };
+        let cards = approvals::poll(self, on_screen, tx);
+        if !cards.swapped.is_empty() {
+            // What was typed or pressed isn't meant for what stands there now.
+            tx.blur();
+        }
+        changed |= cards.changed;
         changed | conversation::poll(self, tx) | text_box::poll(self, tx)
     }
 
@@ -366,16 +370,13 @@ impl App {
     pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
         self.shown = None;
-        // Something else is under the finger now, so a touch on its way isn't meant for it.
-        let face = self.face();
-        self.approvals.moved(face);
         tx.blur();
     }
 
-    /// Names what stands in the text box's place, when that is on screen.
-    fn face(&self) -> Option<String> {
-        let open = self.open.as_ref().filter(|_| self.tab == Tab::Chat && self.shown.is_none())?;
-        approvals::face(self, open, &self.directory(open))
+    /// The conversation whose chat is on screen, with its folder. There is one at most.
+    fn on_screen(&self) -> Vec<(String, String)> {
+        let open = self.open.iter().filter(|_| self.tab == Tab::Chat && self.shown.is_none());
+        open.map(|open| (open.clone(), self.directory(open))).collect()
     }
 
     /// Whether `session` takes messages from the user. A thread takes them from its coordinator only.

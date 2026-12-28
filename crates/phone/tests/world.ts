@@ -2,11 +2,13 @@
 // phone, a stand-in for the user's own server in front of it, one for the push service, and a browser like a phone.
 // Nothing leaves the computer, and all of it is in a temporary home.
 
+import { createHmac } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Browser, type BrowserContext, type Page, chromium } from "playwright"
 import { type Script, type StandIn, standIn } from "../../../dev/model.ts"
+import { testPort } from "../../../team/test-port.ts"
 
 const root = join(import.meta.dir, "../../..")
 const OPENCODE = join(root, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -31,11 +33,16 @@ export async function until<T>(what: string, find: () => T | Promise<T>, patienc
 	throw new Error(`Waited too long for ${what}. ${last ?? ""}`)
 }
 
+/** A port that no other server of these tests was given, also when that one hasn't started yet. */
+const given = new Set<number>()
 async function freePort() {
-	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
-	const { port } = server
-	await server.stop(true)
-	return port!
+	for (;;) {
+		const port = await testPort()
+		if (!given.has(port)) {
+			given.add(port)
+			return port
+		}
+	}
 }
 
 /** A push service that keeps what it gets. */
@@ -57,6 +64,13 @@ class PushService {
 }
 
 const TOKENS = { window: "window-token-for-the-tests", agents: "agents-token-for-the-tests", delivery: "delivery-token-for-tests" }
+export const ACCESS = { tokens: TOKENS, proof: "proof-for-the-tests-of-the-phone" }
+/** What the tracker answers when it is asked who it is (`format/README.md`). */
+export function health(url: URL) {
+	const about = { program: "projectile-committing-tracker", format: 1, history: "history_1" }
+	const challenge = url.searchParams.get("challenge")
+	return Response.json(challenge ? { ...about, proof: createHmac("sha256", ACCESS.proof).update(`${url.port}:${challenge}`).digest("hex") } : about)
+}
 /** The tracker's own program. The tests run with it when this says where it is, and with a stand-in otherwise, because it
  * is written in a language that needs a compiler of its own. */
 const REAL = process.env.PROJECTILE_COMMITTING_TRACKER
@@ -73,9 +87,10 @@ class StandInTracker {
 	stop = () => this.server.stop(true)
 
 	private async answer(request: Request): Promise<Response> {
-		const { pathname, searchParams } = new URL(request.url)
+		const url = new URL(request.url)
+		const { pathname, searchParams } = url
 		const history = "history_1"
-		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1, history })
+		if (pathname === "/v1/health") return health(url)
 		const problem = (status: number, error: string, message: string, more = {}) => Response.json({ error, message, ...more }, { status })
 		if (request.headers.has("origin")) return problem(403, "not_allowed", "This is a web page.")
 		const signed = request.headers.get("authorization")
@@ -290,7 +305,7 @@ export class World {
 		const folder = join(this.home, ".local/share/projectile-committing")
 		if (!REAL) this.standInTracker = new StandInTracker()
 		this.trackerUrl = this.standInTracker?.url ?? `http://127.0.0.1:${await freePort()}`
-		writeFileSync(join(folder, "tracker.json"), JSON.stringify({ url: this.trackerUrl, tokens: TOKENS }), { mode: 0o600 })
+		writeFileSync(join(folder, "tracker.json"), JSON.stringify({ url: this.trackerUrl, ...ACCESS }), { mode: 0o600 })
 		if (REAL) this.spawn("tracker", [REAL, folder])
 		await until("the tracker", () => fetch(`${this.trackerUrl}/v1/health`).then((health) => health.ok, () => false))
 		await this.record("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
