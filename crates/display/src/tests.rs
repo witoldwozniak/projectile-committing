@@ -111,6 +111,17 @@ fn what_plus_opens_goes_to_its_own_side() {
     assert_eq!(words(&mut both).matches("New terminal").count(), 0);
 }
 
+#[test]
+fn a_page_of_the_project_says_that_it_is_alone() {
+    let mut stage = one(Look::dark(), a("docs/page.html"));
+    let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
+    stage.part.files.arrived(&id("docs/page.html"), &file, "1", false, std::sync::Arc::new(|| {}));
+    let mut page = drawn(stage, LONE);
+    assert!(words(&mut page).contains("Files beside this page aren't loaded"));
+    click(&mut page, "file-0-docs/page.html-source");
+    assert!(!words(&mut page).contains("Files beside"), "its source is whole");
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
@@ -454,7 +465,17 @@ mod browser {
             "<!doctype html><title>new</title><script>(async () => {{ const got = async (what) => {{ try {{ const r = await \
              fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
              const all = [await got('{address}secret'), await got('file:///etc/passwd'), await got('lamp.rs'), \
-             await got('../../src/lamp.rs'), document.cookie || 'none']; document.title = all.join('|') }})()</script>"
+             await got('../../src/lamp.rs'), document.cookie || 'none'];\
+             const out = (way) => '{address}' + way; const add = (tag, set) => \
+             document.documentElement.append(Object.assign(document.createElement(tag), set));\
+             add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
+             add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
+             navigator.sendBeacon(out('beacon')); try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
+             window.open(out('popup')); const form = document.createElement('form'); form.action = out('form');\
+             document.documentElement.append(form); form.submit(); const a = document.createElement('a');\
+             a.href = out('click'); document.documentElement.append(a); a.click();\
+             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move');\
+             setTimeout(() => {{ document.title = all.join('|') }}, 1500) }})()</script>"
         );
         let mut stage = one(Look::dark(), a("docs/page.html"));
         let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };

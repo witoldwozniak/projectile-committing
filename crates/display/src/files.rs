@@ -375,8 +375,14 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 known.source = !known.source;
             })
         });
+    // Otherwise a page with its styles in another file would only look broken.
+    let alone = (files.formatted(id) == Some(Kind::Page)).then(|| {
+        let words = "Files beside this page aren't loaded";
+        rune::text(words).key("page-alone").font(text::SMALL).color(look.muted).truncate().min_w(0.0)
+    });
     let bar = frame::bar(look)
         .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
+        .children(alone)
         .children(words.and_then(|words| state(s, words)))
         .children(toggle);
     col()
