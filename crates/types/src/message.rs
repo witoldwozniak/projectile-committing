@@ -3,7 +3,8 @@ use serde_json::Value;
 
 use crate::{ModelChoice, Time, UsedUp};
 
-/// One entry of a conversation. Entries stand in the order they came, and their ids grow with it.
+/// One entry of a conversation. Entries stand in the order that the agent read or wrote them. Their ids mostly grow with
+/// it, but a message that waited keeps the id from when it was written, so the place of an entry decides, not its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Message {

@@ -1,0 +1,537 @@
+/// What the tracker does, through its calls and through its tools for agents, with our store and with a second one.
+namespace tracker
+
+priv fn tokens() -> Tokens { Tokens { window: "window-token", delivery: "delivery-token", agents: "agents-token" } }
+
+/// Everything a test asks of the tracker goes through here, as bytes.
+struct Caller { server: http.TestServer }
+
+struct Answer { status: u16, body: std.json.Value }
+
+fn Caller.new() -> Caller needs { http.Exchange } fails { http.RouteConflict } { Caller { server: http.TestServer.new()? } }
+
+fn Caller.ask(caller: Caller, method: http.Method, target: str, token: str, body: str = "") -> Answer needs { http.Exchange } {
+    let request = http.TestReq.new(method, target).host("localhost:4098").bearer(token)
+    let answer = caller.server.call(if body == "" { request } else { request.body_json(body) })
+    Answer { status: answer.status, body: std.json.Value.parse_bytes(answer.body.view_of()) ?? .Null }
+}
+
+fn Caller.window(caller: Caller, method: http.Method, target: str, body: str = "") -> Answer needs { http.Exchange } {
+    caller.ask(method, target, "window-token", body)
+}
+
+struct Told { text: str, refused: bool }
+
+/// Removes a record as it is now.
+fn Caller.remove(caller: Caller, id: str) -> Answer needs { http.Exchange } {
+    let revision = number_at(caller.window(.Get, "/v1/records/$id").body, "revision")
+    caller.window(.Delete, "/v1/records/$id?revision=$revision")
+}
+
+/// Calls a tool as the agent of the session `ses_agent`.
+fn Caller.tool(caller: Caller, name: str, arguments: str) -> Told needs { http.Exchange } {
+    caller.tool_as("ses_agent", name, arguments)
+}
+
+fn Caller.tool_as(caller: Caller, session: str, name: str, arguments: str) -> Told needs { http.Exchange } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments,\"_meta\":{\"ai.opencode/sessionID\":\"$session\"}}}"
+    let answer = caller.ask(.Post, "/mcp", "agents-token", body)
+    let result = at(answer.body, "result")
+    let text = at(at(result, "content").at(0) ?? .Null, "text").as_str() ?? ""
+    Told { text, refused: at(result, "isError").as_bool() ?? false }
+}
+
+/// What stands at `name`, or null.
+fn at(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? .Null }
+
+fn text_at(value: std.json.Value, name: str) -> str { at(value, name).as_str() ?? "" }
+
+fn number_at(value: std.json.Value, name: str) -> u64 { at(value, name).as_u64() ?? 0 }
+
+fn ids(list: std.json.Value) -> str {
+    let found: Vec<str> = []
+    let records = at(list, "records")
+    for i in 0..records.len() { found.push(text_at(records.at(i) ?? .Null, "id")) }
+    std.text.join(found, " ")
+}
+
+fn json_of(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// The same with another value at `name`.
+fn with(value: std.json.Value, name: str, other: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if value is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            out.push(key, if key == name { other } else { at(value, key) })
+        }
+    }
+    move out.finish()
+}
+
+fn without(value: std.json.Value, name: str) -> std.json.Value {
+    let out = std.json.object()
+    if value is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys.get(i) != name { out.push(keys.get(i), at(value, keys.get(i))) }
+        }
+    }
+    move out.finish()
+}
+
+/// The example of each kind in `format/tracker/list.json`, so that a new kind is tested as soon as it is in the format.
+fn samples() -> Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let list = at(at(json_of(std.sys.Fs.read_text("../format/tracker/list.json")?), "response"), "body")
+    let records = at(list, "records")
+    [records.at(i) ?? .Null for i in 0..records.len()]
+}
+
+/// A field of each kind that can be changed to something else, and what to.
+fn changed(kind: str, fields: std.json.Value) -> std.json.Value {
+    let text = std.json.Value.Str { value: "changed" }
+    match kind {
+        "project" => with(fields, "name", text)
+        "issue" => with(fields, "title", text)
+        "task" => with(fields, "goal", text)
+        "duel" => with(fields, "kind_of_work", text)
+        "report" => with(fields, "now", text)
+        "reaction" => with(fields, "emoji", text)
+        "reply" => with(fields, "message", text)
+        "bookmark" | "reminder" => with(fields, "note", text)
+        _ => with(fields, "text", text)
+    }
+}
+
+/// Every kind of record is made, read, changed, listed and removed, by the user and by an agent.
+fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert samples.len() == kinds().len()
+    for sample in samples {
+        let kind = text_at(sample, "kind")
+        let fields = at(sample, "fields")
+        let target = "/v1/records/${text_at(sample, "id")}"
+        let made = caller.window(.Put, target, "{\"revision\":0,\"kind\":\"$kind\",\"fields\":${fields.encode()}}")
+        assert made.status == 200
+        assert std.json.encode(at(made.body, "fields")) == fields.encode()
+        assert at(at(made.body, "made"), "by").as_str() == Option.Some("user")
+        assert caller.window(.Get, target).body == made.body
+
+        let other = changed(kind, fields)
+        let revision = number_at(made.body, "revision")
+        let after = caller.window(.Put, target, "{\"revision\":$revision,\"kind\":\"$kind\",\"fields\":${other.encode()}}")
+        assert after.status == 200
+        assert at(after.body, "fields") == other
+        assert at(after.body, "made") == at(made.body, "made")
+        assert number_at(after.body, "revision") == revision + 1
+        assert ids(caller.window(.Get, "/v1/records?kind=$kind").body) == text_at(sample, "id")
+    }
+
+    for sample in samples {
+        let kind = text_at(sample, "kind")
+        // Projects are the user's, and so are accepted rules and the choice in a duel.
+        if kind == "project" { continue }
+        let fields = match kind {
+            "rule" => with(at(sample, "fields"), "state", .Str { value: "suggested" })
+            "duel" => without(at(sample, "fields"), "choice")
+            _ => at(sample, "fields")
+        }
+        let made = caller.tool("save", "{\"kind\":\"$kind\",\"fields\":${fields.encode()}}")
+        assert !made.refused
+        let record = json_of(made.text)
+        let id = text_at(record, "id")
+        assert id.starts_with("${kind}_")
+        assert text_at(at(at(record, "made"), "by"), "agent") == "ses_agent"
+        assert at(record, "fields") == fields
+
+        let other = changed(kind, fields)
+        let after = caller.tool("save", "{\"id\":\"$id\",\"revision\":${number_at(record, "revision")},\"kind\":\"$kind\",\"fields\":${other.encode()}}")
+        assert at(json_of(after.text), "fields") == other
+        assert ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
+        assert caller.tool("remove", "{\"id\":\"$id\",\"revision\":${number_at(json_of(after.text), "revision")}}").text == "$id is removed."
+        assert !ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
+        assert caller.window(.Get, "/v1/records/$id").status == 404
+    }
+
+    for sample in samples {
+        let id = text_at(sample, "id")
+        assert caller.remove(id).status == 204
+        assert caller.window(.Delete, "/v1/records/$id?revision=1").status == 204
+        assert caller.window(.Get, "/v1/records/$id").status == 404
+    }
+    assert ids(caller.window(.Get, "/v1/records").body) == ""
+}
+
+const PROJECT: str = "{\"revision\":0,\"kind\":\"project\",\"fields\":{\"name\":\"Lighthouse\",\"directory\":\"/work/lighthouse\",\"state\":\"active\"}}"
+
+fn issue(position: str, title: str = "Light a room") -> str {
+    "{\"project\":\"project_1\",\"title\":\"$title\",\"description\":\"\",\"size\":\"small\",\"priority\":\"high\",\"status\":\"open\",\"position\":$position}"
+}
+
+/// Issues are sorted by their position, and one that gets a number halfway moves in between.
+fn order() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    for (id, position) in [("c", "3"), ("a", "1"), ("b", "2.0"), ("d", "2")] {
+        assert caller.window(.Put, "/v1/records/issue_$id", "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue(position)}}").status == 200
+    }
+    let all = "/v1/records?kind=issue&project=project_1"
+    assert ids(caller.window(.Get, all).body) == "issue_a issue_b issue_d issue_c"
+    let c = number_at(caller.window(.Get, "/v1/records/issue_c").body, "revision")
+    let moved = caller.tool("save", "{\"id\":\"issue_c\",\"revision\":$c,\"kind\":\"issue\",\"fields\":${issue("1.5")}}")
+    assert !moved.refused
+    assert ids(caller.window(.Get, all).body) == "issue_a issue_c issue_b issue_d"
+    assert ids(json_of(caller.tool("list", "{\"kind\":\"issue\"}").text)) == "issue_a issue_c issue_b issue_d"
+    assert ids(caller.window(.Get, "/v1/records?kind=issue&project=project_2").body) == ""
+}
+
+/// Nobody's change is lost, and one that comes twice counts once.
+fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    // The same call again, in case that its answer got lost, answers the same. From somebody else it is another one.
+    let again = caller.window(.Put, "/v1/records/project_1", PROJECT)
+    assert again.status == 200 && number_at(again.body, "revision") == 1
+    assert caller.ask(.Put, "/v1/records/project_1", "delivery-token", PROJECT).status == 409
+
+    let make = "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("1")}}"
+    assert number_at(caller.window(.Put, "/v1/records/issue_1", make).body, "revision") == 2
+    let mine = "{\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Mine")}}"
+    let by_delivery = caller.ask(.Put, "/v1/records/issue_1", "delivery-token", mine)
+    assert text_at(at(at(by_delivery.body, "changed"), "by"), "program") == "delivery"
+    let late = caller.window(.Put, "/v1/records/issue_1", "{\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
+    assert late.status == 409
+    assert at(late.body, "record") == by_delivery.body
+    assert caller.window(.Get, "/v1/records/issue_1").body == by_delivery.body
+    let told = caller.tool("save", "{\"id\":\"issue_1\",\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
+    assert told.refused && told.text.contains("\"title\":\"Mine\"")
+
+    // A removal that was sent late takes nothing away either.
+    let late_removal = caller.window(.Delete, "/v1/records/issue_1?revision=2")
+    assert late_removal.status == 409 && at(late_removal.body, "record") == by_delivery.body
+    assert caller.window(.Delete, "/v1/records/issue_1").status == 400
+    assert caller.window(.Delete, "/v1/records/issue_9?revision=1").status == 404
+    assert caller.window(.Delete, "/v1/records/issue_1?revision=3").status == 204
+    let gone = caller.window(.Put, "/v1/records/issue_1", "{\"revision\":3,\"kind\":\"issue\",\"fields\":${issue("1")}}")
+    assert gone.status == 409 && at(gone.body, "record").is_null()
+    // The one that made it may only now send it again. The id is used, and it isn't there by surprise.
+    let used = caller.window(.Put, "/v1/records/issue_1", make)
+    assert used.status == 409 && at(used.body, "record").is_null()
+    assert caller.window(.Get, "/v1/records/issue_1").status == 404
+    // Whoever knows of the removal can make it again.
+    let again = caller.window(.Put, "/v1/records/issue_1", make.replace("\"revision\":0", "\"revision\":4"))
+    assert again.status == 200 && number_at(again.body, "revision") == 5
+}
+
+/// An agent suggests rules, and only the user accepts them.
+fn rules() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.tool("save", "{\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
+    let id = text_at(json_of(caller.tool("save", "{\"kind\":\"rule\",\"fields\":${rule("suggested")}}").text), "id")
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":1,\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
+    let accepted = caller.window(.Put, "/v1/records/$id", "{\"revision\":1,\"kind\":\"rule\",\"fields\":${rule("on")}}")
+    assert accepted.status == 200
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":2,\"kind\":\"rule\",\"fields\":${rule("suggested")}}").refused
+    assert caller.tool("remove", "{\"id\":\"$id\",\"revision\":2}").refused
+    assert caller.window(.Get, "/v1/records/$id").body == accepted.body
+}
+
+fn rule(state: str) -> str {
+    "{\"text\":\"Name every lamp.\",\"state\":\"$state\",\"from\":{\"session\":\"ses_1\",\"message\":\"msg_1\"}}"
+}
+
+/// A rule names one that it contradicts, which has to be there then and may go later.
+fn contradictions() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    let against = rule("on").replace("\"text\"", "\"against\":\"rule_1\",\"text\"")
+    let make = "{\"revision\":0,\"kind\":\"rule\",\"fields\":$against}"
+    let refused = caller.window(.Put, "/v1/records/rule_2", make)
+    assert refused.status == 400 && text_at(refused.body, "message") == "There is no rule rule_1."
+    // The id of something else is no rule either.
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    assert caller.window(.Put, "/v1/records/rule_2", make.replace("rule_1", "project_1")).status == 400
+
+    assert caller.window(.Put, "/v1/records/rule_1", "{\"revision\":0,\"kind\":\"rule\",\"fields\":${rule("on")}}").status == 200
+    let made = caller.window(.Put, "/v1/records/rule_2", make)
+    assert made.status == 200 && text_at(at(made.body, "fields"), "against") == "rule_1"
+    assert caller.remove("rule_1").status == 204
+    assert caller.window(.Get, "/v1/records/rule_2").body == made.body
+    // It can still be changed, such as switched off.
+    let off = "{\"revision\":3,\"kind\":\"rule\",\"fields\":${against.replace("\"on\"", "\"off\"")}}"
+    let changed = caller.window(.Put, "/v1/records/rule_2", off)
+    assert changed.status == 200 && text_at(at(changed.body, "fields"), "against") == "rule_1"
+}
+
+/// Whose words a record holds stays certain, whatever agents send.
+fn ownership(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    for sample in samples {
+        let kind = text_at(sample, "kind")
+        if kind == "project" { continue }
+        let fields = match kind {
+            "rule" => with(at(sample, "fields"), "state", .Str { value: "suggested" })
+            "duel" => without(at(sample, "fields"), "choice")
+            _ => at(sample, "fields")
+        }
+        let make = "{\"kind\":\"$kind\",\"fields\":${fields.encode()}}"
+        let by_user = caller.window(.Put, "/v1/records/${kind}_user", "{\"revision\":0,${make[1..]}").body
+        let by_agent = json_of(caller.tool_as("ses_other", "save", make).text)
+        for theirs in [by_user, by_agent] {
+            let named = "\"id\":\"${text_at(theirs, "id")}\",\"revision\":${number_at(theirs, "revision")}"
+            assert caller.tool("remove", "{$named}").refused
+            let change = caller.tool("save", "{$named,\"kind\":\"$kind\",\"fields\":${changed(kind, fields).encode()}}")
+            // Issues and tasks are there for everybody to work on.
+            assert change.refused == !(kind == "issue" || kind == "task")
+            let now = caller.window(.Get, "/v1/records/${text_at(theirs, "id")}").body
+            assert at(now, "made") == at(theirs, "made")
+            assert change.refused == (now == theirs)
+        }
+    }
+
+    // Projects are the user's.
+    let project = at(json_of(PROJECT), "fields").encode()
+    assert caller.tool("save", "{\"kind\":\"project\",\"fields\":$project}").refused
+    assert caller.tool("save", "{\"id\":\"project_1\",\"revision\":1,\"kind\":\"project\",\"fields\":${project.replace("active", "paused")}}").refused
+    assert caller.tool("remove", "{\"id\":\"project_1\",\"revision\":1}").refused
+
+    // The choice in a duel is too, and what was chosen stays.
+    let duel = "{\"project\":\"project_1\",\"task\":\"task_1\",\"attempts\":[\"task_2\",\"task_3\"],\"kind_of_work\":\"tests\"}"
+    let chosen = duel.replace("\"tests\"", "\"tests\",\"choice\":\"tie\"")
+    assert caller.tool("save", "{\"kind\":\"duel\",\"fields\":$chosen}").refused
+    let mine = json_of(caller.tool("save", "{\"kind\":\"duel\",\"fields\":$duel}").text)
+    let id = text_at(mine, "id")
+    let revision = number_at(mine, "revision")
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":$revision,\"kind\":\"duel\",\"fields\":$chosen}").refused
+    let choice = caller.window(.Put, "/v1/records/$id", "{\"revision\":$revision,\"kind\":\"duel\",\"fields\":$chosen}")
+    assert choice.status == 200
+    let later = number_at(choice.body, "revision")
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":$later,\"kind\":\"duel\",\"fields\":$duel}").refused
+    assert caller.tool("remove", "{\"id\":\"$id\",\"revision\":$later}").refused
+    assert caller.window(.Get, "/v1/records/$id").body == choice.body
+}
+
+/// What belongs to a project can still be changed when the project's own record is gone.
+fn without_a_project() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    let fields = rule("on").replace("\"text\"", "\"project\":\"project_1\",\"text\"")
+    assert caller.window(.Put, "/v1/records/rule_1", "{\"revision\":0,\"kind\":\"rule\",\"fields\":$fields}").status == 200
+    assert caller.remove("project_1").status == 204
+    let off = "{\"revision\":2,\"kind\":\"rule\",\"fields\":${fields.replace("\"on\"", "\"off\"")}}"
+    assert caller.window(.Put, "/v1/records/rule_1", off).status == 200
+    assert caller.remove("rule_1").status == 204
+    assert caller.window(.Put, "/v1/records/rule_2", "{\"revision\":0,\"kind\":\"rule\",\"fields\":$fields}").status == 400
+}
+
+/// What isn't in the format is refused in words, and nothing is saved.
+fn refusals() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    let bookmark = "\"fields\":{\"on\":{\"session\":\"ses_1\",\"message\":\"msg_1\"},\"note\":\"\"}"
+    for (body, words) in [
+        ("{", "The body isn't JSON."),
+        ("{\"revision\":0,\"kind\":\"lamp\",\"fields\":{}}", "There is no kind of record called \"lamp\"."),
+        ("{\"kind\":\"bookmark\",$bookmark}", "Name the revision that the change was made from, 0 for a new record."),
+        ("{\"revision\":-1,\"kind\":\"bookmark\",$bookmark}", "A revision is a whole number, and 0 for a new record."),
+        ("{\"revision\":0,\"kind\":\"bookmark\",\"fields\":{\"on\":{\"session\":\"ses_1\"},\"note\":\"\"}}", "A bookmark needs an on.message."),
+        ("{\"revision\":0,\"kind\":\"bookmark\",\"fields\":[]}", "The fields of a bookmark have to be an object."),
+        ("{\"revision\":0,\"kind\":\"edit\",\"fields\":{\"on\":{\"session\":\"s\",\"message\":\"m\"}}}", "An edit needs a text."),
+        ("{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("\"first\"")}}", "In an issue, \"position\" has to be a number."),
+        ("{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("1")}}", "The id of an issue is \"issue_\" and letters or digits."),
+        ("{\"revision\":0,\"kind\":\"project\",\"fields\":{\"name\":\"\",\"directory\":\"\",\"state\":\"new\"}}", "In a project, \"state\" has to be one of active, paused, finished."),
+        ("{\"revision\":0,\"kind\":\"post\",\"fields\":{\"to\":{\"session\":\"s\",\"project\":\"p\"},\"text\":\"\"}}", "In a post, \"to\" has to be one of {\"session\": …}, {\"project\": …}."),
+    ] {
+        let answer = caller.window(.Put, "/v1/records/bookmark_1", body)
+        assert text_at(answer.body, "message") == words
+        assert answer.status == 400 && text_at(answer.body, "error") == "invalid"
+    }
+    assert caller.window(.Put, "/v1/records/issue_1", "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("1")}}").status == 400
+    assert caller.window(.Get, "/v1/records?kind=lamp").status == 400
+    assert caller.window(.Get, "/v1/records?message=msg_1").status == 400
+    assert caller.window(.Get, "/v1/records?knid=issue").status == 400
+    assert caller.window(.Get, "/v1/changes?after=1").status == 400
+    assert caller.window(.Get, "/v1/nothing").status == 404
+    assert number_at(caller.window(.Get, "/v1/records").body, "revision") == 0
+}
+
+/// Whose token opens what.
+fn sign_in() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    for target in ["/v1/records", "/v1/records/issue_1", "/v1/changes?after=0", "/v1/nothing", "/mcp"] {
+        assert caller.ask(.Get, target, "wrong-token").status == 401
+    }
+    assert caller.ask(.Get, "/v1/records", "agents-token").status == 403
+    assert caller.ask(.Get, "/v1/changes?after=0", "agents-token").status == 403
+    assert caller.ask(.Put, "/v1/records/project_1", "agents-token", PROJECT).status == 403
+    assert caller.ask(.Delete, "/v1/records/project_1", "agents-token").status == 403
+    assert caller.ask(.Post, "/mcp", "window-token", "{}").status == 403
+    assert caller.ask(.Post, "/mcp", "delivery-token", "{}").status == 403
+    for (method, target) in [(http.Method.Post, "/v1/records"), (http.Method.Put, "/v1/changes")] {
+        let answer = caller.window(method, target)
+        assert answer.status == 405 && text_at(answer.body, "error") == "invalid"
+    }
+    // A client of the tools asks with GET whether there is a stream, and takes only this for a no.
+    assert caller.ask(.Get, "/mcp", "agents-token").status == 405
+    assert caller.ask(.Get, "/v1/health", "wrong-token").status == 200
+    let elsewhere = http.TestReq.get("/v1/health").host("tracker.example:4098")
+    assert caller.server.call(elsewhere).status == 403
+    let page = http.TestReq.get("/v1/records").host("127.0.0.1").bearer("window-token").header("Origin", "http://127.0.0.1:4098")
+    assert caller.server.call(page).status == 403
+}
+
+/// A client of the tools greets, says that it is ready, and asks which tools there are. Each request stands alone.
+fn greeting() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    let hello = caller.ask(.Post, "/mcp", "agents-token", HANDSHAKE)
+    assert text_at(at(hello.body, "result"), "protocolVersion") == "2025-06-18"
+    let ready = caller.ask(.Post, "/mcp", "agents-token", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    assert ready.status == 202
+    // The newer protocol has no greeting, and says its version in every call.
+    let newer = "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}"
+    let discover = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":$newer}"
+    assert at(caller.ask(.Post, "/mcp", "agents-token", discover).body, "result").is_object()
+    for params in ["{}", newer] {
+        let ask = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":$params}"
+        let tools = at(at(caller.ask(.Post, "/mcp", "agents-token", ask).body, "result"), "tools")
+        assert [text_at(tools.at(i) ?? .Null, "name") for i in 0..tools.len()] == ["list", "save", "remove"]
+    }
+}
+
+/// An agent gets a page at a time, and all pages together are the whole list.
+fn pages() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    for i in 1..=205 {
+        assert caller.window(.Put, "/v1/records/issue_$i", "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("$i")}}").status == 200
+    }
+    let all: Vec<str> = []
+    let skip: u64 = 0
+    for size in [100u64, 100, 5] {
+        let page = json_of(caller.tool("list", "{\"kind\":\"issue\",\"skip\":$skip}").text)
+        assert at(page, "records").len() == size && number_at(page, "total") == 205
+        all.push(ids(page))
+        skip += size
+        assert number_at(at(page, "next"), "skip") == (if skip == 205 { 0 } else { skip })
+    }
+    assert std.text.join(all, " ") == ids(caller.window(.Get, "/v1/records?kind=issue").body)
+    let beyond = json_of(caller.tool("list", "{\"skip\":1000}").text)
+    assert at(beyond, "records").len() == 0 && at(beyond, "next").is_null()
+    for wrong in ["{\"limit\":0}", "{\"limit\":101}", "{\"skip\":-1}", "{\"limit\":\"all\"}"] {
+        assert caller.tool("list", wrong).refused
+    }
+}
+
+fn everything(samples: Vec<std.json.Value>, part: u64) needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    match part {
+        0 => every_kind(samples)?
+        1 => order()?
+        2 => conflicts()?
+        3 => rules()?
+        4 => refusals()?
+        5 => sign_in()?
+        6 => pages()?
+        7 => contradictions()?
+        8 => ownership(samples)?
+        9 => without_a_project()?
+        _ => greeting()?
+    }
+}
+
+const PARTS: u64 = 11
+
+test "the tracker with the SQLite store" {
+    let samples = provide { std.sys.Host } { samples()? }
+    for part in 0..PARTS {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens()) } {
+            prepare(.None, "a-history")?
+            everything(samples, part)?
+        }
+    }
+}
+
+test "the tracker with a second store" {
+    let samples = provide { std.sys.Host } { samples()? }
+    for part in 0..PARTS {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory, Server(tokens()) } { everything(samples, part)? }
+    }
+}
+
+/// A disk that stops to confirm, at the change that comes next or at all, as `Broken` says.
+shareable service Broken { fn set(broken: bool); fn is() -> bool }
+
+layer Broken.Switch: Broken {
+    let broken: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn set(now: bool) { broken.store(now, .Release) }
+    fn is() -> bool { broken.load(.Acquire) }
+}
+
+layer Unreliable: std.sys.Fs needs { std.sys.Fs, Broken } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if Broken.is() { fail std.sys.io(.Other { code: std.os.EIO }, "") }
+        std.sys.Fs.sync(fd, how)?
+    }
+
+    ..
+}
+
+test "each change is on disk before it is confirmed" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite, Server(tokens()), std.sys.Random.Live } {
+        prepare(.None, "a-history")?
+        let caller = Caller.new()?
+        // As the package leaves it when it opens the file, or again after a broken connection.
+        sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
+        assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+        assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+        sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
+        assert caller.remove("project_1").status == 204
+        assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+    }
+}
+
+test "a change that the disk doesn't confirm is said to be unsure until it does" {
+    provide { std.sys.Host, Broken.Switch, Unreliable } {
+        let folder = std.r#test.TempDir.with_prefix("tracker")?
+        defer folder.close()?
+        provide { sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens()) } {
+            prepare(.None, "a-history")?
+            let caller = Caller.new()?
+            Broken.set(true)
+            for _ in 0..2 {
+                let answer = caller.window(.Put, "/v1/records/project_1", PROJECT)
+                assert answer.status == 500 && text_at(answer.body, "error") == "unsure"
+            }
+            Broken.set(false)
+            // The same change again is confirmed only now, and is made once.
+            let saved = caller.window(.Put, "/v1/records/project_1", PROJECT)
+            assert saved.status == 200 && number_at(saved.body, "revision") == 1
+        }
+    }
+}
+
+test "a file that a newer version has changed is left alone" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory } {
+        prepare(.None, "a-history")?
+        prepare(.None, "a-history")?
+        sql.exec_script("INSERT INTO schema_migrations SELECT version + 1, 'newer', checksum FROM schema_migrations")?
+        let refused = try prepare(.None, "a-history")
+        assert refused is .Err(error) && error.message.contains("newer version")
+    }
+}
+
+test "the history goes on over a restart, and not when an older file took its place" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
+        prepare(.None, "first")?
+        let _ = save("project_1", "project", at(json_of(PROJECT), "fields"), 0, .User)?
+        // The note is as far as the file, or behind it after a crash.
+        for revision in [1u64, 0] {
+            prepare(.Some(Note { history: "first", revision }), "next")?
+            assert Store.history()? == "first"
+        }
+        // The note was further than the file is.
+        prepare(.Some(Note { history: "first", revision: 2 }), "second")?
+        assert Store.history()? == "second"
+        prepare(.Some(Note { history: "another", revision: 1 }), "third")?
+        assert Store.history()? == "third"
+        prepare(.None, "fourth")?
+        assert Store.history()? == "fourth"
+    }
+}

@@ -1,0 +1,51 @@
+{
+  "about": "Makes a rule that contradicts another one, which it names in against.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/records/rule_2",
+    "headers": {
+      "authorization": "Bearer window-token",
+      "content-type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "kind": "rule",
+      "fields": {
+        "project": "project_1",
+        "text": "Number the lamps instead of naming them.",
+        "state": "suggested",
+        "from": {
+          "session": "ses_lighthouse",
+          "message": "msg_guide"
+        },
+        "against": "rule_1"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "rule_2",
+      "revision": 21,
+      "made": {
+        "by": "user",
+        "at": 1798468583000
+      },
+      "changed": {
+        "by": "user",
+        "at": 1798468583000
+      },
+      "kind": "rule",
+      "fields": {
+        "project": "project_1",
+        "text": "Number the lamps instead of naming them.",
+        "state": "suggested",
+        "from": {
+          "session": "ses_lighthouse",
+          "message": "msg_guide"
+        },
+        "against": "rule_1"
+      }
+    }
+  }
+}
