@@ -2,13 +2,14 @@
 //! written in Blood, in `tracker/`. Both belong to the "Tracker" part of docs/plan.md. How they talk is in
 //! `format/README.md`.
 //!
-//! [`Connection`] is the real one. A browser has neither threads nor files, so there and in tests is [`Nowhere`], which
+//! [`http`] is one call to the tracker, with the proof before it, for every program of ours that has a token.
+//! [`Connection`] is the window's connection. A browser has neither threads nor files, so there and in tests is [`Nowhere`], which
 //! keeps nothing and says so.
 
 #[cfg(not(target_family = "wasm"))]
 mod connection;
 #[cfg(not(target_family = "wasm"))]
-mod http;
+pub mod http;
 
 #[cfg(not(target_family = "wasm"))]
 pub use connection::{Connection, access_file};
