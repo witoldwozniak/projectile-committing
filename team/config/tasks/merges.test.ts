@@ -81,6 +81,9 @@ test("a merge without an answer from GitHub is found out and written down once",
 	await world.serve()
 	await world.sessions(folder)
 	await until("the commit at the task", async () => ((await world.task(id)).fields.commits ?? []).length === 1, 40_000)
+	// It is written down a moment after the commit.
+	await until("the event", async () => (await world.events(id)).some(({ what }) => what === "merged"))
+	await Bun.sleep(1000)
 	expect((await world.events(id)).filter(({ what }) => what === "merged")).toHaveLength(1)
 	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
 }, LIMIT)

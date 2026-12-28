@@ -15,8 +15,9 @@ import { match } from "../setups/denied.ts"
 import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
+import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
-import { Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
+import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
 import { abroad, added, brief, changed, goesOn, happened, held, interrupted, line, nudge, prepared, report, result, settled, unanswered, undoing } from "./words.ts"
 
@@ -24,6 +25,9 @@ import { abroad, added, brief, changed, goesOn, happened, held, interrupted, lin
 const GITHUB_MS = 30_000
 const SECOND = 1000
 const HOUR = 3_600_000
+const DAY = 24 * HOUR
+/** So long the window may take between the event of a stop and the change of the task. */
+const BETWEEN_MS = 10_000
 const MINUTE = 60_000
 
 /** The errors of a model that mean that a limit is used up. The window asks the user what to do then. The same list is in
@@ -40,6 +44,15 @@ interface Seen {
 	says: string
 	/** The row of changes that the revision counts. */
 	history: string
+}
+
+/** What the user last said about a task, in an event of their own. No agent can make or change one. */
+interface Word {
+	/** The event's number. */
+	revision: number
+	at: number
+	/** The state that the task has to have, or nothing when they started it. */
+	stopped?: "done" | "failed"
 }
 
 /** Written down before a task's state is saved, so that it is known as this plugin's own when the answer gets lost. */
@@ -163,7 +176,7 @@ export class Manager {
 	/** What a session waits for the user with. */
 	readonly #waits = new Map<string, Map<string, string>>()
 	/** The ended tasks that were looked at, with their revision. */
-	readonly #seen = new Map<string, number>()
+	readonly #seen = new Map<string, string>()
 	/** The last revision at which each task was seen open. */
 	readonly #open = new Map<string, { revision: number; history: string }>()
 	/** Merges that a call waits for right now. */
@@ -425,13 +438,13 @@ export class Manager {
 				}
 			}
 			// Whatever ended or stopped it before is over.
-			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
+			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
 			plan.saved = true
 			await keep()
 		}
 		const still = async () => {
 			const now = await this.tracker.task(plan.task)
-			if (now?.fields.state === "working" && now.fields.session === session) return now
+			if (now?.fields.state === "working" && now.fields.session === session && !(await this.#ended(now))) return now
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} was ended before its Worker began.`)
 		}
@@ -618,6 +631,10 @@ export class Manager {
 	async #ended(record: Kept<Task>): Promise<boolean> {
 		const { id, fields, changed } = record
 		if (await this.#storage.get(`stop:${id}`)) return true
+		if ((await this.#word(id))?.stopped) {
+			await this.#storage.set(`stop:${id}`, "new")
+			return true
+		}
 		const ours = await this.#storage.get(`state:${id}`)
 		if (fields.state === "next") {
 			// An agent that takes back an open task may hide with it that the user has just stopped it.
@@ -633,6 +650,15 @@ export class Manager {
 		}
 		await this.#storage.set(`stop:${id}`, "new")
 		return true
+	}
+
+	async #word(task: string): Promise<Word | undefined> {
+		const events = await this.tracker.all<{ task?: string; what: What }>("event")
+		const said = events.filter(({ fields, made, changed }) => fields.task === task && isUser(made.by) && isUser(changed.by) && ["started", "finished", "failed"].includes(fields.what))
+		const last = said.reduce<(typeof said)[number] | undefined>((one, other) => (one && one.revision > other.revision ? one : other), undefined)
+		if (!last) return undefined
+		const { what } = last.fields
+		return { revision: last.revision, at: last.made.at, ...(what !== "started" && { stopped: what === "finished" ? ("done" as const) : ("failed" as const) }) }
 	}
 
 	/** Remembers the last revision at which a task was still open. Only a change made right on top of it is known to be the one
@@ -749,16 +775,39 @@ export class Manager {
 		} else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
 	}
 
-	/** The server ended while a Worker worked. It goes on, unless that happens again and again. */
+	/** The server ended while a Worker worked. It goes on, unless the user doesn't want that, it is long ago, or it happens again
+	 * and again. The adapter of the window does the same for all conversations (crates/opencode/README.md, "Sessions that stand
+	 * still"), and usually comes first. */
 	async #revive(record: Kept<Task>, worker: Session) {
+		const { id } = record
 		const session = worker.id
 		const now = await this.harness.session(session)
-		if (!now || !died(now) || (await this.#storage.get(`start:${record.id}`)) || (await this.#storage.get(`question:${record.id}`))) return
-		const key = `nudged:${record.id}`
-		const count = Number((await this.#storage.get(key)) ?? 0)
-		if (count >= this.#policy.nudges) return this.#fell(record, "failed", "ended without a result", "OpenCode ended several times while the Worker worked, so it wasn't started once more.")
-		await this.harness.tell(session, message(now.time.busy ?? now.time.created, record.id, count, "died"), interrupted(record.id), "Goes on after OpenCode was started again", true)
-		await this.#storage.set(key, String(count + 1))
+		if (!now || !died(now) || (await this.#storage.get(`start:${id}`)) || (await this.#storage.get(`question:${id}`))) return
+		const { created, busy, idle, updated } = now.time
+		const cut = String(busy ?? created)
+		const why = staysCut() ?? (Date.now() - Math.max(created, busy ?? 0, idle ?? 0, updated) > DAY ? "Nothing has happened in it for more than a day." : undefined)
+		if (why) {
+			if ((await this.#storage.get(`cut:${id}`)) === cut) return
+			const parent = await this.#parentOf(record)
+			const what = "was cut off when OpenCode ended"
+			const reason = `${why} It goes on when the user writes to its Worker, or starts the task again.`
+			await this.#change(id, async (task) => ({
+				steps: task.fields.session !== session || !["working", "needs_user"].includes(task.fields.state) || (await this.#ended(task)) ? [] : [
+					event(session, { project: task.fields.project, task: id, who: session, what: "asked", text: `${line(task.fields.goal)}: ${what}`, why: reason, leads_to: { session } }, id, cut, "cut"),
+					{ change: { as: session, task: id, session, set: { state: "needs_user" } } },
+					...(parent ? [{ tell: { session: parent, id: message(Number(cut), id, "cut"), text: happened(task, what, reason), label: `A task ${what}`, wake: false } }] : []),
+					{ keep: { key: `cut:${id}`, value: cut } },
+				],
+				answer: undefined,
+			}))
+			return
+		}
+		const known = await this.#storage.get(`revived:${id}`)
+		const times = (Array.isArray(known) ? (known as number[]) : []).filter((at) => Date.now() - at < DAY)
+		if (times.length >= this.#policy.restarts_a_day) return this.#fell(record, "failed", "ended without a result", `OpenCode ended ${times.length} times within a day while the Worker worked, so it wasn't started once more.`)
+		// The same id would start nothing a second time, so each server has its own.
+		await this.harness.tell(session, message(Number(cut), id, Math.round(BORN), "died"), interrupted(id), "Goes on after OpenCode was started again", true)
+		await this.#storage.set(`revived:${id}`, [...times, Date.now()])
 	}
 
 	/** Everybody whose answer a Worker waits for. */
@@ -1149,7 +1198,10 @@ export class Manager {
 	async #look(record: Kept<Task>) {
 		const { state, session, project } = record.fields
 		await this.#sawOpen(record)
-		if (session && (state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record)
+		const word = await this.#word(record.id)
+		if (session && (word?.stopped || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
+		// Nothing starts until they say so themselves, whoever changed it since.
+		if (word?.stopped) return this.#putRight(record, word)
 		if (!isUser(record.changed.by)) return
 		if (await this.#isTheirs(record)) {
 			const seen = this.#seenAs(record)
@@ -1189,9 +1241,10 @@ export class Manager {
 	}
 
 	/** Stops a Worker whose task somebody ended in the tracker, and says so. */
-	async #lookAtEnd(record: Kept<Task>) {
+	async #lookAtEnd(record: Kept<Task>, word: Word | undefined) {
 		const { id, revision, fields } = record
-		if (this.#seen.get(id) === revision || this.#locks.has(`task:${id}`)) return
+		const look = `${revision} ${word?.revision}`
+		if (this.#seen.get(id) === look || this.#locks.has(`task:${id}`)) return
 		if ((await this.#ended(record)) && (await this.#storage.get(`stop:${id}`)) === "new") {
 			const session = fields.session!
 			const worker = await this.harness.session(session)
@@ -1200,22 +1253,50 @@ export class Manager {
 			// One that was stopped before its Worker was made has no other Coordinator.
 			const parent = worker ? await this.#parentOf(record) : home && (await this.harness.coordinator(home))?.id
 			// An agent can do it too, with the tracker's own tools, and that must not read as the user's.
-			const { by } = record.changed
-			const who = isUser(by) ? "the user" : "agent" in by ? `the agent ${line(by.agent)}` : `the program ${line(by.program)}`
+			const by = word?.stopped ? "user" : record.changed.by
+			const state = word?.stopped ?? fields.state
 			// Whatever was changed between two looks isn't known, and only the last change says who made it.
 			const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
-			const known = open !== undefined && open.history === this.tracker.history && open.revision === record.changed_from
-			const what = `${{ done: "was marked as done", next: "was put back" }[fields.state as string] ?? "was stopped"}${!known ? "" : isUser(by) ? " by the user" : ", and not by the user"}`
-			const why = `${!known ? `It isn't known who did it, because the task was changed several times in a short while. The last change is from ${who}.` : isUser(by) ? "The user did it in the tracker." : `It was ${who}, in the tracker.`} It stays like that until the user starts it again.`
+			const known = word?.stopped !== undefined || (open !== undefined && open.history === this.tracker.history && open.revision === record.changed_from)
+			const what = `${{ done: "was marked as done", next: "was put back" }[state as string] ?? "was stopped"}${!known ? "" : isUser(by) ? " by the user" : ", and not by the user"}`
+			const why = `${!known ? `It isn't known who did it, because the task was changed several times in a short while. The last change is from ${who(by)}.` : isUser(by) ? "The user did it in the tracker." : `It was ${who(by)}, in the tracker.`} It stays like that until the user starts it again.`
 			await this.#one(`task:${id}`, () =>
 				this.#do(id, [
-					event(session, { project: fields.project, task: id, who: session, what: fields.state === "done" ? "finished" : fields.state === "next" ? "decided" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped"),
-					...(parent ? [{ tell: { session: parent, id: message(record.changed.at, id, revision, "stopped"), text: happened(record, what, why), label: `A task ${what}`, wake: true } }] : []),
+					// The user's own event is in the timeline already.
+					...(word?.stopped ? [] : [event(session, { project: fields.project, task: id, who: session, what: state === "done" ? "finished" : state === "next" ? "decided" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped")]),
+					...(parent ? [{ tell: { session: parent, id: message(word?.at ?? record.changed.at, id, word?.revision ?? revision, "stopped"), text: happened(record, what, why), label: `A task ${what}`, wake: true } }] : []),
 					{ keep: { key: `stop:${id}`, value: "told" } },
 				]),
 			)
 		}
-		this.#seen.set(id, revision)
+		this.#seen.set(id, look)
+	}
+
+	/** The user stopped a task, and its record doesn't say so: it was changed since, or their window didn't get to it. */
+	async #putRight(record: Kept<Task>, word: Word) {
+		const { id, revision, fields, changed } = record
+		const wanted = word.stopped!
+		const open = fields.state === "working" || fields.state === "needs_user"
+		// The user may put it back for later. It still waits for them.
+		if (fields.state === wanted || (isUser(changed.by) && !open) || this.#locks.has(`task:${id}`)) return
+		if (revision < word.revision && Date.now() - word.at < BETWEEN_MS) return
+		const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
+		const as = (home && (await this.harness.coordinator(home))?.id) ?? fields.session ?? "tasks"
+		await this.#one(`task:${id}`, async () => {
+			const now = await this.tracker.task(id)
+			if (now?.revision !== revision || (await this.#word(id))?.revision !== word.revision) return
+			if (revision > word.revision) {
+				const why = `The user ended it, and afterwards ${who(changed.by)} set it to "${fields.state}". Nobody works on it until the user starts it again.`
+				await this.#do(id, [event(as, { project: fields.project, task: id, who: as, what: "decided", text: `Stays ended: ${line(fields.goal)}`, why }, id, revision, "put right")])
+			}
+			try {
+				await this.#storage.set(`state:${id}`, wanted)
+				await this.tracker.save(as, id, revision, { ...fields, state: wanted })
+			} catch (problem) {
+				// The next look sees what it is then.
+				if (!(problem instanceof Conflict)) throw problem
+			}
+		})
 	}
 
 	/** The user started a task again that says the same as before, so its Worker goes on. */
@@ -1225,7 +1306,7 @@ export class Manager {
 		await this.#one(`task:${id}`, async () => {
 			if ((await this.tracker.task(id))?.revision !== revision) return
 			await this.#do(id, [
-				...[["stop", ""], ["question", ""], ["nudged", "0"], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
+				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
 				event(session, { project: fields.project, task: id, who: session, what: "started", text: `Goes on: ${line(fields.goal)}`, why: "The user started it again", leads_to: { session } }, id, revision, "again"),
 				{ tell: { session, id: message(record.changed.at, id, revision, "again"), text: goesOn(record), label: "The user has you go on", wake: true } },
 			])
@@ -1336,9 +1417,26 @@ export class Manager {
 	}
 }
 
-/** Whether a run goes on, or was cut off by the end of the server. */
+/** Why nothing goes on by itself after a restart, or `undefined`. It is the user's setting "Threads go on after a restart"
+ * (crates/types/src/settings.rs), and it is on when they never touched it. */
+function staysCut(): string | undefined {
+	const path = join(configFolder(), "settings.json")
+	try {
+		if (!existsSync(path)) return undefined
+		const { go_on = true } = JSON.parse(readFileSync(path, "utf8")) as { go_on?: unknown }
+		if (typeof go_on !== "boolean") throw new Error('"go_on" is neither true nor false')
+		return go_on ? undefined : "The setting “Threads go on after a restart” is off."
+	} catch (problem) {
+		return `The settings can't be read, so it isn't known whether threads go on after a restart: ${line(words(problem), 200)}.`
+	}
+}
+
+/** Who made a change, for the timeline. */
+const who = (by: Author) => (isUser(by) ? "the user" : "agent" in by ? `the agent ${line(by.agent)}` : `the program ${line(by.program)}`)
+
 /** When this server began. */
 const BORN = Date.now() - process.uptime() * 1000
+/** Whether a run goes on, or was cut off by the end of a server. */
 const unfinished = ({ time }: Session) => time.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
 const works = (session: Session) => unfinished(session) && session.time.busy! >= BORN
 /** Its last run ended with an earlier server, or never began before that ended. OpenCode doesn't take it up again. */

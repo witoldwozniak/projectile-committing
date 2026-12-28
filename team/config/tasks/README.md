@@ -54,8 +54,9 @@ permission mode under `projectile-committing-mode`, as in every other session.
 A task that starts is written into the plugin's storage in OpenCode before its first step (`Plan`), and so is everything else
 that takes several steps (`Job`). All ids are chosen beforehand: the task's, the session's, those of the events and of the
 messages. The tracker and OpenCode take the same id only once. So after a kill the next look does what is left, and what was
-done already isn't done again. A Worker whose run ended with the server is told so and goes on, at most as often as it is asked
-about its task (`nudges`). A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
+done already isn't done again. A Worker whose run ended with the server is told so and goes on, at
+most `restarts_a_day` times within a day. When the user's setting "Threads go on after a restart" is off, or nothing happened in
+it for a day, its task waits for the user instead and says why. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
 
 A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
 with the event and the message that belong to it.
@@ -84,11 +85,16 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Only the Coordinator starts tasks, and has Workers begin or go on at most 30 times within an hour.
 - A message to an agent that may do more than the sender is shown to the user first, whole and with who sends it. The role and
   the mode count together, compared as for OpenCode's own tools (`../setups/threads.ts`), and it is asked when that can't tell.
+  So a builder that writes to a reviewer waits for the user, and the way over the Coordinator is free.
   Only the modes are compared for a message to a Coordinator, of this project or another one, for one from the Coordinator to a
   Worker whose role it may start, and for `task_go_on`.
-- A task that the user ended stays ended until the user starts it again, whatever agents change in it. So does one that an agent
-  ends with the tracker's own tools, or takes back to "next" while it is open. The timeline names who ended it only when the
-  plugin saw the task right before that change.
+- A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes the
+  user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the task, and the
+  tracker lets no agent make or change such an event. The newest one counts. When the task says something else, it is put right,
+  and the timeline says who had changed it.
+- When the user's window writes no such event, only the record says it. Then an agent that sets the task back to `working` within
+  the two seconds before the plugin looks hides the stop. An end by an agent with the tracker's own tools holds too, and so does
+  taking an open task back to "next". The timeline names who ended it only when the plugin saw the task right before that change.
 
 ## Messages
 
