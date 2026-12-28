@@ -105,6 +105,7 @@ change the tests' workflow file.
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
+| `test-port.ts` | A port that a test's server can have |
 | `start.ts` | Starts the server and the window |
 | `control.ts` | How a second start reaches the team that runs |
 | `home.ts` | The data folder, and the move from its old name |
