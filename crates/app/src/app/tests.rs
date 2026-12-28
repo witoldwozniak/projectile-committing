@@ -1443,6 +1443,78 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
 
+// Pointing at the display
+
+/// A capture with a picture and no marks, made in the open conversation.
+fn capture() -> ::pointing::Pointed {
+    let png = rune::encode_png_rgba8(1, 1, &[1, 2, 3, 255]).unwrap();
+    let pixels = rune::Pixels::from_rgba(1, 1, vec![1, 2, 3, 255]);
+    let picture = ::pointing::Picture { name: "capture-1.png".into(), png: png.into(), pixels, size: [1, 1] };
+    ::pointing::Pointed {
+        id: "one".into(),
+        said: "This is too dark.".into(),
+        silent: None,
+        start: Some(now_ms()),
+        length: 0,
+        surface: ::pointing::Surface::Elsewhere(::pointing::Why::WholeScreen),
+        marks: Vec::new(),
+        pictures: vec![picture],
+        missing: Vec::new(),
+        sent: false,
+    }
+}
+
+fn draw(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    crate::view::view(s, cx)
+}
+
+#[test]
+fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    ::pointing::take_in(&mut app, capture());
+    app.poll(1.0, &mut Tx::default());
+    app.clock = 2.0;
+    assert!(app.writing().is_empty());
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    host::click(&mut drawn, "capture-add");
+    let app = &drawn.state;
+    assert!(app.writing().edit.text.starts_with("This is too dark."), "{}", app.writing().edit.text);
+    assert_eq!(app.writing().files.len(), 1);
+    assert!(!app.writing().sending(), "only the user sends");
+}
+
+#[test]
+fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
+    let mut app = app();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    ::pointing::take_in(&mut app, capture());
+    delete(&mut app, ROOT);
+    app.poll(1.0, &mut Tx::default());
+    app.poll(2.0, &mut Tx::default());
+    assert_ne!(app.here(), ROOT);
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(host::words(&mut drawn).contains("The conversation it was made in was deleted."));
+    host::click(&mut drawn, "capture-add");
+    assert!(drawn.state.writing().edit.text.starts_with("This is too dark."));
+}
+
+#[test]
+fn what_lies_over_the_window_keeps_marks_from_a_place() {
+    let app = app();
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
+    drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.display.hidden.get());
+    // A window with room for one column shows the chat.
+    let narrow = host::draw(self::app(), (700.0, 800.0), draw);
+    assert!(narrow.state.display.hidden.get());
+}
+
 #[test]
 fn a_pdf_on_the_display_is_opened_by_its_part() {
     use ::display::{DisplayHost, Drawn, Raw};
