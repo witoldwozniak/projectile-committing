@@ -14,7 +14,8 @@ use crate::view::view;
 #[wasm_bindgen(inline_js = r#"
 const name = key => `projectile-committing/${key}`;
 export function kept(key) { try { return localStorage.getItem(name(key)) ?? undefined; } catch { return undefined; } }
-export function keep(key, text) { try { localStorage.setItem(name(key), text); return true; } catch { return false; } }
+// `start.ts` says so when the phone was removed: what it knew is gone then, and must not come back.
+export function keep(key, text) { if (globalThis.phoneRemoved) return true; try { localStorage.setItem(name(key), text); return true; } catch { return false; } }
 export function shows(address) { if (location.hash !== address) history.replaceState(null, '', address); }
 export function waits(ids) { window.dispatchEvent(new CustomEvent('waits', { detail: JSON.parse(ids) })); }
 export function address() { return location.hash; }

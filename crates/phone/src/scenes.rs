@@ -88,3 +88,55 @@ fn in_look_of(mut app: App, look: Look) -> App {
     app.look = look.for_touch();
     app
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::A11yAuditOptions;
+
+    fn drawn(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+        host::draw(in_look_of(app, Look::dark()), size, view)
+    }
+
+    #[test]
+    fn whatever_a_finger_touches_is_large_enough() {
+        for (tab, scale, size) in [Tab::Home, Tab::Projects, Tab::Chat]
+            .into_iter()
+            .flat_map(|tab| [(tab, 1.0, SMALL), (tab, 1.0, USUAL), (tab, LARGE, USUAL)])
+        {
+            let mut drawn = drawn(app(tab, scale), size);
+            let options = A11yAuditOptions::new().min_target_size(look::size::TOUCH);
+            let small: Vec<String> = drawn
+                .a11y_audit_with(&options)
+                .into_iter()
+                .map(|issue| format!("{issue:?}"))
+                .filter(|issue| issue.contains("Target"))
+                .collect();
+            assert!(small.is_empty(), "{tab:?} at {scale} on {size:?}: {small:#?}");
+        }
+    }
+
+    #[test]
+    fn the_tabs_lead_to_their_columns() {
+        let mut drawn = drawn(app(Tab::Home, 1.0), SMALL);
+        assert!(host::words(&mut drawn).contains("git push origin lamp"));
+        host::click(&mut drawn, "tab-projects");
+        assert_eq!(drawn.state.tab, Tab::Projects);
+        host::click(&mut drawn, "tab-chat");
+        assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    }
+
+    #[test]
+    fn what_waits_leads_to_where_it_is_answered() {
+        let recorded = recorded();
+        let asked = recorded.asked.clone();
+        let mut app = App::new(Box::new(recorded), Settings::default(), Box::new(Memory::default()));
+        app.poll(0.0, &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        host::click(&mut drawn, &format!("waits-{}", recordings::approval().id));
+        assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        host::click(&mut drawn, "once-per_waits");
+        let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
+        assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
+    }
+}

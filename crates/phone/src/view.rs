@@ -124,13 +124,12 @@ fn projects_and_channels(s: &App) -> El {
         Some(home) => {
             let new = look::button(look, "new-conversation", "New conversation")
                 .on_press(move |s: &mut App, tx: &mut Tx| s.go(Place::New(home.clone()), tx));
+            let list = col().key("scroll-channels").w_full().grow(1.0).min_h(0.0);
             col()
-                .key("scroll-channels")
                 .w_full()
                 .h_full()
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(projects::channels(s).w_full())
-                .child(col().w_full().padding(space::S).child(new))
+                .child(list.scroll(ScrollSpec { stick_bottom: false }).child(projects::channels(s).w_full()))
+                .child(col().w_full().shrink_by(0.0).padding(space::S).child(new.w_full()))
         }
         None => empty(s, "Pick a project on the left."),
     };

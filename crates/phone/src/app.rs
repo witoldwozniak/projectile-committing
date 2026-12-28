@@ -41,6 +41,8 @@ const KNOWN: &str = "known";
 const PARTS: &str = "parts";
 /// How often what was heard is kept, when there was anything. A phone may end the app without a word.
 const KEEP_EVERY: f64 = 10.0;
+/// How long to wait for the harness to tell of a place, in seconds. A phone that was just unlocked is behind.
+const AHEAD: f64 = 10.0;
 /// How often a note that says how long ago something was is drawn again.
 const MINUTE: Duration = Duration::from_secs(30);
 
@@ -82,8 +84,8 @@ pub struct App {
     open: Option<String>,
     /// What stands over the chat, and in which session.
     pub(crate) shown: Option<(String, Item)>,
-    /// Where to go as soon as the harness has told of it.
-    ahead: Option<Place>,
+    /// Where to go as soon as the harness has told of it, and since when it could have.
+    ahead: Option<(Place, Option<f64>)>,
     /// The harness was asked for the messages of these.
     asked: HashSet<String>,
     pub(crate) problem: Option<String>,
@@ -175,6 +177,8 @@ impl App {
         self.mark_viewed();
         if self.kept.1 && now - self.kept.0 >= KEEP_EVERY {
             self.keep_known();
+        } else if self.kept.1 {
+            tx.wake_after(Duration::from_secs_f64(self.kept.0 + KEEP_EVERY - now));
         }
         if self.unreachable().is_some() {
             tx.wake_after(MINUTE);
@@ -272,7 +276,7 @@ impl App {
 
     /// Goes where a notification or the page's address led, once the harness has told of it.
     fn arrive(&mut self, tx: &mut Tx) -> bool {
-        let Some(place) = self.ahead.clone() else { return false };
+        let Some((place, since)) = self.ahead.clone() else { return false };
         let here = match &place {
             Place::Session(session) => self.store().session(session).is_some(),
             Place::Request(request) => self.store().request(request).is_some(),
@@ -283,7 +287,14 @@ impl App {
             self.go(place, tx);
             return true;
         }
-        if self.before.is_some() || !self.listed || self.heard.waits != Waits::Known {
+        if self.unreachable().is_some() || !self.listed || self.heard.waits != Waits::Known {
+            self.ahead = Some((place, None));
+            return false;
+        }
+        let since = since.unwrap_or(self.clock);
+        if self.clock - since < AHEAD {
+            self.ahead = Some((place, Some(since)));
+            tx.wake_after(Duration::from_secs(1));
             return false;
         }
         self.ahead = None;
@@ -312,12 +323,14 @@ impl App {
 
     /// Opens the place that `address` names, as soon as the harness has told of it.
     pub fn follow_address(&mut self, address: &str) {
-        self.ahead = link::read(address).or(self.ahead.take());
+        if let Some(place) = link::read(address) {
+            self.ahead = Some((place, None));
+        }
     }
 
     /// The address of what is open.
     pub fn address(&self) -> String {
-        link::write(self.ahead.as_ref().unwrap_or(&self.place()))
+        link::write(&self.ahead.as_ref().map_or_else(|| self.place(), |(place, _)| place.clone()))
     }
 
     pub(crate) fn session(&self) -> Option<&str> {
@@ -465,7 +478,9 @@ impl Host for App {
         self.parts.get(part)
     }
     fn place(&self) -> Place {
-        match (self.tab, &self.open, &self.project) {
+        // Without a choice, the channels are those of the project that was last used.
+        let project = self.project.as_ref().or_else(|| self.store().projects.order().first());
+        match (self.tab, &self.open, project) {
             (Tab::Chat, Some(session), _) => Place::Session(session.clone()),
             (Tab::Projects, _, Some(project)) => Place::Project(project.clone()),
             _ => Place::Home,

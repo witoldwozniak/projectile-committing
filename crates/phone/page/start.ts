@@ -7,6 +7,8 @@ declare global {
 	interface Window {
 		/** OpenCode's client calls it when a request was refused because the phone isn't paired. */
 		opencodeAuthRejected?: () => void
+		/** From now on the app keeps nothing (`crates/phone/src/web.rs`). */
+		phoneRemoved?: boolean
 	}
 	interface Navigator {
 		/** Only Safari has it: whether the page was opened from the home screen. */
@@ -141,6 +143,7 @@ async function pair() {
 
 /** The phone was removed on the computer: nothing of the user's stays here. */
 async function forget() {
+	window.phoneRemoved = true
 	for (const key of Object.keys(localStorage)) if (key.startsWith(kept(""))) localStorage.removeItem(key)
 	const worker = await navigator.serviceWorker?.getRegistration(base)
 	const push = await worker?.pushManager?.getSubscription()
@@ -222,6 +225,7 @@ async function run() {
 		const removed = localStorage.getItem(SETTINGS) !== null
 		if (removed) await forget()
 		await pair()
+		window.phoneRemoved = false
 	}
 	if (state) {
 		const { push } = state

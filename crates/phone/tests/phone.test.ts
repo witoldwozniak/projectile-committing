@@ -31,7 +31,22 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await touch(page, "button", /Asks to use shell/)
 	await touch(page, "button", "Allow once")
 	await until("the answer at OpenCode", async () => (await requests(session)).length === 0)
-	await says(page, "made-by-agent.txt")
+	await says(page, "The tool answered")
+	await context.close()
+})
+
+test("an answer is followed while it is written, and the agent is stopped", async () => {
+	const { page, context } = await world.paired()
+	await touch(page, "tab", /Projects/)
+	const session = await world.say("slow")
+	await until("its channel", () => page.locator("[data-rune-a11y]").getByRole("button", { name: /works/ }).count())
+	await touch(page, "button", /works/)
+	const length = async () => (await words(page)).length
+	const first = await until("the beginning", async () => ((await words(page)).includes("standin") || (await length()) > 200) && (await length()))
+	await until("more of it", async () => (await length()) > first + 40)
+	await touch(page, "button", "Stop")
+	const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
+	await until("the end of the work", async () => !(await works()).includes(session))
 	await context.close()
 })
 
@@ -51,8 +66,9 @@ test("without a connection it shows what it last knew and says so, and catches u
 	await page.goto(`${world.url}#session/${session}`)
 	await says(page, "Hello before")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
-	// The phone puts the app away, which is when it keeps what it knows.
-	await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")))
+	// It keeps what it knows every few seconds, because a phone may end it without a word.
+	const kept = () => page.evaluate(() => localStorage.getItem("projectile-committing/known"))
+	await until("what it knows to be kept", async () => (await kept())?.includes("Hello before"))
 
 	world.front.stop()
 	await says(page, "No connection to the computer.", 60_000)
