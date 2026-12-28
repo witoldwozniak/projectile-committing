@@ -63,7 +63,9 @@ impl Draft {
     /// is in the text box, and what was picked.
     pub fn moved_to(&self, session: String) -> Draft {
         let mut moved = Draft::new(session, self.directory.clone());
-        moved.set(self.unarrived());
+        // The queue goes with the conversation, so a message of it that is being changed counts too.
+        let changed = self.changing.as_ref().map(|_| self.written());
+        moved.set(written::join([self.on_the_way()].into_iter().chain(changed).chain([self.before_change()])));
         moved.pick = self.pick.clone();
         moved
     }
@@ -109,14 +111,23 @@ impl Draft {
         written
     }
 
-    /// Everything the person wrote that isn't in the conversation: what's on its way, then what's in the text box.
-    fn unarrived(&self) -> Written {
+    /// The messages that are on their way.
+    fn on_the_way(&self) -> Written {
         let mut going: Vec<(&String, &Written)> = self.outbox.iter().collect();
         // The ids grow.
         going.sort_unstable_by_key(|(id, _)| *id);
-        // What was there before a message in the queue was changed counts, and the message itself is in the queue.
-        let here = self.changing.as_ref().map_or_else(|| self.written(), |(_, before)| before.clone());
-        written::join(going.into_iter().map(|(_, written)| written.clone()).chain([here]))
+        written::join(going.into_iter().map(|(_, written)| written.clone()))
+    }
+
+    /// What is in the text box, or was before a message of the queue took its place.
+    fn before_change(&self) -> Written {
+        self.changing.as_ref().map_or_else(|| self.written(), |(_, before)| before.clone())
+    }
+
+    /// Everything the person wrote that isn't in the conversation: what's on its way, then what's in the text box. A
+    /// message that is being changed is in the queue.
+    fn unarrived(&self) -> Written {
+        written::join([self.on_the_way(), self.before_change()])
     }
 
     /// The text of that.
@@ -288,6 +299,14 @@ mod tests {
         let moved = draft.moved_to("ses_new".into());
         assert_eq!(moved.edit.text, "on its way\n\n#first-room");
         assert_eq!((moved.files.len(), moved.written().chips.len(), moved.pick), (1, 1, draft.pick));
+    }
+
+    #[test]
+    fn a_change_to_a_message_of_the_queue_is_handed_over_too() {
+        let mut draft = draft();
+        draft.changing = Some(("msg_queued".into(), Written::plain("half a thought")));
+        draft.edit = TextEdit::new("queued, and changed");
+        assert_eq!(draft.moved_to("ses_new".into()).edit.text, "queued, and changed\n\nhalf a thought");
     }
 
     #[test]

@@ -301,6 +301,40 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
 }
 
 #[test]
+fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
+    let file =
+        |name: &str| types::Attachment { name: name.into(), mime: "text/plain".into(), data: Some("Zm9v".into()) };
+    for open in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        // One message is on its way, and another is being written.
+        app.writing_mut().files.push(file("sent.txt"));
+        app.writing_mut().edit.insert_pill("thread:ses_a", "#first-room");
+        let sent = text_box::send(&mut app, ROOT, When::Now, &mut Tx::default()).expect("something to send");
+        app.writing_mut().files.push(file("written.txt"));
+        app.writing_mut().edit.insert("see ");
+        app.writing_mut().edit.insert_pill("file:docs/guide.md", "@guide.md");
+        app.writing_mut().pick.agent = Some("plan".into());
+        if !open {
+            app.open_new("/elsewhere".into(), &mut Tx::default());
+        }
+        delete(&mut app, ROOT);
+        let moved = app.drafts_in("/work")[0];
+        assert_ne!(moved.session, ROOT);
+        let names: Vec<&str> = moved.files.iter().map(|file| &*file.name).collect();
+        assert_eq!(names, ["sent.txt", "written.txt"]);
+        assert_eq!(moved.edit.text, "#first-room\n\nsee @guide.md");
+        let chips: Vec<_> = moved.written().chips.into_iter().map(|(_, _, chip)| chip).collect();
+        assert_eq!(chips, [text_box::Chip::Thread("ses_a".into()), text_box::Chip::File("docs/guide.md".into())]);
+        assert_eq!(moved.pick.agent.as_deref(), Some("plan"));
+        // What the server says about it later changes nothing.
+        let id = moved.session.clone();
+        hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id: sent, error: refused() });
+        assert_eq!(app.text_box.state.draft(&id).unwrap().files.len(), 2);
+    }
+}
+
+#[test]
 fn a_conversation_deleted_out_of_sight_leaves_no_empty_one_behind() {
     let mut app = app();
     arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/a", 2)]);

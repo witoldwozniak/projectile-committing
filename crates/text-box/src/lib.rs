@@ -205,7 +205,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
         .child(area(s, draft))
-        .child(tools(s, draft));
+        .child(picked(s, draft))
+        .child(buttons(s, draft));
     col()
         .key(format!("writing-{session}"))
         .w_full()
@@ -307,8 +308,23 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     )
 }
 
-/// Who answers, how full the conversation is, the microphone, and the button to send or to stop.
-fn tools<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
+/// The microphone, and the buttons to send or to stop.
+fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
+    group(format!("buttons-{}", draft.session))
+        .shrink_by(0.0)
+        .child(microphone(s, &draft.session))
+        .children(other_button(s, draft))
+        .children(send_button(s, draft))
+}
+
+/// Things that stay together at the end of a line of the text box.
+fn group(key: String) -> El {
+    // Beside the text it takes what it needs, and alone on a line it fills it.
+    row().key(key).grow(1.0).max_w_full().justify_end().min_h(TOOLS).items_center().gap(2.0)
+}
+
+/// Who answers, and how full the conversation is.
+fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
     let now = choice::now(s, session);
@@ -319,8 +335,7 @@ fn tools<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
             .label(format!("{help}: {says}"))
             .help(help)
             .expanded(expanded)
-            .shrink()
-            .min_w(0.0)
+            .shrink_by(0.0)
             .on_press(move |s: &mut H, tx: &mut Tx| open(s, &here, kind.clone(), tx))
     };
     let agents = choice::agents(s, session);
@@ -338,22 +353,12 @@ fn tools<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();
     let help = format!("What the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
-    row()
-        .key(format!("tools-{session}"))
-        // Beside a short text it stands at the end, and alone on a line it fills it.
-        .grow(1.0)
-        .max_w_full()
-        .justify_end()
-        .min_h(TOOLS)
-        .items_center()
-        .gap(2.0)
+    group(format!("picked-{session}"))
         .children(agent)
-        .child(model)
+        .child(model.shrink_by(1.0).min_w(0.0))
         .children(effort)
         .child(mode)
         .children(fullness(s, session))
-        .child(microphone(s, session))
-        .children(send_button(s, draft))
 }
 
 fn small_button(look: &Look, key: &str, words: &str) -> El {
@@ -384,22 +389,35 @@ fn pressable(look: &Look, key: &str) -> El {
         .focus_ring(2.0, 0.0, look.accent)
 }
 
+/// How many tokens the conversation has, and how many the model of the next message can hold.
+fn context<H: TextBoxHost>(s: &H, session: &str) -> Option<(u64, Option<u64>)> {
+    let context = s.store().talk(session)?.context?;
+    let model = choice::now(s, session).model;
+    let model = model.and_then(|model| commands::catalog(s, session)?.model(&model)?.holds);
+    Some((context.used, model.or(context.holds).filter(|holds| *holds > 0)))
+}
+
+fn fullness_words<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
+    let (used, holds) = context(s, session)?;
+    let used = choice::tokens(used);
+    Some(
+        holds.map_or(format!("{used} tokens used"), |holds| format!("{used} of {} tokens used", choice::tokens(holds))),
+    )
+}
+
 /// How full the conversation is, when that is known.
 fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
-    let context = s.store().talk(session)?.context?;
-    // The next message may go to a model that holds another number.
-    let model = choice::now(s, session).model;
-    let model = model.and_then(|model| commands::catalog(s, session)?.model(&model)?.holds);
-    let Some(holds) = model.or(context.holds).filter(|holds| *holds > 0) else {
-        let used = format!("{} used", choice::tokens(context.used));
-        return Some(rune::text(used).font(text::SMALL).color(look.muted).px(space::XS).nowrap());
-    };
-    let percent = context.used * 100 / holds;
-    let color = if percent >= 80 { look.waits } else { look.muted };
-    let says = format!("{} of {} tokens used", choice::tokens(context.used), choice::tokens(holds));
-    let words = rune::text(format!("{percent}% full")).font(text::SMALL).color(color).nowrap();
-    Some(row().key(format!("full-{session}")).shrink_by(0.0).label(says.clone()).help(says).px(space::XS).child(words))
+    let (used, holds) = context(s, session)?;
+    let percent = holds.map(|holds| used * 100 / holds);
+    let words = percent.map_or(format!("{} used", choice::tokens(used)), |percent| format!("{percent}% full"));
+    let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
+    let says = fullness_words(s, session)?;
+    let here = session.to_owned();
+    let words = rune::text(words).font(text::SMALL).color(color).nowrap();
+    let button = pressable(look, &format!("full-{session}")).h(24.0).shrink_by(0.0).px(space::XS);
+    let open = move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Full, tx);
+    Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }
 
 fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
@@ -420,6 +438,36 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
             focus(&here, tx);
         },
     )
+}
+
+/// What Escape and Ctrl+Enter do, for those who have only a finger: it leaves a dictation or a change, or sends in the
+/// other way while the agent works.
+fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let session = draft.session.clone();
+    let key = format!("other-{session}");
+    if s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session) {
+        let button = small_button(s.look(), &key, "Discard").shrink_by(0.0).help("Take the spoken words out again");
+        return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
+            dictation::discard(s);
+            focus(&session, tx);
+        }));
+    }
+    if draft.changing.is_some() {
+        let button = small_button(s.look(), &key, "Cancel").shrink_by(0.0).help("Leave the message as it was");
+        return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
+            submit::stop_change(s, &session);
+            focus(&session, tx);
+        }));
+    }
+    if draft.is_empty() || !s.store().works(&session) {
+        return None;
+    }
+    let (words, help) = match submit::when(s, &session, true) {
+        When::Now => ("Steer", "Send it into the work that goes on (Ctrl+Enter)"),
+        When::Queued => ("Queue", "Keep it until the work is finished (Ctrl+Enter)"),
+    };
+    let button = small_button(s.look(), &key, words).shrink_by(0.0).help(help);
+    Some(button.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, true, tx)))
 }
 
 /// Sends when there is something to send. Otherwise it stops the agent while that works.

@@ -108,7 +108,7 @@ fn change<H: TextBoxHost>(s: &mut H, session: &str) {
 }
 
 /// Leaves the message in the queue as it was.
-fn stop_change<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
+pub(crate) fn stop_change<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
     let Some((_, before)) = draft.changing.take() else { return false };
     draft.set(before);

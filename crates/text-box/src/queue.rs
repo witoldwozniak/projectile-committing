@@ -117,7 +117,14 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
         .transition(look::motion::arrive())
         .child(rune::text(first_line(&waits.message.text)).font(text::BODY).color(look.text).truncate().shrink())
         .children(files)
-        .child(rune::text(if changing { "in the text box" } else { says }).font(text::SMALL).color(look.muted).nowrap())
+        .child(
+            rune::text(if changing { "in the text box" } else { says })
+                .font(text::SMALL)
+                .color(look.muted)
+                .truncate()
+                .shrink_by(1000.0)
+                .min_w(0.0),
+        )
         .child(rune::spacer())
         .child(send)
         .child(button("change", "Change it", glyph(&icons::EDIT), submit::start_change))

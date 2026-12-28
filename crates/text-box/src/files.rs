@@ -85,11 +85,10 @@ pub fn take_in<H: TextBoxHost>(s: &mut H) -> bool {
         let at = going.iter().position(|going| *going == session).expect("it was noted when it started");
         going.remove(at);
         match file {
-            Ok(file) => {
-                // The conversation may be gone since.
-                let draft = s.text_box_mut().draft_mut(&session);
-                draft.into_iter().for_each(|draft| draft.files.push(file.clone()));
-            }
+            Ok(file) => match s.text_box_mut().draft_mut(&session) {
+                Some(draft) => draft.files.push(file),
+                None => s.say(format!("{} wasn't added, because its conversation was deleted.", file.name)),
+            },
             Err(why) => s.say(why),
         }
     }

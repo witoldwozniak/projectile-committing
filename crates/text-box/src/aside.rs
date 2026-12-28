@@ -35,6 +35,9 @@ pub(crate) fn add_rows<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         let row = Row::new("put", "Put this draft aside", "", Does::PutAside);
         rows.push(Row { tag: crate::keyboard::ASIDE.shown(), ..row });
     }
+    if !crate::commands::messages(s, session).is_empty() {
+        rows.push(Row { tag: "↑".into(), ..Row::new("earlier", "Earlier messages", "", Does::Menu(Kind::Earlier)) });
+    }
     // One that can't be read is said when the list opens.
     let count = kept(s).map_or(1, |kept| kept.aside.len());
     if count > 0 {

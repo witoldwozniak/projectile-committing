@@ -53,6 +53,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         scene("text-box/permissions", "What the agent may do without asking", WIDE, permissions),
         scene("text-box/queue", "Messages that wait while the agent works, and what Enter does", WIDE, queue),
+        scene("text-box/queue-narrow", "The same in a narrow column", (340.0, 260.0), queue),
         scene("text-box/queue-stopped", "The queue after the agent was stopped", WIDE, queue_stopped),
         scene("text-box/queue-change", "A message that waits is being changed", WIDE, queue_change),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),

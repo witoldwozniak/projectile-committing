@@ -231,6 +231,34 @@ fn enter_does_what_the_setting_says_and_ctrl_and_enter_the_other() {
 }
 
 #[test]
+fn a_finger_can_do_what_the_keys_do() {
+    let mut drawn = on(with(Look::dark(), HARBOR, "And paint it red."));
+    click(&mut drawn, "other-ses_harbor");
+    assert_eq!(sent(&drawn).1, When::Queued);
+    // Leaving a change.
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    click(&mut drawn, "other-ses_harbor");
+    assert!(draft(&drawn).is_empty() && draft(&drawn).changing.is_none());
+    // Throwing a dictation away.
+    click(&mut drawn, "dictate-ses_harbor");
+    hears(&mut drawn, Heard::SoFar("light it".into()));
+    click(&mut drawn, "other-ses_harbor");
+    assert!(draft(&drawn).is_empty() && drawn.state.part.listening.is_none());
+    // Making room.
+    click(&mut drawn, "full-ses_harbor");
+    pick(&mut drawn, "compact");
+    assert_eq!(asked(&drawn).last(), Some(&Ask::Compact { session: HARBOR.into() }));
+
+    let mut drawn = on(window(Look::dark(), SESSION));
+    let (id, said) = commands::messages(&drawn.state, SESSION)[0];
+    let (id, said) = (id.to_owned(), said.to_owned());
+    click(&mut drawn, "add-ses_lighthouse");
+    pick(&mut drawn, "earlier");
+    pick(&mut drawn, &id);
+    assert_eq!(text(&drawn), said);
+}
+
+#[test]
 fn nothing_is_queued_behind_an_agent_that_does_not_work() {
     let mut stage = with(Look::dark(), SESSION, "Hello");
     stage.settings.enter = When::Queued;

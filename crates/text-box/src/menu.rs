@@ -1,6 +1,7 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
+use host::Insert;
 use look::{Look, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
@@ -23,6 +24,10 @@ pub enum Kind {
     Agent,
     /// The drafts that were put aside.
     Aside,
+    /// What the user said before, to say it again.
+    Earlier,
+    /// How full the conversation is.
+    Full,
     /// The messages to go back to.
     Rewind,
     /// Whether the files go back too, for this message.
@@ -94,6 +99,8 @@ pub(crate) enum Does {
     PickFiles,
     PutAside,
     BringBack(usize),
+    /// Writes this into the text box, behind what is there.
+    Write(String),
     Rewind(String, bool),
 }
 
@@ -240,6 +247,20 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned()))))
                 .collect()
         }
+        Kind::Earlier => {
+            let search = words.to_lowercase();
+            let said = commands::messages(s, session).into_iter();
+            let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
+            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Write(text.to_owned()))).collect()
+        }
+        Kind::Full => {
+            let used = crate::fullness_words(s, session).unwrap_or_default();
+            let compact = What::Own(Own::Compact);
+            let all = commands::all(s, session).into_iter().any(|command| command.what == compact);
+            let compact =
+                all.then(|| Row::new("compact", "Make room", "Sums up what was said so far", Does::Run(compact)));
+            [Row::note("used", used, "")].into_iter().chain(compact).collect()
+        }
         Kind::RewindFiles(to) => {
             let row =
                 |key: &str, title: &str, says: &str, files| Row::new(key, title, says, Does::Rewind(to.clone(), files));
@@ -299,7 +320,7 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
 }
 
 fn searches(kind: &Kind) -> bool {
-    matches!(kind, Kind::Model | Kind::Aside | Kind::Rewind)
+    matches!(kind, Kind::Model | Kind::Aside | Kind::Rewind | Kind::Earlier)
 }
 
 pub(crate) fn close<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
@@ -388,6 +409,7 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mu
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
+        Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
         Does::BringBack(at) => aside::bring_back(s, session, at),
         Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files }),
     }
@@ -409,6 +431,8 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         Kind::Permissions => "What the agent may do",
         Kind::Agent => "Who answers",
         Kind::Aside => "Drafts put aside",
+        Kind::Earlier => "Write again",
+        Kind::Full => "How full this thread is",
         Kind::Rewind => "Go back to before",
         Kind::RewindFiles(_) => "What goes back",
         Kind::Which(_) => "Several have this name",
