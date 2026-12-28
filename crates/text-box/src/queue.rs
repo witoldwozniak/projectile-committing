@@ -147,6 +147,8 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     };
     let button = |what: &str, says: &str, glyph: El, does: fn(&mut H, &str, &str, &mut Tx)| {
         let (session, id) = (session.to_owned(), id.clone());
+        // The arrows move the rows themselves and lose nothing, and are pressed several times in a row.
+        let moves = matches!(what, "up" | "down");
         pressable(look, &format!("{what}-{session}-{id}"))
             .size(least(look, 24.0), least(look, 24.0))
             .shrink_by(0.0)
@@ -155,7 +157,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
             .help(says.to_owned())
             .child(glyph)
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                if is_still(s, &session) {
+                if moves || is_still(s, &session) {
                     does(s, &session, &id, tx);
                 }
             })

@@ -246,8 +246,11 @@ impl App {
     /// The store knows of everything at once, and the window acts on it when it draws next.
     fn take_in(&mut self) {
         for update in self.agents.poll() {
+            // A draft of the last window can be for a conversation that isn't on the server's list.
+            let begun = |session: &str| self.text_box.state.draft(session).is_some_and(Draft::has_begun);
             if let Update::Gone(session) = &update
-                && self.store.session(session).is_some()
+                && (self.store.session(session).is_some() || begun(session))
+                && !self.gone.contains(session)
             {
                 self.gone.push(session.clone());
             }
@@ -266,11 +269,6 @@ impl App {
             }
             Update::AllSessions => {
                 self.lists.1 = true;
-                // A conversation can be deleted while the drafts of it wait for the next window.
-                let drafts = self.text_box.state.drafts();
-                let gone = drafts.filter(|draft| draft.has_begun() && self.store.session(&draft.session).is_none());
-                let gone: Vec<String> = gone.map(|draft| draft.session.clone()).collect();
-                gone.iter().for_each(|session| self.deleted(session));
                 self.arrange();
             }
             Update::Session(_) | Update::Gone(_) => self.arrange(),
@@ -387,12 +385,15 @@ impl App {
         self.store.session(&draft.session).is_none() && !draft.has_begun()
     }
 
+    /// Whether it has to be listed itself, because its conversation isn't. The server leaves out archived and old ones, and
+    /// what was written in one must not be out of sight.
     fn is_draft(&self, draft: &Draft) -> bool {
-        self.is_new(draft) && draft.summary().words.is_some()
+        let unlisted = self.lists.1 && self.store.session(&draft.session).is_none();
+        (self.is_new(draft) || unlisted) && draft.summary().words.is_some()
     }
 
-    /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
-    /// the person wrote, the latest first.
+    /// The conversations of the project in the folder `home` that the harness hasn't heard of or didn't list, and that hold
+    /// something the person wrote, the latest first.
     pub fn drafts_in(&self, home: &str) -> Vec<&Draft> {
         let ours = |draft: &&Draft| self.is_draft(draft) && self.home_of(draft) == home;
         let mut found: Vec<&Draft> = self.text_box.state.drafts().filter(ours).collect();

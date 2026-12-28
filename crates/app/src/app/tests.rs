@@ -375,13 +375,45 @@ fn a_draft_of_the_last_window_is_no_new_conversation() {
     assert_eq!(app.writing().edit.text, "half a thought");
 }
 
+/// The server leaves archived and old conversations out of its list, so one that isn't there may well exist.
 #[test]
-fn a_draft_whose_conversation_was_deleted_meanwhile_moves_to_a_new_one() {
+fn a_draft_stays_with_a_conversation_that_is_not_listed() {
     let mut app = after_a_crash();
-    arrive(&mut app, vec![]);
-    assert!(app.text_box.state.draft("ses_a").is_none());
-    let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
-    assert_eq!(drafts, ["half a thought"]);
+    arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
+    // The words can be found, and they aren't taken for a new conversation.
+    let listed = |app: &App| -> Vec<(String, String)> {
+        app.drafts_in("/work").into_iter().map(|draft| (draft.session.clone(), draft.unarrived_text())).collect()
+    };
+    let wanted = [("ses_a".to_owned(), "half a thought".to_owned())];
+    assert_eq!(listed(&app), wanted);
+    let tx = &mut Tx::default();
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    app.open("ses_a", tx);
+    assert_eq!((app.writing().edit.text.as_str(), &app.writing().notice), ("half a thought", &None));
+    // Once the server names it, it is a conversation like any other.
+    knows(&mut app, session("ses_a", None, "/work", 1));
+    assert!(listed(&app).is_empty());
+    assert_eq!(app.writing().edit.text, "half a thought");
+}
+
+#[test]
+fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone() {
+    for open in [true, false] {
+        let mut app = after_a_crash();
+        arrive(&mut app, vec![]);
+        let tx = &mut Tx::default();
+        if open {
+            app.open("ses_a", tx);
+        }
+        hear(&mut app, Incoming::LookupMissing("ses_a".into()));
+        app.leave_deleted(tx);
+        assert!(app.text_box.state.draft("ses_a").is_none());
+        let drafts: Vec<&Draft> = app.drafts_in("/work");
+        assert_eq!(drafts.iter().map(|draft| draft.unarrived_text()).collect::<Vec<_>>(), ["half a thought"]);
+        assert!(drafts[0].session != "ses_a" && !drafts[0].has_begun());
+        assert!(drafts[0].notice.as_ref().unwrap().contains("deleted"));
+    }
 }
 
 #[test]

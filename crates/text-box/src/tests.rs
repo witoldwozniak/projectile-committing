@@ -416,6 +416,26 @@ fn a_click_right_after_the_queue_moved_does_nothing() {
     assert_eq!(asked(&drawn), [Ask::Withdraw { session: HARBOR.into(), message: "msg_3".into() }]);
 }
 
+/// The keyboard stays on the arrow while the message moves.
+#[test]
+fn a_message_moves_as_often_as_its_arrow_is_pressed() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    let mut third = waiting[1].clone();
+    third.message.id = "msg_4".into();
+    waiting.push(third);
+    let queue = |waiting: &Vec<Waiting>| Update::Queue { session: HARBOR.into(), waiting: waiting.clone() };
+    hear(&mut drawn, queue(&waiting));
+    for wanted in [["msg_2", "msg_4", "msg_3"], ["msg_4", "msg_2", "msg_3"]] {
+        poll(&mut drawn);
+        click(&mut drawn, "up-ses_harbor-msg_4");
+        let messages: Vec<String> = wanted.map(str::to_owned).into();
+        assert_eq!(asked(&drawn).last(), Some(&Ask::Order { session: HARBOR.into(), messages }));
+        waiting.sort_by_key(|waits| wanted.iter().position(|id| *id == waits.message.id));
+        hear(&mut drawn, queue(&waiting));
+    }
+}
+
 #[test]
 fn what_was_thrown_away_can_be_taken_back_for_a_while() {
     let mut drawn = on(window(Look::dark(), SESSION));
