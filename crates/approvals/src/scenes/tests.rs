@@ -1235,6 +1235,83 @@ fn color_of(drawn: &Runtime<Window>, key: &str) -> Option<rune::Color> {
     all.iter().find(|one| one.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).effective_fill
 }
 
+fn changed_by_patch(change: Change, written: &str) -> Window {
+    approval_as(Look::dark(), |approval| {
+        approval.action = "edit".into();
+        approval.resources = vec![change.path.clone()];
+        let input = json!({"patchText": written});
+        approval.step =
+            Some(Box::new(Step { tool: "patch".into(), input, changes: vec![change.clone()], ..Step::default() }));
+    })
+}
+
+fn change(path: &str, patch: &str) -> Change {
+    Change { path: path.into(), change: ChangeKind::Modified, added: 1, removed: 1, patch: Some(patch.into()) }
+}
+
+#[test]
+fn a_file_that_is_moved_is_named_with_both_paths() {
+    let header = |old: &str| format!("--- {old}\n+++ {old}\n@@ -1,1 +1,1 @@\n-a\n+b\n");
+    let moved = |path: &str, old: &str| {
+        let words = host::words(&mut drawn(changed_by_patch(change(path, &header(old)), "+b")));
+        words.contains(&format!("{old} is moved: it becomes {path} and is removed."))
+    };
+    assert!(moved("docs/new.md", "/work/lighthouse/docs/old.md"));
+    assert!(moved("docs/Guide.md", "/work/lighthouse/docs/guide.md"), "only another case");
+    assert!(!moved("docs/guide.md", "/work/lighthouse/docs/guide.md") && !moved("docs/guide.md", "docs/guide.md"));
+    // Nothing in it changes, so the harness has no lines to show.
+    let only = "Index: /w/a.md\n===\n--- /w/a.md\n+++ /w/a.md\n";
+    let words = host::words(&mut drawn(changed_by_patch(change("b.md", only), "*** Move to: b.md")));
+    assert!(words.contains("/w/a.md is moved: it becomes b.md"), "{words}");
+}
+
+#[test]
+fn a_change_that_nobody_can_see_is_told() {
+    let says = "In guide.md only spaces, tabs or the ends of lines change.";
+    for (lines, end) in [
+        ("-a\r\n+a\n", "-a⟨1 CR⟩"),
+        ("-a\n+a   \n", "+a⟨3 spaces⟩"),
+        ("-a\n+a \t\r\n", "+a⟨1 space, 1 tab, 1 CR⟩"),
+        ("-a\n-b\n+\ta\n+\tb\n+\t\n", "+⟨1 tab⟩"),
+    ] {
+        let patch = format!("--- guide.md\n+++ guide.md\n@@ -1,2 +1,2 @@\n{lines}");
+        let words = host::words(&mut drawn(changed_by_patch(change("guide.md", &patch), "")));
+        assert!(words.contains(says) && words.lines().any(|line| line == end), "{lines:?}: {words}");
+    }
+    let words = host::words(&mut drawn(file(Look::dark())));
+    assert!(!words.contains("only spaces") && !words.contains("is moved") && !words.contains("indentation"), "{words}");
+}
+
+#[test]
+fn indentation_that_the_harness_leaves_out_stands_there() {
+    let patch = "--- a.py\n+++ a.py\n@@ -1,2 +1,2 @@\n if lamp:\n-    off()\n+    on()\n";
+    let words = |written: &str| host::words(&mut drawn(changed_by_patch(change("a.py", patch), written)));
+    let indented = words("*** Update File: a.py\n     if lamp:\n-        off()\n+        on()\n");
+    assert!(indented.contains("without all of their indentation") && indented.contains("+        on()"), "{indented}");
+    let same = words("*** Update File: a.py\n if lamp:\n-    off()\n+    on()\n");
+    assert!(!same.contains("indentation"), "{same}");
+}
+
+/// Rune shortens long lines in some places, and what doesn't wrap goes out of sight on the right.
+#[test]
+fn a_long_line_wraps_to_its_end() {
+    for command in
+        ["abcdefghi ".repeat(700), "abcdefghij".repeat(700), format!("echo new{};rm -rf docs", " ".repeat(200))]
+    {
+        let stage = approval_as(Look::dark(), |approval| {
+            shell(approval, json!({"command": command}));
+            approval.resources = vec![command.clone()];
+        });
+        let drawn = drawn(stage);
+        let all = drawn.elements();
+        let text = all.iter().find(|one| one.text.as_deref() == Some(&*command)).expect("it is there");
+        let [_, _, wide, high] = text.rect;
+        // A letter of this font is as wide as every other one.
+        let lines = if command.starts_with("echo") { 2.0 } else { (7000.0 * 7.8 / wide).floor() };
+        assert!(wide <= SIZE.0 && high >= lines * text::CODE.line_px(), "{high} high for {lines} lines");
+    }
+}
+
 /// Many large files in one approval.
 fn many(look: Look) -> Window {
     approval_as(look, |approval| {

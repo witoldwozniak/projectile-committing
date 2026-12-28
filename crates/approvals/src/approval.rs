@@ -1,7 +1,7 @@
 //! A tool that asks before it runs. What is allowed, where and for how long stands above the buttons.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use look::{Look, corner, space, text};
@@ -243,7 +243,74 @@ impl Line {
 fn without_index<'a>(patch: &'a str, path: &str) -> &'a str {
     let rest = patch.strip_prefix("Index: ").and_then(|rest| rest.strip_prefix(path)?.strip_prefix('\n'));
     let rest = rest.and_then(|rest| rest.split_once('\n')).filter(|(line, _)| line.chars().all(|c| c == '='));
-    rest.map_or(patch, |(_, rest)| rest).trim_end()
+    let patch = rest.map_or(patch, |(_, rest)| rest);
+    patch.strip_suffix('\n').unwrap_or(patch)
+}
+
+/// The lines that `patch` adds or removes, with their sign.
+fn changed(patch: &str) -> impl Iterator<Item = (char, &str)> {
+    let body = patch.split('\n').skip_while(|line| !line.starts_with("@@"));
+    body.filter_map(|line| Some((line.chars().next().filter(|sign| "+-".contains(*sign))?, &line[1..])))
+}
+
+/// `patch` with the spaces and tabs counted that stand at the end of a line it adds or removes, where nobody sees them.
+fn with_ends(patch: &str) -> String {
+    let mut body = false;
+    let line = |line: &str| {
+        body |= line.starts_with("@@");
+        let blanks = line.len() - line.trim_end_matches([' ', '\t', '\r']).len();
+        if !body || blanks == 0 || !line.starts_with(['+', '-']) {
+            return line.to_owned();
+        }
+        let (seen, end) = line.split_at(line.len() - blanks);
+        let named = |(letter, name)| (end.matches(letter).count(), name);
+        let named = [(' ', "space"), ('\t', "tab"), ('\r', "CR")].map(named);
+        let named = named.iter().filter(|(count, _)| *count > 0);
+        let named = named.map(|(count, name)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }));
+        format!("{seen}⟨{}⟩", named.collect::<Vec<_>>().join(", "))
+    };
+    patch.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// The file that becomes the one in `change` and is removed. The harness names it only on top of the change, by its full
+/// path.
+fn moved_from(change: &Change) -> Option<&str> {
+    let old = change.patch.as_ref()?.lines().find_map(|line| line.strip_prefix("--- "))?;
+    let old = old.split('\t').next()?;
+    let (from, to) = (old.replace('\\', "/"), change.path.replace('\\', "/"));
+    let same = from == to || from.ends_with(&format!("/{to}"));
+    (change.change == ChangeKind::Modified && !same).then_some(old)
+}
+
+/// Whether only spaces, tabs and the ends of lines differ. Then what is removed and what is added can look the same.
+fn blanks_only(patch: &str) -> bool {
+    let seen = |wanted: char| {
+        let lines = changed(patch).filter(move |(sign, _)| *sign == wanted);
+        lines.flat_map(|(_, line)| line.chars()).filter(|letter| !letter.is_whitespace())
+    };
+    changed(patch).next().is_some() && seen('-').eq(seen('+'))
+}
+
+/// What has to be said about `change` because its lines don't show it.
+fn unseen(change: &Change, whole: bool) -> Vec<Line> {
+    let path = card::plain(&change.path);
+    let moved = moved_from(change).map(|old| {
+        format!(
+            "{} is moved: it becomes {path} and is removed. A {path} that is there already is replaced.",
+            card::plain(old)
+        )
+    });
+    let blanks = whole && change.patch.as_deref().is_some_and(blanks_only);
+    let blanks = blanks.then(|| format!("In {path} only spaces, tabs or the ends of lines change."));
+    moved.into_iter().chain(blanks).map(|says| Line::Says(says.into())).collect()
+}
+
+/// Whether `written`, a patch as the agent wrote it, has lines that `changes` show in another way. OpenCode leaves out the
+/// indentation that all lines of a change share.
+fn differs(written: &str, changes: &[Change]) -> bool {
+    let written: HashSet<&str> = written.split('\n').map(|line| line.trim_end_matches('\r')).collect();
+    let mut shown = changes.iter().filter_map(|change| change.patch.as_deref()).flat_map(changed);
+    shown.any(|(sign, line)| sign == '+' && !written.contains(&*format!("+{}", line.trim_end_matches('\r'))))
 }
 
 /// How a value that a tool was given reads.
@@ -297,15 +364,18 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     let command = given.get("command").and_then(Value::as_str);
     lines.extend(command.map(|command| Line::Code(command.to_owned())));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
-    lines.extend(changes.iter().map(|change| {
+    lines.extend(changes.iter().flat_map(|change| {
+        let mut lines = unseen(change, !approval.cut.contains(&change.path));
         let Change { path, added, removed, patch, change } = change;
         let what = match change {
             ChangeKind::Added => "New file",
             ChangeKind::Modified => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
-        let patch = patch.as_ref().map_or_else(String::new, |patch| format!("\n{}", without_index(patch, path)));
-        Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}"))
+        let patch =
+            patch.as_ref().map_or_else(String::new, |patch| format!("\n{}", with_ends(without_index(patch, path))));
+        lines.push(Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}")));
+        lines
     }));
 
     // What the harness made of it. It leaves out some of a call, such as `cd`.
@@ -324,6 +394,13 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     let named = |given: &Value| approval.automation.as_ref().is_some_and(|own| given.as_str() == Some(&own.name));
     let rest = given.iter().filter(|(name, given)| *name != "command" && !whole && !named(given));
     lines.extend(rest.map(|(name, given)| code(name, &value(given))));
+    let written = given.get("patchText").and_then(Value::as_str);
+    if let Some(written) = written.filter(|written| whole && differs(written, changes)) {
+        lines.push(Line::Says(
+            "OpenCode shows these lines without all of their indentation. As the agent wrote them:".into(),
+        ));
+        lines.push(Line::Code(written.to_owned()));
+    }
     let more = approval.input.iter().filter(|(name, _)| !given.contains_key(name));
     lines.extend(more.map(|(name, given)| code(name, given)));
     if step.is_none() {
