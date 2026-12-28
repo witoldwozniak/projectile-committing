@@ -11,10 +11,10 @@ use types::agents::When;
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
-use types::{Command, Message, Prompt, Ticket, Time};
+use types::{Command, Message, Prompt, Store, Ticket, Time};
 
 use crate::page::{Marks, Page, count, place, said};
-use crate::state::{Kind, Menu, Saving, Sending, Toggle, Writing, source, thread_fold};
+use crate::state::{Kind, Menu, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
@@ -202,11 +202,18 @@ fn goes_first<H: ConversationHost>(s: &H, on: &On) -> Option<(String, Option<Str
 
 fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
     let Some((to, words)) = goes_first(s, on) else { return };
-    let session = on.0.session.clone();
-    let ticket = s.send(Command::Rewind { session: session.clone(), to, files, overwrite: false });
-    if let Some(words) = words {
-        s.conversation_mut().wait_for_rewind(ticket, session, words);
-    }
+    go(s, Step { session: on.0.session.clone(), way: Way::Back { to, files, words }, overwrite: false });
+}
+
+/// Takes a step back or forth. When it would overwrite files, the harness does nothing, and the person is asked.
+pub(crate) fn go<H: ConversationHost>(s: &mut H, step: Step) {
+    let (session, overwrite) = (step.session.clone(), step.overwrite);
+    s.conversation_mut().room_mut(&session).asks = None;
+    let ticket = s.send(match &step.way {
+        Way::Back { to, files, .. } => Command::Rewind { session, to: to.clone(), files: *files, overwrite },
+        Way::Forth => Command::UndoRewind { session, overwrite },
+    });
+    s.conversation_mut().wait_for_step(ticket, step);
 }
 
 /// What is written in a field that gets the keyboard as soon as it is drawn.
@@ -242,17 +249,39 @@ pub(crate) fn begin_wording<H: ConversationHost>(s: &mut H, session: &str, id: &
 /// Keeps the wording. It stays a suggestion until the user accepts it.
 pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
     if let Some((revision, rule)) = rule(s, session, id) {
-        save_rule(s, session, id, rule, revision);
+        save_rule(s, session, id, rule, revision, Vec::new());
     }
 }
 
-fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64) {
+/// The rules that hold now and that the rule `id` can't hold beside, because one of the two names the other.
+pub(crate) fn rivals<'a>(store: &'a Store, id: &str) -> Vec<(&'a str, &'a Rule)> {
+    let rule = store.records.get(id).map(|record| &record.content);
+    let against = if let Some(Content::Rule(rule)) = rule { rule.against.as_deref() } else { None };
+    let holds = store.records.iter().filter_map(|record| match &record.content {
+        Content::Rule(rule) if rule.state == RuleState::On && record.id != id => Some((record.id.as_str(), rule)),
+        _ => None,
+    });
+    holds.filter(|(other, rule)| against == Some(*other) || rule.against.as_deref() == Some(id)).collect()
+}
+
+/// Switches off a rule that a new one took the place of.
+pub(crate) fn switch_off<H: ConversationHost>(s: &mut H, id: &str) {
+    let Some(record) = s.store().records.get(id) else { return };
+    let (revision, Content::Rule(rule)) = (record.revision, record.content.clone()) else { return };
+    if rule.state == RuleState::On {
+        let content = Content::Rule(Rule { state: RuleState::Off, ..rule });
+        s.save(Change::Save { id: id.to_owned(), content, revision });
+    }
+}
+
+/// Saves a rule. Those in `off` go once the tracker has it, so that no rule is lost when it doesn't take the new one.
+fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64, off: Vec<String>) {
     let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
     let state = s.conversation_mut();
     if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
         writing.saving = true;
-        state.wait_for_save(ticket, Saving::Wording { session: session.to_owned(), rule: id.to_owned() });
     }
+    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned(), off });
 }
 
 /// Makes the suggestion a rule, for this project or for `all`.
@@ -264,7 +293,8 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
     }
     let Some((revision, rule)) = rule(s, session, id) else { return };
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
-    save_rule(s, session, id, rule, revision);
+    let off = rivals(s.store(), id).into_iter().map(|(other, _)| other.to_owned()).collect();
+    save_rule(s, session, id, rule, revision, off);
 }
 
 pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
@@ -583,7 +613,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
 
 /// Brings back what is hidden after going back to a message.
 pub(crate) fn undo_rewind<H: ConversationHost>(s: &mut H, session: &str) {
-    s.send(Command::UndoRewind { session: session.to_owned(), overwrite: false });
+    go(s, Step { session: session.to_owned(), way: Way::Forth, overwrite: false });
 }
 
 /// Puts the words of a deleted message back.

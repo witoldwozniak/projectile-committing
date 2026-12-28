@@ -12,7 +12,7 @@ use types::{
 };
 
 use crate::actions::{On, begin_reply, open_all};
-use crate::state::Writing;
+use crate::state::{Asks, Step as Back, Way, Writing};
 use crate::{ConversationHost, State, hear, poll, view};
 
 pub(crate) type Window = Stage<State>;
@@ -29,7 +29,7 @@ impl ConversationHost for Window {
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 17] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 19] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -44,6 +44,8 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 17] = [
     ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
     ("conversation/failed", "What failed on the way, broke off, or leads somewhere else", (760.0, 640.0), failed),
     ("conversation/leads", "Where a link leads, before it opens", (360.0, 560.0), leads),
+    ("conversation/overwrites", "Going back would overwrite files", (760.0, 560.0), overwrites),
+    ("conversation/against", "A suggested rule that contradicts one that holds", (760.0, 420.0), against),
     ("conversation/meanwhile", "The user writes while a step runs", (760.0, 320.0), meanwhile),
     ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
@@ -430,6 +432,34 @@ pub(crate) fn rule(look: Look) -> Window {
         record("project_1", Author::User, Content::Project(project)),
     ];
     with(look, messages, records)
+}
+
+/// The suggestion contradicts the rule that holds.
+pub(crate) fn against(look: Look) -> Window {
+    let mut s = rule(look);
+    let mut record = s.store.records.get("rule_1").cloned().expect("the scene has it");
+    let Content::Rule(rule) = &mut record.content else { unreachable!() };
+    rule.against = Some("rule_2".into());
+    s.hear_tracker(tracker::Update::Record(Box::new(record)));
+    s
+}
+
+pub(crate) fn overwrites(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 1, "Light the harbor."),
+        reply("m02", 2, 9, vec![text("It is lit.")]),
+        user("m03", 4, "Now the stairs."),
+        reply("m04", 5, 9, vec![text("They are lit too.")]),
+    ];
+    let mut s = with(look, messages, Vec::new());
+    let way = Way::Back { to: "m03".into(), files: true, words: Some("Now the stairs.".into()) };
+    s.part.room_mut(ROOM).asks = Some(Asks {
+        step: Back { session: ROOM.into(), way, overwrite: false },
+        files: vec!["docs/stairs.md".into(), "src/lamps.rs".into()],
+        unclear: vec!["Cargo.lock".into()],
+        why: "This would overwrite files.".into(),
+    });
+    s
 }
 
 fn menu(look: Look) -> Window {

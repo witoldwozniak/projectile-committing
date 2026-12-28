@@ -262,6 +262,8 @@ impl App {
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
+            // What a part shows in its place isn't said twice.
+            Update::Refused { .. } if conversation::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;

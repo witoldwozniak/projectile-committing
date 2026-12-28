@@ -10,9 +10,9 @@ use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
 
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
-use crate::scenes::*;
+use crate::scenes::{overwrites as overwrites_scene, *};
 use crate::state::source;
-use crate::{hear_tracker, poll, steps, view};
+use crate::{hear_tracker, poll, shows_itself, steps, view};
 
 const SIZE: (f32, f32) = (760.0, 900.0);
 const FRAME: f64 = 1.0 / 60.0;
@@ -1340,6 +1340,169 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
     run(&mut drawn, 60);
     click(&mut drawn, "rewind-keep");
     assert_eq!(drawn.state.done, [rewind("m10", false)]);
+}
+
+/// Refuses the last command, because it would overwrite files.
+fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
+    let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+    let why = Refusal::Overwrites { why: "Files.".into(), files: own(files), unclear: own(unclear) };
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, tx| tell(s, Update::Refused { ticket, why }, tx));
+    run(drawn, 60);
+}
+
+fn back(files: bool, overwrite: bool) -> Done {
+    Done::Sent(Command::Rewind { session: ROOM.into(), to: "m08".into(), files, overwrite })
+}
+
+/// The user went back to m08 with the files, and that would overwrite some.
+fn asked(files: &[&str], unclear: &[&str]) -> Runtime<Window> {
+    let mut drawn = all_of_m08();
+    click(&mut drawn, "do-rewind-m08");
+    run(&mut drawn, 60);
+    click(&mut drawn, "rewind-files");
+    overwrites(&mut drawn, files, unclear);
+    drawn
+}
+
+#[test]
+fn files_are_overwritten_only_after_a_yes() {
+    let mut drawn = asked(&["src/map.rs"], &["Cargo.lock"]);
+    let shown = words(&mut drawn);
+    let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
+    let order = [
+        "Files would be overwritten",
+        "Leave everything as it is",
+        "Only the messages",
+        "Overwrite the files",
+        "You changed these since",
+        "src/map.rs",
+        "You or the agent changed these since",
+        "Cargo.lock",
+    ];
+    assert!(order.windows(2).all(|two| place(two[0]) < place(two[1])), "{shown}");
+    assert_eq!(drawn.state.done, [back(true, false)], "it waits");
+    click(&mut drawn, &format!("overwrite-{ROOM}"));
+    assert_eq!(drawn.state.done, [back(true, false), back(true, true)]);
+    run(&mut drawn, 60);
+    assert!(!words(&mut drawn).contains("would be overwritten"));
+    drawn.update(|s, tx| tell(s, Update::Done(Ticket(2)), tx));
+    let gave_back = |done: &Done| matches!(done, Done::Inserted(..));
+    assert!(drawn.state.done.last().is_some_and(gave_back), "the words come back as ever");
+
+    let mut drawn = asked(&["src/map.rs"], &[]);
+    click(&mut drawn, &format!("keep-files-{ROOM}"));
+    assert_eq!(drawn.state.done, [back(true, false), back(false, false)]);
+
+    let mut drawn = asked(&[], &["Cargo.lock"]);
+    assert!(!words(&mut drawn).contains("You changed"), "nobody knows that");
+    // Enter alone does no harm.
+    let focus = drawn.elements().into_iter().find(|element| element.focused).and_then(|element| element.key);
+    assert_eq!(focus.as_deref(), Some(&*format!("leave-files-{ROOM}")));
+    enter(&mut drawn, Mods::NONE);
+    run(&mut drawn, 60);
+    assert!(!words(&mut drawn).contains("would be overwritten"));
+    assert_eq!(drawn.state.done, [back(true, false)]);
+}
+
+#[test]
+fn a_question_about_files_that_goes_unanswered_is_said() {
+    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let refused = |ticket| {
+        let why = Refusal::Overwrites { why: "Files.".into(), files: Vec::new(), unclear: Vec::new() };
+        Update::Refused { ticket: Ticket(ticket), why }
+    };
+    let mut drawn = asked(&["src/map.rs"], &[]);
+    let more = Box::new(reply("m12", 16, 1, vec![text("One more thing.")]));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: more }, tx));
+    run(&mut drawn, 60);
+    assert!(!has(&drawn, &format!("overwrite-{ROOM}")) && said(&drawn));
+
+    // The user goes elsewhere.
+    let mut drawn = asked(&["src/map.rs"], &[]);
+    drawn.update(|s, tx| {
+        s.place = Place::Home;
+        poll(s, tx);
+    });
+    assert!(said(&drawn));
+
+    // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
+    let mut drawn = all_of_m08();
+    click(&mut drawn, "do-rewind-m08");
+    run(&mut drawn, 60);
+    click(&mut drawn, "rewind-files");
+    assert!(shows_itself(&drawn.state, &refused(1)) && !shows_itself(&drawn.state, &refused(2)));
+    drawn.state.place = Place::Home;
+    assert!(!shows_itself(&drawn.state, &refused(1)));
+    drawn.update(|s, tx| tell(s, refused(1), tx));
+    assert!(drawn.state.part.room(ROOM).asks.is_none());
+}
+
+#[test]
+fn bringing_messages_back_asks_about_files_too() {
+    let mut drawn = scene("conversation/edited");
+    click(&mut drawn, &format!("undo-rewind-{ROOM}"));
+    overwrites(&mut drawn, &["src/map.rs"], &[]);
+    assert!(!has(&drawn, &format!("keep-files-{ROOM}")), "there is no way without the files");
+    click(&mut drawn, &format!("overwrite-{ROOM}"));
+    let forth = |overwrite| Done::Sent(Command::UndoRewind { session: ROOM.into(), overwrite });
+    assert_eq!(drawn.state.done, [forth(false), forth(true)]);
+}
+
+#[test]
+fn many_files_leave_the_answers_in_sight() {
+    let files: Vec<String> = (0..500).map(|at| format!("src/a/long/path/to/room_{at}.rs")).collect();
+    for size in [(760.0, 600.0), (320.0, 480.0)] {
+        let mut s = overwrites_scene(Look::dark());
+        s.part.room_mut(ROOM).asks.as_mut().unwrap().files = files.clone();
+        let mut drawn = drawn_as(s, size, draw);
+        run(&mut drawn, 60);
+        assert!(words(&mut drawn).contains("and 400 more"));
+        for button in ["overwrite", "keep-files", "leave-files"] {
+            let ([x, y, w, h], _) = drawn.presented(&format!("{button}-{ROOM}")).unwrap();
+            assert!(
+                x >= 0.0 && x + w <= size.0 && y >= 0.0 && y + h <= size.1,
+                "{button} at {size:?}: {x} {y} {w} {h}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rule_that_contradicts_another_takes_its_place() {
+    let mut drawn = scene("conversation/against");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("switched off when you take the new one") && shown.contains("Lamps are small."), "{shown}");
+    let states = |drawn: &Runtime<Window>| {
+        let one = |done: &Done| match done {
+            Done::Saved(Change::Save { id, content: Content::Rule(rule), .. }) => Some((id.clone(), rule.state)),
+            _ => None,
+        };
+        drawn.state.done.iter().filter_map(one).collect::<Vec<_>>()
+    };
+    let (on, off) = (("rule_1".to_owned(), tracker::RuleState::On), ("rule_2".to_owned(), tracker::RuleState::Off));
+    click(&mut drawn, "rule-all-rule_1");
+    assert_eq!(states(&drawn), [on.clone()], "the old one holds until the tracker has the new one");
+    refuse(&mut drawn, 1);
+    assert_eq!(states(&drawn), [on.clone()]);
+    click(&mut drawn, "rule-all-rule_1");
+    done(&mut drawn, 2);
+    assert_eq!(states(&drawn), [on.clone(), on, off]);
+
+    // The one that holds can name the new one just as well, and other words change nothing about either.
+    let mut s = rule(Look::dark());
+    let mut record = s.store.records.get("rule_2").cloned().unwrap();
+    let Content::Rule(holds) = &mut record.content else { unreachable!() };
+    holds.against = Some("rule_1".into());
+    s.hear_tracker(tracker::Update::Record(Box::new(record)));
+    let mut drawn = open(s);
+    assert!(words(&mut drawn).contains("Lamps are small."));
+    click(&mut drawn, "rule-edit-rule_1");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " Always.");
+    enter(&mut drawn, Mods::NONE);
+    done(&mut drawn, 1);
+    assert_eq!(states(&drawn), [("rule_1".to_owned(), tracker::RuleState::Suggested)]);
 }
 
 #[test]

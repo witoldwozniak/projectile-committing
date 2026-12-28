@@ -28,6 +28,8 @@ impl ConversationHost for App {
     }
 }
 
+pub use ::conversation::shows_itself;
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     ::conversation::hear(s, update, tx);
 }

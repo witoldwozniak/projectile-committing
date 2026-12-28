@@ -9,7 +9,7 @@ use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef};
 use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
-use crate::actions::remove;
+use crate::actions::{remove, switch_off};
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
@@ -40,8 +40,8 @@ pub struct State {
     /// Records of replies that weren't sent. They go as soon as the tracker has answered whether it has them: before that
     /// there is no revision to remove.
     unwanted: HashSet<String>,
-    /// Going back to a message of the user: what it said goes into the text box once that is done.
-    rewinds: HashMap<Ticket, (String, String)>,
+    /// Steps back and forth on their way to the harness.
+    steps: HashMap<Ticket, Step>,
 }
 
 /// One session, as it is drawn.
@@ -86,8 +86,41 @@ pub(crate) struct Room {
     base: Option<String>,
     /// The address of a link that was pressed and is shown before it opens.
     pub leads_to: Option<String>,
+    /// A step back or forth that would overwrite files, until the person says what to do.
+    pub asks: Option<Asks>,
     /// The changes of the steps that were opened.
     pub diffs: HashMap<String, DiffState>,
+}
+
+/// Going back to a message, or bringing back what that hid.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Step {
+    pub session: String,
+    pub way: Way,
+    /// Files that may hold something of the person's can be overwritten.
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Way {
+    /// What a message of the user said goes into the text box once it is done.
+    Back {
+        to: String,
+        files: bool,
+        words: Option<String>,
+    },
+    Forth,
+}
+
+/// What a step would overwrite.
+pub(crate) struct Asks {
+    pub step: Step,
+    /// Changed by hand.
+    pub files: Vec<String>,
+    /// Nobody can tell who changed them.
+    pub unclear: Vec<String>,
+    /// The harness's words, for when the question goes without an answer.
+    pub why: String,
 }
 
 /// Something that is written over what is there.
@@ -115,9 +148,11 @@ pub(crate) enum Saving {
         session: String,
         message: String,
     },
-    Wording {
+    /// The rule as it was saved, and the rules that go once it holds.
+    Rule {
         session: String,
         rule: String,
+        off: Vec<String>,
     },
     Note {
         session: String,
@@ -211,8 +246,8 @@ impl State {
         self.sent.as_ref().and_then(|sent| sent.get(session)).unwrap_or(&self.nothing_sent)
     }
 
-    pub(crate) fn wait_for_rewind(&mut self, ticket: Ticket, session: String, text: String) {
-        self.rewinds.insert(ticket, (session, text));
+    pub(crate) fn wait_for_step(&mut self, ticket: Ticket, step: Step) {
+        self.steps.insert(ticket, step);
     }
 }
 
@@ -342,6 +377,24 @@ pub(crate) fn near_top<H: ConversationHost>(s: &mut H, session: &str, near: bool
     asks
 }
 
+/// Whether the window shows `session` now.
+fn is_here<H: ConversationHost>(s: &H, session: &str) -> bool {
+    matches!(s.place(), Place::Session(here) | Place::Message(MessageRef { session: here, .. }) if here == session)
+}
+
+/// Whether the view asks the person about this refusal, so that nobody else has to say it.
+pub fn shows_itself<H: ConversationHost>(s: &H, update: &Update) -> bool {
+    let Update::Refused { ticket, why: Refusal::Overwrites { .. } } = update else { return false };
+    s.conversation().steps.get(ticket).is_some_and(|step| is_here(s, &step.session))
+}
+
+/// Takes the question about files away without an answer. What was refused is said then, so that it isn't lost.
+fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
+    if let Some(asks) = s.conversation_mut().room_mut(session).asks.take() {
+        s.say(asks.why);
+    }
+}
+
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let clock = s.clock();
@@ -371,12 +424,23 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 key.into_iter().for_each(|key| {
                     room.fresh.entry(key).or_insert(clock);
                 });
+                // The files may have changed since, so a yes would be to something else.
+                give_up(s, session);
             }
         }
         Update::Older { session, .. } => s.conversation_mut().room_mut(session).older = Older::Arrived,
         Update::Refused { ticket, why } => {
             let state = s.conversation_mut();
-            state.rewinds.remove(ticket);
+            let step = state.steps.remove(ticket);
+            if let Some((step, Refusal::Overwrites { why, files, unclear })) = step.zip(Some(why))
+                && is_here(s, &step.session)
+            {
+                let session = step.session.clone();
+                tx.focus(format!("leave-files-{session}"), true);
+                let asks = Asks { step, files: files.clone(), unclear: unclear.clone(), why: why.clone() };
+                s.conversation_mut().room_mut(&session).asks = Some(asks);
+            }
+            let state = s.conversation_mut();
             let reply = state.replies.iter().find(|(_, sending)| sending.ticket == *ticket).map(|(id, _)| id.clone());
             if let Some(sending) = reply.and_then(|id| state.replies.remove(&id)) {
                 forget(s, sending.record);
@@ -390,8 +454,9 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         Update::Done(ticket) => {
-            if let Some((session, text)) = s.conversation_mut().rewinds.remove(ticket) {
-                s.insert(&session, Insert::Text(text), tx);
+            let step = s.conversation_mut().steps.remove(ticket);
+            if let Some(Step { session, way: Way::Back { words: Some(words), .. }, .. }) = step {
+                s.insert(&session, Insert::Text(words), tx);
             }
         }
         // A stop can still overtake it. Then it comes back as not sent.
@@ -435,8 +500,9 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
             Some(Saving::Edit { session, message }) => {
                 state.room_mut(&session).edits.remove(&message);
             }
-            Some(Saving::Wording { session, rule }) => {
+            Some(Saving::Rule { session, rule, off }) => {
                 state.room_mut(&session).wordings.remove(&rule);
+                off.iter().for_each(|id| switch_off(s, id));
             }
             Some(Saving::Note { session, message }) => {
                 state.room_mut(&session).notes.remove(&message);
@@ -451,7 +517,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     let edit = state.room_mut(&session).edits.get_mut(&message);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
-                Some(Saving::Wording { session, rule }) => {
+                Some(Saving::Rule { session, rule, .. }) => {
                     let edit = state.room_mut(&session).wordings.get_mut(&rule);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
@@ -528,6 +594,8 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
         let room = s.conversation_mut().room_mut(session);
         (room.news, room.since) = (None, since);
     }
+    let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !is_here(s, room)).cloned().collect();
+    left.iter().for_each(|session| give_up(s, session));
     let state = s.conversation_mut();
     state.menu = None;
     state.place = Some(place);
