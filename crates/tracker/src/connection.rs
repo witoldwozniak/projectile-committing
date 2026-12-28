@@ -222,34 +222,37 @@ fn lasting(why: String) -> Offline {
 /// Lists everything, and then passes on each change. It ends well only when the window is gone.
 fn hear(shared: &Shared, waker: &Waker, said: &mut Option<Offline>) -> Result<(), Offline> {
     let access = read(&shared.access)?;
-    let get =
-        |path: &str| http::call(&access.url, &access.tokens.window, "GET", path, "").map_err(|e| for_now(broken(&e)));
+    let token = &access.tokens.window;
+    let open = || http::open(&access).map_err(|e| for_now(e.to_string()));
 
-    let health: Health = answer(get("/v1/health")?)?;
+    let (line, health) = open()?;
+    let health: Health = serde_json::from_str(&health).map_err(|e| lasting(unreadable(&e)))?;
     if health.format != FORMAT {
         return Err(lasting(format!(
             "The work tracker speaks version {} of the format and this window version {FORMAT}. Update the older one.",
             health.format
         )));
     }
-    let list: List = answer(get("/v1/records")?)?;
+    let list: List = answer(line.call(token, "GET", "/v1/records", "").map_err(|e| for_now(e.to_string()))?)?;
     let mut records = Vec::new();
     for record in list.records {
         records.extend(known(record)?);
     }
+    // Before the list is passed on, because the window may send a change as soon as it has the list.
+    shared.seen().reach = Reach::There(access.clone());
     if !shared.pass_on(list.revision, Update::All(records)) {
         return Ok(());
     }
-    shared.seen().reach = Reach::There(access.clone());
     *said = None;
     waker();
 
-    let changes = get(&format!("/v1/changes?after={}", list.revision))?;
+    let changes = open()?.0.call(token, "GET", &format!("/v1/changes?after={}", list.revision), "");
+    let changes = changes.map_err(|e| for_now(e.to_string()))?;
     if changes.status != 200 {
         return Err(for_now(refused(changes).message));
     }
     for line in changes.lines() {
-        let line = line.map_err(|e| for_now(broken(&Broken::Midway(e))))?;
+        let line = line.map_err(|e| for_now(Broken::Midway(e).to_string()))?;
         // The number is in the data too, and each change is one line.
         let Some(data) = line.strip_prefix("data: ") else { continue };
         let changed: Changed = serde_json::from_str(data).map_err(|e| lasting(unreadable(&e)))?;
@@ -316,19 +319,12 @@ fn answer<T: for<'a> Deserialize<'a>>(answer: Answer) -> Result<T, Offline> {
     if answer.status != 200 {
         return Err(for_now(refused(answer).message));
     }
-    let text = answer.text().map_err(|e| for_now(broken(&Broken::Midway(e))))?;
+    let text = answer.text().map_err(|e| for_now(Broken::Midway(e).to_string()))?;
     serde_json::from_str(&text).map_err(|e| lasting(unreadable(&e)))
 }
 
 fn unreadable(e: &serde_json::Error) -> String {
     format!("The work tracker answered something that this window can't read: {e}.")
-}
-
-fn broken(e: &Broken) -> String {
-    match e {
-        Broken::Nobody(e) => format!("The work tracker can't be reached: {e}."),
-        Broken::Midway(e) => format!("The connection to the work tracker broke: {e}."),
-    }
 }
 
 /// What the tracker says about a call that it didn't carry out.
@@ -372,7 +368,8 @@ fn make(shared: &Shared, change: Change) -> Result<Until, Refusal> {
             Reach::Not(offline) => (offline.why, !offline.for_now),
             Reach::There(access) => {
                 let path = format!("/v1/records/{id}{from}");
-                let answered = http::call(&access.url, &access.tokens.window, method, &path, &body);
+                let answered =
+                    http::open(&access).and_then(|(line, _)| line.call(&access.tokens.window, method, &path, &body));
                 let answered = answered.and_then(|answer| match answer.status {
                     200 => Ok(Ok(answer.text().map_err(Broken::Midway)?)),
                     204 => Ok(Ok(String::new())),
@@ -396,7 +393,7 @@ fn make(shared: &Shared, change: Change) -> Result<Until, Refusal> {
                     }
                     Err(e) => {
                         unsure |= matches!(e, Broken::Midway(_));
-                        (broken(&e), false)
+                        (e.to_string(), false)
                     }
                 }
             }
