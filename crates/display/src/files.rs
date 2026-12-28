@@ -167,6 +167,7 @@ impl Files {
     }
 
     /// The content of a page, for the browser. `None` until it's here.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn page(&self, id: &Id) -> Option<(&str, u64)> {
         let content = self.known.get(id)?.content.as_ref()?;
         Some((content.text.as_ref()?.shared.text(), content.version))

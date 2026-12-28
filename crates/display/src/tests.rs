@@ -100,6 +100,18 @@ fn a_split_folds_into_tabs_without_room_and_comes_back() {
 }
 
 #[test]
+fn what_plus_opens_goes_to_its_own_side() {
+    let mut both = drawn(split(Look::dark()), (1240.0, 700.0));
+    assert_eq!(both.state.part.canvases.get(ROOT).unwrap().front, 1);
+    click(&mut both, "display-plus");
+    assert_eq!(words(&mut both).matches("New terminal").count(), 1, "one sheet");
+    assert_eq!(both.state.part.canvases.get(ROOT).unwrap().front, 0);
+    assert_eq!(asked(&both.state).last().unwrap().0, "open");
+    click(&mut both, "display-plus");
+    assert_eq!(words(&mut both).matches("New terminal").count(), 0);
+}
+
+#[test]
 fn a_tab_answers_while_another_still_comes() {
     for less in [false, true] {
         let mut drawn = drawn(guide(Look::dark()), LONE);

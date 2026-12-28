@@ -74,6 +74,7 @@ const LAMP: &str = "//! The lamp at the top of the lighthouse.\n\nuse std::time:
 const ROOMS: &str = "Room,Lamp,Window,Door\nThe first room,small,to the harbor,\"oak, with a bell\"\nThe stairs,none,none,open\n\
     The watch room,big,all around,iron\nThe store,lantern,to the land,\"pine\"\n";
 const MAP: &str = include_str!("scenes/map.svg");
+#[cfg(not(target_arch = "wasm32"))]
 const PAGE: &str = include_str!("scenes/page.svg");
 const HUNKS: &str = "@@ -4,7 +4,8 @@\n \n /// How long one turn takes.\n-const TURN: Duration = Duration::from_secs(10);\n\
     +const TURN: Duration = Duration::from_secs(12);\n \n pub struct Lamp {\n     lit: bool,\n+    turned: Duration,\n }\n";
@@ -246,6 +247,26 @@ fn dialog(look: Look) -> Window {
     stage
 }
 
+/// What moves. Each click on the button is what an agent does next: a new tab, then something beside it.
+fn moves(s: &Window, cx: &mut Cx<Window>) -> El {
+    let agent = look::button(&s.look, "agent", "An agent shows something").on_press(|s: &mut Window, tx: &mut Tx| {
+        let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+        let mut tabs = vec![tab("0", a("docs/guide.md")), tab("2", changes())];
+        let first = s.part.canvases.get(ROOT).expect("it is shown").sides[0].tabs.iter().all(|tab| tab.id != "9");
+        tabs.push(tab("9", a("src/lamp.rs")));
+        let mut sides = vec![json!({"open": "9", "tabs": tabs})];
+        if !first {
+            sides.push(json!({"open": "10", "tabs": [tab("10", a("docs/rooms.csv"))]}));
+        }
+        let canvas =
+            json!({"revision": if first { 2 } else { 3 }, "next": 11, "front": 0, "ratio": 0.5, "sides": sides});
+        hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx);
+        serve(s);
+    });
+    let bar = rune::row().w_full().shrink_by(0.0).padding(look::space::S).child(agent);
+    rune::col().w_full().h_full().child(bar).child(draw(s, cx).grow(1.0).min_h(0.0))
+}
+
 pub fn scenes() -> Vec<Scene> {
     const ONE: (f32, f32) = (740.0, 860.0);
     const TWO: (f32, f32) = (1240.0, 760.0);
@@ -275,6 +296,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
         Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
+        Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
     ]
 }

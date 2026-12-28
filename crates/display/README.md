@@ -79,6 +79,16 @@ OpenCode's `terminal` builds a part of Ghostty the first time, so the build down
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
 OpenCode's server, so it goes on when the window closes.
 
+## What moves
+
+A tab and a side come in from a little below and fade in, and the sheet and the dialog do the same. With less motion they
+only fade:
+
+```sh
+cargo run -p gallery -- display/moves --script crates/display/scripts/moves.json --start 0.1 --frames 108 --every 4 --cols 5 --strip moves.png
+# the same with --prefer reduce-motion
+```
+
 ## Try it on a real desktop
 
 These need a screen, a keyboard and the clipboard, which the tests don't have. Open a conversation and its display first.

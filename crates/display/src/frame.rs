@@ -48,21 +48,25 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
 
 fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
     let look: &Look = s.look();
+    // In the same place as with another beside it, so that nothing fades when that one comes or goes.
+    let alone = |side: El| col().w_full().h_full().child(side.key("side-0"));
     let (Some(first), second) = (canvas.sides.first(), canvas.sides.get(1)) else {
-        return side(s, session, &[], None, false);
+        return alone(side(s, session, 0, &[], None, false));
     };
     let Some(second) = second else {
-        return side(s, session, &first.tabs.iter().collect::<Vec<_>>(), Some(&first.open), false);
+        return alone(side(s, session, 0, &first.tabs.iter().collect::<Vec<_>>(), Some(&first.open), false));
     };
     let Some([width, height]) = layout_size(&key(session)).filter(|[width, _]| *width >= BOTH) else {
         // Folded into one: all tabs, and in front what was opened last.
         let all: Vec<&Tab> = canvas.tabs().collect();
-        return side(s, session, &all, Some(&canvas.sides[canvas.front].open), false);
+        return alone(side(s, session, 0, &all, Some(&canvas.sides[canvas.front].open), false));
     };
     let least = size::BESIDE / width;
     let ratio = s.display().canvases.ratio(session).clamp(least, 1.0 - least);
     let left = ((width - size::LINE) * ratio).round();
-    let part = |at: &Side| side(s, session, &at.tabs.iter().collect::<Vec<_>>(), Some(&at.open), true);
+    let part = |at: usize, side: &Side| {
+        self::side(s, session, at, &side.tabs.iter().collect::<Vec<_>>(), Some(&side.open), true)
+    };
     let moved = |ratio: Option<f32>| {
         let session = session.to_owned();
         move |s: &mut H, to: f32, tx: &mut Tx| {
@@ -89,25 +93,38 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .on_double_press_tx(move |s: &mut H, tx| centered(s, 0.5, tx))
         .build(&look.kit());
     let place = |part: El, x: f32, width: f32| part.pin(Some(x), Some(0.0), None, None).w(width).h(height);
-    let right = place(part(second).key("side-1"), left + size::LINE, width - left - size::LINE);
+    let right = place(part(1, second).key("side-1"), left + size::LINE, width - left - size::LINE);
     col()
         .w_full()
         .h_full()
-        .child(place(part(first).key("side-0"), 0.0, left))
+        .child(place(part(0, first).key("side-0"), 0.0, left))
         .child(right.transition(motion::arrive()))
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
 /// Tabs, and under them what is in front.
-fn side<H: DisplayHost>(s: &H, session: &str, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
+fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
     let look: &Look = s.look();
     let strip = tabs.iter().map(|tab| self::tab(s, session, tab, Some(&*tab.id) == open));
-    let plus = look::icon_button(look, "display-plus", "Open something", &icons::PLUS_SMALL).on_press({
-        let session = session.to_owned();
+    let plus = look::icon_button(
+        look,
+        if at == 0 { "display-plus" } else { "display-plus-right" },
+        "Open something",
+        &icons::PLUS_SMALL,
+    )
+    .on_press({
+        let (session, open) = (session.to_owned(), open.map(str::to_owned));
         move |s: &mut H, _: &mut Tx| {
             let plus = &mut s.display_mut().plus;
-            if !plus.remove(&session) {
-                plus.insert(session.clone());
+            if plus.remove(&session) == Some(at) {
+                return;
+            }
+            plus.insert(session.clone(), at);
+            // What is opened goes to the side in front, so the side of this button has to be that.
+            let other = s.display().canvases.get(&session).is_some_and(|canvas| split && canvas.front != at);
+            if let Some(tab) = open.clone().filter(|_| other) {
+                s.display_mut().canvases.open(&session, &tab);
+                crate::ask(s, &session, Ask::Open { tab });
             }
         }
     });
@@ -134,7 +151,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, tabs: &[&Tab], open: Option<&str>,
         .child(rune::spacer())
         .children(over.map(|over| row().shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
-    let sheet = (empty || s.display().plus.contains(session)).then(|| sheet(s, session));
+    let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| sheet(s, session));
     let content = match front {
         Some(tab) => content(s, session, Some(&tab.id), &tab.item),
         None => note(look, "Nothing here yet", "You and the agent can open files, pages and more here while you talk."),

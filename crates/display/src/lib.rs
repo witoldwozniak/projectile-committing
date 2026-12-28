@@ -2,7 +2,7 @@
 //! window has room. This crate belongs to the "Display" part of docs/plan.md, and `README.md` says how it works and where
 //! an editor plugs in.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use host::{Beside, Host, Place, Scene};
@@ -60,11 +60,12 @@ pub struct State {
     comment: Option<comment::Writing>,
     /// What stands in the dialog over the window, and in which session.
     over: Option<(String, Item)>,
-    /// Whether the sheet with what can be opened is there, by session.
-    plus: HashSet<String>,
+    /// On which side the sheet with what can be opened is, by session.
+    plus: HashMap<String, usize>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
     web: web::Web,
+    #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
     /// When to ask again for a display that didn't load.
     again: Option<Instant>,

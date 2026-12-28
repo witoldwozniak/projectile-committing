@@ -4,9 +4,6 @@ use rune::{El, Tx};
 
 use crate::{DisplayHost, Seen, frame};
 
-#[derive(Default)]
-pub struct Terminals;
-
 pub fn poll<H: DisplayHost>(_: &mut H, _: &[Seen], _: &mut Tx) -> bool {
     false
 }
