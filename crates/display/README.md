@@ -73,6 +73,19 @@ more), closing the tab says so, the text stays and is found under "+", and agent
 what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
 several windows left of one file comes in one after the other, each against the version it was made from.
 
+## A change that waits for an answer
+
+Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothing may be missed in silence:
+
+- Lines wrap. One that Rune would still cut, at a word without a place to break it or behind 4096 bytes, gets a row of our
+  own. More than 20,000 letters of one line aren't drawn, and that is said.
+- Characters that nobody sees, and spaces that aren't plain ones, are spelled out: `⟨U+202E⟩`.
+- What only a heading says (another name, another mode), other line endings, and whatever can't be read as a change are told
+  above it.
+
+One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
+to the left here than in the file.
+
 ## The browser
 
 Web pages run in OpenCode's `browser-pane`, whose engine is a program of its own around Chromium (CEF). It isn't in this

@@ -102,6 +102,12 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
+/// Something about what is shown that it doesn't show by itself.
+pub fn told(look: &Look, words: &str) -> El {
+    let line = row().role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.raised);
+    line.child(rune::text(words.to_owned()).font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+}
+
 /// Something about what is shown below, which the user should know before they trust it.
 pub fn warning(look: &Look, words: &str) -> El {
     let words = rune::text(format!("{words} It may do something else than it seems to.")).font(text::SMALL);

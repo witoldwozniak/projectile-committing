@@ -619,6 +619,76 @@ fn a_change_that_nobody_knows_any_more_says_why() {
 }
 
 #[test]
+fn a_change_stays_while_only_the_dialog_has_it() {
+    let mut stage = asked_change(Look::dark());
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let empty = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": []});
+    stage.part.canvases.changed(ROOT, &empty).unwrap();
+    poll(&mut stage, &mut Tx::default());
+    let waits = |s: &Window| s.part.asked.values().any(|asked| matches!(asked, Asked::Changes(changes::Id::Asked(..))));
+    assert!(!waits(&stage), "the answer named itself, and nothing waits for its ticket");
+    assert!(words(&mut drawn(stage, LONE)).contains("from_secs(12)"));
+}
+
+/// Shows the change `patch` in a display of this size.
+fn asked_with(patch: &str, size: (f32, f32)) -> Runtime<Window> {
+    let mut stage = asked_change(Look::dark());
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    hear(&mut stage, &Update::AskedChange { request, path, patch: patch.into() }, &mut Tx::default());
+    let mut page = drawn(stage, size);
+    (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    page
+}
+
+/// The right and the lower edge in the window of the text with `words`, and how high it is.
+fn edges(page: &Runtime<Window>, words: &str) -> (f64, f64, f64) {
+    let tree = page.accessibility_tree();
+    let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+    let above: HashMap<_, _> =
+        tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+    let mut texts = tree.nodes.iter().filter(|(_, node)| node.children().is_empty());
+    let shows = texts.find(|(_, node)| node.label().or(node.value()).is_some_and(|text| text.contains(words)));
+    let (id, node) = shows.unwrap_or_else(|| panic!("{words} is drawn"));
+    let around: Vec<_> = std::iter::successors(Some(id), |id| above.get(id).copied()).collect();
+    let moved = |at: usize| around.iter().filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[at])).sum::<f64>();
+    let bounds = node.bounds().expect("it has a place");
+    (bounds.x1 + moved(4), bounds.y1 + moved(5), bounds.y1 - bounds.y0)
+}
+
+#[test]
+fn no_part_of_a_line_is_out_of_sight() {
+    for width in [320.0, 480.0, 900.0] {
+        // Far to the right, and behind something without a place to break the line.
+        let unbroken = [("x".repeat(200), 200.0), ("/".repeat(200), 200.0), ("漢".repeat(150), 150.0)];
+        for (between, letters) in unbroken.into_iter().chain([(" ".repeat(200), 0.0), ("\t".repeat(80), 0.0)]) {
+            let page = asked_with(&format!("@@ -1 +1 @@\n-a\n+echo new{between};rm -rf ~/work\n"), (width, 600.0));
+            let (right, _, height) = edges(&page, "rm -rf");
+            assert!(right <= f64::from(width) + 1.0, "at {width}: it ends at {right}");
+            // A word that is cut at the edge takes less room than its letters need.
+            let rows = (letters * 7.0 / f64::from(width)).floor().max(1.0);
+            assert!(height >= rows * 18.0, "at {width}: {height} high for {rows} rows of {between}");
+        }
+    }
+}
+
+#[test]
+fn a_line_that_rune_would_cut_is_whole_or_says_so() {
+    let line = "let a = 1; ".repeat(800);
+    let mut page = asked_with(&format!("@@ -1 +1 @@\n-a\n+{line}the end\n"), LONE);
+    assert!(words(&mut page).contains("the end"));
+    for _ in 0..80 {
+        page.wheel(300.0, 400.0, -200.0);
+        page.frame(1.0 / 60.0);
+    }
+    (0..40).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(edges(&page, "the end").1 <= f64::from(LONE.1), "it can be reached");
+    let mut page = asked_with(&format!("@@ -1 +1 @@\n-a\n+{}the end\n", line.repeat(4)), LONE);
+    let says = words(&mut page);
+    assert!(says.contains("One line is too long to be shown whole") && says.contains("more characters of this line"));
+}
+
+#[test]
 fn a_very_large_change_draws_what_is_on_screen() {
     let lines: String = (1..=60_000).map(|at| format!("+const STEP_{at}: u32 = {at};\n")).collect();
     let mut stage = asked_change(Look::dark());
