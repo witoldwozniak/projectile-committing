@@ -1,6 +1,7 @@
 //! The team that opened this window (`team/start.ts`). When its process is killed, its server ends with it, and the next
-//! team has a server with another password. This window can't get that one: whoever could ask for it could be an agent too.
-//! So it stays for what was written in it, and says so.
+//! team has a server with another password. This window doesn't get that one, so that nothing hands it out to whoever asks.
+//! That keeps nobody out who looks for it: an agent's command runs as the same user, and can read the password in
+//! `/proc/<number>/environ`. So the window stays for what was written in it, and says so.
 
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
