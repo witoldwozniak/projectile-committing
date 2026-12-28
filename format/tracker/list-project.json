@@ -10,6 +10,7 @@
   "response": {
     "status": 200,
     "body": {
+      "history": "history_1",
       "revision": 14,
       "records": [
         {

@@ -6,6 +6,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod unsaved;
 mod view;
 
 use std::process::ExitCode;
@@ -19,7 +20,7 @@ use app::App;
 const APP_ID: &str = "dev.witoldwozniak.projectile-committing";
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    s.poll(now, tx) | popup::poll(s, tx) | opencode_pickers::hover::poll(s, now, tx) | session_view::poll(s, now, tx)
+    s.poll(now, tx) | popup::poll(s, tx) | session_view::poll(s, now, tx)
 }
 
 /// Keys the focused control left alone: the topmost thing that's open gets them first.
@@ -62,6 +63,6 @@ fn main() -> ExitCode {
         on_key: Some(on_key),
         ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
     };
-    spec.with_state(app).on_focus(|s, focused, _| s.focused = focused).run();
+    spec.with_state(app).on_focus(|s, focused, _| s.focused = focused).on_quit(|s, _| s.quit()).run();
     ExitCode::SUCCESS
 }

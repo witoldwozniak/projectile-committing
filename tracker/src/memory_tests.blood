@@ -1,0 +1,70 @@
+/// A second store, for tests only: it keeps records in a list. What passes with both doesn't depend on SQLite.
+namespace tracker
+
+priv struct Kept { entries: Vec<Entry>, latest: u64 }
+
+priv fn fits_in(record: Record, wanted: Wanted) -> bool {
+    (wanted.kind is .None || wanted.kind == Option.Some(record.kind.clone()))
+        && (wanted.project is .None || wanted.project == record.about.project)
+        && (wanted.session is .None || wanted.session == record.about.session)
+        && (wanted.message is .None || wanted.message == record.about.message)
+}
+
+priv fn earlier(a: Record, b: Record, in_order: bool) -> Ordering {
+    if in_order {
+        let (x, y) = (a.about.order ?? 0.0, b.about.order ?? 0.0)
+        if x < y { return .Less }
+        if x > y { return .Greater }
+    } else if a.made.at != b.made.at { return a.made.at.cmp(b.made.at) }
+    a.id.cmp(b.id)
+}
+
+/// Puts `record` at `id` in place of what is there.
+priv fn Kept.put(mut kept: Kept, id: str, move record: Option<Record>) -> u64 {
+    kept.latest += 1
+    let revision = kept.latest
+    kept.entries.retain { entry => entry.id != id }
+    if record is .Some(now) { record = .Some(Record { revision, ..now.clone() }) }
+    kept.entries.push(Entry { id: id.clone(), revision, record })
+    revision
+}
+
+layer Store.Memory: Store {
+    let state: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept { entries: [], latest: 0 })
+
+    fn history() -> str fails { StoreError } { "a-history" }
+
+    fn settle() fails { StoreError } {}
+
+    fn latest() -> u64 fails { StoreError } { state.with { kept => kept.latest } }
+
+    fn find(id: str) -> Option<Entry> fails { StoreError } {
+        state.with { kept => kept.entries.find({ entry => entry.id == id }) }
+    }
+
+    fn list(wanted: Wanted) -> Vec<Record> fails { StoreError } {
+        let records = state.with { kept =>
+            let found: Vec<Record> = []
+            for entry in kept.entries {
+                if entry.record is .Some(record) && fits_in(record, wanted) { found.push(record.clone()) }
+            }
+            found
+        }
+        records.sort_by { (a: Record, b: Record) -> Ordering => earlier(a, b, wanted.in_order) }
+        records
+    }
+
+    fn changes(after: u64, most: u64) -> Vec<Entry> fails { StoreError } {
+        state.with { kept =>
+            let found: Vec<Entry> = []
+            for entry in kept.entries {
+                if entry.revision > after && found.len() < most { found.push(entry.clone()) }
+            }
+            found
+        }
+    }
+
+    fn write(record: Record) -> u64 fails { StoreError } { state.with { mut kept => kept.put(record.id, .Some(record.clone())) } }
+
+    fn remove(id: str) -> u64 fails { StoreError } { state.with { mut kept => kept.put(id, .None) } }
+}

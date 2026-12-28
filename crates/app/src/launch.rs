@@ -1,7 +1,11 @@
 //! What the command line asks for, and the server and conversation it leads to. All of it runs before the window opens,
 //! so a server that can't be reached is said in the terminal instead of in an empty window.
 
+use std::path::Path;
+
 use opencode::Opencode;
+use tracker::Connection;
+use types::tracker::Tracker;
 
 use crate::kept::{self, Kept};
 
@@ -47,6 +51,7 @@ pub enum Conversation {
 
 pub struct Launch {
     pub agents: Opencode,
+    pub tracker: Box<dyn Tracker>,
     pub directory: String,
     pub conversation: Conversation,
     /// Whether the window opens on the start screen instead of the conversation.
@@ -54,14 +59,30 @@ pub struct Launch {
     pub kept: Kept,
 }
 
+/// What the server and the tracker's file say before the window opens.
+struct Found {
+    agents: Opencode,
+    tracker: Box<dyn Tracker>,
+    directory: String,
+    conversation: Conversation,
+}
+
 pub fn launch(options: &Options) -> Result<Launch, String> {
-    let kept = Kept::read(kept::folder()?)?;
-    let server = opencode::find_server()?;
-    let directory = opencode::directory(&server, options.directory.as_deref())?;
-    let mut agents = Opencode::new(server);
-    let latest = if options.new { None } else { agents.latest_session(&directory)? };
-    let conversation = latest.map_or(Conversation::New, Conversation::Open);
-    Ok(Launch { agents, directory, conversation, start: !options.new, kept })
+    launch_with(&kept::folder()?, !options.new, || {
+        let tracker = Box::new(Connection::new(tracker::access_file()?));
+        let server = opencode::find_server()?;
+        let directory = opencode::directory(&server, options.directory.as_deref())?;
+        let mut agents = Opencode::new(server);
+        let latest = if options.new { None } else { agents.latest_session(&directory)? };
+        let conversation = latest.map_or(Conversation::New, Conversation::Open);
+        Ok(Found { agents, tracker, directory, conversation })
+    })
+}
+
+/// Reads what was kept last: the server can take its time, and another window writes there meanwhile.
+fn launch_with(folder: &Path, start: bool, find: impl FnOnce() -> Result<Found, String>) -> Result<Launch, String> {
+    let Found { agents, tracker, directory, conversation } = find()?;
+    Ok(Launch { agents, tracker, directory, conversation, start, kept: Kept::read(folder.to_owned())? })
 }
 
 #[cfg(test)]
@@ -70,6 +91,22 @@ mod tests {
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn what_another_window_keeps_while_this_one_starts_is_there() {
+        let folder = kept::tests::nowhere();
+        let launch = launch_with(&folder, true, || {
+            Kept::read(folder.clone())?.keep("text-box", "its last words".into())?;
+            Ok(Found {
+                agents: opencode::testing::opencode().0,
+                tracker: Box::new(tracker::Nowhere::default()),
+                directory: "/work".into(),
+                conversation: Conversation::New,
+            })
+        });
+        assert_eq!(launch.unwrap().kept.part("text-box"), Some(&"its last words".into()));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
