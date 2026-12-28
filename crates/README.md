@@ -80,7 +80,7 @@ The scenes have drawn in a browser once, the adapter hasn't run in one yet ("Run
 [docs/plan.md](../docs/plan.md)). The part "Phone" does the rest.
 
 ```sh
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude phone-server -- -D warnings
 ```
 
 ## Building a part

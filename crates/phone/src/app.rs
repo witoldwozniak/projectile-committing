@@ -176,6 +176,8 @@ impl App {
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
+        // A card that came while the phone was locked can't be answered by the touch that wakes it.
+        self.approvals.focus(self.visible);
         let mut changed = self.listen(tx);
         changed |= self.arrive(tx);
         self.mark_viewed();

@@ -275,6 +275,24 @@ mod tests {
         }
     }
 
+    /// The list says what is allowed, so a call that a later OpenCode adds is refused until somebody puts it there.
+    #[test]
+    fn a_call_that_is_new_is_refused() {
+        for (_, pattern, _) in OPENCODE {
+            let path = pattern.replace("**", "a/b").replace('*', "id_1");
+            for method in ["PUT", "OPTIONS", "TRACE", "CONNECT", "get", "NEW"] {
+                assert_eq!(opencode(method, &path), None, "{method} {path}");
+            }
+            if !pattern.ends_with("**") {
+                assert_eq!(opencode("POST", &format!("{path}/new")), None, "{path}/new");
+                assert_eq!(opencode("GET", &format!("{path}/new")), None, "{path}/new");
+            }
+            assert_eq!(opencode("GET", &path.replacen("/api/", "/api/v2/", 1)), None, "{path} in another version");
+        }
+        assert_eq!(opencode("POST", "/api/new"), None);
+        assert_eq!(opencode("GET", "/api/experimental/new"), None);
+    }
+
     #[test]
     fn a_folder_is_found_however_it_is_written() {
         let one = |folder: &str| Some(vec![folder.to_owned()]);
