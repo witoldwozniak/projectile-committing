@@ -37,6 +37,7 @@ fn viewer(drawn: &Drawn) -> &Viewer {
         Content::Open(viewer) => viewer,
         Content::Broken(why) => panic!("{why}"),
         Content::Ended(end) => panic!("{end:?}"),
+        Content::Unprotected => panic!("the process can't be shut in"),
         Content::Waiting | Content::Opening(_) => panic!("it is still opening"),
     }
 }
@@ -242,6 +243,7 @@ fn no_damage_stops_the_app() {
                 assert!(!why.is_empty());
             }
             Content::Ended(end) => panic!("case {case}: {end:?}"),
+            Content::Unprotected => panic!("the process can't be shut in"),
             Content::Waiting | Content::Opening(_) => panic!("case {case} is still opening"),
         }
     }
@@ -477,6 +479,7 @@ fn a_page_can_be_tried_again() {
     let last = viewer(&drawn).pages() - 1;
     host::click(&mut drawn, &format!("pdf-again-{last}-pdf-pages-{KEY}"));
     assert!(viewer(&drawn).trouble().is_empty(), "it is tried");
+    assert!(viewer(&drawn).is_careful(), "with one job at a time");
     until(&mut drawn, "it is given up again", |drawn| !viewer(drawn).trouble().is_empty());
 }
 
@@ -691,4 +694,95 @@ fn one_that_nobody_sees_is_closed_after_a_while_and_comes_back_at_its_page() {
     crate::draw(&stage, &stage.part, file("a"), &waker());
     poll(&mut stage, "a");
     assert_eq!(stage.part.get_mut("a").and_then(Pdf::viewer_mut).unwrap().page(), 20);
+}
+
+#[test]
+fn very_many_matches_places_and_links_do_not_hold_the_window_up() {
+    let mut drawn = shown(samples::crowded());
+    // The whole page is in sight.
+    host::click(&mut drawn, &format!("pdf-fit-{KEY}"));
+    read(&mut drawn);
+    focus(&mut drawn);
+    let longest = std::cell::Cell::new(Duration::ZERO);
+    let go_on = |drawn: &mut Drawn, act: &dyn Fn(&mut Drawn)| {
+        longest.set(longest.get().max(stands(drawn, act)));
+        let started = std::time::Instant::now();
+        while viewer(drawn).is_busy() || started.elapsed() < Duration::from_millis(300) {
+            assert!(started.elapsed() < Duration::from_secs(20), "it ends");
+            longest.set(longest.get().max(stands(drawn, |_| {})));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    go_on(&mut drawn, &|drawn| command(drawn, 'a'));
+    until(&mut drawn, "all is selected", |drawn| viewer(drawn).is_selected());
+    go_on(&mut drawn, &|drawn| command(drawn, 'f'));
+    go_on(&mut drawn, &|drawn| press(drawn, Key::Text("a".into()), Mods::NONE));
+    let all = 2 * samples::CROWD;
+    assert_eq!(viewer(&drawn).matches(), (Some(0), all));
+    assert!(host::words(&mut drawn).contains(&all.to_string()), "the count is shown: {}", host::words(&mut drawn));
+    let [matches, selected, links] = viewer(&drawn).knows();
+    assert!(matches <= 2 * crate::wire::MARKS && matches > 0, "{matches}");
+    assert!(selected <= 2 * crate::wire::MARKS && selected > 500, "{selected}");
+    assert!(links <= crate::wire::LINKS && links > 500, "{links}");
+    // Far from the first ones, and back.
+    for (mods, at) in [(Mods::SHIFT, all - 1), (Mods::SHIFT, all - 2), (Mods::NONE, all - 1), (Mods::NONE, 0)] {
+        go_on(&mut drawn, &|drawn| press(drawn, Key::Enter, mods));
+        assert_eq!(viewer(&drawn).matches().0, Some(at));
+        assert!(viewer(&drawn).is_marked(), "match {at}");
+    }
+    let longest = longest.get();
+    assert!(longest < STILL, "the window stood still for {longest:?}");
+}
+
+#[test]
+fn a_page_that_needs_much_memory_is_drawn_alone() {
+    let mut drawn = shown(samples::heavy());
+    host::click(&mut drawn, &format!("pdf-next-{KEY}"));
+    host::click(&mut drawn, &format!("pdf-next-{KEY}"));
+    // Larger, so that several tiles of it are drawn at once.
+    (0..3).for_each(|_| host::click(&mut drawn, &format!("pdf-larger-{KEY}")));
+    let started = std::time::Instant::now();
+    while viewer(&drawn).is_busy() {
+        assert!(started.elapsed() < Duration::from_secs(60), "it is drawn");
+        drawn.frame(FRAME);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(viewer(&drawn).trouble().is_empty(), "{:?}", viewer(&drawn).trouble());
+    assert!(viewer(&drawn).drawn() > 1);
+    // With fewer processors, fewer tiles are drawn at once.
+    if std::thread::available_parallelism().unwrap().get() >= 4 {
+        assert!(viewer(&drawn).is_careful(), "it was too much at once, or this says nothing");
+    }
+}
+
+#[test]
+fn a_link_with_a_place_that_can_not_be_costs_only_itself() {
+    let links = [("Tides", "https://example.org/tides"), ("Lamps", "https://example.org/lamps")];
+    let whole = String::from_utf8(samples::letters(&links)).unwrap();
+    let huge = format!("/Rect [70 1{} 400", "0".repeat(60));
+    let (before, after) = whole.split_once("/Rect [70 ").expect("it has a link");
+    let changed = format!("{before}{huge}{}", after.split_once(" 400").expect("and its place").1);
+    let mut drawn = shown(changed.into_bytes());
+    read(&mut drawn);
+    let left: Vec<_> = viewer(&drawn).links_of(0).iter().map(|link| link.words.clone()).collect();
+    assert_eq!(left, ["Lamps"]);
+    assert!(viewer(&drawn).trouble().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_system_without_protection_reads_none_and_offers_another_program() {
+    let mut drawn = crate::process::tests::with_other("old kernel", || shown(samples::long(2)));
+    assert!(matches!(pdf_of(&drawn).content, Content::Unprotected));
+    assert!(host::words(&mut drawn).contains("no Landlock"), "{}", host::words(&mut drawn));
+    host::click(&mut drawn, &format!("pdf-elsewhere-{KEY}"));
+    let asked = drawn.take_path_requests();
+    let [asked] = &asked[..] else { panic!("{asked:?}, {:?}", drawn.state.done) };
+    // The project of the scenes isn't on this computer, so it is a copy that nobody else can read.
+    let folder = asked.path.parent().unwrap().to_owned();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&folder.metadata().unwrap().permissions());
+    let copied = std::fs::read(&asked.path).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!((asked.path.file_name().unwrap(), mode & 0o777), ("handbook.pdf".as_ref(), 0o700));
+    assert_eq!(copied, samples::long(2));
 }

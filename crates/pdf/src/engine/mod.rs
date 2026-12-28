@@ -8,7 +8,7 @@ mod limits;
 mod work;
 
 #[cfg(test)]
-pub use limits::take as take_limits;
+pub use limits::{linux, take as take_limits};
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{self, Write};
@@ -18,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use reader_core::{Document, Selection};
 
-use crate::wire::{self, Ask, Job, Pick, Say, Tile};
+use crate::wire::{self, Ask, Job, MARKS, Pick, Say, Tile, Why};
 
 /// The argument that makes the program this process.
 pub const ARGUMENT: &str = "--read-a-pdf-for-the-window";
@@ -33,13 +33,21 @@ pub fn is_reader() -> bool {
 
 /// Reads the PDF that the window sends, until the window ends.
 pub fn read_for_the_window() -> ExitCode {
-    if let Err(problem) = limits::take() {
-        eprintln!("The process for a PDF has no limits: {problem}");
-        return ExitCode::FAILURE;
-    }
+    let limited = limits::take();
     let mut from = io::stdin().lock();
     let out = Out(Arc::new(Mutex::new(io::stdout())));
     if out.start().is_err() {
+        return ExitCode::FAILURE;
+    }
+    if let Err(problem) = limited {
+        match problem {
+            limits::Problem::Unprotected(why) => {
+                eprintln!("The process for a PDF can't be shut in: {why}");
+                out.say(&Say::Refused(Why::Unprotected), &[]);
+            }
+            limits::Problem::Failed(why) => eprintln!("The process for a PDF has no limits: {why}"),
+        }
+        // The document isn't touched.
         return ExitCode::FAILURE;
     }
     let (without, careful, bytes) = match wire::read(&mut from, None) {
@@ -108,7 +116,7 @@ struct Asked {
     find: Option<(u64, String, usize)>,
     /// The search that is wanted, if one is.
     finding: Option<u64>,
-    places: Vec<(u64, usize)>,
+    places: Vec<(u64, usize, usize)>,
 }
 
 impl Todo {
@@ -123,7 +131,7 @@ impl Todo {
                 (asked.find, asked.finding) = (Some((id, words, from)), Some(id));
                 asked.places.clear();
             }
-            Ask::Places { id, page } => asked.places.push((id, page)),
+            Ask::Places { id, page, around } => asked.places.push((id, page, around)),
             Ask::StopFinding => {
                 (asked.find, asked.finding) = (None, None);
                 asked.places.clear();
@@ -272,11 +280,11 @@ impl Engine {
         loop {
             enum Next {
                 Find(u64, String, usize),
-                Places(u64, usize),
+                Places(u64, usize, usize),
             }
             let next = self.todo.next(|asked| {
                 let find = asked.find.take().map(|(id, words, from)| Next::Find(id, words, from));
-                find.or_else(|| asked.places.pop().map(|(id, page)| Next::Places(id, page)))
+                find.or_else(|| asked.places.pop().map(|(id, page, around)| Next::Places(id, page, around)))
             });
             match next {
                 Next::Find(id, words, from) => {
@@ -295,20 +303,21 @@ impl Engine {
                             None => without += 1,
                         }
                         // Those on screen are marked while it goes on.
-                        while let Some((id, page)) = self.todo.with(|asked| asked.places.pop()) {
-                            self.places(doc, &query, id, page);
+                        while let Some((id, page, around)) = self.todo.with(|asked| asked.places.pop()) {
+                            self.places(doc, &query, id, page, around);
                         }
                     }
                     self.out.say(&Say::Searched { id, without }, &[]);
                 }
-                Next::Places(id, page) => self.places(doc, &query, id, page),
+                Next::Places(id, page, around) => self.places(doc, &query, id, page, around),
             }
         }
     }
 
-    fn places(&self, doc: &Document, query: &Option<(u64, reader_core::Query)>, id: u64, page: usize) {
+    fn places(&self, doc: &Document, query: &Option<(u64, reader_core::Query)>, id: u64, page: usize, around: usize) {
         let Some((_, query)) = query.as_ref().filter(|(now, _)| *now == id) else { return };
-        let places = self.job(Job::Find(page), || work::marks(doc, query, page)).unwrap_or_default();
-        self.out.say(&Say::Places { id, page, places }, &[]);
+        let first = around.saturating_sub(MARKS / 2);
+        let places = self.job(Job::Find(page), || work::marks(doc, query, page, first)).unwrap_or_default();
+        self.out.say(&Say::Places { id, page, first, places }, &[]);
     }
 }

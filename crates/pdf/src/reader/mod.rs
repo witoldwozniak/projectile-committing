@@ -29,6 +29,8 @@ enum Content {
     Open(Box<Viewer>),
     /// Why it can't be shown.
     Broken(String),
+    /// The process can't be shut in on this system, so no document is read.
+    Unprotected,
     /// Its process ended. Another one may do better.
     Ended(End),
 }
@@ -168,6 +170,7 @@ impl Pdf {
                 self.show(process, sizes);
                 return true;
             }
+            Heard::Say(Say::Refused(Why::Unprotected), _) => Content::Unprotected,
             Heard::Say(Say::Refused(why), _) => Content::Broken(refused(why).to_owned()),
             // An error in the engine, or something that doesn't fit.
             Heard::Say(..) => Content::Ended(End::Failed),
@@ -255,6 +258,7 @@ fn refused(why: Why) -> &'static str {
         Why::Cut => "There is no whole page in it. It may be cut short.",
         Why::Locked => "It is locked, and there is no way to enter a password here yet. Another program may open it.",
         Why::Key => "Its encryption is damaged, or of a kind that can't be read here.",
+        Why::Unprotected => unreachable!("it has a page of its own"),
         Why::TooWide => "One of its pages is wider or taller than a kilometer.",
     }
 }
@@ -280,6 +284,14 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
     match &pdf.content {
         Content::Waiting | Content::Opening(_) => frame.child(note(look, "Opening the PDF …", &pdf.path, None)),
         Content::Broken(problem) => frame.child(broken(look, &pdf.path, problem, None)),
+        Content::Unprotected => {
+            let mine = key.to_owned();
+            let open = look::button(look, &format!("pdf-elsewhere-{key}"), "Open in another program");
+            let open = open.on_press(move |s: &mut H, tx: &mut Tx| open_elsewhere(s, &mine, tx));
+            let words =
+                "This system can't keep a PDF away from your files (its kernel has no Landlock), so none is read here.";
+            frame.child(broken(look, &pdf.path, words, Some(open)))
+        }
         Content::Ended(end) => {
             let mine = key.to_owned();
             let again = look::button(look, &format!("pdf-again-{key}"), "Try again");
@@ -302,8 +314,8 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
             let mine = key.to_owned();
             let frame = frame.on_key(move |s: &mut H, pressed: &KeyEvent, tx| self::key(s, &mine, pressed, tx));
             frame
-                .child(bar)
-                .child(look::line_across(look))
+                .child(bar.key("bar"))
+                .child(look::line_across(look).key("line"))
                 .children(find)
                 .children(question::<H>(look, pdf, key))
                 .child(pages)
@@ -474,4 +486,34 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
     let bar = row().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
     let bar = bar.w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
     Some(bar.child(words).child(open).child(stay).transition(motion::arrive()))
+}
+
+/// Opens the document in the user's own program: the file itself when it is on this computer, or else a copy.
+fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
+    let Some(pdf) = s.pdf(key) else { return };
+    let Some(bytes) = pdf.bytes.clone() else { return };
+    let folder = s.store().session(&pdf.session).map(|session| std::path::PathBuf::from(&session.directory));
+    let file = folder.map(|folder| folder.join(&pdf.path));
+    // The server can be on another computer, where the same path is another file.
+    let here = file.filter(|file| file.metadata().is_ok_and(|about| about.len() == bytes.len() as u64));
+    let opened = here.map_or_else(|| copy(name(&pdf.path), &bytes), Ok);
+    let opened = opened.map_err(|problem| problem.to_string());
+    if let Err(problem) = opened.and_then(|file| tx.open_path(file).map_err(|problem| format!("{problem:?}"))) {
+        s.say(format!("The PDF didn't open in another program: {problem}"));
+    }
+}
+
+/// Writes a copy that only the user can read.
+fn copy(name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("projectile-pdf-{}-{nth}", std::process::id()));
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    // An error when it is there already, so nobody can have put something in its place.
+    make.create(&folder)?;
+    let file = folder.join(name);
+    std::fs::write(&file, bytes)?;
+    Ok(file)
 }

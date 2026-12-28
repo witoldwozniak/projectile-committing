@@ -211,13 +211,48 @@ pub fn letters(links: &[(&str, &str)]) -> Vec<u8> {
 /// Where the first link of [`letters`] is, from the top left. The next ones are 30 points lower each.
 pub const LINKS: (f32, f32) = (90.0, 260.0);
 
-/// Good pages, and the third with 60,000 curves, as a map has them.
+/// How many letters a page of [`crowded`] has, and as many links.
+#[cfg(test)]
+pub const CROWD: usize = 20_000;
+
+/// Two pages with very many small letters "a", each a little higher or lower than the one before, and each with a link.
+#[cfg(test)]
+pub fn crowded() -> Vec<u8> {
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let font = writer.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let mut content = String::from("BT /F1 2 Tf\n");
+    let mut links = Vec::new();
+    for at in 0..CROWD {
+        let (x, y) = (20.0 + (at % 160) as f32 * 3.4, 20.0 + (at / 160) as f32 * 6.0 + (at % 2) as f32 * 3.0);
+        content += &format!("1 0 0 1 {x} {y} Tm (a) Tj\n");
+        links.push(Link { place: [x, y, x + 2.0, y + 2.0], action: "/S /GoTo /D [0 /Fit]".into() });
+    }
+    content += "ET";
+    let resources = format!("/Font << /F1 {font} 0 R >>");
+    let pages = [&links[..], &[]].map(|links| page(&mut writer, parent, &resources, content.as_bytes(), links));
+    writer.finish(parent, &pages)
+}
+
+/// Good pages, and the third with 180,000 areas with round edges, as a large map has them. The memory of the process isn't
+/// enough for four tiles of it at once, and is for one.
+#[cfg(test)]
+pub fn heavy() -> Vec<u8> {
+    curved(180_000, "f")
+}
+
+/// Good pages, and the third with 60,000 curves. Drawing it takes a while.
 #[cfg(test)]
 pub fn map() -> Vec<u8> {
+    curved(60_000, "S")
+}
+
+#[cfg(test)]
+fn curved(count: u64, how: &str) -> Vec<u8> {
     let mut curves = String::from("0.2 w\n");
-    for at in 0..60_000_u64 {
+    for at in 0..count {
         let (x, y) = (at * 7919 % 560, at * 104_729 % 800);
-        curves += &format!("{x} {y} m {} {} {} {} {} {} c S\n", x + 9, y + 31, x + 27, y, x + 35, y + 40);
+        curves += &format!("{x} {y} m {} {} {} {} {} {} c {how}\n", x + 9, y + 31, x + 27, y, x + 35, y + 40);
     }
     let mut writer = Writer::default();
     let parent = writer.add("");

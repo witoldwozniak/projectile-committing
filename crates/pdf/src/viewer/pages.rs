@@ -1,5 +1,7 @@
 //! Draws a page: its paper, its tiles, what the search found and what is selected.
 
+use std::cell::Cell;
+
 use look::{Look, corner, motion, space, text};
 use reader_core::Rect;
 use rune::{El, Spring, Tx, col, el};
@@ -10,6 +12,10 @@ use super::tiles::{self, Colors, Shown, preview};
 use crate::address;
 use crate::process::End;
 use crate::wire::Tile;
+
+/// So many matches, places of the selection and links are drawn at once, on all pages together. Each is an element, and a
+/// frame has to be done in time. No ordinary text has that many on screen.
+pub const MOST: usize = 2_000;
 
 fn place(e: El, r: Rect) -> El {
     e.absolute(r.x0, r.y0).size(r.width(), r.height())
@@ -41,6 +47,7 @@ pub fn page<S: 'static>(
     viewer: &Viewer,
     key: &str,
     at: usize,
+    marks: &Cell<usize>,
     again: &(impl Fn(&mut S, usize) + Clone + 'static),
 ) -> El {
     let (view, zoom) = (&viewer.view, viewer.view.zoom());
@@ -68,22 +75,38 @@ pub fn page<S: 'static>(
         let key = format!("t{}-{:?}", tile.scale, tile.part);
         show(place(el().key(key), tiles::place(*tile, shown.size, zoom)), shown)
     }));
-    for (n, hit) in viewer.search.hits_on(at).iter().enumerate() {
-        let current = viewer.search.current == Some((at, n));
-        let color = if current { look.news.alpha(0.45) } else { look.waits.alpha(0.4) };
-        let mark = |rect: &Rect| place(el(), scaled(rect, zoom).inflate(1.0, 1.0)).fill(color).radius(2.0);
-        e = e.children(hit.iter().map(mark));
+    // What is out of sight isn't drawn, and of the rest only as much as there is time for.
+    let size = viewer.size.unwrap_or_default();
+    let sight = Rect::from_xywh(view.scroll[0] - rect.x0, view.scroll[1] - rect.y0, size[0], size[1]);
+    let sight = sight.inflate(size[0] * 0.5, size[1] * 0.5);
+    let drawn = |place: &Rect| {
+        let left = marks.get();
+        let drawn = left > 0 && place.inflate(1.0, 1.0).intersects(&sight);
+        marks.set(left - usize::from(drawn));
+        drawn
+    };
+    // The marked one comes first, so that it is always there.
+    let marked = viewer.search.current.filter(|(page, _)| *page == at).map(|(_, nth)| nth);
+    let hits = || viewer.search.hits_on(at);
+    let first = hits().filter(|(nth, _)| Some(*nth) == marked);
+    for (nth, hit) in first.chain(hits().filter(|(nth, _)| Some(*nth) != marked)) {
+        let color = if Some(nth) == marked { look.news.alpha(0.45) } else { look.waits.alpha(0.4) };
+        let mark = |rect: Rect| place(el(), rect.inflate(1.0, 1.0)).fill(color).radius(2.0);
+        e = e.children(hit.iter().map(|rect| scaled(rect, zoom)).filter(drawn).map(mark));
+        if marks.get() == 0 {
+            break;
+        }
     }
     if let Some(places) = viewer.selection.get(&at) {
-        let mark = |rect: &Rect| place(el(), scaled(rect, zoom)).fill(look.accent.alpha(0.35));
-        e = e.children(places.iter().map(mark));
+        let mark = |rect: Rect| place(el(), rect).fill(look.accent.alpha(0.35));
+        e = e.children(places.iter().map(|rect| scaled(rect, zoom)).filter(drawn).map(mark));
     }
     let read = viewer.read.get(&at);
     // For a screen reader. The pages themselves take the clicks.
-    e = e.children(read.into_iter().flat_map(|read| &read.links).enumerate().map(|(n, link)| {
+    e = e.children(read.into_iter().flat_map(|read| &read.links).enumerate().filter_map(|(n, link)| {
         let [x0, y0, x1, y1] = link.place;
-        let place = place(el(), scaled(&Rect::new(x0, y0, x1, y1), zoom));
-        place.key(format!("link-{n}")).role("link").label(address::says(link))
+        let there = Some(scaled(&Rect::new(x0, y0, x1, y1), zoom)).filter(drawn)?;
+        Some(place(el(), there).key(format!("link-{n}")).role("link").label(address::says(link)))
     }));
     let note = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text);

@@ -74,6 +74,14 @@ fn stays(to: &str, in_file: &str) -> bool {
     left.is_some()
 }
 
+/// A host, or the end of a very long one, which says whose it is. The same rule holds in the chat.
+fn end(host: &str) -> String {
+    const LONGEST: usize = 80;
+    let count = host.chars().count();
+    let last = || host.chars().skip(count - LONGEST).collect::<String>();
+    if count <= LONGEST { host.to_owned() } else { format!("…{}", last()) }
+}
+
 fn decoded(path: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.bytes();
@@ -109,14 +117,14 @@ pub fn doubt(words: &str, leads: &Leads) -> Option<String> {
     let named = named(words);
     match (leads, named) {
         (Leads::Web { host, .. }, Some(named)) if bare(&named) != bare(host) => {
-            Some(format!("The text says {named}, but this link leads to {host}."))
+            Some(format!("The text says {}, but this link leads to {}.", end(&named), end(host)))
         }
         (Leads::Web { host, hides: true }, _) => {
-            Some(format!("This address is written so that it can be taken for another. It leads to {host}."))
+            Some(format!("This address is written so that it can be taken for another. It leads to {}.", end(host)))
         }
         (Leads::Web { .. }, _) => None,
-        (Leads::Mail, Some(named)) => Some(format!("The text says {named}, but this link writes a mail.")),
-        (Leads::File, Some(named)) => Some(format!("The text says {named}, but this link leads to a file.")),
+        (Leads::Mail, Some(named)) => Some(format!("The text says {}, but this link writes a mail.", end(&named))),
+        (Leads::File, Some(named)) => Some(format!("The text says {}, but this link leads to a file.", end(&named))),
         (Leads::Mail | Leads::File, None) => None,
     }
 }
@@ -137,7 +145,7 @@ pub fn wants(what: Wants) -> &'static str {
 /// Where a link leads, in words: the host first, because the rest of an address can be made to look like one.
 pub fn target(to: &To) -> String {
     match to {
-        To::Page { page, .. } => format!("Page {}", page + 1),
+        To::Page { page, .. } => format!("Page {}", page.saturating_add(1)),
         To::Before => "The page before".into(),
         To::Next => "The next page".into(),
         To::First => "The first page".into(),
@@ -145,7 +153,7 @@ pub fn target(to: &To) -> String {
         To::Back => "Back".into(),
         To::Forward => "Forward".into(),
         To::Address(address) => match leads(address, "") {
-            Some(Leads::Web { host, .. }) => format!("{host}  ·  {address}"),
+            Some(Leads::Web { host, .. }) => format!("{}  ·  {address}", end(&host)),
             // What it is made of can't be seen otherwise.
             _ => address.escape_debug().to_string(),
         },
@@ -241,6 +249,12 @@ mod tests {
     fn the_host_is_said_first() {
         let to = To::Address("https://bank.example@evil.example/".into());
         assert!(target(&to).starts_with("evil.example "));
+        let long = format!("https://bank.example.{}.evil.example/", "a".repeat(300));
+        let shown = target(&To::Address(long.clone()));
+        let host = shown.split("  ·  ").next().unwrap();
+        assert!(host.ends_with(".evil.example") && host.starts_with('…') && host.chars().count() == 81, "{host}");
+        let asked = doubt("https://bank.example", &leads(&long, "").unwrap()).unwrap();
+        assert!(asked.ends_with("a.evil.example."), "{asked}");
         assert!(target(&To::Address("a\u{202e}b".into())).contains("202e"));
     }
 }

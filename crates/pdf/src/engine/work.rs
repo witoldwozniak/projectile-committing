@@ -6,7 +6,7 @@ use reader_core::{
     RenderRequest, SearchOptions, Selection, TextPage, TextPos,
 };
 
-use crate::wire::{Link, Say, TILE, Tile, To, Wants, Why};
+use crate::wire::{LINKS, Link, MARKS, Say, TILE, Tile, To, Wants, Why};
 
 /// No page is this wide or tall, in points: a kilometer. Larger numbers can't be laid out.
 const LARGEST: f32 = 2_834_646.0;
@@ -45,7 +45,9 @@ pub fn draw(doc: &Document, tile: Tile) -> Option<(Say, Vec<u8>)> {
 
 pub fn page(doc: &Document, page: usize) -> Say {
     let words = doc.text_page(page).ok();
-    let links = doc.links(page).into_iter().map(|link| {
+    // One with a place that can't be is no link, and costs the others nothing.
+    let good = |place: &[f32; 4]| place.iter().all(|edge| edge.is_finite());
+    let links = doc.links(page).into_iter().filter(|link| good(&link.rect)).take(LINKS).map(|link| {
         let place = link.rect;
         let words = words.as_ref().map(|words| under(words, place)).unwrap_or_default();
         Link { place, to: to(link.target), words }
@@ -67,7 +69,7 @@ fn under(words: &TextPage, [x0, y0, x1, y1]: [f32; 4]) -> String {
 
 fn to(target: LinkTarget) -> To {
     match target {
-        LinkTarget::Page { page, top } => To::Page { page, top },
+        LinkTarget::Page { page, top } => To::Page { page, top: top.filter(|top| top.is_finite()) },
         LinkTarget::Uri(address) => To::Address(address),
         LinkTarget::Named(NamedAction::PrevPage) => To::Before,
         LinkTarget::Named(NamedAction::NextPage) => To::Next,
@@ -145,7 +147,8 @@ pub fn words(doc: &Document, selection: &Selection, page: usize) -> String {
 }
 
 fn flat(rects: Vec<Rect>) -> Vec<[f32; 4]> {
-    rects.into_iter().map(|rect| [rect.x0, rect.y0, rect.x1, rect.y1]).collect()
+    let rects = rects.into_iter().map(|rect| [rect.x0, rect.y0, rect.x1, rect.y1]);
+    rects.filter(|rect| rect.iter().all(|edge| edge.is_finite())).take(MARKS).collect()
 }
 
 /// Letters that people also write without their stroke, and that Unicode doesn't take apart as it does "é".
@@ -174,8 +177,9 @@ pub fn find(doc: &Document, query: &Query, page: usize) -> usize {
     doc.find_on_page(page, query, 0).map_or(0, |(count, _)| count)
 }
 
-pub fn marks(doc: &Document, query: &Query, page: usize) -> Vec<Vec<[f32; 4]>> {
+pub fn marks(doc: &Document, query: &Query, page: usize, first: usize) -> Vec<Vec<[f32; 4]>> {
     let matches = doc.find_on_page(page, query, usize::MAX).map(|(_, matches)| matches).unwrap_or_default();
-    let hits = doc.resolve_matches(page, &matches).unwrap_or_default();
+    let some = &matches[first.min(matches.len())..(first + MARKS).min(matches.len())];
+    let hits = doc.resolve_matches(page, some).unwrap_or_default();
     hits.into_iter().map(|hit| flat(hit.rects)).collect()
 }

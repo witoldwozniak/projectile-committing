@@ -82,6 +82,9 @@ plugin's folder in the server's `opencode.json`:
 - Favorite models are forgotten when the window closes, and a new conversation starts with OpenCode's default model.
 - The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
   Markdown file show only their description.
+- The viewer for PDFs, which the canvas doesn't use yet, reads each one in a process of its own. Only on Linux is that
+  process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
+  (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
 - A pane of code starts at its first line again after you looked at another conversation.
 - No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same

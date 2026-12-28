@@ -167,16 +167,20 @@ impl Viewer {
     /// Starts another process after one ended while it did `jobs`, without the page that is to blame.
     fn start_again(&mut self, end: End, jobs: &[Job]) -> Result<(), End> {
         let pages: BTreeSet<usize> = jobs.iter().filter_map(|job| job.page()).collect();
-        match (pages.len(), self.careful) {
+        // Several jobs at once need the memory of all of them, also when they are about one page.
+        let is_to_blame = pages.len() == 1 && (self.careful || end != End::Memory);
+        if end == End::NotStarted || jobs.contains(&Job::Open) {
             // Opening it ends the process now, or there is none.
-            _ if end == End::NotStarted || jobs.contains(&Job::Open) => return Err(end),
-            (1, _) => {
-                self.trouble.extend(pages.iter().map(|page| (*page, end)));
-                (self.careful, self.lost) = (false, false);
-            }
-            (_, false) => self.careful = true,
-            _ if self.lost => return Err(end),
-            _ => self.lost = true,
+            return Err(end);
+        } else if is_to_blame {
+            self.trouble.extend(pages.iter().map(|page| (*page, end)));
+            (self.careful, self.lost) = (false, false);
+        } else if !self.careful {
+            self.careful = true;
+        } else if self.lost {
+            return Err(end);
+        } else {
+            self.lost = true;
         }
         self.renew();
         Ok(())
@@ -197,8 +201,9 @@ impl Viewer {
         self.sync();
     }
 
-    /// Tries a page with trouble once more.
+    /// Tries a page with trouble once more, and nothing beside it.
     pub fn try_again(&mut self, page: usize) {
+        self.careful = true;
         self.trouble.remove(&page);
         self.tiles.retain(|tile, _| tile.page != page);
         self.renew();
@@ -250,14 +255,14 @@ impl Viewer {
             }
             Say::Copied(words) => self.copied = Some(words).filter(|words| !words.is_empty()),
             Say::Found { id, page, count } => {
-                page_there(page).filter(|()| count > 0)?;
-                let heard = self.search.found(id, page, count);
+                page_there(page)?;
+                let heard = self.search.found(id, page, count)?;
                 self.go_to_match(heard);
                 self.want_places();
             }
-            Say::Places { id, page, places } => {
+            Say::Places { id, page, first, places } => {
                 page_there(page)?;
-                let heard = self.search.placed(id, page, places.into_iter().map(rects).collect());
+                let heard = self.search.placed(id, page, first, places.into_iter().map(rects).collect());
                 self.go_to_match(heard);
             }
             Say::Searched { id, without } => self.search.searched(id, without),
@@ -884,7 +889,8 @@ pub fn view<S: 'static>(
         let get = get.clone();
         move |s: &mut S, page: usize| get(s).into_iter().for_each(|viewer| viewer.try_again(page))
     };
-    let world = world.children(seen.map(|page| pages::page::<S>(look, viewer, key, page, &again)));
+    let marks = std::cell::Cell::new(pages::MOST);
+    let world = world.children(seen.map(|page| pages::page::<S>(look, viewer, key, page, &marks, &again)));
     let focus = key.to_owned();
     let (size, wheel, magnify, drag, moved, left, pressed) =
         (get.clone(), get.clone(), get.clone(), get.clone(), get.clone(), get.clone(), get);
@@ -971,5 +977,87 @@ impl Viewer {
 
     pub fn process(&self) -> u32 {
         self.process.id.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn is_careful(&self) -> bool {
+        self.careful
+    }
+
+    /// Whether the place of the marked match is known.
+    pub fn is_marked(&self) -> bool {
+        self.search.current.is_some_and(|(page, marked)| self.search.hits_on(page).any(|(nth, _)| nth == marked))
+    }
+
+    /// How many matches, places of the selection and links it knows, on all pages.
+    pub fn knows(&self) -> [usize; 3] {
+        let pages = 0..self.pages();
+        [
+            pages.map(|page| self.search.hits_on(page).count()).sum(),
+            self.selection.values().map(Vec::len).sum(),
+            self.read.values().map(|read| read.links.len()).sum(),
+        ]
+    }
+}
+
+/// What a process says that was taken over.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewer() -> Viewer {
+        let bytes: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
+        let waker: Waker = Arc::new(|| {});
+        let process = Process::start(bytes.clone(), BTreeSet::new(), false, waker.clone());
+        let mut viewer = Viewer::new(process, bytes, vec![Size::new(595.0, 842.0); 3], None, waker);
+        viewer.resize([600.0, 800.0], 1.0);
+        viewer
+    }
+
+    fn drawn(tile: Tile, size: (u32, u32)) -> (Say, Vec<u8>) {
+        (Say::Tile { tile, size, color: None, cut: false }, vec![0; size.0 as usize * size.1 as usize * 4])
+    }
+
+    #[test]
+    fn a_tile_has_the_size_it_was_asked_in() {
+        let tile = |viewer: &Viewer| *viewer.drawing.iter().find(|tile| tile.part == Some((0, 0))).unwrap();
+        let mut good = viewer();
+        let wanted = tile(&good);
+        let (w, h) = tiles::largest(&good.view.layout, wanted);
+        let (say, bytes) = drawn(wanted, (w, h));
+        assert!(good.take(say, bytes).is_some());
+        assert!(good.tiles.contains_key(&wanted));
+        for size in [(w + 1, h), (w, h + 1), (4000, 4000), (0, h)] {
+            let mut viewer = viewer();
+            let (say, bytes) = drawn(wanted, size);
+            assert!(viewer.take(say, bytes).is_none(), "{size:?}");
+            assert!(viewer.tiles.is_empty());
+        }
+        let (say, bytes) = drawn(wanted, (w, h));
+        assert!(viewer().take(say, bytes[4..].to_vec()).is_none(), "with a pixel missing");
+    }
+
+    #[test]
+    fn a_tile_that_nobody_asked_for_is_not_kept() {
+        let mut viewer = viewer();
+        for nth in 0..1000 {
+            let tile = Tile { page: 2, scale: 100 + nth, part: Some((0, 0)) };
+            let (say, bytes) = drawn(tile, (8, 8));
+            assert!(viewer.take(say, bytes).is_some(), "one can be on its way when the view moves on");
+        }
+        assert!(viewer.tiles.is_empty());
+        let nowhere = drawn(Tile { page: 3, scale: 256, part: None }, (8, 8));
+        assert!(viewer.take(nowhere.0, nowhere.1).is_none(), "there is no such page");
+    }
+
+    #[test]
+    fn counts_that_can_not_be_are_refused() {
+        let mut viewer = viewer();
+        viewer.search("a");
+        let mut found = |page, count| viewer.take(Say::Found { id: 1, page, count }, Vec::new());
+        assert!(found(0, 7).is_some());
+        assert!(found(1, usize::MAX).is_none());
+        assert!(found(1, 0).is_none());
+        assert!(found(2, 5).is_some());
+        assert_eq!(viewer.matches(), (Some(0), 12));
     }
 }

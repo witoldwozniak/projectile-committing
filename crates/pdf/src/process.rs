@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,11 @@ use rune::Waker;
 
 use crate::limits;
 use crate::wire::{self, Ask, Job, Say};
+
+/// So many bytes may wait to be heard. A view needs far fewer, so a process that says more floods the window.
+const WAITING: usize = 192 << 20;
+/// More jobs than this at once aren't possible.
+const JOBS: usize = 16;
 
 /// Why a process ended that nobody ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +42,10 @@ pub enum Heard {
 }
 
 enum Event {
+    /// The window asked for something that is always answered.
+    Asked,
+    /// It said something.
+    Spoke,
     Began(Job),
     Ended(Job),
     /// Its pipe closed, or it said something that can't be.
@@ -48,7 +58,9 @@ enum Event {
 pub struct Process {
     asks: Sender<(Ask, Arc<[u8]>)>,
     events: Sender<Event>,
-    heard: Receiver<Heard>,
+    heard: Receiver<(Heard, usize)>,
+    /// How many bytes were said that nobody has heard yet.
+    waiting: Arc<AtomicUsize>,
     over: bool,
     /// The process, for tests.
     #[cfg(test)]
@@ -84,13 +96,17 @@ impl Process {
         asks.send((Ask::Open { without, careful }, bytes)).expect("the other end is here");
         #[cfg(test)]
         let id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let waiting = Arc::new(AtomicUsize::new(0));
         let watch = Watch {
+            waiting: waiting.clone(),
             limits: (open, page),
             events: events.clone(),
             tell,
             waker,
             #[cfg(test)]
             id: id.clone(),
+            #[cfg(test)]
+            becomes: tests::OTHER.with(|other| other.borrow().clone()),
         };
         // Starting a program takes a moment too.
         thread("pdf-watch", move || watch.run(asked, &happened));
@@ -98,6 +114,7 @@ impl Process {
             asks,
             events,
             heard,
+            waiting,
             over: false,
             #[cfg(test)]
             id,
@@ -109,6 +126,16 @@ impl Process {
     pub fn ask(&self, ask: Ask) {
         #[cfg(test)]
         self.asked.set(self.asked.get() + 1);
+        let answered = match &ask {
+            Ask::Tiles(tiles) => !tiles.is_empty(),
+            Ask::Pages(pages) => !pages.is_empty(),
+            Ask::Select { .. } | Ask::Copy | Ask::Find { .. } => true,
+            // One about words from before isn't.
+            Ask::Open { .. } | Ask::Places { .. } | Ask::StopFinding => false,
+        };
+        if answered {
+            self.events.send(Event::Asked).ok();
+        }
         // When it has ended, that is what is heard next.
         self.asks.send((ask, Arc::default())).ok();
     }
@@ -119,7 +146,10 @@ impl Process {
             return None;
         }
         let heard = match self.heard.try_recv() {
-            Ok(heard) => heard,
+            Ok((heard, bytes)) => {
+                self.waiting.fetch_sub(bytes, Ordering::Relaxed);
+                heard
+            }
             Err(TryRecvError::Empty) => return None,
             // The watching thread always says how it ended. If it couldn't, the thread itself failed.
             Err(TryRecvError::Disconnected) => Heard::Ended(End::Failed, Vec::new()),
@@ -148,6 +178,13 @@ const VARIABLES: [&str; 8] = [
 
 /// The program that becomes the process: this one.
 fn program() -> std::io::Result<Command> {
+    program_as(
+        #[cfg(test)]
+        "reader",
+    )
+}
+
+fn program_as(#[cfg(test)] becomes: &str) -> std::io::Result<Command> {
     // An update can have replaced the file of a program that runs. On Linux this name still leads to it.
     let linux = cfg!(target_os = "linux").then(|| "/proc/self/exe".into());
     let mut program = Command::new(linux.map_or_else(std::env::current_exe, Ok)?);
@@ -156,27 +193,32 @@ fn program() -> std::io::Result<Command> {
     program.arg(crate::engine::ARGUMENT);
     // The program of the tests runs one of them, which becomes the process.
     #[cfg(test)]
-    program.args(["process::tests::becomes_the_process", "--exact", "--nocapture"]).env(tests::BECOMES, "1");
+    program.args(["process::tests::becomes_the_process", "--exact", "--nocapture"]).env(tests::BECOMES, becomes);
     Ok(program)
 }
 
 struct Watch {
     limits: (Duration, Duration),
     events: Sender<Event>,
-    tell: Sender<Heard>,
+    tell: Sender<(Heard, usize)>,
+    waiting: Arc<AtomicUsize>,
     waker: Waker,
     #[cfg(test)]
     id: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(test)]
+    becomes: Option<String>,
 }
 
 impl Watch {
     fn say(&self, heard: Heard) {
         // The document may be closed by now.
-        self.tell.send(heard).ok();
+        self.tell.send((heard, 0)).ok();
         (self.waker)();
     }
 
     fn run(self, asked: Receiver<(Ask, Arc<[u8]>)>, happened: &Receiver<Event>) {
+        #[cfg(test)]
+        let program = || program_as(self.becomes.as_deref().unwrap_or("reader"));
         let started = program().and_then(|mut program| {
             program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         });
@@ -199,26 +241,42 @@ impl Watch {
             }
         });
         let from = process.stdout.take().expect("it has a pipe");
-        let (events, tell, waker) = (self.events.clone(), self.tell.clone(), self.waker.clone());
+        let ear = Ear {
+            events: self.events.clone(),
+            tell: self.tell.clone(),
+            waiting: self.waiting.clone(),
+            waker: self.waker.clone(),
+        };
         thread("pdf-hear", move || {
             let mut from = BufReader::with_capacity(1 << 16, from);
-            if let Err(problem) = listen(&mut from, &events, &tell, &waker) {
+            if let Err(problem) = ear.listen(&mut from) {
                 eprintln!("The process for a PDF said something that can't be: {problem}");
             }
-            events.send(Event::Over).ok();
+            ear.events.send(Event::Over).ok();
         });
         let errors = process.stderr.take().expect("it has a pipe");
         let (say_last, last) = channel();
         thread("pdf-errors", move || drop(say_last.send(end_of(errors))));
 
         let mut doing = HashMap::from([(Job::Open, Instant::now() + self.limits.0)]);
+        // Until when it has to say something, when it was asked and does nothing.
+        let mut silent: Option<Instant> = None;
         let (end, jobs) = loop {
-            let next = doing.values().min().map(|until| until.saturating_duration_since(Instant::now()));
+            let next =
+                doing.values().min().copied().or(silent).map(|until| until.saturating_duration_since(Instant::now()));
             let event = match next {
                 Some(left) => happened.recv_timeout(left),
                 None => happened.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match event {
+                Ok(Event::Asked) => drop(silent.get_or_insert(Instant::now() + self.limits.1)),
+                Ok(Event::Spoke) => silent = None,
+                // More than it has threads for.
+                Ok(Event::Began(_)) if doing.len() > JOBS => {
+                    kill(&mut process);
+                    process.wait().ok();
+                    break (End::Failed, Vec::new());
+                }
                 Ok(Event::Began(job)) => {
                     let limit = if job == Job::Open { self.limits.0 } else { self.limits.1 };
                     doing.insert(job, Instant::now() + limit);
@@ -237,12 +295,13 @@ impl Watch {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
-                    let Some(slow) = doing.iter().find(|(_, until)| **until <= now).map(|(job, _)| *job) else {
+                    let slow = doing.iter().find(|(_, until)| **until <= now).map(|(job, _)| *job);
+                    if slow.is_none() && !(doing.is_empty() && silent.is_some_and(|until| until <= now)) {
                         continue;
-                    };
+                    }
                     kill(&mut process);
                     process.wait().ok();
-                    break (End::Slow, vec![slow]);
+                    break (End::Slow, slow.into_iter().collect());
                 }
             }
         };
@@ -255,27 +314,39 @@ fn kill(process: &mut Child) {
     process.kill().ok();
 }
 
-/// Passes on what the process says, until its pipe closes.
-fn listen(from: &mut impl BufRead, events: &Sender<Event>, tell: &Sender<Heard>, waker: &Waker) -> std::io::Result<()> {
-    if !greeted(from)? {
-        return Ok(());
-    }
-    while let Some((say, bytes)) = wire::hear(from)? {
-        match say {
-            Say::Begins(job) => drop(events.send(Event::Began(job))),
-            Say::Ends(job) => drop(events.send(Event::Ended(job))),
-            Say::Failed(job) => {
-                events.send(Event::Ended(job)).ok();
-                tell.send(Heard::Say(say, bytes)).ok();
-                waker();
-            }
-            say => {
-                tell.send(Heard::Say(say, bytes)).ok();
-                waker();
+/// Listens to the process.
+struct Ear {
+    events: Sender<Event>,
+    tell: Sender<(Heard, usize)>,
+    waiting: Arc<AtomicUsize>,
+    waker: Waker,
+}
+
+impl Ear {
+    /// Passes on what it says, until its pipe closes.
+    fn listen(&self, from: &mut impl BufRead) -> std::io::Result<()> {
+        if !greeted(from)? {
+            return Ok(());
+        }
+        while let Some((say, bytes, length)) = wire::hear(from)? {
+            self.events.send(Event::Spoke).ok();
+            match say {
+                Say::Begins(job) => drop(self.events.send(Event::Began(job))),
+                Say::Ends(job) => drop(self.events.send(Event::Ended(job))),
+                say => {
+                    if let Say::Failed(job) = say {
+                        self.events.send(Event::Ended(job)).ok();
+                    }
+                    if self.waiting.fetch_add(length, Ordering::Relaxed) + length > WAITING {
+                        return Err(std::io::Error::other("more than anybody can hear"));
+                    }
+                    self.tell.send((Heard::Say(say, bytes), length)).ok();
+                    (self.waker)();
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Reads up to the greeting. Returns whether it came.
@@ -323,7 +394,22 @@ pub mod tests {
     #[test]
     fn becomes_the_process() {
         match std::env::var(BECOMES).as_deref() {
-            Ok("probe") => probe(),
+            #[cfg(target_os = "linux")]
+            Ok("probe") => probe::run(),
+            #[cfg(target_os = "linux")]
+            Ok("old kernel") => {
+                probe::without_landlock();
+                crate::engine::read_for_the_window();
+            }
+            Ok("silent") => {
+                use std::io::Write;
+                std::io::stdout().write_all(wire::HELLO).unwrap();
+                let (job, sizes) = (Job::Open, vec![[595.0, 842.0]]);
+                for say in [Say::Begins(job), Say::Ends(job), Say::Opened(sizes)] {
+                    wire::write(&mut std::io::stdout(), &say, &[]).unwrap();
+                }
+                std::thread::sleep(Duration::from_secs(60));
+            }
             Ok(_) => assert_eq!(crate::engine::read_for_the_window(), std::process::ExitCode::SUCCESS),
             Err(_) => return,
         }
@@ -331,54 +417,155 @@ pub mod tests {
     }
 
     /// Tries what the process may not do, from a thread as the engine would.
-    fn probe() {
-        crate::engine::take_limits().unwrap();
-        let tried = std::thread::spawn(|| {
-            let refused = |what: &str, result: std::io::Result<()>| {
-                let problem = result.expect_err(what);
-                assert_eq!(problem.kind(), std::io::ErrorKind::PermissionDenied, "{what}: {problem}");
-            };
-            refused("the network", std::net::TcpStream::connect("127.0.0.1:9").map(drop));
-            refused("another name", std::net::UdpSocket::bind("127.0.0.1:0").map(drop));
-            #[cfg(target_os = "linux")]
-            refused("a socket", {
-                // SAFETY: it only takes numbers.
-                let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-                if socket < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
-            });
-            refused("a program", Command::new("/bin/true").status().map(drop));
-            if std::env::var_os("LANDLOCK").is_some() {
+    #[cfg(target_os = "linux")]
+    mod probe {
+        use std::collections::BTreeMap;
+        use std::io::{Error, ErrorKind};
+        use std::process::Command;
+
+        use seccompiler::SeccompAction;
+
+        use crate::engine::linux;
+
+        fn refused(what: &str, result: std::io::Result<()>) {
+            let problem = result.expect_err(what);
+            assert_eq!(problem.kind(), ErrorKind::PermissionDenied, "{what}: {problem}");
+        }
+
+        /// The error of a call to the system that failed.
+        fn call(result: libc::c_long) -> std::io::Result<()> {
+            if result < 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        }
+
+        pub fn run() {
+            let window: i32 = std::env::var("WINDOW").unwrap().parse().unwrap();
+            let secret = std::env::var("SECRET").unwrap();
+            linux::alone().unwrap();
+            // SAFETY: it only takes a number.
+            assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 0, "other programs can look in");
+            // As a window could leave something open.
+            // SAFETY: it only takes numbers.
+            let left = unsafe { libc::dup2(1, 40) };
+            assert_eq!(left, 40);
+            assert!(crate::engine::take_limits().is_ok());
+            let tried = std::thread::spawn(move || {
+                refused("the network", std::net::TcpStream::connect("127.0.0.1:9").map(drop));
+                refused("another name", std::net::UdpSocket::bind("127.0.0.1:0").map(drop));
+                refused("a program", Command::new("/bin/true").status().map(drop));
+                refused("a file of the user", std::fs::read(&secret).map(drop));
+                refused("writing a file", std::fs::write(&secret, "x"));
                 refused(
-                    "a file of the user",
-                    std::fs::read(env!("CARGO_MANIFEST_DIR").to_owned() + "/Cargo.toml").map(drop),
+                    "emptying a file",
+                    std::fs::OpenOptions::new().write(true).truncate(true).open(&secret).map(drop),
                 );
-                refused("writing", std::fs::write("/tmp/pdf-probe", "x"));
+                refused("deleting a file", std::fs::remove_file(&secret));
+                refused("a new file", std::fs::write(format!("{secret}.new"), "x"));
+                refused("the window's variables", std::fs::read(format!("/proc/{window}/environ")).map(drop));
+                refused("the window's memory", std::fs::File::open(format!("/proc/{window}/mem")).map(drop));
+                let apart = libc::CLONE_NEWUSER | libc::SIGCHLD;
+                let shared = libc::MAP_SHARED | libc::MAP_ANONYMOUS;
+                // SAFETY: none of them is let through, and those that would make a process end it at once.
+                unsafe {
+                    refused("a socket", call(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0).into()));
+                    refused("a signal to the window", call(libc::kill(window, 0).into()));
+                    refused("a signal to a thread of it", call(libc::syscall(libc::SYS_tgkill, window, window, 0)));
+                    for flags in [libc::SIGCHLD, apart] {
+                        let made = libc::syscall(libc::SYS_clone, flags, 0, 0, 0, 0);
+                        if made == 0 {
+                            libc::_exit(0);
+                        }
+                        refused("another process", call(made));
+                    }
+                    // Its arguments can't be looked at, so it isn't there for anybody.
+                    let made = libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0);
+                    assert_eq!((made, Error::last_os_error().raw_os_error()), (-1, Some(libc::ENOSYS)));
+                    let memory = libc::mmap(std::ptr::null_mut(), 1 << 20, libc::PROT_WRITE, shared, -1, 0);
+                    refused(
+                        "shared memory",
+                        if memory == libc::MAP_FAILED { Err(Error::last_os_error()) } else { Ok(()) },
+                    );
+                    refused("a file in memory", call(libc::syscall(libc::SYS_memfd_create, c"x".as_ptr(), 0)));
+                    refused("a queue", call(libc::syscall(libc::SYS_io_uring_setup, 1, 0)));
+                    // A call that nobody thought of costs an error and not the document.
+                    refused("a call of tomorrow", call(libc::syscall(9999)));
+                    let closed = call(libc::write(40, b"x".as_ptr().cast(), 1).try_into().unwrap());
+                    assert_eq!(closed.unwrap_err().raw_os_error(), Some(libc::EBADF), "what the window left open");
+                }
+                // Every test has variables of Cargo.
+                assert!(std::env::vars_os().all(|(name, _)| !name.to_string_lossy().starts_with("CARGO")), "variables");
+                std::fs::read_dir("/usr").expect("fonts are there");
+                let mut much: Vec<u8> = Vec::new();
+                much.try_reserve_exact(2 << 30).expect_err("two GiB are too much");
+                much.try_reserve_exact(200 << 20).expect("200 MiB aren't");
+            });
+            if tried.join().is_err() {
+                std::process::exit(1);
             }
-            // Every test has variables of Cargo.
-            assert!(std::env::vars_os().all(|(name, _)| !name.to_string_lossy().starts_with("CARGO")), "no variables");
-            std::fs::read_dir("/usr").expect("fonts are there");
-            let mut much: Vec<u8> = Vec::new();
-            much.try_reserve_exact(2 << 30).expect_err("two GiB are too much");
-            much.try_reserve_exact(200 << 20).expect("200 MiB aren't");
-        });
-        if tried.join().is_err() {
-            std::process::exit(1);
+        }
+
+        /// Makes the kernel one that knows nothing of Landlock.
+        pub fn without_landlock() {
+            let calls =
+                [libc::SYS_landlock_create_ruleset, libc::SYS_landlock_add_rule, libc::SYS_landlock_restrict_self];
+            let rules = BTreeMap::from(calls.map(|call| (call, Vec::new())));
+            linux::filter(rules, SeccompAction::Allow, SeccompAction::Errno(libc::ENOSYS as u32)).unwrap();
+        }
+    }
+
+    fn other(what: &str, limit: Duration) -> Process {
+        let waker: Waker = Arc::new(|| {});
+        with_other(what, || Process::with(limit, limit, Arc::from(&b"%PDF"[..]), BTreeSet::new(), false, waker))
+    }
+
+    /// Every process that `act` starts is something else than the reader.
+    pub fn with_other<T>(what: &str, act: impl FnOnce() -> T) -> T {
+        OTHER.with(|other| *other.borrow_mut() = Some(what.to_owned()));
+        let done = act();
+        OTHER.with(|other| *other.borrow_mut() = None);
+        done
+    }
+
+    thread_local!(pub static OTHER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) });
+
+    fn next(process: &mut Process) -> Heard {
+        let started = Instant::now();
+        loop {
+            if let Some(heard) = process.hear() {
+                return heard;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "it says something");
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_process_reaches_neither_the_network_nor_files_nor_programs() {
+    fn the_process_is_shut_in() {
+        let secret = std::env::temp_dir().join(format!("pdf-secret-{}", std::process::id()));
+        std::fs::write(&secret, "secret").unwrap();
         let mut probe = program().unwrap();
-        probe.env(BECOMES, "probe");
-        // Not every kernel has it, and the process goes on without it.
-        // SAFETY: it asks for a number.
-        let landlock = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) } > 0;
-        if landlock {
-            probe.env("LANDLOCK", "1");
-        }
+        probe.env(BECOMES, "probe").env("SECRET", &secret).env("WINDOW", std::process::id().to_string());
         let probed = probe.output().unwrap();
+        let kept = std::fs::read(&secret);
+        std::fs::remove_file(&secret).ok();
         assert!(probed.status.success(), "{}", String::from_utf8_lossy(&probed.stderr));
+        assert_eq!(kept.unwrap(), b"secret");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_read_where_the_process_can_not_be_shut_in() {
+        let mut process = other("old kernel", Duration::from_secs(5));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Refused(wire::Why::Unprotected), _)));
+        assert!(matches!(next(&mut process), Heard::Ended(..)));
+    }
+
+    #[test]
+    fn a_process_that_is_asked_and_never_begins_is_ended() {
+        let mut process = other("silent", Duration::from_millis(400));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Opened(_), _)));
+        process.ask(Ask::Pages(vec![0]));
+        assert!(matches!(next(&mut process), Heard::Ended(End::Slow, jobs) if jobs.is_empty()));
     }
 
     /// A window that is killed can't end anything, but its pipes close.
@@ -398,14 +585,55 @@ pub mod tests {
         }
     }
 
+    fn ear() -> (Ear, Receiver<(Heard, usize)>) {
+        let ((events, _), (tell, heard)) = (channel(), channel());
+        let waiting = Arc::new(AtomicUsize::new(0));
+        (Ear { events, tell, waiting, waker: Arc::new(|| {}) }, heard)
+    }
+
     #[test]
     fn nonsense_from_the_process_ends_it() {
-        let (events, tell) = (channel(), channel());
-        let hear = |bytes: Vec<u8>| listen(&mut &bytes[..], &events.0, &tell.0, &(Arc::new(|| {}) as Waker));
+        let hear = |bytes: Vec<u8>| ear().0.listen(&mut &bytes[..]);
         let after = |more: &[u8]| [wire::HELLO, more].concat();
         assert!(hear(after(&[0xff; 8])).is_err(), "a message longer than any");
         assert!(hear(after(b"\x02\0\0\0\0\0\0\0{}")).is_err(), "no message");
         assert!(hear(vec![b'x'; 1 << 17]).is_err(), "no greeting");
         assert!(hear([b"what a library prints\n", wire::HELLO].concat()).is_ok());
+    }
+
+    #[test]
+    fn a_flood_from_the_process_ends_it() {
+        let mut one = Vec::new();
+        let tile = wire::Tile { page: 0, scale: 256, part: Some((0, 0)) };
+        let say = Say::Tile { tile, size: (512, 512), color: None, cut: false };
+        wire::write(&mut one, &say, &vec![0; 1 << 20]).unwrap();
+        let flood = |count: usize| {
+            let (ear, heard) = ear();
+            let mut from = std::io::BufReader::new(wire::HELLO.chain(Again { what: &one, count, at: 0 }));
+            (ear.listen(&mut from), heard.try_iter().count())
+        };
+        assert!(flood(100).0.is_ok(), "a view can need so much");
+        let (ended, heard) = flood(100_000);
+        assert!(ended.is_err() && heard < 200, "{heard} MiB came through");
+    }
+
+    /// The same bytes `count` times.
+    struct Again<'a> {
+        what: &'a [u8],
+        count: usize,
+        at: usize,
+    }
+
+    impl Read for Again<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.at == self.what.len() {
+                (self.at, self.count) = (0, self.count - 1);
+            }
+            let left = if self.count == 0 { &[] } else { &self.what[self.at..] };
+            let count = left.len().min(into.len());
+            into[..count].copy_from_slice(&left[..count]);
+            self.at += count;
+            Ok(count)
+        }
     }
 }

@@ -11,8 +11,14 @@ use serde::{Deserialize, Serialize};
 
 /// The first that the process writes. What a library prints before it is skipped.
 pub const HELLO: &[u8] = b"\0the engine is here\0";
-/// Nothing that is said is longer than this, so nonsense is seen as such.
-const LONGEST: usize = 64 << 20;
+/// Nothing that the engine says is longer than this, in JSON and in bytes. The text of a whole book fits, and so does the
+/// largest tile.
+const LONGEST: (usize, usize) = (32 << 20, 4 << 20);
+/// So many matches of a page, and so many places of the selection on it, are told where they are. A page of ordinary text
+/// has fewer. The window makes an element of each, and a file can have any number.
+pub const MARKS: usize = 1_000;
+/// So many links of a page are told.
+pub const LINKS: usize = 2_000;
 /// The side of a tile, in pixels.
 pub const TILE: u32 = 512;
 
@@ -77,10 +83,11 @@ pub enum Ask {
         words: String,
         from: usize,
     },
-    /// Where the matches of this page are.
+    /// Where the matches of this page are, at most [`MARKS`] of them, and among them the one at `around`.
     Places {
         id: u64,
         page: usize,
+        around: usize,
     },
     StopFinding,
 }
@@ -156,6 +163,8 @@ pub enum Why {
     /// It is locked in a way that can't be undone, or its key is damaged.
     Key,
     TooWide,
+    /// The process can't be shut in on this system, so it read nothing.
+    Unprotected,
 }
 
 /// What the engine says.
@@ -195,10 +204,11 @@ pub enum Say {
         page: usize,
         count: usize,
     },
-    /// For each match, where it is.
+    /// Where the matches from `first` on are.
     Places {
         id: u64,
         page: usize,
+        first: usize,
         places: Vec<Vec<[f32; 4]>>,
     },
     /// All pages were searched, but for so many.
@@ -219,7 +229,10 @@ pub fn write(to: &mut impl Write, message: &impl Serialize, bytes: &[u8]) -> io:
 }
 
 /// The next message, or `None` when the other side has ended. `longest` is the most that the two parts may have.
-pub fn read<T: DeserializeOwned>(from: &mut impl Read, longest: Option<usize>) -> io::Result<Option<(T, Vec<u8>)>> {
+pub fn read<T: DeserializeOwned>(
+    from: &mut impl Read,
+    longest: Option<(usize, usize)>,
+) -> io::Result<Option<(T, Vec<u8>)>> {
     let mut lengths = [0; 8];
     match from.read_exact(&mut lengths) {
         Err(end) if end.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -227,7 +240,7 @@ pub fn read<T: DeserializeOwned>(from: &mut impl Read, longest: Option<usize>) -
     }
     let [a, b, c, d, e, f, g, h] = lengths;
     let (json, bytes) = (u32::from_le_bytes([a, b, c, d]) as usize, u32::from_le_bytes([e, f, g, h]) as usize);
-    if json.max(bytes) > longest.unwrap_or(usize::MAX) {
+    if longest.is_some_and(|longest| json > longest.0 || bytes > longest.1) {
         return Err(io::Error::other(format!("a message of {json} and {bytes} bytes")));
     }
     let mut part = |length: usize| {
@@ -238,7 +251,24 @@ pub fn read<T: DeserializeOwned>(from: &mut impl Read, longest: Option<usize>) -
     Ok(Some((serde_json::from_slice(&json)?, bytes)))
 }
 
-/// [`read`] for what the engine says.
-pub fn hear(from: &mut impl Read) -> io::Result<Option<(Say, Vec<u8>)>> {
-    read(from, Some(LONGEST))
+/// [`read`] for what the engine says, and about how much memory that takes.
+pub fn hear(from: &mut impl Read) -> io::Result<Option<(Say, Vec<u8>, usize)>> {
+    let mut counted = Counted { from, bytes: 0 };
+    let Some((say, bytes)) = read(&mut counted, Some(LONGEST))? else { return Ok(None) };
+    // Lists of lists take several times as much as their JSON.
+    let length = bytes.len() + (counted.bytes - bytes.len()) * 8;
+    Ok(Some((say, bytes, length)))
+}
+
+struct Counted<'a, R> {
+    from: &'a mut R,
+    bytes: usize,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = self.from.read(into)?;
+        self.bytes += count;
+        Ok(count)
+    }
 }
