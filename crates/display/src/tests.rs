@@ -438,6 +438,35 @@ fn wide_tables_scroll_sideways() {
 }
 
 #[test]
+fn long_lines_of_code_in_a_document_scroll_to_their_end() {
+    let line = (1..=60).map(|at| format!("step_{at}")).collect::<Vec<_>>().join(" + ");
+    let mut stage = one(Look::dark(), a("docs/guide.md"));
+    arrives(&mut stage, "docs/guide.md", format!("```rust\n{line}\n```\n").as_bytes(), "2");
+    let mut page = drawn(stage, LONE);
+    let across = |page: &Runtime<Window>| {
+        let tree = page.accessibility_tree();
+        let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+        let above: HashMap<_, _> =
+            tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or(node.value()).is_some_and(|words| words.contains("step_60")))
+            .expect("it is drawn");
+        let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+        node.bounds().unwrap().x1 + around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[4])).sum::<f64>()
+    };
+    let width = f64::from(LONE.0);
+    assert!(across(&page) > width, "the line is longer than the display");
+    for _ in 0..60 {
+        page.wheel_xy(300.0, 118.0, -200.0, 0.0);
+        page.frame(1.0 / 60.0);
+    }
+    (0..30).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(across(&page) < width, "its end is at {}", across(&page));
+}
+
+#[test]
 fn a_narrow_page_keeps_its_reason_whole() {
     for (width, below) in [(460.0, true), (740.0, false)] {
         let page = drawn(project_page(Look::dark()), (width, 700.0));
@@ -488,12 +517,25 @@ fn addresses_are_kept_without_what_lets_somebody_in() {
         "c%6Fde",
         "user[password]",
         "X-Amz-Signature",
+        "sessionid",
+        "ASP.NET_SessionId",
+        "clientsecret",
+        "client_secret",
+        "passcode",
+        "pin",
+        "credentials",
+        "passphrase",
+        "code_verifier",
+        "invite",
     ] {
         for before in ["a?", "a?page=2&", "a#", "a;", "a#/b?"] {
             assert_eq!(kept(&format!("{before}{name}=1")), None, "{before}{name}");
         }
     }
     assert_eq!(kept("a;jsessionid=1?page=2"), None);
+    assert_eq!(kept("a?next=%2Fin%3Ftoken%3D1&page=2").as_deref(), Some("https://example.org/a?page=2"));
+    let named = without_secrets("https://me:lamp@example.org/@keeper?page=2");
+    assert_eq!(named.as_deref(), Some("https://example.org/@keeper?page=2"));
     assert_eq!(kept("a?%zz=1"), None, "it can't be read");
 }
 

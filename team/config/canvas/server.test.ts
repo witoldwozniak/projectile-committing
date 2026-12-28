@@ -47,7 +47,8 @@ test("what can't be done is refused with its reason", async () => {
 })
 
 test("a page of the project gets a file that agents may read, and no other", async () => {
-	expect(await rpc("beside", { path: "plan.md" })).toEqual({ status: 200, body: { output: { data: btoa("# Plan") } } })
+	writeFileSync(join(server.home, "plan.css"), "p {}")
+	expect(await rpc("beside", { path: "plan.css" })).toEqual({ status: 200, body: { output: { data: btoa("p {}") } } })
 	writeFileSync(join(server.home, ".env"), "secret")
 	for (const [path, why] of [["gone.css", "There is no file"], [".env", "A page doesn't get"], ["/etc/hostname", "outside the project"]]) {
 		const { status, body } = await rpc("beside", { path })

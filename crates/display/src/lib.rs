@@ -344,7 +344,7 @@ fn leads_to_the_web(address: &str) -> bool {
 /// itself can't be told either, and stays.
 #[cfg(not(target_arch = "wasm32"))]
 fn without_secrets(address: &str) -> Option<String> {
-    const NAMES: [&str; 21] = [
+    const NAMES: &[&str] = &[
         "code",
         "token",
         "secret",
@@ -366,6 +366,16 @@ fn without_secrets(address: &str) -> Option<String> {
         "magic",
         "passwd",
         "credential",
+        "credentials",
+        "sessionid",
+        "aspsessionid",
+        "clientsecret",
+        "passcode",
+        "pin",
+        "passphrase",
+        "verifier",
+        "invite",
+        "tokens",
     ];
     /// Longer than a name or a number of something.
     const LONG: usize = 32;
@@ -373,6 +383,11 @@ fn without_secrets(address: &str) -> Option<String> {
         let words = name.split(|letter: char| !letter.is_ascii_alphanumeric());
         words.into_iter().any(|word| NAMES.contains(&word) || word.ends_with("token") || word.ends_with("key"))
     };
+    // A name and a password before the site.
+    let (scheme, rest) = address.split_once("://")?;
+    let (site, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let site = site.rsplit_once('@').map_or(site, |(_, site)| site);
+    let address = &format!("{scheme}://{site}{rest}");
     let mut kept = String::new();
     for part in address.split_inclusive(['?', '#', '&', ';']) {
         let (part, end) = match part.char_indices().next_back() {
@@ -386,7 +401,7 @@ fn without_secrets(address: &str) -> Option<String> {
             return None;
         }
         let value = gate::decoded(value)?;
-        let leads_on = value.contains("://") && value.contains(['?', '#', ';']);
+        let leads_on = value.contains('=') || (value.contains("://") && value.contains(['?', '#', ';']));
         // A question without a name can be one long secret. Behind "#" it is a place on the page.
         let unnamed = !given && kept.ends_with(['?', '&', ';']) && part.len() > LONG;
         if !first && (value.len() > LONG || leads_on || unnamed) {
