@@ -24,8 +24,12 @@ impl Terminal {
         fs::write(folder.join(".envrc"), envrc).unwrap();
         let direnv = home.join("direnv");
         let log = "echo \"$* data=${XDG_DATA_HOME-usual}\" >> \"$HOME/log\"";
-        fs::write(&direnv, format!("#!/bin/sh\n{log}\n[ \"$1\" = allow ] || exit 0\ncd \"$2\"\n{meanwhile}\n"))
-            .unwrap();
+        let export = "[ \"$1\" = export ] && echo '{\"LAMP\":\"lit\"}' && echo 'direnv: export +LAMP' >&2 && exit";
+        fs::write(
+            &direnv,
+            format!("#!/bin/sh\n{log}\n{export}\n[ \"$1\" = allow ] || exit 0\ncd \"$2\"\n{meanwhile}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&direnv, fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", home.display(), std::env::var("PATH").unwrap());
         let child = Command::new("sh")
@@ -102,8 +106,9 @@ fn a_plain_file_is_allowed_where_the_plugin_looks_for_it() {
         "{said}"
     );
     terminal.answer("y");
-    assert_eq!(terminal.rest(), "the shell goes on\n");
-    assert_eq!(terminal.calls(), ["allow HERE data=usual"]);
+    let said = terminal.rest();
+    assert!(said.contains("Allowed. ") && said.contains("+LAMP\nthe shell goes on") && !said.contains("lit"), "{said}");
+    assert_eq!(terminal.calls(), ["allow HERE data=usual", "export json data=usual"]);
     let mut no = Terminal::start("no", "export LAMP=lit\n", "");
     no.asked();
     no.answer("");

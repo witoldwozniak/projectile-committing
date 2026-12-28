@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use host::{Beside, Host as _};
 use rune::{El, Tx};
 use tools::{Block, Differs, Run, SetupsFile, State, ToolsHost};
+use types::agents::DisplayRefusal;
 use types::{Command, Item, Refusal, Setups, Ticket, Update};
 
 use crate::app::App;
@@ -20,6 +21,8 @@ pub struct Part {
     /// The project of the page, by its folder. `None`: the page for all of them.
     pub home: Option<String>,
     writings: Vec<Writing>,
+    /// Waits for the display of this session to say whether it is there: without it, nobody would see the terminal.
+    runs: Option<(Ticket, String, Run)>,
 }
 
 /// A block on its way into a project's `AGENTS.md`.
@@ -44,13 +47,19 @@ enum Step {
 impl Part {
     pub fn new(folder: &std::path::Path) -> Part {
         let file = SetupsFile::read(folder.to_owned());
-        Part { state: State::default(), file, looked: None, home: None, writings: Vec::new() }
+        Part { state: State::default(), file, looked: None, home: None, writings: Vec::new(), runs: None }
     }
 
     /// Whether a block is on its way into a file.
     #[cfg(test)]
     pub fn writes(&self) -> bool {
         !self.writings.is_empty()
+    }
+
+    /// The question to the display that a terminal waits for.
+    #[cfg(test)]
+    pub fn waits_for(&self) -> Option<Ticket> {
+        self.runs.as_ref().map(|(ticket, ..)| *ticket)
     }
 
     /// What to say when the window opens, wherever the user is: until they decide, agents may do more than they think.
@@ -86,7 +95,7 @@ impl ToolsHost for App {
         said(self, kept);
     }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
-    fn terminal(&mut self, run: Run, tx: &mut Tx) {
+    fn terminal(&mut self, run: Run, _: &mut Tx) {
         let home = self.tools.home.clone().unwrap_or_else(|| self.home().to_owned());
         let open = self.info().filter(|_| self.home() == home).map(|session| session.id.clone());
         let latest = || self.store.conversations(&home).first().map(|session| session.id.clone());
@@ -94,14 +103,10 @@ impl ToolsHost for App {
             let why = "A terminal opens beside a conversation, and there is none in this project yet.";
             return self.say(format!("{why} Start one, or {}.", run.by_hand));
         };
-        let taken = |name: &str| {
-            self.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name))
-        };
-        let mut names = std::iter::once(run.name.clone()).chain((2..).map(|at| format!("{} {at}", run.name)));
-        let name = names.find(|name| !taken(name)).expect("there is always another number");
-        self.open(&session, tx);
-        self.ask(Command::StartTerminal { session, name: name.clone(), command: Some(run.command) });
-        self.show(Item::Terminal { name }, Beside::Tab, tx);
+        let directory = self.store.session(&session).map_or(home, |session| session.directory.clone());
+        let input = serde_json::json!({"session": session});
+        let read = Command::Display { session: session.clone(), directory, method: "read".into(), input };
+        self.tools.runs = Some((self.ask(read), session, run));
     }
     fn write(&mut self, home: &str, block: Block, text: String) {
         let ticket = self.ask(Command::Read { directory: home.to_owned(), path: AGENTS.into() });
@@ -122,8 +127,28 @@ pub fn view(s: &App) -> El {
     tools::view(s, s.tools.home.as_deref())
 }
 
+/// Opens the terminal once its display answered.
+fn open(s: &mut App, session: String, run: Run, answer: &Result<serde_json::Value, DisplayRefusal>, tx: &mut Tx) {
+    if *answer == Err(DisplayRefusal::NoPlugin) {
+        let why = "This server has no display, so a terminal can't be shown";
+        return s.say(format!("{why}. Add the display's plugin to it, or {}.", run.by_hand));
+    }
+    let taken =
+        |name: &str| s.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name));
+    let mut names = std::iter::once(run.name.clone()).chain((2..).map(|at| format!("{} {at}", run.name)));
+    let name = names.find(|name| !taken(name)).expect("there is always another number");
+    s.open(&session, tx);
+    s.ask(Command::StartTerminal { session, name: name.clone(), command: Some(run.command) });
+    s.show(Item::Terminal { name }, Beside::Tab, tx);
+}
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     tools::hear(s, update, tx);
+    if let Update::Display { ticket: Some(ticket), answer, .. } = update
+        && let Some((_, session, run)) = s.tools.runs.take_if(|(asked, ..)| asked == ticket)
+    {
+        return open(s, session, run, answer, tx);
+    }
     let ticket = match update {
         Update::File { ticket, .. } | Update::Written { ticket, .. } | Update::Refused { ticket, .. } => ticket,
         _ => return,
