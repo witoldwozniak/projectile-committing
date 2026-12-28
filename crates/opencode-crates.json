@@ -8,6 +8,5 @@
   { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box", "Approvals and questions"] },
   { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] },
   { "crate": "projectile-committing", "uses": "opencode-i18n", "until": ["Approvals and questions"] },
-  { "crate": "projectile-committing", "uses": "opencode-kernel", "until": ["Display"] },
   { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] }
 ]

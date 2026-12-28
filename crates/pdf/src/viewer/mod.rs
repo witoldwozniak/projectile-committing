@@ -1,0 +1,1076 @@
+//! The pages of a document: scrolled, zoomed, searched and selected. From Darkline's viewer (`crates/rune-view` and
+//! `crates/view-core` of <https://github.com/anomalyco/darkline> at `da0b75fa`, MIT or Apache 2.0), without its grid,
+//! spreads and page colors. The engine isn't here but in a process of its own, and this only believes what fits.
+
+mod camera;
+mod layout;
+mod nav;
+mod pages;
+mod search;
+mod tiles;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use look::{Look, motion};
+use reader_core::{Rect, Size};
+use rune::{
+    Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Phase, Pixels, PointerButton, PointerEvent, Tx, Waker,
+    WheelEvent, col, el,
+};
+
+pub use camera::Fit;
+use camera::{BAR_REVEAL, BAR_STRIP, Camera, fit_zoom_of};
+use layout::{Layout, MAX_ZOOM, MIN_ZOOM};
+use nav::History;
+pub use nav::Spot;
+use search::Search;
+use tiles::{Colors, Plan, Shown, plan, vis_key};
+
+use crate::process::{End, Heard, Process};
+use crate::wire::{Ask, Job, Link, Pick, Say, Tile, To};
+
+const ZOOM_STEPS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0];
+/// How far an arrow key scrolls.
+const STEP: f32 = 48.0;
+/// A pinch that rested this long has ended.
+const PINCH_REST: Duration = Duration::from_millis(60);
+/// So much is taken in between two frames. The rest waits for the next.
+const AT_ONCE: usize = 24;
+
+/// What was read of a page on screen.
+struct Read {
+    links: Vec<Link>,
+    /// Something on it is too large to be unpacked.
+    cut: bool,
+}
+
+pub struct Viewer {
+    process: Process,
+    /// To start another process when this one ends.
+    bytes: Arc<[u8]>,
+    waker: Waker,
+    /// The pages that ended a process, or that the engine can't do. Nothing on them is asked for.
+    trouble: BTreeMap<usize, End>,
+    /// The process does one job at a time, to find out which page ends it.
+    careful: bool,
+    /// A process ended in that way and no page was to blame.
+    lost: bool,
+    sizes: Arc<Vec<Size>>,
+    read: HashMap<usize, Read>,
+    /// The pages that are being read.
+    reading: BTreeSet<usize>,
+    /// For each page that was read, whether it is a picture without text.
+    pictures: HashMap<usize, bool>,
+    selected: bool,
+    /// Where the selection is on the pages on screen.
+    selection: HashMap<usize, Vec<Rect>>,
+    view: Camera,
+    search: Search,
+    tiles: HashMap<Tile, Shown>,
+    /// What was asked for and isn't here.
+    drawing: HashSet<Tile>,
+    /// Somebody sees it. Otherwise nothing is asked for.
+    seen: bool,
+    /// The size it is drawn in, once that is known.
+    size: Option<[f32; 2]>,
+    /// Pixels of the screen for one point.
+    scale: f32,
+    /// Where to begin once the size is known.
+    start: Option<Spot>,
+    /// Where the pointer was last while it drags the pages.
+    panning: Option<[f32; 2]>,
+    /// The link under the pointer.
+    over_link: Option<Link>,
+    history: History,
+    /// What the person copies, once the process has said it.
+    copied: Option<String>,
+}
+
+fn rects(places: Vec<[f32; 4]>) -> Vec<Rect> {
+    places.into_iter().map(|[x0, y0, x1, y1]| Rect::new(x0, y0, x1, y1)).collect()
+}
+
+impl Viewer {
+    /// Shows the document that `process` has opened from `bytes`, with pages of these `sizes`, from `start` on or from
+    /// its beginning.
+    pub fn new(process: Process, bytes: Arc<[u8]>, sizes: Vec<Size>, start: Option<Spot>, waker: Waker) -> Self {
+        assert!(!sizes.is_empty(), "a document without pages isn't shown");
+        Self {
+            process,
+            bytes,
+            waker,
+            trouble: BTreeMap::new(),
+            careful: false,
+            lost: false,
+            sizes: Arc::new(sizes),
+            read: HashMap::new(),
+            reading: BTreeSet::new(),
+            pictures: HashMap::new(),
+            selected: false,
+            selection: HashMap::new(),
+            view: Camera::new(),
+            search: Search::default(),
+            tiles: HashMap::new(),
+            drawing: HashSet::new(),
+            seen: true,
+            size: None,
+            scale: 1.0,
+            start,
+            panning: None,
+            over_link: None,
+            history: History::default(),
+            copied: None,
+        }
+    }
+
+    /// Runs before each frame. Returns whether something changed that is drawn, or why the document can't be shown any
+    /// more.
+    pub fn poll(&mut self, tx: &mut Tx) -> Result<bool, End> {
+        let mut changed = self.hear()?;
+        if let Some(words) = self.copied.take() {
+            tx.copy(words);
+        }
+        if let Some((at, _)) = self.view.pinch_at {
+            let left = PINCH_REST.saturating_sub(at.elapsed());
+            if left.is_zero() {
+                self.commit_pinch();
+                changed = true;
+            } else {
+                tx.wake_after(left);
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Takes in what the process said. Returns whether something changed.
+    fn hear(&mut self) -> Result<bool, End> {
+        for count in 0..AT_ONCE {
+            let Some(heard) = self.process.hear() else {
+                return Ok(count > 0);
+            };
+            match heard {
+                Heard::Ended(end, jobs) => self.start_again(end, &jobs)?,
+                Heard::Say(say, bytes) => {
+                    if self.take(say, bytes).is_none() {
+                        eprintln!("The process for a PDF said something that doesn't fit the document.");
+                        self.start_again(End::Failed, &[])?;
+                    }
+                }
+            }
+        }
+        (self.waker)();
+        Ok(true)
+    }
+
+    /// Starts another process after one ended while it did `jobs`, without the page that is to blame.
+    fn start_again(&mut self, end: End, jobs: &[Job]) -> Result<(), End> {
+        let pages: BTreeSet<usize> = jobs.iter().filter_map(|job| job.page()).collect();
+        // Several jobs at once need the memory of all of them, also when they are about one page.
+        let is_to_blame = pages.len() == 1 && (self.careful || end != End::Memory);
+        if end == End::NotStarted || jobs.contains(&Job::Open) {
+            // Opening it ends the process now, or there is none.
+            return Err(end);
+        } else if is_to_blame {
+            self.trouble.extend(pages.iter().map(|page| (*page, end)));
+            (self.careful, self.lost) = (false, false);
+        } else if !self.careful {
+            self.careful = true;
+        } else if self.lost {
+            return Err(end);
+        } else {
+            self.lost = true;
+        }
+        self.renew();
+        Ok(())
+    }
+
+    /// A process of its own again for the pages without trouble. What is on screen stays.
+    fn renew(&mut self) {
+        let without = self.trouble.keys().copied().collect();
+        self.process = Process::start(self.bytes.clone(), without, self.careful, self.waker.clone());
+        self.drawing.clear();
+        self.reading.clear();
+        // The selection was in the process.
+        (self.selected, self.selection) = (false, HashMap::new());
+        if self.search.goes_on() {
+            let words = self.search.words().to_owned();
+            self.search(&words);
+        }
+        self.sync();
+    }
+
+    /// Tries a page with trouble once more, and nothing beside it.
+    pub fn try_again(&mut self, page: usize) {
+        self.careful = true;
+        self.trouble.remove(&page);
+        self.tiles.retain(|tile, _| tile.page != page);
+        self.renew();
+    }
+
+    /// Takes in one thing that the process said. `None`: it doesn't fit the document.
+    fn take(&mut self, say: Say, bytes: Vec<u8>) -> Option<()> {
+        let pages = self.pages();
+        let page_there = |page: usize| (page < pages).then_some(());
+        match say {
+            // Of a process that was started again.
+            Say::Opened(sizes) => return (sizes.len() == pages).then_some(()),
+            Say::Refused(_) | Say::Begins(_) | Say::Ends(_) => return None,
+            Say::Failed(job) => {
+                let page = job.page()?;
+                page_there(page)?;
+                self.trouble.insert(page, End::Failed);
+                self.sync();
+            }
+            Say::Tile { tile, size, color, cut } => {
+                page_there(tile.page)?;
+                // One that isn't wanted any more is on its way sometimes.
+                if !self.drawing.remove(&tile) {
+                    return Some(());
+                }
+                let (w, h) = tiles::largest(&self.view.layout, tile);
+                let fits = (1..=w).contains(&size.0) && (1..=h).contains(&size.1);
+                let colors = match color {
+                    Some(color) if fits && bytes.is_empty() => Colors::one(color),
+                    None if fits && bytes.len() == size.0 as usize * size.1 as usize * 4 => {
+                        Colors::All(Pixels::from_rgba(size.0, size.1, bytes))
+                    }
+                    _ => return None,
+                };
+                self.tiles.insert(tile, Shown { size, colors, cut });
+                self.let_go();
+            }
+            Say::Page { page, links, picture, cut } => {
+                page_there(page)?;
+                self.pictures.insert(page, picture);
+                // One that was scrolled away in the meantime is read again when it comes back.
+                if self.reading.remove(&page) {
+                    self.read.insert(page, Read { links, cut });
+                }
+            }
+            Say::Selected { any, places } => {
+                self.selected = any;
+                self.selection = places.into_iter().map(|(page, places)| (page, rects(places))).collect();
+            }
+            Say::Copied(words) => self.copied = Some(words).filter(|words| !words.is_empty()),
+            Say::Found { id, page, count } => {
+                page_there(page)?;
+                let heard = self.search.found(id, page, count)?;
+                self.go_to_match(heard);
+                self.want_places();
+            }
+            Say::Places { id, page, first, places } => {
+                page_there(page)?;
+                let heard = self.search.placed(id, page, first, places.into_iter().map(rects).collect());
+                self.go_to_match(heard);
+            }
+            Say::Searched { id, without } => self.search.searched(id, without),
+        }
+        Some(())
+    }
+
+    fn go_to_match(&mut self, heard: search::Heard) {
+        if heard.first {
+            self.step_match(true);
+        }
+        if let (Some((page, top)), Some(size)) = (heard.place, self.size) {
+            self.view.go_to(page, Some(top), size, self.scale);
+            self.sync();
+        }
+    }
+
+    fn want_places(&mut self) {
+        for page in self.view.vis.first..self.view.vis.last {
+            self.search.want(&self.process, page);
+        }
+    }
+
+    /// Nobody sees it any more, or somebody does again. What was drawn stays, and nothing new is.
+    pub fn show(&mut self, seen: bool) {
+        self.seen = seen;
+        if seen {
+            if self.search.goes_on() {
+                let words = self.search.words().to_owned();
+                self.search(&words);
+            }
+            self.sync();
+            return;
+        }
+        self.drawing.clear();
+        self.reading.clear();
+        self.process.ask(Ask::Tiles(Vec::new()));
+        self.process.ask(Ask::Pages(Vec::new()));
+        if self.search.goes_on() {
+            self.process.ask(Ask::StopFinding);
+        }
+    }
+
+    /// Waits until everything that was asked for is there, for pictures and tests. Returns whether it came in time.
+    pub fn wait(&mut self, longest: Duration) -> bool {
+        let started = std::time::Instant::now();
+        while self.busy() {
+            if started.elapsed() > longest || self.hear().is_err() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
+    }
+
+    /// As if this page had ended its process, for a picture.
+    pub fn give_up(&mut self, page: usize, end: End) {
+        self.trouble.insert(page, end);
+        self.tiles.retain(|tile, _| tile.page != page);
+        self.sync();
+    }
+
+    /// As if the pointer were over this link, for a picture.
+    pub fn point_at(&mut self, link: Link) {
+        self.over_link = Some(link);
+    }
+
+    pub fn links_of(&self, page: usize) -> &[Link] {
+        self.read.get(&page).map_or(&[], |read| read.links.as_slice())
+    }
+
+    fn busy(&self) -> bool {
+        !self.drawing.is_empty() || !self.reading.is_empty() || self.search.goes_on() || self.search.looks_up()
+    }
+
+    // What it shows
+
+    pub fn pages(&self) -> usize {
+        self.sizes.len()
+    }
+
+    /// The size it is drawn in and the scale of the screen, once they are known.
+    pub fn room(&self) -> Option<([f32; 2], f32)> {
+        self.size.map(|size| (size, self.scale))
+    }
+
+    /// The page in view, from 0 on.
+    pub fn page(&self) -> usize {
+        self.size.map_or(0, |size| self.view.current_page(size))
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.view.zoom()
+    }
+
+    pub fn fit(&self) -> Fit {
+        self.view.fit
+    }
+
+    /// Where the view is, for a newer version of the same file.
+    pub fn spot(&self) -> Option<Spot> {
+        self.view.spot().or(self.start)
+    }
+
+    /// The match that is marked, from 0 on, and how many there are so far.
+    pub fn matches(&self) -> (Option<usize>, usize) {
+        (self.search.position(), self.search.total())
+    }
+
+    pub fn searching(&self) -> bool {
+        self.search.goes_on()
+    }
+
+    /// How many pages the search couldn't look into.
+    pub fn unsearched(&self) -> usize {
+        self.search.without
+    }
+
+    /// Whether every page that was seen so far is a picture without text.
+    pub fn is_scan(&self) -> bool {
+        !self.pictures.is_empty() && self.pictures.values().all(|picture| *picture)
+    }
+
+    pub fn over_link(&self) -> Option<&Link> {
+        self.over_link.as_ref()
+    }
+
+    // What the person does
+
+    /// The place it is drawn in changed. Returns whether it has to be drawn anew.
+    pub fn resize(&mut self, size: [f32; 2], scale: f32) -> bool {
+        if size[0] < 1.0 || size[1] < 1.0 || (self.size == Some(size) && self.scale == scale) {
+            return false;
+        }
+        let first = self.size.is_none();
+        let page = self.page();
+        let spot = self.spot();
+        (self.size, self.scale) = (Some(size), scale);
+        let sizes = self.sizes.clone();
+        if first {
+            let zoom = fit_zoom_of(&sizes, 0, self.view.fit, size).unwrap_or(1.0);
+            self.view.layout = Layout::new(sizes, zoom, size, scale);
+            self.view.centre_across(size);
+            self.view.apply_scroll(size, scale);
+            if let Some(start) = self.start.take() {
+                self.view.restore_spot(start, size, scale);
+            }
+        } else {
+            let zoom = fit_zoom_of(&sizes, page, self.view.fit, size).unwrap_or(self.view.zoom());
+            self.view.layout = Layout::new(sizes, zoom, size, scale);
+            let spot = spot.expect("it has a place since its first size");
+            // The page keeps its place from the top. Across, a fit decides.
+            self.view.restore_spot(spot, size, scale);
+            if self.view.fit != Fit::None {
+                self.view.centre_across(size);
+                self.view.apply_scroll(size, scale);
+            }
+        }
+        self.sync();
+        true
+    }
+
+    pub fn go_to(&mut self, page: usize) {
+        self.jump(page, None);
+    }
+
+    fn jump(&mut self, page: usize, top: Option<f32>) {
+        let (Some(size), Some(here)) = (self.size, self.view.spot()) else { return };
+        // A document can point past its own end.
+        self.view.go_to(page.min(self.pages() - 1), top, size, self.scale);
+        let now = self.view.spot().expect("it is laid out");
+        if !here.near(&now) {
+            self.history.push(here);
+        }
+        self.sync();
+    }
+
+    fn set_zoom(&mut self, zoom: f32) {
+        let Some(size) = self.size else { return };
+        self.view.fit = Fit::None;
+        self.view.zoom_to(zoom, [size[0] * 0.5, size[1] * 0.5], size, self.scale);
+        self.sync();
+    }
+
+    pub fn zoom_in(&mut self) {
+        let next = ZOOM_STEPS.into_iter().find(|step| *step > self.zoom() * 1.01);
+        next.into_iter().for_each(|zoom| self.set_zoom(zoom));
+    }
+
+    pub fn zoom_out(&mut self) {
+        let next = ZOOM_STEPS.into_iter().rev().find(|step| *step < self.zoom() * 0.99);
+        next.into_iter().for_each(|zoom| self.set_zoom(zoom));
+    }
+
+    pub fn set_fit(&mut self, fit: Fit) {
+        self.view.fit = fit;
+        let Some(size) = self.size else { return };
+        let page = self.page();
+        if let Some(zoom) = self.view.fit_zoom(fit, size) {
+            self.view.zoom_to(zoom, [size[0] * 0.5, 0.0], size, self.scale);
+            self.view.centre_across(size);
+            match fit {
+                Fit::Page => self.view.go_to(page, None, size, self.scale),
+                _ => self.view.apply_scroll(size, self.scale),
+            }
+        }
+        self.sync();
+    }
+
+    /// Searches from the page in view on. Nothing in `words` ends the search.
+    pub fn search(&mut self, words: &str) {
+        let page = self.page();
+        self.search.start(&self.process, words, page);
+    }
+
+    /// Goes to the next match, or the one before.
+    pub fn step_match(&mut self, forward: bool) {
+        let (Some(size), Some(here)) = (self.size, self.view.spot()) else { return };
+        let page = self.page();
+        let Some((page, top)) = self.search.step(&self.process, page, forward) else { return };
+        self.view.go_to(page, top, size, self.scale);
+        let now = self.view.spot().expect("it is laid out");
+        if !here.near(&now) {
+            self.history.searched(here, now);
+        }
+        self.sync();
+    }
+
+    fn scroll_by(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(size) = self.size else { return false };
+        self.view.pan([dx, dy], false, size, self.scale);
+        self.after_pan()
+    }
+
+    /// Shows the end of the page in view and the beginning of the next, for a picture.
+    pub fn scroll_to_gap(&mut self) {
+        let height = self.view.layout.page_rect(self.page()).height();
+        self.scroll_by(0.0, height * 0.6);
+    }
+
+    fn after_pan(&mut self) -> bool {
+        let Some(size) = self.size else { return false };
+        self.view.show_bars();
+        let changed = vis_key(&self.view, size, self.scale) != self.view.vis;
+        if changed {
+            self.sync();
+        }
+        changed
+    }
+
+    fn pinch(&mut self, delta: f32, at: [f32; 2]) {
+        let Some(size) = self.size else { return };
+        let zoom = self.view.zoom();
+        let before = self.view.pinch;
+        let now = (before * (1.0 + delta)).clamp(MIN_ZOOM / zoom, MAX_ZOOM / zoom);
+        let offset = self.view.offset.get();
+        let under = [(at[0] - offset[0]) / before, (at[1] - offset[1]) / before];
+        self.view.pinch = now;
+        let free = [at[0] - now * under[0], at[1] - now * under[1]];
+        let (_, _, lands) = self.view.pinched(now, free, at, size, self.scale);
+        self.view.offset.snap([free[0] + lands[0] - at[0], free[1] + lands[1] - at[1]]);
+        self.view.scale.set(now);
+        self.view.pinch_at = Some((rune::time::Instant::now(), at));
+    }
+
+    fn commit_pinch(&mut self) {
+        let (Some(size), Some((_, at))) = (self.size, self.view.pinch_at.take()) else { return };
+        if (self.view.pinch - 1.0).abs() < 1e-4 {
+            return;
+        }
+        let (layout, scroll, _) = self.view.pinched(self.view.pinch, self.view.offset.get(), at, size, self.scale);
+        (self.view.layout, self.view.scroll, self.view.fit) = (layout, scroll, Fit::None);
+        self.view.apply_scroll(size, self.scale);
+        self.sync();
+    }
+
+    fn step_history(&mut self, back: bool) -> bool {
+        let (Some(size), Some(here)) = (self.size, self.view.spot()) else { return false };
+        let history = &mut self.history;
+        let Some(to) = (if back { history.back(here) } else { history.forward(here) }) else { return false };
+        self.view.restore_spot(to, size, self.scale);
+        self.sync();
+        true
+    }
+
+    fn pick(&mut self, pick: Pick) {
+        let seen = (self.view.vis.first, self.view.vis.last);
+        self.process.ask(Ask::Select { pick, seen });
+    }
+
+    /// Asks for what the view needs, and lets go of the rest. Returns whether the view has to be drawn anew.
+    fn sync(&mut self) -> bool {
+        let Some(size) = self.size else { return false };
+        let key = vis_key(&self.view, size, self.scale);
+        let moved = key.first != self.view.vis.first || key.last != self.view.vis.last;
+        let top = self.view.layout.tops[key.first.min(self.pages() - 1)];
+        let changed = (self.view.pinch == 1.0 && key != self.view.vis) || self.view.origin_y != top;
+        if changed {
+            (self.view.vis, self.view.origin_y) = (key, top);
+            self.view.apply_scroll(size, self.scale);
+        }
+        if !self.seen {
+            return changed;
+        }
+        let Plan { tiles, seen, .. } = plan(&self.view.layout, self.view.scroll, size, self.scale);
+        let ordinary = |page: &usize| !self.trouble.contains_key(page);
+        let missing: Vec<Tile> =
+            tiles.into_iter().filter(|tile| ordinary(&tile.page) && !self.tiles.contains_key(tile)).collect();
+        let wanted: HashSet<Tile> = missing.iter().copied().collect();
+        if wanted != self.drawing {
+            self.drawing = wanted;
+            self.process.ask(Ask::Tiles(missing));
+        }
+        self.read.retain(|page, _| seen.contains(page));
+        let unread: BTreeSet<usize> = seen.filter(|page| ordinary(page) && !self.read.contains_key(page)).collect();
+        if unread != self.reading {
+            self.process.ask(Ask::Pages(unread.iter().copied().collect()));
+            self.reading = unread;
+        }
+        if moved && self.selected {
+            self.pick(Pick::Same);
+        }
+        self.want_places();
+        self.let_go();
+        changed
+    }
+
+    /// Lets go of tiles that the view doesn't need. Those of the zoom before stay until the sharp ones are all there.
+    fn let_go(&mut self) {
+        let Some(size) = self.size else { return };
+        let Plan { tiles, sharp, seen } = plan(&self.view.layout, self.view.scroll, size, self.scale);
+        let needed: HashSet<Tile> = tiles.into_iter().collect();
+        let blurred: HashSet<usize> =
+            sharp.iter().filter(|tile| !self.tiles.contains_key(tile)).map(|tile| tile.page).collect();
+        let now = Tile::quantize(self.view.zoom() * self.scale);
+        self.tiles.retain(|tile, _| {
+            let before = tile.part.is_some() && tile.scale != now;
+            needed.contains(tile) || (before && seen.contains(&tile.page) && blurred.contains(&tile.page))
+        });
+    }
+
+    // Pointer and keys
+
+    fn on_wheel(&mut self, e: &WheelEvent, tx: &mut Tx) {
+        let Some(size) = self.size else { return };
+        if e.mods.cmd {
+            self.pinch(-e.dy / 200.0, [e.x, e.y]);
+            tx.wake_after(PINCH_REST);
+            return tx.live_only();
+        }
+        let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
+        let moved = if e.precise && !e.notch && !e.touch {
+            self.view.wheel(e, [-dx, -dy], size, self.scale);
+            self.after_pan()
+        } else {
+            self.scroll_by(-dx, -dy)
+        };
+        if !moved {
+            tx.live_only();
+        }
+    }
+
+    fn on_magnify(&mut self, e: &MagnifyEvent, tx: &mut Tx) {
+        self.pinch(e.delta, [e.x, e.y]);
+        if e.phase == GesturePhase::Ended && !e.wheel {
+            self.commit_pinch();
+        } else {
+            tx.wake_after(PINCH_REST);
+            tx.live_only();
+        }
+    }
+
+    /// Returns whether the pointer is on a scroll bar.
+    fn on_bar_hover(&mut self, p: &PointerEvent, size: [f32; 2], tx: &mut Tx) -> bool {
+        if self.view.bar_press.is_some() {
+            if p.pressing {
+                tx.live_only();
+                return true;
+            }
+            self.view.bar_press = None;
+        }
+        let near = !p.pressing && self.view.bar_at(size, p.x, p.y, BAR_REVEAL).is_some();
+        let hover = if p.pressing { None } else { self.view.bar_at(size, p.x, p.y, BAR_STRIP) };
+        if near != self.view.bar_near {
+            self.view.bar_near = near;
+            self.view.show_bars();
+        }
+        if hover == self.view.bar_hover {
+            if hover.is_some() {
+                tx.live_only();
+            }
+            return hover.is_some();
+        }
+        self.view.bar_hover = hover;
+        self.view.place_bars(size);
+        if hover.is_some() {
+            self.over_link = None;
+        }
+        true
+    }
+
+    fn on_leave(&mut self, tx: &mut Tx) {
+        let Some(size) = self.size else { return };
+        self.over_link = None;
+        if self.view.bar_press.is_some() || !self.view.bar_near && self.view.bar_hover.is_none() {
+            return;
+        }
+        let hot = self.view.bar_hover.take().is_some();
+        self.view.bar_near = false;
+        self.view.place_bars(size);
+        self.view.show_bars();
+        if !hot {
+            tx.live_only();
+        }
+    }
+
+    /// Returns whether the drag belongs to a scroll bar.
+    fn on_bar_drag(&mut self, d: &Drag, size: [f32; 2], tx: &mut Tx) -> bool {
+        if d.phase == Phase::Down {
+            if tx.button() != PointerButton::Primary {
+                return false;
+            }
+            let Some(axis) = self.view.bar_at(size, d.x, d.y, BAR_STRIP) else { return false };
+            let track = self.view.bar_track(axis, size).expect("a bar is there only with its track");
+            let along = [d.x, d.y][axis] - track.start;
+            let on_thumb = (track.at..=track.at + track.thumb).contains(&along);
+            let grab = if on_thumb { along - track.at } else { track.thumb * 0.5 };
+            (self.view.bar_press, self.view.bar_hover, self.view.bar_near) = (Some((axis, grab)), Some(axis), true);
+            self.view.place_bars(size);
+            self.view.show_bars();
+        }
+        let Some((axis, grab)) = self.view.bar_press else { return false };
+        if d.phase == Phase::Up && d.cancelled {
+            self.view.clear_bar(size);
+            return true;
+        }
+        let mut moved = false;
+        if let Some(track) = self.view.bar_track(axis, size) {
+            let mut by = [0.0; 2];
+            by[axis] = track.scroll_at([d.x, d.y][axis] - grab) - self.view.scroll[axis];
+            moved = by[axis] != 0.0 && self.scroll_by(by[0], by[1]);
+        }
+        match d.phase {
+            Phase::Up => {
+                self.view.bar_press = None;
+                self.view.bar_hover = self.view.bar_at(size, d.x, d.y, BAR_STRIP);
+                self.view.bar_near = self.view.bar_at(size, d.x, d.y, BAR_REVEAL).is_some();
+                self.view.place_bars(size);
+                self.view.show_bars();
+            }
+            Phase::Move if !moved => tx.live_only(),
+            _ => {}
+        }
+        true
+    }
+
+    /// Dragging with the middle button moves the pages. Returns whether the drag is one of those.
+    fn on_pan_drag(&mut self, d: &Drag, tx: &mut Tx) -> bool {
+        if d.phase == Phase::Down {
+            self.panning = (tx.button() == PointerButton::Middle).then_some([d.x, d.y]);
+            return self.panning.is_some();
+        }
+        let Some(from) = self.panning else { return false };
+        let moved = self.scroll_by(from[0] - d.x, from[1] - d.y);
+        self.panning = (d.phase != Phase::Up).then_some([d.x, d.y]);
+        if self.panning.is_some() && !moved {
+            tx.live_only();
+        }
+        true
+    }
+
+    fn link_at(&self, x: f32, y: f32) -> Option<&Link> {
+        if self.view.pinch != 1.0 {
+            return None;
+        }
+        let (page, at) = self.view.hit_page(x, y);
+        let on = |link: &&Link| {
+            let [x0, y0, x1, y1] = link.place;
+            (x0..=x1).contains(&at.x) && (y0..=y1).contains(&at.y)
+        };
+        self.read.get(&page)?.links.iter().find(on)
+    }
+
+    fn on_move(&mut self, p: &PointerEvent, tx: &mut Tx) {
+        let Some(size) = self.size else { return };
+        if self.on_bar_hover(p, size, tx) {
+            return;
+        }
+        if p.pressing || self.panning.is_some() {
+            return tx.live_only();
+        }
+        let over = self.link_at(p.x, p.y).cloned();
+        if over == self.over_link {
+            tx.live_only();
+        }
+        self.over_link = over;
+    }
+
+    /// Selects, or follows a link. Returns one that leads out of the document.
+    fn on_drag(&mut self, d: &Drag, tx: &mut Tx) -> Option<Link> {
+        let size = self.size?;
+        if self.on_bar_drag(d, size, tx)
+            || self.on_pan_drag(d, tx)
+            || tx.button() != PointerButton::Primary
+            || self.view.pinch != 1.0
+        {
+            return None;
+        }
+        let (page, at) = self.view.hit_page(d.x, d.y);
+        let at = [at.x, at.y];
+        match d.phase {
+            Phase::Down => self.pick(Pick::Start { page, at, clicks: d.clicks }),
+            Phase::Move => self.pick(Pick::Extend { page, at }),
+            Phase::Up => {
+                // The process may not have said yet what is selected, but a drag is no click.
+                let still = d.dx.abs().max(d.dy.abs()) < 4.0;
+                if still && d.clicks <= 1 && !d.cancelled {
+                    self.pick(Pick::Nothing);
+                    let link = self.link_at(d.x, d.y)?.clone();
+                    return self.follow(link);
+                }
+            }
+        }
+        None
+    }
+
+    /// Goes where a link inside the document leads. Returns it when it leads elsewhere.
+    fn follow(&mut self, link: Link) -> Option<Link> {
+        match link.to {
+            To::Page { page, top } => self.jump(page, top),
+            To::Next => self.go_to(self.page() + 1),
+            To::Before => self.go_to(self.page().saturating_sub(1)),
+            To::First => self.go_to(0),
+            To::Last => self.go_to(self.pages() - 1),
+            To::Back => {
+                self.step_history(true);
+            }
+            To::Forward => {
+                self.step_history(false);
+            }
+            To::Address(_) | To::Other(_) => return Some(link),
+        }
+        None
+    }
+
+    /// A key while the pages have the focus. Returns whether it did something.
+    fn on_key(&mut self, e: &KeyEvent) -> bool {
+        let Some(size) = self.size else { return false };
+        let screen = (size[1] * 0.9).max(STEP);
+        if e.mods.cmd && !e.mods.alt {
+            let letter = match &e.key {
+                Key::Text(words) if words.chars().count() == 1 => words.chars().next(),
+                Key::Command(letter) => Some(*letter),
+                _ => None,
+            };
+            match letter.map(|letter| letter.to_ascii_lowercase()) {
+                Some('+' | '=') => self.zoom_in(),
+                Some('-' | '_') => self.zoom_out(),
+                Some('0') => self.set_fit(Fit::Width),
+                Some('a') => self.pick(Pick::All),
+                Some('c') if self.selected => self.process.ask(Ask::Copy),
+                Some('g') if self.matches().1 > 0 => self.step_match(!e.mods.shift),
+                Some('[') => return self.step_history(true),
+                Some(']') => return self.step_history(false),
+                _ => return false,
+            }
+            return true;
+        }
+        if e.mods.cmd || e.mods.ctrl || e.mods.alt {
+            return false;
+        }
+        match &e.key {
+            Key::Down => self.scroll_by(0.0, STEP),
+            Key::Up => self.scroll_by(0.0, -STEP),
+            Key::Right => self.scroll_by(STEP, 0.0),
+            Key::Left => self.scroll_by(-STEP, 0.0),
+            Key::PageDown => self.scroll_by(0.0, screen),
+            Key::PageUp => self.scroll_by(0.0, -screen),
+            Key::Text(words) if words == " " => self.scroll_by(0.0, if e.mods.shift { -screen } else { screen }),
+            Key::Home => {
+                self.go_to(0);
+                true
+            }
+            Key::End => {
+                self.go_to(self.pages() - 1);
+                true
+            }
+            Key::Escape if self.selected => {
+                self.pick(Pick::Nothing);
+                true
+            }
+            _ => return false,
+        };
+        true
+    }
+}
+
+/// Draws the pages. `get` finds the viewer in the window's state, unless it was closed in the meantime, and `leave`
+/// gets the links that lead out of the document.
+pub fn view<S: 'static>(
+    look: &Look,
+    viewer: &Viewer,
+    key: &str,
+    get: impl Fn(&mut S) -> Option<&mut Viewer> + Clone + 'static,
+    leave: impl Fn(&mut S, Link, &mut Tx) + 'static,
+) -> El {
+    let view = &viewer.view;
+    let cursor = if view.bar_press.is_some() || view.bar_hover.is_some() {
+        Cursor::Default
+    } else if viewer.panning.is_some() {
+        Cursor::Grabbing
+    } else if viewer.over_link.is_some() {
+        Cursor::Pointer
+    } else {
+        Cursor::Text
+    };
+    let world = el()
+        .key("world")
+        .absolute(0.0, 0.0)
+        .origin(0.0, 0.0)
+        .size(view.layout.width, (view.layout.height - view.origin_y).max(1.0))
+        .live_offset(view.offset.smooth(motion::GLIDE))
+        .live_scale(&view.scale);
+    let seen = viewer.size.map_or(0..0, |size| {
+        let top = view.scroll[1];
+        view.layout.range(top - 1.0, top + size[1] / view.pinch.min(1.0) + 1.0)
+    });
+    let again = {
+        let get = get.clone();
+        move |s: &mut S, page: usize| get(s).into_iter().for_each(|viewer| viewer.try_again(page))
+    };
+    let marks = std::cell::Cell::new(pages::MOST);
+    let world = world.children(seen.map(|page| pages::page::<S>(look, viewer, key, page, &marks, &again)));
+    let focus = key.to_owned();
+    let (size, wheel, magnify, drag, moved, left, pressed) =
+        (get.clone(), get.clone(), get.clone(), get.clone(), get.clone(), get.clone(), get);
+    let pages = el()
+        .key(key.to_owned())
+        .role("document")
+        .label("Pages")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .focusable(true)
+        .fill(look.sunken)
+        .cursor(cursor)
+        .dir(rune::Direction::Ltr)
+        .on_layout_tx(move |s: &mut S, [_, _, w, h]: [f32; 4], tx: &mut Tx| {
+            let scale = tx.scale();
+            if !size(s).is_some_and(|viewer| viewer.resize([w, h], scale)) {
+                tx.live_only();
+            }
+        })
+        .on_wheel(move |s: &mut S, e: WheelEvent, tx: &mut Tx| {
+            wheel(s).into_iter().for_each(|viewer| viewer.on_wheel(&e, tx));
+            true
+        })
+        .on_magnify(move |s: &mut S, e: MagnifyEvent, tx: &mut Tx| {
+            magnify(s).into_iter().for_each(|viewer| viewer.on_magnify(&e, tx));
+            true
+        })
+        .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            if d.phase == Phase::Down {
+                tx.focus(&*focus, false);
+            }
+            if let Some(link) = drag(s).and_then(|viewer| viewer.on_drag(d, tx)) {
+                leave(s, link, tx);
+            }
+        })
+        .on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
+            moved(s).into_iter().for_each(|viewer| viewer.on_move(&p, tx));
+        })
+        .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| match left(s) {
+            Some(viewer) if !inside => viewer.on_leave(tx),
+            _ => tx.live_only(),
+        })
+        .on_key(move |s: &mut S, e: &KeyEvent, _: &mut Tx| pressed(s).is_some_and(|viewer| viewer.on_key(e)))
+        .child(world);
+    col().key(format!("{key}-frame")).grow(1.0).w_full().min_h(0.0).child(pages).child(pages::bars(look, view))
+}
+
+#[cfg(test)]
+impl Viewer {
+    pub fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    /// Where the top left corner of `page` is, from the top left of the pages' place.
+    pub fn corner(&self, page: usize) -> (f32, f32) {
+        let rect = self.view.layout.page_rect(page);
+        (rect.x0 - self.view.scroll[0], rect.y0 - self.view.scroll[1])
+    }
+
+    /// How many tiles are there that aren't one plain color.
+    pub fn drawn(&self) -> usize {
+        self.tiles.values().filter(|shown| matches!(shown.colors, Colors::All(_))).count()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy()
+    }
+
+    pub fn trouble(&self) -> &BTreeMap<usize, End> {
+        &self.trouble
+    }
+
+    /// How many bytes of colors it keeps, how many pages it has read, and how often it asked for something.
+    pub fn keeps(&self) -> (usize, usize, usize) {
+        let bytes = self.tiles.values().map(|shown| match shown.colors {
+            Colors::All(_) => shown.size.0 as usize * shown.size.1 as usize * 4,
+            Colors::One(_) => 0,
+        });
+        (bytes.sum(), self.read.len(), self.process.asked.get())
+    }
+
+    pub fn process(&self) -> u32 {
+        self.process.id.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// As if the process said that the page has these links. One that was taken over can say how many it likes.
+    pub fn lie(&mut self, page: usize, links: Vec<Link>) {
+        self.read.insert(page, Read { links, cut: false });
+    }
+
+    pub fn is_careful(&self) -> bool {
+        self.careful
+    }
+
+    /// Whether the place of the marked match is known.
+    pub fn is_marked(&self) -> bool {
+        self.search.current.is_some_and(|(page, marked)| self.search.hits_on(page).any(|(nth, _)| nth == marked))
+    }
+
+    /// How many matches, places of the selection and links it knows, on all pages.
+    pub fn knows(&self) -> [usize; 3] {
+        let pages = 0..self.pages();
+        [
+            pages.map(|page| self.search.hits_on(page).count()).sum(),
+            self.selection.values().map(Vec::len).sum(),
+            self.read.values().map(|read| read.links.len()).sum(),
+        ]
+    }
+}
+
+/// What a process says that was taken over.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewer() -> Viewer {
+        let bytes: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
+        let waker: Waker = Arc::new(|| {});
+        let process = Process::start(bytes.clone(), BTreeSet::new(), false, waker.clone());
+        let mut viewer = Viewer::new(process, bytes, vec![Size::new(595.0, 842.0); 3], None, waker);
+        viewer.resize([600.0, 800.0], 1.0);
+        viewer
+    }
+
+    fn drawn(tile: Tile, size: (u32, u32)) -> (Say, Vec<u8>) {
+        (Say::Tile { tile, size, color: None, cut: false }, vec![0; size.0 as usize * size.1 as usize * 4])
+    }
+
+    #[test]
+    fn a_tile_has_the_size_it_was_asked_in() {
+        let tile = |viewer: &Viewer| *viewer.drawing.iter().find(|tile| tile.part == Some((0, 0))).unwrap();
+        let mut good = viewer();
+        let wanted = tile(&good);
+        let (w, h) = tiles::largest(&good.view.layout, wanted);
+        let (say, bytes) = drawn(wanted, (w, h));
+        assert!(good.take(say, bytes).is_some());
+        assert!(good.tiles.contains_key(&wanted));
+        let another = Say::Tile { tile: wanted, size: (w, h), color: Some([0; 4]), cut: false };
+        assert!(good.take(another, Vec::new()).is_some());
+        assert!(matches!(good.tiles[&wanted].colors, Colors::All(_)), "it was asked for once");
+        for size in [(w + 1, h), (w, h + 1), (4000, 4000), (0, h)] {
+            let mut viewer = viewer();
+            let (say, bytes) = drawn(wanted, size);
+            assert!(viewer.take(say, bytes).is_none(), "{size:?}");
+            assert!(viewer.tiles.is_empty());
+        }
+        let (say, bytes) = drawn(wanted, (w, h));
+        assert!(viewer().take(say, bytes[4..].to_vec()).is_none(), "with a pixel missing");
+    }
+
+    #[test]
+    fn a_tile_that_nobody_asked_for_is_not_kept() {
+        let mut viewer = viewer();
+        for nth in 0..1000 {
+            let tile = Tile { page: 2, scale: 100 + nth, part: Some((0, 0)) };
+            let (say, bytes) = drawn(tile, (8, 8));
+            assert!(viewer.take(say, bytes).is_some(), "one can be on its way when the view moves on");
+        }
+        assert!(viewer.tiles.is_empty());
+        let nowhere = drawn(Tile { page: 3, scale: 256, part: None }, (8, 8));
+        assert!(viewer.take(nowhere.0, nowhere.1).is_none(), "there is no such page");
+    }
+
+    #[test]
+    fn counts_that_can_not_be_are_refused() {
+        let mut viewer = viewer();
+        viewer.search("a");
+        let mut found = |page, count| viewer.take(Say::Found { id: 1, page, count }, Vec::new());
+        assert!(found(0, 7).is_some());
+        assert!(found(1, usize::MAX).is_none());
+        assert!(found(1, 0).is_none());
+        assert!(found(2, 5).is_some());
+        assert_eq!(viewer.matches(), (Some(0), 12));
+    }
+}

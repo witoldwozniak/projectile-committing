@@ -265,11 +265,23 @@ mod tests {
             ("a.MD", Some("document")),
             ("a/b.excalidraw", Some("whiteboard")),
             ("c.sheet.json", Some("sheet")),
+            ("d.slides.html", Some("presentation")),
+            ("d.design.html", Some("design")),
+            ("d.blend", Some("3D build")),
             ("c.json", None),
+            ("package.json", None),
+            ("c.jsonl", Some("table of data")),
+            ("d.db", Some("table of data")),
+            ("d.html", None),
         ] {
             assert_eq!(editor(path).map(|editor| editor.name()), name, "{path}");
         }
-        for editor in EDITORS {
+        for (path, name) in [("c.json", Some("table of data")), ("c.sheet.json", None), ("d.csv", None), ("a.rs", None)]
+        {
+            assert_eq!(also(path).map(|editor| editor.name()), name, "{path}");
+        }
+        // The others make a new file themselves, with their `Answers`.
+        for editor in EDITORS.iter().filter(|editor| editor.answers("a".as_ref()).is_none()) {
             assert_eq!(editor.check(&editor.blank()), Ok(()));
         }
     }

@@ -1,0 +1,129 @@
+//! The PDFs that are on screen.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::Duration;
+
+use rune::{El, Tx, Waker};
+
+use crate::{Pdf, PdfHost, Spot, view};
+
+/// How long a document that nobody sees stays open.
+pub const UNSEEN: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(180) };
+/// So many stay open besides those on screen.
+const KEPT: usize = 4;
+/// The places of so many closed ones are remembered.
+const SPOTS: usize = 200;
+
+/// A file to draw.
+pub struct File<'a> {
+    /// Nothing else on screen has this key.
+    pub key: &'a str,
+    pub session: &'a str,
+    pub path: &'a str,
+    pub bytes: &'a [u8],
+    /// Another one for each content of the file.
+    pub version: u64,
+}
+
+struct Open {
+    key: String,
+    version: u64,
+    pdf: Pdf,
+}
+
+/// A file that was drawn and isn't open yet, or not in this version.
+struct Wanted {
+    key: String,
+    session: String,
+    path: String,
+    bytes: Vec<u8>,
+    version: u64,
+}
+
+/// Keeps the PDFs that are on screen, and for a while some that were.
+#[derive(Default)]
+pub struct Pdfs {
+    open: Vec<Open>,
+    /// Where those stood that were closed, because nobody saw them for long.
+    spots: HashMap<String, Spot>,
+    // What `draw` found. It can only look at the window, so `poll` does the rest.
+    wanted: RefCell<Vec<Wanted>>,
+}
+
+impl Pdfs {
+    pub fn get(&self, key: &str) -> Option<&Pdf> {
+        self.open.iter().find(|open| open.key == key).map(|open| &open.pdf)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Pdf> {
+        self.open.iter_mut().find(|open| open.key == key).map(|open| &mut open.pdf)
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    #[cfg(test)]
+    pub fn wanted_nothing(&self) -> bool {
+        self.wanted.borrow().is_empty()
+    }
+
+    /// Runs before each frame. Returns whether something changed that is drawn.
+    pub fn poll(&mut self, waker: &Waker, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        for Wanted { key, session, path, bytes, version } in self.wanted.take() {
+            let before = self.open.iter().position(|open| open.key == key).map(|at| self.open.remove(at).pdf);
+            let mut pdf = before.unwrap_or_else(|| {
+                let mut pdf = Pdf::new(&session, &path, waker.clone());
+                pdf.begin_at(self.spots.remove(&key));
+                pdf
+            });
+            pdf.read(Ok(bytes));
+            self.open.push(Open { key, version, pdf });
+            changed = true;
+        }
+        self.close(tx);
+        for open in &mut self.open {
+            changed |= open.pdf.poll(tx);
+        }
+        changed
+    }
+
+    /// Closes those that nobody saw for long, and the oldest when there are many.
+    fn close(&mut self, tx: &mut Tx) {
+        let mut unseen: Vec<_> = self.open.iter().filter_map(|open| open.pdf.unseen()).collect();
+        unseen.sort();
+        let longest = unseen.get(KEPT).copied().unwrap_or(UNSEEN).min(UNSEEN);
+        if self.spots.len() > SPOTS {
+            self.spots.clear();
+        }
+        for closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+            self.spots.extend(closed.pdf.spot().map(|spot| (closed.key, spot)));
+        }
+        let next = self.open.iter().filter_map(|open| open.pdf.unseen()).max();
+        next.into_iter().for_each(|unseen| tx.wake_after(UNSEEN.saturating_sub(unseen)));
+    }
+}
+
+/// Draws a file, and opens it when it isn't open in this version. The one before stays on screen until then.
+pub fn draw<H: PdfHost>(s: &H, pdfs: &Pdfs, file: File, waker: &Waker) -> El {
+    let File { key, session, path, bytes, version } = file;
+    let here = pdfs.open.iter().any(|open| open.key == key && open.version == version);
+    let mut wanted = pdfs.wanted.borrow_mut();
+    if !here && !wanted.iter().any(|wanted| wanted.key == key && wanted.version == version) {
+        // A version that nobody opened yet is old already.
+        wanted.retain(|wanted| wanted.key != key);
+        let [key, session, path] = [key, session, path].map(str::to_owned);
+        wanted.push(Wanted { key, session, path, bytes: bytes.to_owned(), version });
+        waker();
+    }
+    drop(wanted);
+    view(s, key)
+}
+
+/// Whether the file with this name is a PDF.
+pub fn is(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, end)| end.eq_ignore_ascii_case("pdf"))
+}
