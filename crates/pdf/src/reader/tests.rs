@@ -613,22 +613,34 @@ fn a_long_document_scrolls_without_standing_still() {
     until(&mut drawn, "the pages there are drawn", |drawn| viewer(drawn).drawn() > 0);
 }
 
-#[test]
-fn the_display_can_draw_one_whenever_it_has_the_content() {
-    type Display = Stage<Pdfs>;
-    impl PdfHost for Display {
-        fn pdf(&self, key: &str) -> Option<&Pdf> {
-            self.part.get(key)
-        }
-        fn pdf_mut(&mut self, key: &str) -> Option<&mut Pdf> {
-            self.part.get_mut(key)
-        }
+/// The display of the app, with the PDF that it shows in `kept`.
+type Display = Stage<Pdfs>;
+
+impl PdfHost for Display {
+    fn pdf(&self, key: &str) -> Option<&Pdf> {
+        self.part.get(key)
     }
+    fn pdf_mut(&mut self, key: &str) -> Option<&mut Pdf> {
+        self.part.get_mut(key)
+    }
+}
+
+/// One whose files have `pages` pages each.
+struct Shows {
+    key: &'static str,
+    session: &'static str,
+    folder: &'static str,
+    pages: usize,
+    version: u64,
+    from: &'static str,
+}
+
+fn display() -> Runtime<Display> {
     fn waker() -> Waker {
         std::sync::Arc::new(|| {})
     }
-    fn pages(s: &Display) -> usize {
-        s.kept["pages"].as_u64().unwrap() as usize
+    fn of<'a>(s: &'a Display, name: &str) -> &'a str {
+        s.kept[name].as_str().unwrap()
     }
     let spec = AppSpec {
         fonts: look::FONTS,
@@ -639,29 +651,81 @@ fn the_display_can_draw_one_whenever_it_has_the_content() {
             SIZE,
             || unreachable!("the state is made below"),
             |s: &Display, _| {
-                let bytes = samples::long(pages(s));
-                let (key, version) = ("tab", pages(s) as u64);
-                crate::draw(
-                    s,
-                    &s.part,
-                    crate::File { key, session: "ses", path: "a.pdf", bytes: &bytes, version },
-                    &waker(),
-                )
+                if !s.kept.contains_key("key") {
+                    return rune::col();
+                }
+                let number = |name: &str| s.kept[name].as_u64().unwrap();
+                let bytes = samples::long(number("pages") as usize);
+                let (key, session, folder) = (of(s, "key"), of(s, "session"), of(s, "folder"));
+                let (path, version, from) = ("docs/report.pdf", number("version"), of(s, "from"));
+                let file = crate::File { key, session, folder, path, bytes: &bytes, version, from };
+                crate::draw(s, &s.part, file, &waker())
             },
         )
     };
-    let mut stage = Stage::new(Pdfs::default(), Look::dark(), &[], host::Place::Home);
-    stage.kept.insert("pages".into(), 7.into());
-    let mut drawn = spec.with_state(stage).headless_runtime(SIZE, Env::new(true, 1.0));
-    for pages in [7, 9] {
-        drawn.update(|s, _| drop(s.kept.insert("pages".into(), pages.into())));
-        let started = std::time::Instant::now();
-        while !host::words(&mut drawn).contains(&format!("of {pages}")) {
-            assert!(started.elapsed() < Duration::from_secs(15), "it shows {pages} pages");
-            drawn.frame(FRAME);
-            std::thread::sleep(Duration::from_millis(2));
+    let stage = Stage::new(Pdfs::default(), Look::dark(), &[], host::Place::Home);
+    spec.with_state(stage).headless_runtime(SIZE, Env::new(true, 1.0))
+}
+
+/// Shows it, and waits until it is there. No other one may be seen meanwhile.
+fn show(drawn: &mut Runtime<Display>, it: &Shows, others: &[usize]) {
+    let Shows { key, session, folder, pages, version, from } = *it;
+    drawn.update(|s, _| {
+        let words = [("key", key), ("session", session), ("folder", folder), ("from", from)];
+        s.kept.extend(words.map(|(name, word)| (name.to_owned(), word.into())));
+        s.kept.extend([("pages".to_owned(), pages.into()), ("version".to_owned(), version.into())]);
+    });
+    let started = std::time::Instant::now();
+    loop {
+        drawn.frame(FRAME);
+        let words = host::words(drawn);
+        for other in others {
+            assert!(!words.contains(&format!("of {other}")), "it shows one of {other} pages and not of {pages}");
         }
-        assert!(drawn.state.part.wanted_nothing(), "it is opened once");
+        if words.contains(&format!("of {pages}")) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(15), "it shows {pages} pages");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(drawn.state.part.wanted_nothing(), "it is opened once");
+}
+
+#[test]
+fn the_display_can_draw_one_whenever_it_has_the_content() {
+    let mut drawn = display();
+    for (version, pages) in [(0, 7), (1, 9)] {
+        let it = Shows { key: "tab", session: "ses", folder: "/one", pages, version, from: "" };
+        show(&mut drawn, &it, &[]);
+    }
+}
+
+/// The tabs of every conversation and the versions of every file are counted from the beginning.
+#[test]
+fn a_file_of_another_project_is_another_one() {
+    // In the first tab, and in the dialog.
+    for key in ["file-1-docs/report.pdf-view", "file-over-docs/report.pdf-view"] {
+        let mut drawn = display();
+        let one = |pages, from| Shows { key, session: "ses_1", folder: "/one", pages, version: 0, from };
+        let two = Shows { key, session: "ses_2", folder: "/two", pages: 9, version: 0, from: "a" };
+        show(&mut drawn, &one(7, "a"), &[]);
+        frames_of(&mut drawn, 60);
+        show(&mut drawn, &two, &[]);
+        frames_of(&mut drawn, 60);
+        show(&mut drawn, &two, &[7]);
+        // The first one is still open, and is there at once.
+        show(&mut drawn, &one(7, "a"), &[]);
+        frames_of(&mut drawn, 60);
+        // It was closed, and changed before it was opened again.
+        show(&mut drawn, &one(5, "b"), &[9]);
+        frames_of(&mut drawn, 60);
+        show(&mut drawn, &one(5, "b"), &[7, 9]);
+    }
+}
+
+fn frames_of(drawn: &mut Runtime<Display>, count: usize) {
+    for _ in 0..count {
+        drawn.frame(FRAME);
     }
 }
 
@@ -672,7 +736,9 @@ fn one_that_nobody_sees_is_closed_after_a_while_and_comes_back_at_its_page() {
     }
     let bytes = samples::long(30);
     let stage = || Stage::new(Pdfs::default(), Look::dark(), &[], host::Place::Home);
-    let file = |key| crate::File { key, session: "ses", path: "a.pdf", bytes: &bytes, version: 0 };
+    let file =
+        |key| crate::File { key, session: "ses", folder: "/", path: "a.pdf", bytes: &bytes, version: 0, from: "" };
+    let of = |key: &str| crate::key_of(key, "ses", "/", "a.pdf");
     let mut stage = stage();
     let poll = |stage: &mut Stage<Pdfs>, key: &str| {
         stage.part.poll(&waker(), &mut Tx::default());
@@ -682,22 +748,24 @@ fn one_that_nobody_sees_is_closed_after_a_while_and_comes_back_at_its_page() {
     };
     for key in ["a", "b"] {
         crate::draw(&stage, &stage.part, file(key), &waker());
-        poll(&mut stage, key);
+        poll(&mut stage, &of(key));
     }
-    stage.part.get_mut("a").and_then(Pdf::viewer_mut).unwrap().go_to(20);
-    stage.part.get_mut("a").unwrap().is_seen(false);
-    poll(&mut stage, "b");
+    stage.part.get_mut(&of("a")).and_then(Pdf::viewer_mut).unwrap().go_to(20);
+    stage.part.get_mut(&of("a")).unwrap().is_seen(false);
+    poll(&mut stage, &of("b"));
     assert_eq!(stage.part.count(), 2, "it stays for a while");
     std::thread::sleep(crate::open::UNSEEN);
-    poll(&mut stage, "b");
+    poll(&mut stage, &of("b"));
     assert_eq!(stage.part.count(), 1, "b is still seen");
     crate::draw(&stage, &stage.part, file("a"), &waker());
-    poll(&mut stage, "a");
-    assert_eq!(stage.part.get_mut("a").and_then(Pdf::viewer_mut).unwrap().page(), 20);
+    poll(&mut stage, &of("a"));
+    assert_eq!(stage.part.get_mut(&of("a")).and_then(Pdf::viewer_mut).unwrap().page(), 20);
 }
 
 #[test]
 fn very_many_matches_places_and_links_do_not_hold_the_window_up() {
+    // It is about the window, so no page may run out of time, however busy the computer is.
+    crate::process::tests::PAGE.set(Duration::from_secs(60));
     let mut drawn = shown(samples::crowded());
     // The whole page is in sight.
     host::click(&mut drawn, &format!("pdf-fit-{KEY}"));
@@ -708,7 +776,7 @@ fn very_many_matches_places_and_links_do_not_hold_the_window_up() {
         longest.set(longest.get().max(stands(drawn, act)));
         let started = std::time::Instant::now();
         while viewer(drawn).is_busy() || started.elapsed() < Duration::from_millis(300) {
-            assert!(started.elapsed() < Duration::from_secs(20), "it ends");
+            assert!(started.elapsed() < Duration::from_secs(120), "it ends");
             longest.set(longest.get().max(stands(drawn, |_| {})));
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -794,17 +862,39 @@ fn a_link_with_a_place_that_can_not_be_costs_only_itself() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_system_without_protection_reads_none_and_offers_another_program() {
+    use elsewhere::tests::PROGRAM;
+
     let mut drawn = crate::process::tests::with_other("old kernel", || shown(samples::long(2)));
     assert!(matches!(pdf_of(&drawn).content, Content::Unprotected));
     assert!(host::words(&mut drawn).contains("no Landlock"), "{}", host::words(&mut drawn));
-    host::click(&mut drawn, &format!("pdf-elsewhere-{KEY}"));
-    let asked = drawn.take_path_requests();
-    let [asked] = &asked[..] else { panic!("{asked:?}, {:?}", drawn.state.done) };
-    // The project of the scenes isn't on this computer, so it is a copy that nobody else can read.
-    let folder = asked.path.parent().unwrap().to_owned();
+
+    // Nothing opens it, and the user hears that.
+    let open = |drawn: &mut Drawn, program: &str| {
+        PROGRAM.set(program.into());
+        host::click(drawn, &format!("pdf-elsewhere-{KEY}"));
+        until(drawn, "it is tried", |drawn| pdf_of(drawn).elsewhere.is_none());
+        host::words(drawn).contains("No program opened it")
+    };
+    assert!(open(&mut drawn, "false"));
+
+    // A program that says what it got. The project of the scenes isn't on this computer, so it is a copy.
+    let program = std::env::temp_dir().join(format!("pdf-program-{}", std::process::id()));
+    let said = program.with_extension("said");
+    std::fs::write(&program, "#!/bin/sh\necho \"$1\" > \"$0.said\"\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert!(!open(&mut drawn, program.to_str().unwrap()), "and it isn't said any more");
+    let file = std::path::PathBuf::from(std::fs::read_to_string(&said).unwrap().trim());
+    std::fs::remove_file(&program).unwrap();
+    std::fs::remove_file(&said).unwrap();
+    let folder = file.parent().unwrap().to_owned();
     let mode = std::os::unix::fs::PermissionsExt::mode(&folder.metadata().unwrap().permissions());
-    let copied = std::fs::read(&asked.path).unwrap();
-    std::fs::remove_dir_all(&folder).unwrap();
-    assert_eq!((asked.path.file_name().unwrap(), mode & 0o777), ("handbook.pdf".as_ref(), 0o700));
-    assert_eq!(copied, samples::long(2));
+    assert_eq!((file.file_name().unwrap(), mode & 0o777), ("handbook.pdf".as_ref(), 0o700));
+    assert_eq!(std::fs::read(&file).unwrap(), samples::long(2));
+
+    // It stays when the document is closed, and goes with the window.
+    let copies = drawn.state.pdf_mut(KEY).unwrap().take_copies();
+    drawn.update(|s, _| s.part = None);
+    assert!(file.exists());
+    drop(copies);
+    assert!(!folder.exists());
 }
