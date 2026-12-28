@@ -119,15 +119,16 @@ export function builds(root, port) {
       image.src = answer.picture;
       image.alt = `A picture of ${objects.length} objects`;
       find(".where").textContent = answer.slow ? "Drawn without a graphics card, so it takes longer" : "";
-      root.classList.remove("moves");
+      // While the pointer goes on, the frames show where the model is by now.
+      if (mine === wanted) root.classList.remove("moves");
       if (answer.stamp !== stamp) load();
     } catch (problem) {
       port.say(problem.message);
-      if (mine === wanted) wanted = 0;
     }
     busy = false;
     stage.removeAttribute("aria-busy");
     if (mine < wanted) picture();
+    else outline();
   }
 
   let rest;

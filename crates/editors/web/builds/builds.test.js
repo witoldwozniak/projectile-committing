@@ -1,0 +1,108 @@
+import { afterAll, expect, test } from "bun:test";
+
+import { open, stop } from "../slides/stage.js";
+import { project, viewOf } from "./builds.js";
+import example from "./example.json";
+
+afterAll(stop);
+
+const DOT = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/** Answers as in the example, which the test of `src/builds.rs` compares with the real thing. */
+function baku({ slow = false, wait = 0 } = {}) {
+  let at = 0;
+  const pictures = [];
+  const answer = async (what) => {
+    const state = example.states[at];
+    const stamp = String(at + 1);
+    if (what.ask === "picture") {
+      pictures.push(what);
+      await Bun.sleep(wait);
+      return { picture: DOT, slow, stamp };
+    }
+    if (what.ask === "open") return state.answers[0].answer;
+    if (!Bun.deepEquals(what, state.change)) throw new Error(`not in the example: ${JSON.stringify(what)}`);
+    return example.states[++at].answers[0].answer;
+  };
+  return { answer, pictures, fall: () => at++, get at() { return at; } };
+}
+
+const quiet = (page) => page.waitForFunction(() => !document.querySelector("[aria-busy]"));
+
+test("turning the model asks for a picture from there, one at a time", async () => {
+  const program = baku({ wait: 60 });
+  const { page, calls, shut } = await open("builds", undefined, { answer: program.answer });
+  const first = program.pictures[0].view;
+  await page.mouse.move(300, 300);
+  await page.mouse.down();
+  await page.mouse.move(400, 300, { steps: 20 });
+  expect(await page.getAttribute("svg path", "d")).toContain("M");
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  await quiet(page);
+  const last = program.pictures.at(-1).view;
+  // A hundred points are 40 degrees, as far from the middle as before.
+  const angle = ({ location, target }) => Math.atan2(location[1] - target[1], location[0] - target[0]) * (180 / Math.PI);
+  expect(angle(first) - angle(last)).toBeCloseTo(40, 3);
+  expect(program.pictures.length).toBeLessThan(12);
+  await page.click("text=Top");
+  await quiet(page);
+  const top = program.pictures.at(-1).view;
+  expect([top.location[0], top.location[1]].map(Math.round)).toEqual([0, 0]);
+  expect(top.up.map(Math.round)).toEqual([0, 1, 0]);
+  await page.waitForTimeout(550);
+  expect((await calls("keep")).at(-1)[0].eye.up).toBe(90);
+  await shut();
+});
+
+test("an object is picked in the picture, renamed and moved at once", async () => {
+  const program = baku();
+  const { page, calls, shut } = await open("builds", undefined, { answer: program.answer });
+  await page.locator(".stage").click();
+  expect(await page.inputValue("[name=name]")).toBe("Cube");
+  await page.fill("[name=name]", "Plinth");
+  await page.keyboard.press("Enter");
+  await page.fill("[data-of=location] input:nth-of-type(3)", "3.5");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => editor.finish());
+  expect(await calls("say")).toEqual([]);
+  expect(program.at).toBe(2);
+  expect(await page.locator("li [aria-current]").textContent()).toBe("Plinth");
+  await page.fill("[name=comment]", "Rounder edges");
+  await page.click("[data-do=comment]");
+  const [[comment]] = await calls("comment");
+  expect(comment).toEqual({ lines: undefined, about: 'Object "Plinth", seen from 310° around and 25° up', text: "Rounder edges" });
+  await shut();
+});
+
+test("a change of an agent is shown", async () => {
+  const program = baku({ slow: true });
+  const { page, shut } = await open("builds", undefined, { answer: program.answer });
+  expect(await page.textContent(".where")).toContain("without a graphics card");
+  program.fall();
+  await page.evaluate(() => editor.changed());
+  expect(await page.locator("li").allTextContents()).toEqual(["Plinth", "Sun"]);
+  await shut();
+});
+
+test("what Baku can't do is said", async () => {
+  const answer = () => {
+    throw new Error("3D Builds need Baku, which isn't installed.");
+  };
+  const { calls, shut } = await open("builds", undefined, { answer });
+  expect(await calls("say")).toEqual([["3D Builds need Baku, which isn't installed."]]);
+  await shut();
+});
+
+test("the frame around an object is where the picture has it", () => {
+  const target = [1, 2, 3];
+  for (const [around, up] of [[0, 0], [-90, 90], [37, -20], [200, 89]]) {
+    const view = viewOf({ around, up, far: 10, target });
+    const [x, y, deep] = project(view, target, 640, 480);
+    [[x, 320], [y, 240], [deep, 10]].forEach(([is, wanted]) => expect(is).toBeCloseTo(wanted, 6));
+    // What is seen from top to bottom is as high as the angle says.
+    const high = 10 * Math.tan((view.fov_v / 2) * (Math.PI / 180));
+    const edge = project(view, target.map((one, axis) => one + view.up[axis] * high), 640, 480);
+    expect(edge[1]).toBeCloseTo(0, 6);
+  }
+});

@@ -124,3 +124,24 @@ fn what_is_missing_or_broken_is_said() {
     let none = Build::new(Path::new("/nowhere/ba"), &bench.path()).answer(&Ask::Open);
     assert!(none.unwrap_err().contains("isn't installed"));
 }
+
+/// The page is tested against the same exchanges, in `web/builds/builds.test.js`.
+#[test]
+fn a_build_answers_as_the_page_expects() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let example: Value = serde_json::from_str(include_str!("../../web/builds/example.json")).unwrap();
+    for state in example["states"].as_array().unwrap() {
+        let wanted = &state["answers"][0];
+        let mut answer = build.answer(&serde_json::from_value(wanted["ask"].clone()).unwrap()).unwrap();
+        // The example counts what the file is, and the build looks at its time.
+        let stamp = std::mem::replace(&mut answer["stamp"], wanted["answer"]["stamp"].clone());
+        assert_eq!(answer, wanted["answer"]);
+        if !state["change"].is_null() {
+            let mut change = state["change"].clone();
+            change["stamp"] = stamp;
+            build.answer(&serde_json::from_value(change).unwrap()).unwrap();
+        }
+    }
+}
