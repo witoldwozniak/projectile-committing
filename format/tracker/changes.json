@@ -12,6 +12,6 @@
     "headers": {
       "content-type": "text/event-stream"
     },
-    "text": "id: 15\nevent: change\ndata: {\"revision\":15,\"id\":\"reaction_2\",\"record\":{\"id\":\"reaction_2\",\"revision\":15,\"made\":{\"by\":\"user\",\"at\":1798468545000},\"changed\":{\"by\":\"user\",\"at\":1798468545000},\"kind\":\"reaction\",\"fields\":{\"on\":{\"session\":\"ses_lighthouse\",\"message\":\"msg_guide\"},\"emoji\":\"👀\"}}}\n\nid: 17\nevent: change\ndata: {\"revision\":17,\"id\":\"reaction_2\",\"record\":null}\n\n: still here\n\n"
+    "text": "id: 15\nevent: change\ndata: {\"revision\":15,\"id\":\"reaction_2\",\"record\":{\"id\":\"reaction_2\",\"revision\":15,\"made\":{\"by\":\"user\",\"at\":1798468559000},\"changed\":{\"by\":\"user\",\"at\":1798468559000},\"kind\":\"reaction\",\"fields\":{\"on\":{\"session\":\"ses_lighthouse\",\"message\":\"msg_guide\"},\"emoji\":\"👀\"}}}\n\nid: 16\nevent: change\ndata: {\"revision\":16,\"id\":\"reaction_2\",\"record\":null}\n\n: still here\n\n"
   }
 }
