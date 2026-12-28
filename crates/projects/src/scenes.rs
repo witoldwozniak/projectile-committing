@@ -42,7 +42,12 @@ impl ProjectsHost for Window {
         self.kept.get(kept::PART).cloned()
     }
     fn commands(&self, session: &str) -> Vec<Offered> {
-        let offered = |name: &str, says: &str| Offered { id: name.into(), name: name.into(), says: says.into() };
+        let offered = |name: &str, says: &str| Offered {
+            id: name.into(),
+            name: name.into(),
+            says: says.into(),
+            why_not: self.part.no_text_box.then(|| "Answer what waits here first.".into()),
+        };
         let works = self.store.works(session).then(|| offered("stop", "Stops the agent"));
         let all = [
             offered("task", "Adds a task to the project"),
@@ -96,6 +101,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
+        Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
         Scene::new("projects/notes", "Notes in the window, and a menu", (1300.0, 700.0), notes, draw),
     ]
@@ -209,12 +215,22 @@ pub(crate) fn settings(look: Look) -> Window {
     let mut stage = project(look);
     recordings::usage().into_iter().for_each(|told| {
         if let update @ Update::Versions(_) = told.update {
-            stage.hear(update);
+            hear(&mut stage, &update, &mut Tx::default());
         }
     });
     stage.settings.muted.insert(sample::folder("Orchard"));
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// A question has the place of the text box, so its commands can't do anything.
+fn waiting(look: Look) -> Window {
+    let mut stage = project(look);
+    stage.part.no_text_box = true;
+    finder::open(&mut stage, Mode::Commands, &mut Tx::default());
+    finder::write(&mut stage, "/");
     stage
 }
 

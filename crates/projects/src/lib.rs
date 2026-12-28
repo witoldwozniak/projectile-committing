@@ -69,6 +69,8 @@ pub struct State {
     /// How far the strip and the channels are scrolled.
     strip_at: Option<bits::Scrolled>,
     channels_at: Option<bits::Scrolled>,
+    /// Something has the place of the text box, in a scene.
+    no_text_box: bool,
     /// The user of a test is somewhere else.
     #[cfg(test)]
     away: bool,
@@ -126,6 +128,7 @@ pub trait ProjectsHost: Host {
     fn commands(&self, session: &str) -> Vec<Offered>;
 
     /// Carries out the one with this [`Offered::id`], or puts it into the text box when more has to be written behind it.
+    /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
 }
 
@@ -279,6 +282,9 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
+    if let Update::Gone(session) = update {
+        finder::gone(s, session);
+    }
     if let Update::Projects(_) | Update::AllSessions = update {
         s.projects_mut().pictures.stale = true;
     }
@@ -308,7 +314,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
-    settings::poll(s, tx);
+    changed |= settings::poll(s, tx);
     changed |= read_thread(s);
     changed | notes::poll(s, tx)
 }

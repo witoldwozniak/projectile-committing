@@ -1301,10 +1301,98 @@ fn the_settings_page_looks_for_versions_and_says_why_it_has_none() {
     drawn.state.done.clear();
     click(&mut drawn, "look-now");
     assert_eq!(drawn.state.done, [Done::Sent(Command::Versions)]);
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Looking…"));
+    click(&mut drawn, "look-now");
+    assert_eq!(drawn.state.done.len(), 1, "it looks already");
     let refused =
         Update::Refused { ticket: types::Ticket(1), why: types::Refusal::Failed("The program is broken.".into()) };
     assert!(shows_itself(&drawn.state, &refused));
     drawn.update(|s, tx| hear(s, &refused, tx));
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("The versions couldn't be read: The program is broken."));
+    let said = words(&mut drawn);
+    assert!(said.contains("The versions couldn't be read: The program is broken.") && said.contains("Look now"));
+}
+
+/// Another window of the same user, `later` than `s`.
+fn next_window(s: &Window, later: types::Time) -> Window {
+    let mut next = Window::new(State::default(), Look::dark(), &sample::told(), Place::Home);
+    next.store.arrange(&[]);
+    next.kept = s.kept.clone();
+    next.now = s.now + later;
+    hear(&mut next, &Update::Connected, &mut Tx::default());
+    poll(&mut next, &mut Tx::default());
+    next
+}
+
+#[test]
+fn what_a_look_for_versions_found_lasts_into_the_next_window() {
+    let tx = &mut Tx::default();
+    let looked = |s: &Window| s.done.contains(&Done::Sent(Command::Versions));
+    let shown = |s: &mut Window| {
+        (s.place, s.part.page) = (Place::Settings, Page::Settings);
+        poll(s, &mut Tx::default());
+        words(&mut host::draw(project_with(s), (1300.0, 2400.0), draw))
+    };
+    let mut first = next_window(&project(Look::dark()), 0);
+    assert!(looked(&first));
+    let new = types::ModelChoice { provider: "p".into(), id: "a/new".into(), effort: None };
+    let version = |installed: &str, newest: &str| (Some(installed.to_owned()), Some(newest.to_owned()));
+    let program = |name: &str, (installed, newest)| types::Version { program: name.into(), installed, newest };
+    let programs = vec![program("One", version("1.0.9", "1.0.10")), program("Two", version("9.1.0", "2.1.358"))];
+    hear(&mut first, &Update::Versions(types::Versions { programs, models: vec![new] }), tx);
+    poll(&mut first, tx);
+
+    // Within the day nobody asks again, and what was found is there, with the model that nobody has seen.
+    let mut second = next_window(&first, bits::HOUR);
+    assert!(!looked(&second));
+    let said = shown(&mut second);
+    assert!(said.contains("1.0.9, 1.0.10 is out") && said.contains("Looked 1 h ago"), "{said}");
+    assert!(said.contains("9.1.0, higher than 2.1.358") && !said.contains("2.1.358 is out"), "{said}");
+    assert!(said.contains("p/a/new"), "{said}");
+    // It stays while the user looks, and is no news after that.
+    assert!(shown(&mut second).contains("p/a/new"));
+    second.place = Place::Home;
+    poll(&mut second, tx);
+    assert!(!shown(&mut next_window(&second, bits::HOUR)).contains("p/a/new"));
+    assert!(looked(&next_window(&second, bits::DAY)), "a day later it looks again");
+    // Whoever never opens the page isn't told of it for ever.
+    assert!(shown(&mut next_window(&first, 6 * bits::DAY)).contains("p/a/new"));
+    assert!(!shown(&mut next_window(&first, 8 * bits::DAY)).contains("p/a/new"));
+    // A clock that was wrong once must not keep the app from looking.
+    assert!(looked(&next_window(&first, -30 * bits::DAY)));
+}
+
+/// The settings page of `s`, for a second drawing.
+fn project_with(s: &Window) -> Window {
+    let mut stage = project(Look::dark());
+    (stage.now, stage.place, stage.part.page) = (s.now, Place::Settings, Page::Settings);
+    stage.part.kept = s.part.kept.clone();
+    stage
+}
+
+#[test]
+fn the_palette_closes_when_its_conversation_goes() {
+    let mut drawn = drawn(project(Look::dark()));
+    ctrl(&mut drawn, 'k');
+    let gone = |drawn: &mut Runtime<Window>, id: &str| {
+        drawn.update(|s, tx| hear(s, &Update::Gone(id.into()), tx));
+        drawn.frame(0.1);
+        drawn.state.part.finder.is_none()
+    };
+    assert!(!gone(&mut drawn, "ses_garden"), "that is another one");
+    assert!(gone(&mut drawn, LIGHTHOUSE_COORDINATOR));
+}
+
+#[test]
+fn a_command_that_can_do_nothing_now_says_why_and_does_nothing() {
+    let mut stage = project(Look::dark());
+    stage.part.no_text_box = true;
+    let mut drawn = drawn(stage);
+    ctrl(&mut drawn, 'k');
+    write(&mut drawn, "/model");
+    assert!(words(&mut drawn).contains("Answer what waits here first."));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    click(&mut drawn, "found-0");
+    assert!(drawn.state.done.is_empty() && drawn.state.part.finder.is_some());
 }

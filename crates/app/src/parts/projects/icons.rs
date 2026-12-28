@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -60,18 +60,18 @@ impl Files {
             return;
         }
         self.asked.extend(new.iter().cloned());
-        let found = self.found.0.clone();
-        std::thread::spawn(move || {
-            for home in new {
+        for home in new {
+            // Each on its own, so that a folder on a disk that doesn't answer holds back no other.
+            let (found, waker) = (self.found.0.clone(), waker.clone());
+            std::thread::spawn(move || {
                 if let Some(bytes) = icon_in(Path::new(&home)) {
                     // The window may be gone by now.
-                    if found.send((home, bytes.into())).is_err() {
-                        return;
+                    if found.send((home, bytes.into())).is_ok() {
+                        waker();
                     }
-                    waker();
                 }
-            }
-        });
+            });
+        }
     }
 
     pub fn found(&self) -> Vec<Found> {
@@ -83,21 +83,49 @@ fn icon_in(home: &Path) -> Option<Vec<u8>> {
     // An agent can change what is in the folder. A link must not lead out of it, to something that isn't the project's.
     let home = home.canonicalize().ok()?;
     let folders = FOLDERS.map(|folder| home.join(folder));
-    let files = folders.iter().flat_map(|folder| NAMES.iter().map(|name| folder.join(name)));
-    let mut files = files.filter_map(|file| file.canonicalize().ok()).filter(|file| file.starts_with(&home));
-    files.find_map(|file| read(&file))
+    let mut files = folders.iter().flat_map(|folder| NAMES.iter().map(|name| folder.join(name)));
+    files.find_map(|file| read(&home, &file))
 }
 
-/// What `file` holds, when it can be an icon. Anything else is no error: letters stand in its place.
-fn read(file: &Path) -> Option<Vec<u8>> {
-    // Not a pipe or a device, which would never end.
-    let about = std::fs::metadata(file).ok()?;
-    if !about.is_file() || about.len() > LARGEST {
+/// What `file` holds, when it can be an icon in the folder `home`. Anything else is no error: letters stand in its place.
+fn read(home: &Path, file: &Path) -> Option<Vec<u8>> {
+    // Everything is asked of the opened file, because another program may put something else in its place meanwhile.
+    let file = (open(file).ok()?, file);
+    let about = file.0.metadata().ok()?;
+    if !about.is_file() || about.len() > LARGEST || !place(&file.0, file.1)?.starts_with(home) {
         return None;
     }
     let mut bytes = Vec::new();
-    File::open(file).ok()?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+    file.0.take(LARGEST).read_to_end(&mut bytes).ok()?;
     (svg(&bytes) || square(&bytes)).then_some(bytes)
+}
+
+/// Opens `file` without waiting: a pipe would have to be written to first.
+fn open(file: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        /// `O_NONBLOCK`, which the standard library has no name for.
+        const NO_WAITING: i32 = if cfg!(any(target_os = "linux", target_os = "android")) { 0o4000 } else { 0x4 };
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, NO_WAITING);
+    }
+    options.open(file)
+}
+
+/// Where the opened file really is, with every link followed. Linux tells it of the file itself. Elsewhere it is asked of
+/// the path, which another program can change in between.
+fn place(file: &File, path: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        _ = path;
+        std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(file))).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        _ = file;
+        path.canonicalize().ok()
+    }
 }
 
 /// Whether this is an SVG, whatever its name says: its first element is the picture.
@@ -188,6 +216,50 @@ mod tests {
         symlink(home.join("art/lamp.svg"), home.join("favicon.svg")).unwrap();
         symlink(&home, folder.join("short")).unwrap();
         assert_eq!(icon_in(&folder.join("short")).as_deref(), Some(&b"<svg id='lamp'/>"[..]));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_that_nobody_writes_to_holds_nothing_up() {
+        let home = crate::kept::tests::nowhere();
+        std::fs::create_dir_all(&home).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(home.join("icon.svg")).status().unwrap();
+        assert!(made.success());
+        std::fs::write(home.join("favicon.svg"), "<svg/>").unwrap();
+        let (done, waits) = channel();
+        let folder = home.clone();
+        std::thread::spawn(move || done.send(icon_in(&folder)));
+        let found = waits.recv_timeout(std::time::Duration::from_secs(10)).expect("it doesn't wait for the pipe");
+        assert_eq!(found.as_deref(), Some(&b"<svg/>"[..]));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_that_is_put_in_place_of_a_file_shows_nothing_from_elsewhere() {
+        use std::os::unix::fs::symlink;
+        let folder = crate::kept::tests::nowhere();
+        let (home, other) = (folder.join("home"), folder.join("other"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("secret.svg"), "<svg id='secret'/>").unwrap();
+        std::fs::write(other.join("fine.svg"), "<svg/>").unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (file, next) = (home.join("icon.svg"), home.join("next"));
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    symlink(other.join("secret.svg"), &next).unwrap();
+                    std::fs::rename(&next, &file).unwrap();
+                    std::fs::copy(other.join("fine.svg"), &next).unwrap();
+                    std::fs::rename(&next, &file).unwrap();
+                }
+            });
+            let found: Vec<_> = (0..5_000).filter_map(|_| icon_in(&home)).collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!found.is_empty() && found.iter().all(|found| found == b"<svg/>"));
+        });
         std::fs::remove_dir_all(folder).unwrap();
     }
 

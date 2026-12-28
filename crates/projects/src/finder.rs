@@ -37,6 +37,8 @@ pub struct Finder {
     query: TextEdit,
     /// The row that Enter takes.
     at: usize,
+    /// The session that was open, which its commands are about.
+    here: Option<String>,
     /// Why the folder can't be opened.
     problem: Option<&'static str>,
     index: Index,
@@ -91,6 +93,8 @@ pub struct Found {
     pub title: String,
     note: String,
     pub act: Act,
+    /// It can't be done right now, and `note` says why.
+    pub off: bool,
 }
 
 /// A command that the text box offers after a `/`.
@@ -102,12 +106,18 @@ pub struct Offered {
     pub name: String,
     /// What it does, and where it comes from when it isn't the app's own.
     pub says: String,
+    /// Why it can't do anything right now.
+    pub why_not: Option<String>,
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, mode: Mode, _: &mut Tx) {
     let index = Index::of(s, mode);
+    let here = match s.place() {
+        Place::Session(here) => Some(here),
+        _ => None,
+    };
     let finder =
-        Finder { mode, query: TextEdit::new(""), at: 0, problem: None, index, found: Vec::new(), searched: None };
+        Finder { mode, here, query: TextEdit::new(""), at: 0, problem: None, index, found: Vec::new(), searched: None };
     s.projects_mut().menu = None;
     s.projects_mut().finder = Some(finder);
     search(s);
@@ -119,6 +129,13 @@ pub fn write<H: ProjectsHost>(s: &mut H, words: &str) {
         finder.query = TextEdit::new(words);
     }
     search(s);
+}
+
+/// The session is gone, and so is what could be done in it.
+pub fn gone<H: ProjectsHost>(s: &mut H, session: &str) {
+    if s.projects().finder.as_ref().is_some_and(|finder| finder.here.as_deref() == Some(session)) {
+        s.projects_mut().finder = None;
+    }
 }
 
 /// Something was heard that may be found.
@@ -237,7 +254,7 @@ pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
 fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     let mut all = Vec::new();
     let mut add = |title: &str, note: &str, act: Act| {
-        all.push(Found { group: "Commands", title: title.to_owned(), note: note.to_owned(), act });
+        all.push(Found { group: "Commands", title: title.to_owned(), note: note.to_owned(), act, off: false });
     };
     if let Place::Session(here) = s.place() {
         add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
@@ -263,7 +280,14 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         let known: Vec<String> = all.iter().map(|found| found.note.clone()).collect();
         let offered = s.commands(&here).into_iter().map(|one| {
             let act = Act::Run(here.clone(), one.id);
-            Found { group: "Commands", title: format!("/{}", one.name), note: one.says, act }
+            let off = one.why_not.is_some();
+            Found {
+                group: "Commands",
+                title: format!("/{}", one.name),
+                note: one.why_not.unwrap_or(one.says),
+                act,
+                off,
+            }
         });
         all.extend(offered.filter(|one| !known.contains(&one.title)));
     }
@@ -280,7 +304,7 @@ fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
         let place = |id: &str, doing: &str| {
             let (title, act) = (format!("#{}", s.name(id)), Act::Go(Place::Session(id.to_owned())));
             let note = if doing.is_empty() { name.clone() } else { format!("{name}, {doing}") };
-            Found { group: "Channels", title, note, act }
+            Found { group: "Channels", title, note, act, off: false }
         };
         let threads =
             conversations.iter().filter_map(|root| threads.get(root.id.as_str())).flatten().map(|info| &*info.id);
@@ -292,6 +316,7 @@ fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
             title: name,
             note: String::new(),
             act: Act::Go(Place::Project(home.clone())),
+            off: false,
         });
     }
     all.sort_by_key(|found| found.group);
@@ -337,7 +362,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
             };
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
-            let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)) };
+            let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
             all.push(Entry { lower: found.title.to_lowercase(), found, at });
         }
     }
@@ -380,7 +405,7 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
         };
         if let Some(place) = place {
             let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
-            let found = Found { group: HAPPENED, title, note, act: Act::Go(place) };
+            let found = Found { group: HAPPENED, title, note, act: Act::Go(place), off: false };
             all.push(Entry { lower: found.title.to_lowercase(), found, at });
         }
     }
@@ -425,8 +450,8 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     }
     // The last key may not have been looked for yet.
     search(s);
-    let act =
-        s.projects().finder.as_ref().and_then(|finder| finder.found.get(finder.at)).map(|found| found.act.clone());
+    let at = s.projects().finder.as_ref().and_then(|finder| finder.found.get(finder.at));
+    let act = at.filter(|found| !found.off).map(|found| found.act.clone());
     if let Some(act) = act {
         run(s, act, tx);
     }
@@ -494,7 +519,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             rows.push(bits::group(look, group));
         }
         let here = at == finder.at;
-        let title = rune::text(found.title.clone()).font(text::BODY).color(look.text).truncate();
+        let title =
+            rune::text(found.title.clone()).font(text::BODY).color(if found.off { look.muted } else { look.text });
+        let title = title.truncate();
         let row = bits::pressable(look, format!("found-{at}"), format!("{}, {}", found.title, found.note))
             .role("option")
             .a11y_selected(here)
@@ -506,6 +533,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(title.grow(1.0).min_w(0.0))
             .child(bits::note(look, found.note.clone()).truncate().max_w_frac(0.7));
         let row = if here { row.fill(look.selected) } else { row };
+        if found.off {
+            rows.push(row.disabled(true));
+            continue;
+        }
         let act = found.act.clone();
         rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));
     }

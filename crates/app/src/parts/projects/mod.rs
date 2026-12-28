@@ -7,6 +7,7 @@ use opencode_ui::style::HEADER_H;
 use projects::{Offered, Places, ProjectsHost};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
+use session_view::dock;
 use text_box::commands::{self, Own, What};
 use types::{State, Update, tracker};
 
@@ -68,6 +69,10 @@ impl ProjectsHost for App {
         self.kept.again(projects::PART).ok().flatten()
     }
     fn commands(&self, session: &str) -> Vec<Offered> {
+        if self.text_box.state.draft(session).is_none() {
+            return Vec::new();
+        }
+        let covered = dock::shown(self).is_some();
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
@@ -77,16 +82,37 @@ impl ProjectsHost for App {
                 What::Own(_) => one.says,
                 What::Shortcut(_) => format!("{} ({})", one.says, one.from),
             };
-            Offered { id: id_of(&one.what), name: one.name, says }
+            let why_not = (covered && in_text_box(&one.what)).then(|| "Answer what waits here first.".to_owned());
+            Offered { id: id_of(&one.what), name: one.name, says, why_not }
         });
         offered.collect()
     }
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx) {
-        // It was there when the palette opened.
-        match commands::all(self, session).into_iter().find(|one| id_of(&one.what) == id) {
-            Some(one) => commands::run(self, session, &one.what, tx),
-            None => self.say("This command can't do anything here any more.".into()),
+        if self.text_box.state.draft(session).is_none() {
+            return self.say("This conversation or thread was deleted.".into());
         }
+        let offered = self.commands(session).into_iter().find(|one| one.id == id);
+        if let Some(why) = offered.and_then(|one| one.why_not) {
+            return self.say(why);
+        }
+        // It was there when the palette opened.
+        let Some(one) = commands::all(self, session).into_iter().find(|one| id_of(&one.what) == id) else {
+            return self.say("This command can't do anything here any more.".into());
+        };
+        if in_text_box(&one.what) {
+            // A window that is too narrow for both may show the display.
+            self.projects.canvas_first = false;
+        }
+        commands::run(self, session, &one.what, tx);
+    }
+}
+
+/// Whether the command goes on in the text box, or in a list above it.
+fn in_text_box(what: &What) -> bool {
+    match what {
+        What::Own(Own::Usage | Own::Compact | Own::Clear | Own::Fork | Own::Stop) => false,
+        What::Own(Own::Task | Own::Remind | Own::Model | Own::Effort | Own::Rewind | Own::Open) => true,
+        What::Shortcut(_) => true,
     }
 }
 

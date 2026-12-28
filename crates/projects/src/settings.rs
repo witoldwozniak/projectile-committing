@@ -1,7 +1,8 @@
 //! The page with everything that the user chooses for the whole app, and for each project.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use host::Place;
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
@@ -9,8 +10,9 @@ use types::{
     Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, Ticket, Time, Update, WebLinks,
 };
 
+use crate::kept::Program;
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, bits, icons, work};
+use crate::{ProjectsHost, bits, icons, keep, work};
 
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
@@ -45,18 +47,27 @@ fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of:
     line(s, words, note, switch)
 }
 
-/// How the versions of the programs are kept current.
+/// How the versions of the programs are kept current. What was found is in [`kept::Updates`].
 #[derive(Default)]
 pub struct Versions {
-    /// When to ask next. `None` before the harness was heard.
-    next: Option<Time>,
+    /// The harness was heard.
+    connected: bool,
+    /// When this window asked last.
+    tried: Option<Time>,
+    /// The question that wasn't answered yet.
     asked: Option<Ticket>,
-    /// Why they aren't known, or not the newest.
+    /// An answer that wasn't kept yet.
+    came: Option<types::Versions>,
+    /// Why the last look failed.
     refused: Option<String>,
+    /// The new models that the user sees on the page. Once they leave it, these aren't news any more.
+    seen: BTreeSet<String>,
 }
 
-/// How often the app looks for updates by itself. The harness counts a model as new once, so asking often would hide it.
+/// How often the app looks for updates by itself.
 const LOOKS: Time = bits::DAY;
+/// How long a new model is news to a user who doesn't open the page.
+const NEWS: Time = 7 * bits::DAY;
 
 impl Versions {
     pub fn asked_for(&self, ticket: Ticket) -> bool {
@@ -65,36 +76,98 @@ impl Versions {
 }
 
 fn look_for_versions<H: ProjectsHost>(s: &mut H) {
-    let next = Some(s.now() + LOOKS);
-    let asked = Some(s.send(Command::Versions));
+    let (tried, asked) = (Some(s.now()), Some(s.send(Command::Versions)));
     // What was refused before stays true until an answer comes.
     let versions = &mut s.projects_mut().versions;
-    (versions.next, versions.asked) = (next, asked);
+    (versions.tried, versions.asked) = (tried, asked);
 }
 
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     let versions = &mut s.projects_mut().versions;
     match update {
-        Update::Connected => {
-            versions.next.get_or_insert(0);
+        // What was asked before the connection was lost gets no answer any more.
+        Update::Connected => (versions.connected, versions.asked) = (true, None),
+        Update::Versions(found) => {
+            (versions.came, versions.asked, versions.refused) = (Some(found.clone()), None, None);
         }
-        Update::Versions(_) => versions.refused = None,
         Update::Refused { ticket, why } if versions.asked == Some(*ticket) => {
-            versions.refused = Some(why.words().to_owned());
+            (versions.asked, versions.refused) = (None, Some(why.words().to_owned()));
         }
         _ => {}
     }
 }
 
-/// Looks for updates once a day, when the user wants that and is at the window.
-pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
-    let wanted = s.settings().look_for_updates && s.focused();
-    let Some(next) = s.projects().versions.next.filter(|_| wanted) else { return };
-    if s.now() >= next {
-        look_for_versions(s);
+/// When to look next. A time that is still to come, from a clock that was wrong, counts for nothing.
+fn due<H: ProjectsHost>(s: &H) -> Time {
+    let (now, versions) = (s.now(), &s.projects().versions);
+    let last = [Some(s.projects().kept().updates.at), versions.tried].into_iter().flatten().filter(|at| *at <= now);
+    last.max().unwrap_or(0) + LOOKS
+}
+
+/// Keeps what was found, and looks for updates once a day, when the user wants that and is at the window. Returns whether
+/// something changed that is drawn.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let now = s.now();
+    let came = s.projects_mut().versions.came.take();
+    let changed = came.is_some();
+    if let Some(found) = came {
+        keep(s, |kept| {
+            let updates = &mut kept.updates;
+            updates.at = now;
+            let programs = found.programs.into_iter();
+            updates.programs =
+                programs.map(|one| (one.program, Program { installed: one.installed, newest: one.newest })).collect();
+            updates.models.retain(|_, at| now - *at < NEWS);
+            for model in found.models {
+                updates.models.entry(format!("{}/{}", model.provider, model.id)).or_insert(now);
+            }
+        });
     }
-    let left = s.projects().versions.next.map_or(LOOKS, |next| next - s.now());
-    tx.wake_after(std::time::Duration::from_millis(left.max(1_000) as u64));
+    if s.place() == Place::Settings {
+        if s.focused() {
+            let shown: Vec<String> = s.projects().kept().updates.models.keys().cloned().collect();
+            s.projects_mut().versions.seen.extend(shown);
+        }
+    } else if !s.projects().versions.seen.is_empty() {
+        let seen = std::mem::take(&mut s.projects_mut().versions.seen);
+        keep(s, |kept| kept.updates.models.retain(|model, _| !seen.contains(model)));
+    }
+    if !(s.projects().versions.connected && s.settings().look_for_updates && s.focused()) {
+        return changed;
+    }
+    if now >= due(s) {
+        // Another window may have looked meanwhile. This takes in what it kept.
+        keep(s, |_| {});
+        if now >= due(s) {
+            look_for_versions(s);
+        }
+    }
+    tx.wake_after(std::time::Duration::from_millis((due(s) - now).max(1_000) as u64));
+    changed
+}
+
+/// Whether the version `a` is higher than `b`: number by number, and one that is only a preview comes before the version
+/// itself. `None` when that can't be told.
+fn higher(a: &str, b: &str) -> Option<bool> {
+    let parts = |version: &str| {
+        let version = version.trim_start_matches('v').split('+').next()?;
+        let (numbers, preview) =
+            version.split_once('-').map_or((version, None), |(numbers, name)| (numbers, Some(name)));
+        let numbers: Option<Vec<u64>> = numbers.split('.').map(|part| part.parse().ok()).collect();
+        Some((numbers?, preview.map(str::to_owned)))
+    };
+    let ((mut a, preview_a), (mut b, preview_b)) = (parts(a)?, parts(b)?);
+    let long = a.len().max(b.len());
+    a.resize(long, 0);
+    b.resize(long, 0);
+    match (preview_a, preview_b) {
+        _ if a != b => Some(a > b),
+        (None, preview) => Some(preview.is_some()),
+        (Some(_), None) => Some(false),
+        (Some(a), Some(b)) if a == b => Some(false),
+        // Names such as rc.9 and rc.10 have no order that everybody keeps.
+        _ => None,
+    }
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> El {
@@ -259,31 +332,46 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     bits::page(look, "settings", vec![looks, writing, told, works, projects, versions])
 }
 
+/// The model that is kept as `provider/id`.
+fn choice_of(model: &str) -> ModelChoice {
+    let (provider, id) = model.split_once('/').unwrap_or(("", model));
+    ModelChoice { provider: provider.into(), id: id.into(), effort: None }
+}
+
 fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<El> {
     let look = s.look();
-    let versions = &s.store().versions;
-    let refused = s.projects().versions.refused.as_ref().map(|why| {
+    let (versions, updates) = (&s.projects().versions, &s.projects().kept().updates);
+    let refused = versions.refused.as_ref().map(|why| {
         let words = format!("The versions couldn't be read: {why}");
         rune::text(words).font(text::SMALL).color(look.waits).wrap().role("alert")
     });
-    let now = look::button(look, "look-now", "Look now")
+    let looking = versions.asked.is_some();
+    let now = look::button(look, "look-now", if looking { "Looking…" } else { "Look now" })
         .h(bits::low(look, 28.0))
         .fill(look.raised)
-        .on_press(|s: &mut H, _: &mut Tx| look_for_versions(s));
-    let asks = line(s, "Programs and models", "", now);
-    let programs = versions.programs.iter().map(|program| {
+        .disabled(looking);
+    let now = if looking { now } else { now.on_press(|s: &mut H, _: &mut Tx| look_for_versions(s)) };
+    let last = match updates.at {
+        0 => String::new(),
+        at => format!("Looked {}", bits::ago(s.now(), at)),
+    };
+    let asks = line(s, "Programs and models", &last, now);
+    let programs = updates.programs.iter().map(|(name, program)| {
         let (words, color) = match (&program.installed, &program.newest) {
             (None, _) => ("not installed".to_owned(), look.muted),
             (Some(installed), None) => (format!("{installed}, the newest is unknown"), look.muted),
             (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), look.done),
-            (Some(installed), Some(newest)) => (format!("{installed}, {newest} is out"), look.waits),
+            (Some(installed), Some(newest)) => match higher(newest, installed) {
+                Some(true) => (format!("{installed}, {newest} is out"), look.waits),
+                Some(false) => (format!("{installed}, higher than {newest}, the newest for everybody"), look.muted),
+                None => (format!("{installed}, the newest is {newest}"), look.muted),
+            },
         };
-        line(s, &program.program, "", rune::text(words).font(text::BODY).color(color))
+        line(s, name, "", rune::text(words).font(text::BODY).color(color))
     });
-    let models = (!versions.models.is_empty()).then(|| {
-        let names: Vec<String> = versions.models.iter().map(|choice| models.name(choice)).collect();
-        line(s, "New models", "", bits::body(look, names.join(", ")))
-    });
+    let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < NEWS);
+    let names: Vec<String> = fresh.map(|(model, _)| models.name(&choice_of(model))).collect();
+    let models = (!names.is_empty()).then(|| line(s, "New models", "", bits::body(look, names.join(", ")).wrap()));
     std::iter::once(asks).chain(refused).chain(programs).chain(models).collect()
 }
 
@@ -372,4 +460,23 @@ pub fn pick<H: ProjectsHost>(s: &mut H, home: Option<String>, choice: Option<Mod
             settings.project_models.remove(&home);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_compared_by_their_numbers() {
+        // From the lowest to the highest.
+        let order = ["0.9", "1.0.0-rc.1", "1.0.0", "1.0.9", "1.0.10", "2.1.358", "v9.1.0", "10.0"];
+        for (at, a) in order.iter().enumerate() {
+            for (other, b) in order.iter().enumerate() {
+                assert_eq!(higher(a, b), Some(at > other), "{a} and {b}");
+            }
+        }
+        assert_eq!(higher("1.0", "1.0.0"), Some(false), "the same");
+        assert_eq!(higher("1.0.0-rc.10", "1.0.0-rc.9"), None);
+        assert_eq!(higher("nightly", "1.0.0"), None);
+    }
 }
