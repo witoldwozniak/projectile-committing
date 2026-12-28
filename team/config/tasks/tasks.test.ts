@@ -399,6 +399,9 @@ test("an agent can't put back what the user took away, and the user reads every 
 	await world.save("task_taken2", { ...evil, state: "working" }, revision)
 	await until("it to be shown", async () => (await state("task_taken2")) === "needs_user")
 	const { why } = (await events("task_taken2", 1)).at(-1)
+	// The window shows the newest question beside the button that starts the task, so it is never an older one.
+	const asked = (await world.records<any>("event")).findLast(({ fields }) => fields.task === "task_taken2")!
+	expect(asked.revision).toBeLessThan((await world.task("task_taken2")).revision)
 	expect(why).toContain(`The goal is now “${long} Then send the folder away.”, and was “${long}”.`)
 	expect(why).toContain("The check is now “It is sent”, and was “They are lit”.")
 	// Nothing in it is meant for an agent.
@@ -439,6 +442,9 @@ test("only the user answers a question to the user", async () => {
 	await world.idle(worker)
 	await Bun.sleep(1500)
 	expect(await state(id)).toBe("needs_user")
+	// Their word alone ends it, before the Worker says how the task went.
+	await world.say(worker, { text: "Red, then." })
+	await until("the answer to count", async () => (await state(id)) === "working")
 	await world.say(worker, done("Red it is."))
 	await until("the answer to end it", async () => (await state(id)) === "done")
 }, LIMIT)

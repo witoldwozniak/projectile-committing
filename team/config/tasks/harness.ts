@@ -148,7 +148,7 @@ export class Harness {
 			location: { directory },
 			metadata: { ...(mode && { [MODE]: mode }), ...(parent && { [PARENT]: parent }) },
 			...(permissions && { permissions }),
-			...(model && { model: { id: model.id, providerID: model.provider, ...(model.effort && model.effort !== DEFAULT && { variant: model.effort }) } }),
+			...(model && { model: { id: model.id, providerID: model.provider, ...(model.effort && { variant: model.effort }) } }),
 		} as any)
 		await within("a new conversation", made)
 	}

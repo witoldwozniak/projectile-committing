@@ -1148,9 +1148,10 @@ export class Manager {
 			if ((await this.tracker.task(id))?.revision !== record.revision) return
 			await this.#storage.set(`stop:${id}`, "")
 			const ask = `${changed(fields, known && (JSON.parse(known.says) as Task))} ${why} Start it again if you want it like this.`
+			// The event first: the window offers to start the task beside the newest question, which must not be an older one.
 			await this.#do(id, [
-				{ change: { as, task: id, set: { state: "needs_user" } } },
 				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start it like that? ${line(fields.goal)}`, why: ask }, id, record.revision),
+				{ change: { as, task: id, set: { state: "needs_user" } } },
 			])
 			const now = await this.tracker.task(id)
 			// Only what they were shown counts, so what an agent changes from here on is shown again.
