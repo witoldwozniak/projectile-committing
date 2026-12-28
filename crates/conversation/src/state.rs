@@ -221,6 +221,8 @@ pub(crate) struct Menu {
     pub session: String,
     pub message: String,
     pub kind: Kind,
+    /// Where it was opened with the other mouse button. The others open out of the bar over the message.
+    pub at: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +596,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
-                    state.menu = Some(Menu { session, message, kind: Kind::Forward });
+                    state.menu = Some(Menu { session, message, kind: Kind::Forward, at: None });
                 }
                 // Without a clear answer it may still turn up.
                 Some(Saving::Reply { record }) if !matches!(why, Refusal::Unsure(_)) => {

@@ -447,9 +447,10 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let words = on.clone();
     let block = block.selection_menu(
         |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
-        move |s: &mut H, picked, _, _: &mut Tx| {
+        move |s: &mut H, picked, from, _: &mut Tx| {
             if picked == MORE {
-                actions::open_all(s, &words);
+                let at = from.point();
+                actions::open_all(s, &words, Some([at.x, at.y]));
             }
         },
     );
@@ -472,11 +473,11 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
         .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
             let opens = ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
             if opens {
-                actions::open_all(s, &enter);
+                actions::open_all(s, &enter, None);
             }
             opens
         })
-        .on_secondary_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &right))
+        .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());

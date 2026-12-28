@@ -1014,6 +1014,18 @@ fn what_a_newer_version_kept_outlives_this_window() {
     columns::swap(&mut stage, &mut Tx::default());
     assert_eq!(stage.kept[kept::PART]["later"], 7);
 }
+#[test]
+fn a_menu_of_the_other_button_stands_at_the_pointer() {
+    let mut drawn = drawn(project(Look::dark()));
+    let (x, y) = drawn.find("project-/work/orchard").unwrap();
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    settle(&mut drawn);
+    let ([left, top, ..], _) = drawn.presented("menu").expect("it is open");
+    assert_eq!((left, top), (x, y));
+}
+
 
 #[test]
 fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {

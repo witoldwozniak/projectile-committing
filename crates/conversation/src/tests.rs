@@ -561,7 +561,7 @@ fn only_whoever_said_something_can_correct_it() {
 fn the_menu_of_an_agents_message_has_all_but_edit_and_delete() {
     let menu = |message: &str| {
         let mut s = chat(Look::dark());
-        crate::actions::open_all(&mut s, &On::new(ROOM, message));
+        crate::actions::open_all(&mut s, &On::new(ROOM, message), None);
         let mut drawn = open(s);
         run(&mut drawn, 60);
         let all = ["react", "reply", "forward", "bookmark", "remind", "copy", "rewind", "edit", "delete"];
@@ -1197,7 +1197,7 @@ fn a_menu_stays_open_when_the_next_reply_begins() {
     let mut s = with(Look::dark(), messages, Vec::new());
     s.hear(Update::Works { session: ROOM.into(), works: true });
     poll(&mut s, &mut Tx::default());
-    crate::actions::open_all(&mut s, &On::new(ROOM, "m2"));
+    crate::actions::open_all(&mut s, &On::new(ROOM, "m2"), None);
     let mut drawn = open(s);
     run(&mut drawn, 60);
     assert!(has(&drawn, "do-react-m2"));
@@ -1258,6 +1258,21 @@ fn all_of_m08() -> Runtime<Window> {
     drawn.secondary_up(x + 20.0, y + 40.0);
     run(&mut drawn, 60);
     drawn
+}
+
+#[test]
+fn a_right_click_opens_the_menu_at_the_pointer_and_the_next_menu_stays_there() {
+    let ([x, y, ..], _) = scene("conversation/chat").presented("message-m08").unwrap();
+    let mut drawn = all_of_m08();
+    let place = |drawn: &Runtime<Window>| {
+        let ([x, y, ..], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+        (x, y)
+    };
+    let at = place(&drawn);
+    assert!((at.0 - x - 20.0).abs() < 1.0, "{at:?}, and the message is at {x}, {y}");
+    click(&mut drawn, "do-remind-m08");
+    run(&mut drawn, 60);
+    assert_eq!(place(&drawn).0, at.0);
 }
 
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
@@ -1345,7 +1360,7 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
 
     // After an answer, only what follows goes.
     let mut s = chat(Look::dark());
-    crate::actions::open_all(&mut s, &On::new(ROOM, "m09"));
+    crate::actions::open_all(&mut s, &On::new(ROOM, "m09"), None);
     let mut drawn = open(s);
     run(&mut drawn, 60);
     click(&mut drawn, "do-rewind-m09");

@@ -296,22 +296,27 @@ pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str)
 
 // The bar
 
+/// Opens a menu at the bar over the message.
 pub(crate) fn open<H: ConversationHost>(s: &mut H, on: &On, kind: Kind) {
+    open_at(s, on, kind, None);
+}
+
+fn open_at<H: ConversationHost>(s: &mut H, on: &On, kind: Kind, at: Option<[f32; 2]>) {
     let MessageRef { session, message } = on.0.clone();
     let state = s.conversation_mut();
     if kind == Kind::Forward {
         state.room_mut(&session).notes.entry(message.clone()).or_default();
     }
-    state.menu = Some(Menu { session, message, kind });
+    state.menu = Some(Menu { session, message, kind, at });
 }
 
 fn close<H: ConversationHost>(s: &mut H) {
     s.conversation_mut().menu = None;
 }
 
-/// Opens everything that can be done with the message: for a right click and the keyboard.
-pub(crate) fn open_all<H: ConversationHost>(s: &mut H, on: &On) {
-    open(s, on, Kind::More);
+/// Opens everything that can be done with the message: at the point of a right click, or for the keyboard at the bar.
+pub(crate) fn open_all<H: ConversationHost>(s: &mut H, on: &On, at: Option<[f32; 2]>) {
+    open_at(s, on, Kind::More, at);
 }
 
 /// The buttons over the message under the pointer.
@@ -390,10 +395,15 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         .key(format!("menu-behind-{session}"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .on_press(|s: &mut H, _: &mut Tx| close(s));
-    let menu = col()
-        .key(format!("menu-{session}"))
-        .role("menu")
-        .anchored(on.key("bar"), Side::Bottom, Align::End, space::XS)
+    let place = col().key(format!("menu-{session}")).role("menu");
+    let place = match menu.at {
+        Some([x, y]) => place.anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
+        None => place
+            .anchored(on.key("bar"), Side::Bottom, Align::End, space::XS)
+            .matched(menu_id(&on, menu.kind))
+            .matched_motion(motion::TURN),
+    };
+    let menu = place
         .anchored_in(crate::view::view_key(session))
         .w(MENU)
         .max_h(420.0)
@@ -403,8 +413,6 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         .fill(look.raised)
         .border(size::LINE, look.line)
         .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.4))
-        .matched(menu_id(&on, menu.kind))
-        .matched_motion(motion::TURN)
         .transition(motion::arrive())
         .on_escape(|s: &mut H, _: &mut Tx| close(s))
         .children(items);
@@ -471,9 +479,11 @@ fn emoji<H: ConversationHost>(look: &Look, on: &On) -> El {
 fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     let look = s.look();
     let marks = marks(s, on);
+    // The next menu stands where this one is.
+    let at = s.conversation().menu.as_ref().and_then(|menu| menu.at);
     let opens = |name: &str, glyph, words: &str, kind: Kind| {
         let to = on.clone();
-        item(look, on.key(name), Some(glyph), words, move |s: &mut H, _| open(s, &to, kind))
+        item(look, on.key(name), Some(glyph), words, move |s: &mut H, _| open_at(s, &to, kind, at))
     };
     let (reply, keep, copy, edit, gone) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
     let keeps = if !marks.bookmarks.is_empty() { "Remove the bookmark" } else { "Bookmark" };
