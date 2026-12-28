@@ -1,6 +1,6 @@
 // The OpenCode plugin behind reactions and replies by agents. It says the id of each message of the user to the agent, and
 // gives it two tools that name a message by that id. What they do is kept by the tracker, like what the user does. It also
-// tells each agent the rules that the user made out of corrections. It needs nothing but OpenCode, so there is nothing to
+// tells each agent the rules that the user made out of corrections, and gives it the tracker's own tools. It needs nothing but OpenCode, so there is nothing to
 // install for it.
 
 import type { Plugin } from "@opencode/plugin"
@@ -10,6 +10,8 @@ import { join } from "node:path"
 
 /** How long the tracker may take. */
 const PATIENCE_MS = 10_000
+/** How often it looks for the tracker. */
+const LOOK_MS = 2000
 
 /** `tracker.json` in the data folder: format/README.md, "Finding it and signing in". */
 interface Access {
@@ -32,11 +34,52 @@ const plugin: Plugin.Plugin = {
 		const data = ctx.options.data ?? join(homedir(), ".local/share/projectile-committing")
 		if (typeof data !== "string") throw new Error('messages: the option "data" is the path of the data folder')
 
+		/** Read again each time, because the tracker's keeper may write it anew. */
+		const find = async () => JSON.parse(await readFile(join(data, "tracker.json"), "utf8")) as Access
+
+		// The tracker's own tools. OpenCode soon gives up on a server that it never reached, so it is told of the tracker once
+		// that answers: at the start, later when the tracker comes later, and again when it got another address.
+		let tracker: Access | undefined
+		const look = async () => {
+			try {
+				const found = await find()
+				if (found.url === tracker?.url && found.tokens.agents === tracker.tokens.agents) return false
+				const answer = await fetch(`${found.url}/v1/health`, { signal: AbortSignal.timeout(LOOK_MS) })
+				if (((await answer.json()) as { program?: string }).program !== "projectile-committing-tracker") return false
+				tracker = found
+				return true
+			} catch {
+				// It isn't there. The window says so, and why.
+				return false
+			}
+		}
+		await look()
+		await ctx.mcp.transform((servers) => {
+			if (!tracker) return
+			servers.set("tracker", {
+				type: "remote",
+				url: `${tracker.url}/mcp`,
+				headers: { authorization: `Bearer ${tracker.tokens.agents}` },
+				oauth: false,
+				codemode: false,
+			})
+		})
+		let next: ReturnType<typeof setTimeout>
+		const again = () => {
+			next = setTimeout(async () => {
+				if (await look()) await ctx.mcp.reload()
+				if (!ended) again()
+			}, LOOK_MS)
+			next.unref()
+		}
+		let ended = false
+		again()
+
 		/** Saves a record as the agent of `session`, through the same call as the tracker's own tools. */
 		const save = async (session: string, kind: string, fields: object) => {
 			let access: Access
 			try {
-				access = JSON.parse(await readFile(join(data, "tracker.json"), "utf8"))
+				access = await find()
 			} catch (problem) {
 				throw new Error("The tracker isn't running, so nothing was saved.", { cause: problem })
 			}
@@ -119,6 +162,11 @@ const plugin: Plugin.Plugin = {
 				Object.assign(message, { content: [...message.content, mark] })
 			}
 		})
+
+		return () => {
+			ended = true
+			clearTimeout(next)
+		}
 	},
 }
 

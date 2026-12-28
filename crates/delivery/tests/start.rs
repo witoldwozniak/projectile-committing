@@ -1,0 +1,61 @@
+//! The program itself, when it can't start.
+
+use std::fs;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[test]
+fn a_start_that_fails_leaves_the_sign_in_and_starts_no_tracker() {
+    for broken in ["delivery.json", "delivery.sock"] {
+        let home = std::env::temp_dir().join(format!("delivery-start-{}-{broken}", std::process::id()));
+        let data = home.join(".local/share/projectile-committing");
+        fs::create_dir_all(&data).unwrap();
+        let access = r#"{"url": "http://127.0.0.1:1", "tokens": {"window": "a", "agents": "b", "delivery": "c"}}"#;
+        fs::write(data.join("tracker.json"), access).unwrap();
+        // A folder can be neither read as the memory nor opened as the socket.
+        fs::create_dir(data.join(broken)).unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("PROJECTILE_COMMITTING_TRACKER", "/nowhere/tracker")
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stderr).unwrap();
+        assert!(!done.status.success() && said.contains(broken), "{said}");
+        assert_eq!(fs::read_to_string(data.join("tracker.json")).unwrap(), access, "{said}");
+        assert!(!said.contains("/nowhere/tracker"), "{said}");
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+/// Runs the program in a home of its own, started by a shell that is its team.
+#[test]
+fn it_ends_when_the_team_is_killed() {
+    let home = std::env::temp_dir().join(format!("delivery-team-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let program = env!("CARGO_BIN_EXE_projectile-committing-delivery");
+    let mut shell = Command::new("/bin/sh");
+    shell.env_clear().env("HOME", &home).env("PROJECTILE_COMMITTING_TRACKER", "/nowhere/tracker");
+    let script = format!("PROJECTILE_COMMITTING_TEAM=$$ '{program}' 2> '{}' & wait", home.join("log").display());
+    let mut team = shell.args(["-c", &script]).spawn().unwrap();
+    let socket = home.join(".local/share/projectile-committing/delivery.sock");
+    let listens = || std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            let log = fs::read_to_string(home.join("log")).unwrap_or_default();
+            assert!(start.elapsed() < Duration::from_secs(20), "waited too long for {what}: {log}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    until("the start", &listens);
+    // As the system does it, without a word to the program.
+    team.kill().unwrap();
+    team.wait().unwrap();
+    until("the end", &|| !listens());
+
+    let late = Command::new(program).env("HOME", &home).env("PROJECTILE_COMMITTING_TEAM", "1").output().unwrap();
+    let said = String::from_utf8(late.stderr).unwrap();
+    assert!(!late.status.success() && said.contains("is gone"), "{said}");
+    fs::remove_dir_all(home).unwrap();
+}
