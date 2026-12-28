@@ -12,7 +12,12 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main goes to its end, because it saves the caches that all others start from.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What Cargo keeps to compile a crate faster the next time only makes the caches larger here.
+  CARGO_INCREMENTAL: 0
 
 jobs:
   check:
@@ -25,7 +30,10 @@ jobs:
       # Compiling OpenCode and Rune takes most of the time, and they only change with Cargo.lock.
       # Every job that uses this cache needs the same list of paths: the list is part of what a cache is found by. The last
       # one is the terminal's library, which its build puts outside of `target`. Without it, `target` can't be linked.
-      - uses: actions/cache@v6
+      # Only main saves one: each has 4 GB, GitHub keeps 10 GB for the repository, and one that a pull request saved would
+      # push out main's, which is the only one that every pull request can use.
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -39,6 +47,16 @@ jobs:
       - run: cargo test --workspace --locked
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ~/.cache/seer/ghostty-vt/ghostty-*
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
 
   # The phone runs the app in its browser, so everything that draws, the types and the adapter have to build for one.
   browser:
@@ -46,7 +64,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -59,8 +78,17 @@ jobs:
       - run: >
           cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery
           --exclude delivery --locked -- -D warnings
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: browser-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
 
-  # A real OpenCode server with the stand-in model. It waits for the job above, to start from what that has built.
+  # A real OpenCode server with the stand-in model. It waits for the first job: what doesn't pass there needs no more.
   live:
     needs: check
     runs-on: ubuntu-latest
@@ -100,6 +128,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - uses: oven-sh/setup-bun@v2
@@ -116,7 +145,7 @@ jobs:
 
   team:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: team
@@ -152,6 +181,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - run: cargo clippy --package tracker --all-targets --features live --locked -- -D warnings
