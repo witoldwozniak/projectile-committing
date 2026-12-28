@@ -38,11 +38,12 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
             .on_press(|_: &mut H, _: &mut Tx| {});
         buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
     }
-    if voice.now == Now::Paused {
-        let again = look::button(look, &format!("voice-again-{session}"), "Listen again").fill(look.selected);
+    if voice.now == Now::Paused || voice.is_unsure() {
+        let says = if voice.is_unsure() { "Listen" } else { "Listen again" };
+        let again = look::button(look, &format!("voice-again-{session}"), says).fill(look.selected);
         buttons.push(again.on_press(|s: &mut H, _: &mut Tx| listen_again(s)));
     }
-    if voice.now == Now::Speaking {
+    if matches!(voice.now, Now::Speaking | Now::OnlySpeaking) {
         let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
         buttons.push(quiet.on_press(|s: &mut H, _: &mut Tx| s.ask_voice(Ask::Quiet)));
     }
@@ -88,6 +89,9 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }
+        Now::Off if voice.unsure => {
+            ("The microphone is closed", "This desktop doesn't say whether the screen is locked. Are you there?".into())
+        }
         Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
         Now::Starting => ("Getting ready", String::new()),
         Now::Listening if holds => {
@@ -107,6 +111,8 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         }
         Now::Thinking => ("Thinking", said()),
         Now::Speaking => ("Speaking", "Talk to interrupt.".into()),
+        Now::OnlySpeaking if holds => ("Speaking", "Hold the button or F9 to interrupt, and talk.".into()),
+        Now::OnlySpeaking => ("Speaking", "The square button stops it. Talking doesn't right now.".into()),
     };
     (says.to_owned(), more)
 }
@@ -120,14 +126,15 @@ fn face(look: &Look, now: Now, holds: bool, session: &str) -> El {
         Now::Listening => vec![dot(if holds { look.muted } else { look.done }).size(10.0, 10.0).radius(5.0)],
         Now::Hearing => vec![dot(look.done).size(20.0, 20.0).radius(10.0).looping(motion::THINKS)],
         Now::Thinking => (0..3).map(|at| dot(look.text).size(5.0, 5.0).radius(2.5).looping(motion::runs(at))).collect(),
-        Now::Speaking => [10.0, 20.0, 14.0]
+        Now::Speaking | Now::OnlySpeaking => [10.0, 20.0, 14.0]
             .into_iter()
             .zip(0..)
             .map(|(height, at)| dot(look.link).size(4.0, height).radius(2.0).looping(motion::runs(at)))
             .collect(),
     };
     row()
-        .key(format!("voice-face-{session}-{now:?}"))
+        // It goes on moving when it begins to be possible to interrupt.
+        .key(format!("voice-face-{session}-{:?}", if now == Now::OnlySpeaking { Now::Speaking } else { now }))
         .size(size::PICTURE, size::PICTURE)
         .shrink_by(0.0)
         .items_center()

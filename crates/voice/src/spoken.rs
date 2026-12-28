@@ -3,6 +3,8 @@
 
 use std::mem::take;
 
+use crate::aloud::JOINS;
+
 /// A list with more entries than this isn't read out.
 const LONG_LIST: usize = 5;
 
@@ -299,9 +301,11 @@ fn plain(text: &str) -> String {
             rest = left;
             continue;
         } else if c == '<'
-            && let Some(left) = tag(rest)
+            && let Some(left) = tag(rest, out.chars().next_back())
         {
-            out.push(' ');
+            if !out.ends_with(char::is_alphanumeric) || !left.starts_with(char::is_alphanumeric) || is_break(rest) {
+                out.push(' ');
+            }
             rest = left;
             continue;
         } else if matches!(c, '*' | '_')
@@ -314,7 +318,9 @@ fn plain(text: &str) -> String {
         out.push(c);
         rest = after;
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Some spaces belong to a number, which `aloud` has to know.
+    let space = |c: char| c.is_whitespace() && !JOINS.contains(&c);
+    out.split(space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// `[label](address)`, and what follows.
@@ -350,9 +356,24 @@ const TAGS: &[&str] = &[
     "strong", "sub", "summary", "sup", "u", "ul",
 ];
 
-/// What follows a tag of HTML. `<b and c>` is none.
-fn tag(text: &str) -> Option<&str> {
+/// Tags that stand alone, and part the words beside them.
+const ALONE: &[&str] = &["br", "hr", "img"];
+
+fn is_break(text: &str) -> bool {
+    ALONE.iter().any(|name| text[1..].to_ascii_lowercase().starts_with(name))
+}
+
+/// What follows a tag of HTML. `<b and c>` is none, and neither is what stands right after a name, as in `Vec<a>`, unless
+/// it is closed again.
+fn tag(text: &str, before: Option<char>) -> Option<&str> {
     let (inside, left) = text.strip_prefix('<')?.split_once('>')?;
+    if before.is_some_and(char::is_alphanumeric)
+        && !is_break(text)
+        && !inside.starts_with('/')
+        && !left.contains(&format!("</{}>", inside.split(' ').next().unwrap_or_default()))
+    {
+        return None;
+    }
     let inside = inside.strip_prefix('/').unwrap_or(inside).trim_end_matches('/').trim_end();
     let (name, more) = inside.split_once(' ').unwrap_or((inside, ""));
     let known = TAGS.contains(&name.to_ascii_lowercase().as_str());

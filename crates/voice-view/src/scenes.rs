@@ -33,6 +33,9 @@ pub fn scenes() -> Vec<Scene> {
     let bar = (760.0, 90.0);
     vec![
         Scene::new("voice/conversation", "Listening, hearing, thinking and speaking", (760.0, 330.0), all, four),
+        Scene::new("voice/begins", "It has just begun to speak, so talking can't interrupt it yet", bar, begins, draw),
+        Scene::new("voice/key", "It speaks, and a key is held to interrupt", bar, key_interrupts, draw),
+        Scene::new("voice/unsure", "Nobody knows whether the screen is locked", bar, unsure, draw),
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
         Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
@@ -141,6 +144,29 @@ fn holding(look: Look) -> Window {
     s
 }
 
+fn begins(look: Look) -> Window {
+    let mut s = on(look);
+    tell(&mut s, Tell::State { state: Now::OnlySpeaking });
+    s
+}
+
+fn key_interrupts(look: Look) -> Window {
+    let mut s = holding(look);
+    tell(&mut s, Tell::State { state: Now::OnlySpeaking });
+    s
+}
+
+/// The voices have just been downloaded.
+fn unsure(look: Look) -> Window {
+    let mut s = window(look);
+    tell(&mut s, setup(false));
+    let session = session(&s);
+    switch(&mut s, &session);
+    tell(&mut s, setup(true));
+    tell(&mut s, Tell::Unsure);
+    s
+}
+
 fn paused(look: Look) -> Window {
     let mut s = on(look);
     tell(&mut s, Tell::TooLong);
@@ -208,8 +234,8 @@ mod tests {
         s.part.state.listening.clone().unwrap()
     }
 
-    fn listens(count: u64) -> Ask {
-        Ask::Listen { to: format!("{count} {}", session(&window(Look::dark()))) }
+    fn listens(count: u64, pressed: bool) -> Ask {
+        Ask::Listen { to: format!("{count} {}", session(&window(Look::dark()))), pressed }
     }
 
     fn sent(s: &Window) -> Vec<(&str, &str)> {
@@ -275,7 +301,7 @@ mod tests {
     #[test]
     fn new_text_is_handed_over_as_it_comes_and_old_text_is_not() {
         let mut s = on(Look::dark());
-        assert_eq!(asked(&mut s), [listens(1)]);
+        assert_eq!(asked(&mut s), [listens(1, true)]);
         assert_eq!(poll(&mut s), [], "the thread already had answers");
         reply(&mut s, vec![text("The tests")], false);
         let answer = |part, text: &str| Ask::Answer { answer: "msg_zzz".into(), part, text: text.into() };
@@ -324,7 +350,17 @@ mod tests {
         // Once it is there, it begins by itself.
         asked(&mut drawn.state);
         tell(&mut drawn.state, setup(true));
-        assert_eq!(drawn.state.part.asked, [listens(1)]);
+        assert_eq!(drawn.state.part.asked, [listens(1, false)], "nobody has to be there any more");
+        // If that isn't known, it waits for the user.
+        drawn.update(|s, _| {
+            tell(s, Tell::Unsure);
+            asked(s);
+        });
+        drawn.frame(FRAME);
+        assert!(words(&mut drawn).contains("Are you there?"));
+        click(&mut drawn, &format!("voice-again-{id}"));
+        assert_eq!(drawn.state.part.asked, [listens(1, true)]);
+        assert!(!words(&mut drawn).contains("Are you there?"));
     }
 
     #[test]
@@ -359,7 +395,7 @@ mod tests {
         let id = session(&s);
         let mut drawn = drawn(s);
         click(&mut drawn, &format!("voice-off-{id}"));
-        assert_eq!(drawn.state.part.asked, [listens(1), Ask::Stop]);
+        assert_eq!(drawn.state.part.asked, [listens(1, true), Ask::Stop]);
         let Some(Done::Sent(Command::Tell { text, .. })) = drawn.state.done.last() else { panic!("nothing was told") };
         assert_eq!(text, voice_wire::READ_AGAIN);
         assert!(view(&drawn.state, &id).is_none(), "the text box is back");
@@ -379,7 +415,11 @@ mod tests {
                 drawn.frame(FRAME);
             }
             click(&mut drawn, "voice-sample-phonon");
-            assert_eq!(drawn.state.part.asked, [listens(1), Ask::Sample { voice: "phonon".into() }], "less: {less}");
+            assert_eq!(
+                drawn.state.part.asked,
+                [listens(1, true), Ask::Sample { voice: "phonon".into() }],
+                "less: {less}"
+            );
             click(&mut drawn, &format!("voice-settings-{id}"));
             assert!(!drawn.state.part.state.open);
         }
@@ -480,6 +520,50 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_in_one_new_conversation_never_goes_to_another() {
+        let mut s = window(Look::dark());
+        let draft = |new: &str| Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false };
+        s.drafts = vec![draft("ses_a"), draft("ses_b")];
+        tell(&mut s, setup(true));
+        for (new, words) in [("ses_a", ["A one.", "A two."]), ("ses_b", ["B one.", "B two."])] {
+            switch(&mut s, new);
+            for text in words {
+                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None };
+                tell(&mut s, turn);
+            }
+        }
+        // The second one is there first.
+        for new in ["ses_b", "ses_a"] {
+            s.hear(Update::Session(Box::new(Session { id: new.into(), ..Session::default() })));
+            poll(&mut s);
+        }
+        assert_eq!(sent(&s), [("ses_b", "B two."), ("ses_a", "A two.")]);
+        // Only the agent of the first one is told that it isn't listened to any more.
+        let told: Vec<_> = s
+            .done
+            .iter()
+            .filter_map(|done| match done {
+                Done::Sent(Command::Tell { session, text, .. }) => Some((&**session, &**text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [("ses_a", voice_wire::READ_AGAIN)]);
+    }
+
+    #[test]
+    fn talking_is_offered_only_when_it_interrupts() {
+        for (scene, offers) in [(begins as fn(Look) -> Window, false), (key_interrupts, false), (on, true)] {
+            let mut s = scene(Look::dark());
+            if offers {
+                tell(&mut s, Tell::State { state: Now::Speaking });
+            }
+            let shown = words(&mut drawn(s));
+            assert_eq!(shown.contains("Talk to interrupt"), offers, "{shown}");
+            assert!(shown.contains("Speaking"));
+        }
+    }
+
+    #[test]
     fn losing_the_focus_counts_as_letting_go() {
         let mut s = holding(Look::dark());
         asked(&mut s);
@@ -499,7 +583,7 @@ mod tests {
         asked(&mut s);
         let mut drawn = drawn(s);
         click(&mut drawn, &format!("voice-again-{id}"));
-        assert_eq!(drawn.state.part.asked, [Ask::Listen { to: before }]);
+        assert_eq!(drawn.state.part.asked, [Ask::Listen { to: before, pressed: true }]);
     }
 
     #[test]

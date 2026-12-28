@@ -10,17 +10,59 @@ const LOGIN: &str = "org.freedesktop.login1";
 /// The session of the desktop, also for a program that the desktop started outside of it.
 const SESSION: &str = "/org/freedesktop/login1/session/auto";
 
+/// The programs that lock the screen, and say so. Each has its object at the path of the same name.
+const SAVERS: [&str; 5] = [
+    "org.freedesktop.ScreenSaver",
+    "org.gnome.ScreenSaver",
+    "org.cinnamon.ScreenSaver",
+    "org.mate.ScreenSaver",
+    "org.xfce.ScreenSaver",
+];
+
 /// Calls `locked` each time, from another thread. Desktops say it in different places, so it listens in all of them.
 pub fn watch(locked: impl Fn() + Clone + Send + 'static) -> Result<(), String> {
-    watch_on(|| Connection::session_timeout(ANSWERS), || Connection::system_timeout(ANSWERS), locked)
+    watch_on(&session, &system, locked)
 }
 
-fn watch_on(
-    session: impl Fn() -> rune_dbus::Result<Connection>,
-    system: impl Fn() -> rune_dbus::Result<Connection>,
-    locked: impl Fn() + Clone + Send + 'static,
-) -> Result<(), String> {
-    let savers = ["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"].map(|name| {
+/// Whether the screen is locked now. An error means that nobody says so.
+pub fn is_locked() -> Result<bool, String> {
+    is_locked_on(&session, &system)
+}
+
+fn session() -> rune_dbus::Result<Connection> {
+    Connection::session_timeout(ANSWERS)
+}
+
+fn system() -> rune_dbus::Result<Connection> {
+    Connection::system_timeout(ANSWERS)
+}
+
+type Bus<'a> = &'a dyn Fn() -> rune_dbus::Result<Connection>;
+
+fn is_locked_on(session: Bus, system: Bus) -> Result<bool, String> {
+    let hint =
+        |bus: Connection| bus.get_property(LOGIN, SESSION, "org.freedesktop.login1.Session", "LockedHint", ANSWERS);
+    if system().and_then(hint).is_ok_and(|locked: bool| locked) {
+        return Ok(true);
+    }
+    // A desktop that never sets that hint looks unlocked for ever, so "no" counts only from a program that locks.
+    let unknown = "This desktop doesn't say whether the screen is locked";
+    let bus = session().map_err(|why| format!("{unknown} ({why})"))?;
+    let mut answers = SAVERS.iter().filter_map(|name| {
+        // Asking one that doesn't run could start it.
+        let bus_name = "org.freedesktop.DBus";
+        let runs =
+            bus.call(Some(bus_name), "/org/freedesktop/DBus", Some(bus_name), "NameHasOwner", &(*name,), ANSWERS);
+        let (true,) = runs.ok()? else { return None };
+        let path = format!("/{}", name.replace('.', "/"));
+        bus.call(Some(name), &path, Some(name), "GetActive", &(), ANSWERS).ok().map(|(active,): (bool,)| active)
+    });
+    let first = answers.next().ok_or(unknown)?;
+    Ok(first || answers.any(|active| active))
+}
+
+fn watch_on(session: Bus, system: Bus, locked: impl Fn() + Clone + Send + 'static) -> Result<(), String> {
+    let savers = SAVERS.map(|name| {
         let rule = MatchRule::signal().interface(name).member("ActiveChanged");
         let locked = locked.clone();
         follow(session(), rule, move |_, message| {
@@ -44,7 +86,7 @@ fn watch_on(
     });
     if savers.iter().chain([&login]).all(Result::is_err) {
         let why = login.expect_err("all of them failed");
-        return Err(format!("Voice can't tell when the screen is locked, so switch it off before you leave ({why})"));
+        return Err(format!("This desktop doesn't say when the screen is locked ({why})"));
     }
     Ok(())
 }
@@ -122,7 +164,7 @@ mod tests {
     fn it_is_told_when_the_screen_is_locked_and_not_when_it_is_unlocked() {
         let (session, system) = (Bus::new(), Bus::new());
         let (send, locks) = channel();
-        watch_on(|| session.connect(), || system.connect(), move || send.send(()).unwrap()).unwrap();
+        watch_on(&|| session.connect(), &|| system.connect(), move || send.send(()).unwrap()).unwrap();
         let waits = |what: &str, expected: bool| {
             let wait = Duration::from_millis(if expected { 5000 } else { 300 });
             assert_eq!(locks.recv_timeout(wait).is_ok(), expected, "{what}");
@@ -145,6 +187,57 @@ mod tests {
             let nothing = login.subscribe(MatchRule::signal().interface("no.such"), ANSWERS).unwrap();
             assert!(login.wait_signal(nothing, Some(Duration::from_millis(300)), None).is_err());
             waits(LOGIN, locked);
+        }
+    }
+
+    /// A program that locks the screen, and says whether it has.
+    struct Saver(&'static str, bool);
+
+    impl Interface for Saver {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+
+        fn call(&self, _: &CallContext<'_>, name: &str, _: &mut Decoder<'_>) -> Result<EncodedBody, MethodError> {
+            assert_eq!(name, "GetActive");
+            Ok(EncodedBody::encode(&(self.1,))?)
+        }
+    }
+
+    /// Answers on this connection until the test ends.
+    fn serve(bus: &Connection, name: &str) {
+        bus.request_name(name, 0, ANSWERS).unwrap();
+        let bus = bus.clone();
+        thread::spawn(move || {
+            let nothing = bus.subscribe(MatchRule::signal().interface("no.such"), ANSWERS).unwrap();
+            bus.wait_signal(nothing, None, None).ok();
+        });
+    }
+
+    #[test]
+    fn it_knows_whether_the_screen_is_locked_already_or_that_nobody_says() {
+        // The hint of the login service and the answer of the desktop, if there are any.
+        for (hint, saver, locked) in [
+            (None, None, None),
+            (Some(false), None, None),
+            (Some(true), None, Some(true)),
+            (Some(false), Some(false), Some(false)),
+            (Some(false), Some(true), Some(true)),
+            (Some(true), Some(false), Some(true)),
+            (None, Some(false), Some(false)),
+        ] {
+            let (session, system) = (Bus::new(), Bus::new());
+            let (desktop, login) = (session.connect().unwrap(), system.connect().unwrap());
+            if let Some(hint) = hint {
+                login.serve_at(SESSION, Session(hint));
+                serve(&login, LOGIN);
+            }
+            if let Some(active) = saver {
+                desktop.serve_at("/org/gnome/ScreenSaver", Saver("org.gnome.ScreenSaver", active));
+                serve(&desktop, "org.gnome.ScreenSaver");
+            }
+            let known = is_locked_on(&|| session.connect(), &|| system.connect());
+            assert_eq!(known.ok(), locked, "{hint:?} {saver:?}");
         }
     }
 }

@@ -35,6 +35,8 @@ pub trait Devices {
     fn microphone(&self, hear: Hear) -> Result<Box<dyn Microphone>, String>;
     /// Calls `locked` whenever the screen is locked, from another thread.
     fn watch_lock(&self, locked: Box<dyn Fn() + Send + Sync>) -> Result<(), String>;
+    /// Whether the screen is locked now. An error means that the desktop doesn't say so.
+    fn is_locked(&self) -> Result<bool, String>;
 }
 
 pub trait Speaker {
@@ -105,6 +107,10 @@ impl Devices for PipeWire {
     fn watch_lock(&self, locked: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
         let locked: Arc<dyn Fn() + Send + Sync> = locked.into();
         crate::lock::watch(move || locked())
+    }
+
+    fn is_locked(&self) -> Result<bool, String> {
+        crate::lock::is_locked()
     }
 }
 

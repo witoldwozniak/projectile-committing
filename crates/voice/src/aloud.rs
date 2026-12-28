@@ -13,6 +13,13 @@ struct Signs {
     minus: String,
     dash: String,
     times: String,
+    /// Between the two ends of a range, such as "2020 – 2024".
+    to: String,
+    /// Between numbers that are no time, such as "16:9".
+    colon: String,
+    exclamation: String,
+    /// What is counted. In front of it, "10 000" is surely one number.
+    units: Vec<String>,
     about: String,
     not: String,
     dollar: String,
@@ -33,25 +40,100 @@ pub fn say(text: &str, language: &str) -> String {
         Some(rest) => format!("{} {rest}", signs.done),
         None => text.strip_prefix("[ ] ").map_or(text.to_owned(), |rest| format!("{} {rest}", signs.open)),
     };
-    let words: Vec<String> = text.split_whitespace().map(|word| in_words(word, signs)).collect();
+    let text = whole_numbers(&text, signs);
+    let words: Vec<&str> = text.split_whitespace().collect();
     // A sign on its own can stand between two numbers.
-    let mut out = String::new();
-    for (at, word) in words.iter().enumerate() {
-        let number = |at: Option<usize>| at.and_then(|at| words.get(at)).is_some_and(|word| is_number(word));
-        let between = number(at.checked_sub(1)) && number(Some(at + 1));
-        let word = match text.split_whitespace().nth(at).expect("there are as many") {
-            "*" if between => &signs.times,
-            "-" | "–" if between => &signs.minus,
-            _ => word,
-        };
-        out.push_str(word);
-        out.push(' ');
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let said = words.iter().enumerate().map(|(at, word)| {
+        let (before, after) = (at.checked_sub(1).map_or("", |at| words[at]), words.get(at + 1).copied().unwrap_or(""));
+        let between = is_number(before) && is_number(after);
+        match *word {
+            "*" if is_product(before, after) => signs.times.clone(),
+            "–" if between && rises(before, after) => signs.to.clone(),
+            "-" | "–" if between => signs.minus.clone(),
+            word => in_words(word, signs),
+        }
+    });
+    said.collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_number(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether a star between these two multiplies: one is a number, and the other one too, or a single letter, or in
+/// brackets.
+fn is_product(before: &str, after: &str) -> bool {
+    let letter = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.chars().count() == 1 && word.chars().all(char::is_alphabetic)
+    };
+    let (first, second) = (is_number(before), is_number(after));
+    (first || second)
+        && (first || letter(before) || before.ends_with(')'))
+        && (second || letter(after) || after.starts_with('('))
+}
+
+/// Whether the second number isn't smaller, as in a range.
+fn rises(before: &str, after: &str) -> bool {
+    let number = |word: &str| word.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default().parse::<u64>();
+    matches!((number(before), number(after)), (Ok(before), Ok(after)) if before <= after)
+}
+
+/// The spaces that keep the parts of a number together, and never two numbers.
+pub const JOINS: [char; 3] = ['\u{a0}', '\u{202f}', '\u{2009}'];
+
+/// "10000 zł" for "10 000 zł". Between "200 404" there can be two numbers, so it is one only if it ends in three zeros,
+/// if something is counted, or if the space doesn't allow a new line.
+fn whole_numbers(text: &str, signs: &Signs) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let new = !out.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | ',' | ':' | '/' | '-' | '_'));
+        if new && let Some((number, left)) = whole_number(rest, signs) {
+            out.push_str(&number);
+            rest = left;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn whole_number<'a>(text: &'a str, signs: &Signs) -> Option<(String, &'a str)> {
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let first = digits(text);
+    if !(1..=3).contains(&first) || text.starts_with('0') {
+        return None;
+    }
+    let (mut number, mut rest) = (text[..first].to_owned(), &text[first..]);
+    let mut joined = true;
+    while let Some(space) = rest.chars().next().filter(|c| *c == ' ' || JOINS.contains(c)) {
+        let more = &rest[space.len_utf8()..];
+        if digits(more) != 3 || more[3..].starts_with(char::is_alphabetic) {
+            break;
+        }
+        joined &= space != ' ';
+        number.push_str(&more[..3]);
+        rest = &more[3..];
+    }
+    if number.len() == first {
+        return None;
+    }
+    let next = rest.split_whitespace().next().unwrap_or_default().trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+    let counted = signs.units.iter().any(|unit| unit == next);
+    (joined || number.ends_with("000") || counted).then_some((number, rest))
+}
+
+/// Whether this is a time, such as `9:05` or `10:30:00`, and not the shape of a screen or a result.
+fn is_time(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+    let below = |part: &str, most: u32| part.parse::<u32>().is_ok_and(|number| number < most);
+    word.split(['-', '–']).all(|time| {
+        let mut parts = time.split(':');
+        parts.next().is_some_and(|hour| hour.len() <= 2 && below(hour, 24))
+            && parts.all(|part| part.len() == 2 && below(part, 60))
+    })
 }
 
 fn in_words(word: &str, signs: &Signs) -> String {
@@ -74,7 +156,7 @@ fn in_words(word: &str, signs: &Signs) -> String {
         let begins = before.is_none_or(|before| !before.is_alphanumeric());
         let (said, length): (&str, usize) = if let Some((sign, said)) = two_or_one(rest, signs) {
             match sign {
-                "*" if (digit(before) || before == Some(')')) && (digit(next) || next == Some('(')) => {
+                "*" if is_product(operand_before(&word[..word.len() - rest.len()]), operand_after(after)) => {
                     (&signs.times, 1)
                 }
                 "~" if begins && digit(next) => (&signs.about, 1),
@@ -84,6 +166,14 @@ fn in_words(word: &str, signs: &Signs) -> String {
                 "_" => (said, rest.len() - rest.trim_start_matches('_').len()),
                 sign => (said, sign.len()),
             }
+        } else if c == '!' && after.starts_with("important") {
+            // CSS, where it means the opposite of "not important".
+            (&signs.exclamation, 1)
+        } else if c == ':' && digit(before) && digit(next) && !is_time(&word) {
+            (&signs.colon, 1)
+        } else if c == '–' && digit(before) && digit(next) {
+            let range = rises(last_number(&word[..word.len() - rest.len()]), after);
+            (if range { &signs.to } else { &signs.dash }, c.len_utf8())
         } else if c == '!' && begins && letter(next) {
             (&signs.not, 1)
         } else if c == '-' && begins && digit(next) {
@@ -120,6 +210,27 @@ fn in_words(word: &str, signs: &Signs) -> String {
         joined.push_str(part);
     }
     joined
+}
+
+/// What stands right before a sign within a word: a number, a name or a closing bracket.
+fn operand_before(text: &str) -> &str {
+    if text.ends_with(')') {
+        return ")";
+    }
+    let begin = text.char_indices().rev().find(|(_, c)| !c.is_alphanumeric() && *c != '.' && *c != '_');
+    &text[begin.map_or(0, |(at, c)| at + c.len_utf8())..]
+}
+
+fn operand_after(text: &str) -> &str {
+    if text.starts_with('(') {
+        return "(";
+    }
+    &text[..text.find(|c: char| !c.is_alphanumeric() && c != '.' && c != '_').unwrap_or(text.len())]
+}
+
+/// The number or the time at the end.
+fn last_number(text: &str) -> &str {
+    &text[text.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':').len()..]
 }
 
 fn two_or_one<'a>(rest: &'a str, signs: &'a Signs) -> Option<(&'a str, &'a str)> {
@@ -166,6 +277,26 @@ mod tests {
     const TABLE: &[(&str, &str, &str)] = &[
         ("2*3*4", "2 times 3 times 4", "2 razy 3 razy 4"),
         ("2 * 3", "2 times 3", "2 razy 3"),
+        ("5 * x * 3", "5 times x times 3", "5 razy x razy 3"),
+        ("5*x*3 and 2*(a+1)", "5 times x times 3 and 2 times (a plus 1)", "5 razy x razy 3 and 2 razy (a plus 1)"),
+        ("a 5 * hotel", "a 5 star hotel", "a 5 gwiazdka hotel"),
+        ("2020 – 2024", "2020 to 2024", "2020 do 2024"),
+        ("2020–2024, 5–10 min", "2020 to 2024, 5 to 10 min", "2020 do 2024, 5 do 10 min"),
+        ("7 – 2, 7 − 2", "7 minus 2, 7 minus 2", "7 minus 2, 7 minus 2"),
+        ("10 000 zł", "10000 zł", "10000 zł"),
+        ("12 500 zł, 1 250 000 rows", "12500 zł, 1250000 rows", "12500 zł, 1250000 rows"),
+        ("12\u{a0}500 lines", "12500 lines", "12500 lines"),
+        ("codes 200 404", "codes 200 404", "codes 200 404"),
+        ("16:9, at 16:30", "16 colon 9, at 16:30", "16 dwukropek 9, at 16:30"),
+        ("9:50–10:30 or 3–2", "9:50 to 10:30 or 3 dash 2", "9:50 do 10:30 or 3 myślnik 2"),
+        (
+            "Vec<a> and Option<i>",
+            "Vec less than a greater than and Option less than i greater than",
+            "Vec mniejsze niż a większe niż and Option mniejsze niż i większe niż",
+        ),
+        ("`Vec<a>`", "Vec less than a greater than", "Vec mniejsze niż a większe niż"),
+        ("very<b>bold</b> and <i>this</i>", "verybold and this", "verybold and this"),
+        ("`!important`", "exclamation mark important", "wykrzyknik important"),
         ("*.rs", "star .rs", "gwiazdka .rs"),
         ("12/28/2026", "12 slash 28 slash 2026", "12 ukośnik 28 ukośnik 2026"),
         ("read/write/execute", "read slash write slash execute", "read ukośnik write ukośnik execute"),

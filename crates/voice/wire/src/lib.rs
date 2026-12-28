@@ -16,9 +16,11 @@ pub use program::Program;
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
     /// Begins to listen, or goes on after [`State::Paused`]. `to` names the thread, and comes back with whatever is said
-    /// from now on. Another thread needs [`Ask::Stop`] first.
+    /// from now on. Another thread needs [`Ask::Stop`] first. While the screen is locked it is refused with
+    /// [`Tell::Locked`]. `pressed`: the user asked for it just now, so somebody is there.
     Listen {
         to: String,
+        pressed: bool,
     },
     /// Closes the microphone and stops the voice. What the user has begun to say still comes as a [`Tell::Turn`].
     Stop,
@@ -139,6 +141,9 @@ pub enum Tell {
     TooLong,
     /// The screen was locked, so the conversation has ended. It doesn't begin again by itself.
     Locked,
+    /// Nobody pressed anything, and this desktop doesn't say whether the screen is locked. So the microphone stays closed
+    /// until the user asks for it.
+    Unsure,
     Installing {
         what: String,
         done: u64,
@@ -161,7 +166,12 @@ pub enum State {
     Hearing,
     /// The user has finished, and nothing is there to be said yet.
     Thinking,
+    /// Whoever talks now interrupts it.
     Speaking,
+    /// It speaks, and talking doesn't interrupt it: because a key is held to talk, or because it can't tell its own voice in
+    /// this room from the user's yet. A turn that the user begins meanwhile comes whole, but a word or
+    /// two can stay without effect. [`Ask::Quiet`] and the key stop it.
+    OnlySpeaking,
     /// The microphone is closed until the next [`Ask::Listen`].
     Paused,
 }
@@ -288,7 +298,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 9));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 10));
     }
 
     #[test]

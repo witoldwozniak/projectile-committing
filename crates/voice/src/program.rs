@@ -80,6 +80,11 @@ pub fn run(
     tell: &mut dyn FnMut(Tell),
 ) -> Result<(), String> {
     let mut program = Program::new(places, devices, send)?;
+    // From the beginning, because the screen can be locked while a voice is still being downloaded.
+    program.watch_lock().ok();
+    if let Err(why) = program.store.tidy() {
+        program.problem(why);
+    }
     program.tell_setup(tell);
     for event in events {
         if matches!(event, Event::End) {
@@ -118,6 +123,8 @@ struct Program<'a> {
     /// Whether there is a conversation. The microphone can be closed in it.
     listens: bool,
     watches_lock: bool,
+    /// The user knows that a locked screen may not be noticed.
+    warned: bool,
     installing: Vec<String>,
     /// The voice of the last sample, which stays loaded beside those that are needed.
     sampled: Option<Entry>,
@@ -176,6 +183,7 @@ impl Program<'_> {
             microphone: None,
             listens: false,
             watches_lock: false,
+            warned: false,
             installing: Vec::new(),
             sampled: None,
         })
@@ -238,7 +246,7 @@ impl Program<'_> {
 
     fn ask(&mut self, ask: Ask) -> Result<(), String> {
         match ask {
-            Ask::Listen { to } => self.listen(to)?,
+            Ask::Listen { to, pressed } => self.listen(to, pressed)?,
             Ask::Stop => self.close(),
             Ask::Hold { down } => self.talk.hold(down),
             Ask::Answer { answer, part, text } => self.talk.answer(&answer, part, &text),
@@ -262,19 +270,39 @@ impl Program<'_> {
         Ok(())
     }
 
-    fn listen(&mut self, to: String) -> Result<(), String> {
-        if self.listens {
-            self.talk.listen(to);
-            return Ok(());
-        }
+    fn watch_lock(&mut self) -> Result<(), String> {
         if !self.watches_lock {
             let send = Mutex::new(self.send.clone());
             let locked = move || drop(send.lock().expect("nobody panics with it").send(Event::Locked));
-            // Without it voice still works, and the user knows that they have to think of it themselves.
-            match self.devices.watch_lock(Box::new(locked)) {
-                Ok(()) => self.watches_lock = true,
-                Err(why) => self.problem(why),
+            self.devices.watch_lock(Box::new(locked))?;
+            self.watches_lock = true;
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, to: String, pressed: bool) -> Result<(), String> {
+        // In this order, so that a lock between the two is noticed as well.
+        match self.watch_lock().and_then(|()| self.devices.is_locked()) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.tells.push(Tell::Locked);
+                self.close();
+                return Ok(());
             }
+            Err(_) if !pressed => {
+                self.tells.push(Tell::Unsure);
+                return Ok(());
+            }
+            // Somebody is there now, and they know that they have to think of it themselves.
+            Err(why) if !self.warned => {
+                self.warned = true;
+                self.problem(format!("{why}. So switch voice off before you leave the computer."));
+            }
+            Err(_) => {}
+        }
+        if self.listens {
+            self.talk.listen(to);
+            return Ok(());
         }
         let language = self.kept.choices.language.clone();
         Hex::new(self.places.hex.clone()).check(language.as_deref())?;
@@ -406,6 +434,7 @@ impl Program<'_> {
                 match one {
                     Do::Tell(tell) => self.tells.push(tell),
                     Do::Microphone { open } => self.set_microphone(open),
+                    Do::CleanAgain { frames } => self.talk.cleaned(&self.echo.clean_again(frames)),
                     Do::Judge { pause, sound } => self.hear(Job::Judge { pause, sound }),
                     Do::Write { turn, sound } => {
                         let language = self.kept.choices.language.clone();
@@ -686,7 +715,8 @@ const _: () = assert!(SPOKEN_FRAME * FRAMES == SPEAKS);
 mod tests {
     use super::*;
 
-    struct None;
+    /// Nothing may be opened here. It says whether the screen is locked, if it knows.
+    struct None(Option<bool>);
 
     impl Devices for None {
         fn speaker(&self, _: Hear) -> Result<Box<dyn Speaker>, String> {
@@ -698,10 +728,17 @@ mod tests {
         fn watch_lock(&self, _: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
             Ok(())
         }
+        fn is_locked(&self) -> Result<bool, String> {
+            self.0.ok_or("Nobody says it".into())
+        }
     }
 
     /// What the program tells when it is asked this, with no models there.
     fn tells(name: &str, asks: Vec<Ask>) -> Vec<Tell> {
+        tells_with(None(Some(false)), name, asks)
+    }
+
+    fn tells_with(devices: None, name: &str, asks: Vec<Ask>) -> Vec<Tell> {
         let folder = std::env::temp_dir().join(format!("voice-program-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let places =
@@ -712,7 +749,7 @@ mod tests {
         }
         send.send(Event::End).unwrap();
         let mut tells = Vec::new();
-        run(places, &None, send, events, &mut |tell| tells.push(tell)).unwrap();
+        run(places, &devices, send, events, &mut |tell| tells.push(tell)).unwrap();
         std::fs::remove_dir_all(folder).unwrap();
         tells
     }
@@ -723,6 +760,26 @@ mod tests {
             let tells = tells(name, vec![Ask::Install { what: LISTENING.into(), licenses }]);
             let [Tell::Setup { .. }, Tell::Problem { text }] = &tells[..] else { panic!("{tells:?}") };
             assert!(text.contains("has to be shown first"), "{text}");
+        }
+    }
+
+    #[test]
+    fn it_does_not_listen_while_the_screen_is_locked_or_may_be() {
+        let listen = |pressed| vec![Ask::Listen { to: "1 here".into(), pressed }];
+        for (locked, pressed, expected) in [
+            (Some(true), false, "Locked"),
+            (Some(true), true, "Locked"),
+            (Option::None, false, "Unsure"),
+            (Option::None, true, "Nobody says it|Hex isn't running"),
+            // From here on it is about Hex, which comes next.
+            (Some(false), false, "Hex isn't running"),
+        ] {
+            let told = tells_with(None(locked), "locked", listen(pressed));
+            let expected: Vec<&str> = expected.split('|').collect();
+            assert_eq!(told.len(), 1 + expected.len(), "{told:?}");
+            for (told, expected) in told[1..].iter().zip(expected) {
+                assert!(format!("{told:?}").contains(expected), "{locked:?} {pressed}: {told:?}");
+            }
         }
     }
 

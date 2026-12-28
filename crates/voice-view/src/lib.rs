@@ -5,6 +5,8 @@
 //! The window starts the program with [`voice_wire::Program`], gives what it tells to [`hear_voice`], and carries what
 //! this part asks to it ([`VoiceHost::ask_voice`]). It also tells [`focus`] whenever the window gets or loses the focus.
 
+use std::collections::BTreeMap;
+
 use host::{Host, Insert};
 use rune::{Key, KeyEvent, Tx};
 use types::agents::{Command, Prompt, Start, When};
@@ -32,10 +34,11 @@ pub struct State {
     /// voice was switched off, or before another thread, comes with another one.
     listening: Option<String>,
     count: u64,
-    /// What was said in a new conversation after its first message, until the harness knows it.
-    later: Vec<(String, Option<Heard>)>,
-    /// The new conversation that was started with the user's first words.
-    starting: Option<String>,
+    /// The new conversations that were started with the user's first words, with what they said there next, until the
+    /// harness knows them. There can be several, because the user can go from one to another.
+    starting: BTreeMap<String, Vec<(String, Option<Heard>)>>,
+    /// Nobody knows whether the screen is locked, so it listens only once the user asks for it.
+    unsure: bool,
     now: voice_wire::State,
     /// Whether the agent knows that it is listened to.
     agent_knows: bool,
@@ -72,8 +75,9 @@ impl State {
         self.session.as_deref()
     }
 
-    fn started(&self, session: &str) -> bool {
-        self.starting.as_deref() == Some(session)
+    /// Whether the user has to ask for listening. Until the models are there it is of no use.
+    fn is_unsure(&self) -> bool {
+        self.unsure && self.now == voice_wire::State::Off
     }
 }
 
@@ -102,24 +106,27 @@ pub fn switch<H: VoiceHost>(s: &mut H, session: &str) {
     let ready = voice.setup.as_ref().is_none_or(Setup::is_ready);
     voice.open = !ready;
     if ready {
-        listen(s);
+        listen(s, true);
     }
 }
 
-/// Listens for the thread that is switched to voice, from now on.
-fn listen<H: VoiceHost>(s: &mut H) {
+/// Listens for the thread that is switched to voice, from now on. `pressed`: because the user has just asked for it.
+fn listen<H: VoiceHost>(s: &mut H, pressed: bool) {
     let voice = s.voice_mut();
     let session = voice.session.clone().expect("a thread is switched to voice");
     voice.count += 1;
     let to = format!("{} {session}", voice.count);
     voice.listening = Some(to.clone());
-    s.ask_voice(Ask::Listen { to });
+    voice.unsure = false;
+    s.ask_voice(Ask::Listen { to, pressed });
 }
 
-/// Goes on after the microphone was closed because the user had talked for very long.
+/// The user asks for it after the microphone was closed: they had talked for very long, or nobody knew whether they are
+/// there.
 fn listen_again<H: VoiceHost>(s: &mut H) {
     if let Some(to) = s.voice().listening.clone() {
-        s.ask_voice(Ask::Listen { to });
+        s.voice_mut().unsure = false;
+        s.ask_voice(Ask::Listen { to, pressed: true });
     }
 }
 
@@ -133,7 +140,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str) {
     voice.listening = None;
     voice.heard = None;
     voice.said.clear();
-    (voice.held, voice.open) = (false, false);
+    (voice.held, voice.open, voice.unsure) = (false, false, false);
 }
 
 /// Something that the user didn't type. The agent reads it with their next words.
@@ -162,7 +169,8 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
             if s.voice().session.is_some() && s.voice().now == voice_wire::State::Off {
                 if ready && !was_ready {
                     s.voice_mut().open = false;
-                    listen(s);
+                    // They may have gone away while it was downloaded.
+                    listen(s, false);
                 } else if !ready {
                     s.voice_mut().open = true;
                 }
@@ -183,6 +191,7 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
                 s.say("The screen was locked, so voice was switched off.".into());
             }
         }
+        Tell::Unsure => s.voice_mut().unsure = s.voice().session.is_some(),
         Tell::Installing { what, done, total } => s.voice_mut().installing = Some((what, done, total)),
         Tell::Problem { text } => s.say(text),
     }
@@ -207,8 +216,8 @@ fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, t
     voice.heard.clone_from(&heard);
     if s.store().session(session).is_some() {
         send(s, session, text, heard);
-    } else if s.voice().started(session) {
-        s.voice_mut().later.push((text, heard));
+    } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
+        later.push((text, heard));
     } else {
         start(s, session, text);
     }
@@ -228,6 +237,10 @@ fn send<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Hear
     if !std::mem::replace(&mut s.voice_mut().agent_knows, true) {
         tell_agent(s, session, LISTENED_TO, "Voice is on");
     }
+    send_words(s, session, text, heard);
+}
+
+fn send_words<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
     if let Some(heard) = &heard {
         tell_agent(s, session, &heard.note(), "Talked over the answer");
     }
@@ -243,7 +256,7 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     };
     let voice = s.voice_mut();
     voice.agent_knows = true;
-    voice.starting = Some(session.to_owned());
+    voice.starting.insert(session.to_owned(), Vec::new());
     let prompt = Prompt { id: s.message_id(), text: format!("{LISTENED_TO}\n\n{text}"), ..Prompt::default() };
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
@@ -257,16 +270,17 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
 /// Takes in what the store doesn't keep.
 pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let Update::NotSent { session, .. } = update else { return };
-    if s.voice().session.as_ref() == Some(session) {
+    let is_open = s.voice().session.as_ref() == Some(session);
+    if is_open {
         // The window says why, and the agent has nothing to answer.
         s.ask_voice(Ask::Idle);
     }
-    if s.voice().started(session) {
+    if let Some(later) = s.voice_mut().starting.remove(session) {
         // It didn't begin, so the next words can try again. What came after the first goes where that went.
-        let voice = s.voice_mut();
-        voice.starting = None;
-        voice.agent_knows = false;
-        for (text, _) in std::mem::take(&mut voice.later) {
+        if is_open {
+            s.voice_mut().agent_knows = false;
+        }
+        for (text, _) in later {
             keep(s, session, text, tx);
         }
     }
@@ -276,13 +290,21 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 pub fn hear_tracker<H: VoiceHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: VoiceHost>(s: &mut H, _: &mut Tx) -> bool {
-    if let Some(started) = s.voice().starting.clone()
-        && s.store().session(&started).is_some()
-    {
-        s.voice_mut().starting = None;
-        for (text, heard) in std::mem::take(&mut s.voice_mut().later) {
-            send(s, &started, text, heard);
+pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let is_known = |session: &&String| s.store().session(session).is_some() || s.store().is_gone(session);
+    let started: Vec<String> = s.voice().starting.keys().filter(is_known).cloned().collect();
+    for session in started {
+        let later = s.voice_mut().starting.remove(&session).expect("it was just there");
+        if s.store().is_gone(&session) {
+            later.into_iter().for_each(|(text, _)| keep(s, &session, text, tx));
+            continue;
+        }
+        // Its first message said already that it is listened to, whatever is known in the thread that is open now.
+        for (text, heard) in later {
+            send_words(s, &session, text, heard);
+        }
+        if s.voice().session.as_ref() != Some(&session) {
+            tell_agent(s, &session, READ_AGAIN, "Voice is off");
         }
     }
     let Some(session) = s.voice().session.clone() else { return false };

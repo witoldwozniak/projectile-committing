@@ -211,6 +211,10 @@ impl Devices for Room {
         self.inside.lock().unwrap().locked = Some(locked);
         Ok(())
     }
+
+    fn is_locked(&self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 struct Open {
@@ -275,9 +279,14 @@ fn talking(choices: &str) -> Talking {
         .unwrap();
     });
     let mut talking = Talking { room, asks, tells, told: Vec::new() };
-    talking.ask(Ask::Listen { to: "1 here".into() });
+    talking.ask(Ask::Listen { to: "1 here".into(), pressed: true });
     talking.until("it listens", 20.0, |tell| *tell == Tell::State { state: State::Listening });
     talking
+}
+
+/// Whether or not talking interrupts it already.
+fn speaks(tell: &Tell) -> bool {
+    matches!(tell, Tell::State { state: State::Speaking | State::OnlySpeaking })
 }
 
 /// The real one, or one that has always understood the same.
@@ -423,7 +432,7 @@ fn its_own_voice_in_the_microphone_starts_nothing() {
         let mut talking = talking("{}");
         talking.answer("a", answer);
         talking.ask(Ask::AnswerDone { answer: "a".into(), part: 0 });
-        talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
+        talking.until("it speaks", 15.0, speaks);
         talking.until("it has finished", 40.0, |tell| *tell == Tell::State { state: State::Listening });
         talking.wait(1.0);
         let wrong = |tell: &&Tell| {
@@ -535,7 +544,7 @@ fn talking_over_the_answer_stops_it_at_once() {
     let mut talking = talking("{}");
     talking.answer("a", ANSWER);
     talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::Speaking });
-    talking.wait(4.0);
+    talking.wait(2.5);
     let begins = Instant::now();
     talking.room.say(&words);
     let (when, tell) = talking.until("it stops", 5.0, |tell| matches!(tell, Tell::Interrupted { .. }));
@@ -562,6 +571,26 @@ fn talking_over_the_answer_stops_it_at_once() {
     }
 }
 
+/// They begin while it can't be interrupted yet, and what they say first turns the rest around.
+#[test]
+fn who_talks_right_after_the_voice_began_is_heard_from_the_first_word() {
+    for (after, text, first) in [
+        (0.1, "Do not delete the branch, only show me what is in it.", "do not delete the branch"),
+        (0.4, "Don't publish it yet, first run the tests again.", "don't publish it yet"),
+        (0.8, "Do not delete the branch, only show me what is in it.", "do not delete the branch"),
+    ] {
+        let words = person(text, "en");
+        let mut talking = talking(r#"{"choices":{"language":"en"}}"#);
+        talking.answer("a", ANSWER);
+        talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::OnlySpeaking });
+        thread::sleep(Duration::from_secs_f32(after));
+        talking.room.say(&words);
+        talking.until("it stops", 5.0, |tell| matches!(tell, Tell::Interrupted { .. }));
+        let (_, text, _) = talking.turn(20.0);
+        has(&text, &[first]);
+    }
+}
+
 #[test]
 fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
     let mut talking = talking("{}");
@@ -569,7 +598,7 @@ fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
         "Wszystkie testy już przechodzą. Pierwszy był za wolny. Teraz trzyma plik w pamięci. Możemy iść dalej.";
     talking.answer("a", answer);
     talking.ask(Ask::AnswerDone { answer: "a".into(), part: 0 });
-    talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
+    talking.until("it speaks", 15.0, speaks);
     talking.wait(0.5);
     let choices = serde_json::from_str(r#"{"voices":{"pl":"supertonic-m"}}"#).unwrap();
     talking.ask(Ask::Choose { choices });
@@ -601,7 +630,7 @@ fn hearing_a_sample_in_between_takes_no_voice_away() {
         // A problem fails the test.
         talking.answer(id, text);
         talking.ask(Ask::AnswerDone { answer: id.into(), part: 0 });
-        talking.until("the answer", 20.0, |tell| *tell == Tell::State { state: State::Speaking });
+        talking.until("the answer", 20.0, speaks);
         talking.until("its end", 20.0, |tell| *tell == Tell::State { state: State::Listening });
     }
 }
@@ -667,7 +696,7 @@ fn without_a_microphone_it_stops_and_says_so() {
     microphone.lock().unwrap()(Sound::Failed("The microphone is gone".into()));
     for again in [false, true] {
         if again {
-            talking.ask(Ask::Listen { to: "2 here".into() });
+            talking.ask(Ask::Listen { to: "2 here".into(), pressed: true });
         }
         let told = talking.wait(2.0);
         let is_problem = |tell: &Tell| matches!(tell, Tell::Problem { text } if text.contains("microphone"));

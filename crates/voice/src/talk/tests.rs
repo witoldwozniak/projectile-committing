@@ -59,7 +59,7 @@ impl Room {
                 match one {
                     Do::Tell(tell) => self.told.push(tell),
                     Do::Microphone { open } => self.microphone = open,
-                    one if self.slow => self.waiting.push(one),
+                    one if self.slow && !matches!(one, Do::CleanAgain { .. }) => self.waiting.push(one),
                     one => self.carry_out(one),
                 }
             }
@@ -79,6 +79,13 @@ impl Room {
                 self.made.push(text);
                 self.talk.sound(line, &sound);
                 self.talk.spoken(line, Ok(()));
+            }
+            Do::CleanAgain { frames } => {
+                // Cleaned once more, it can be told from what wasn't.
+                let sound = &self.talk.turn.as_ref().expect("it has just begun").sound;
+                let from = sound.len() - frames * HEARD_FRAME;
+                let clean: Vec<f32> = sound[from..].iter().map(|sample| sample + 0.01).collect();
+                self.talk.cleaned(&clean);
             }
             Do::Forget { .. } | Do::Tell(_) | Do::Microphone { .. } => {}
         }
@@ -312,6 +319,44 @@ fn its_first_words_are_not_taken_for_the_user() {
     room.silence(0.1);
     room.user_talks(0.2);
     assert_eq!(room.states().last(), Some(&State::Hearing));
+}
+
+#[test]
+fn who_talks_before_they_can_interrupt_is_heard_from_their_first_word() {
+    let lead = frames(Policy::read().lead);
+    // How long they talk at once, how long they pause then, and what of it belongs to the turn that begins later.
+    for (first, pause, whole) in [(0.9, 0.0, true), (0.3, 0.3, true), (0.3, 1.5, true), (0.3, 3.5, false)] {
+        let mut room = room();
+        room.talk.policy.learns_echo = 1.0;
+        room.answer("a", &format!("{}. ", ["word"; 80].join(" ")));
+        room.silence(0.1);
+        room.slow = true;
+        room.pass(first, 0.7);
+        room.silence(pause);
+        room.pass(2.0, 0.6);
+        room.silence(3.2);
+        let [(length, loudest)] = recordings(&mut room)[..] else { panic!("it is one turn") };
+        // What was missed is cleaned once more, and nothing else is.
+        assert_eq!(loudest, if whole { 0.71 } else { 0.6 }, "{first} {pause}");
+        let said = frames(2.0) + if whole { frames(first + pause) } else { 0 };
+        let least = if whole { said } else { said.min(frames(2.0)) };
+        assert!((least..=least + lead + frames(3.2)).contains(&length), "{first} {pause}: {length}");
+    }
+}
+
+#[test]
+fn it_is_known_when_talking_interrupts() {
+    let mut room = room();
+    room.talk.policy.learns_echo = 0.5;
+    room.answer("a", "One two three four five six seven eight nine ten. ");
+    room.silence(0.45);
+    assert_eq!(room.states().last(), Some(&State::OnlySpeaking));
+    room.silence(0.1);
+    assert_eq!(room.states().last(), Some(&State::Speaking));
+    // With a key it never does.
+    room.talk.choose(Choices { hold: true, ..Choices::default() });
+    room.silence(0.1);
+    assert_eq!(room.states().last(), Some(&State::OnlySpeaking));
 }
 
 #[test]

@@ -64,10 +64,13 @@ speaks like that recording of its own. No voice is copied from a person.
 - With "Just talk" it is open from "Listen" to "Stop". With a key it is open only while the key is held.
 - It closes and stays closed when the screen is locked, when the microphone is unplugged, and after one turn of 5 minutes.
   Listening goes on only when the user asks for it.
+- It never opens while the screen is locked, such as when a voice has just been downloaded and nobody is there. Not every
+  desktop says whether the screen is locked. Then it opens only after a press of the user's, and they are told why.
 - Only a real microphone counts. The sound of the speaker, which PipeWire offers when there is no other, doesn't.
 - What was said belongs to the thread that was open when it began, and comes back with that thread's name.
 - For the first 1.5 seconds that it speaks after the microphone opened, talking doesn't interrupt it. The canceller has to
-  learn the room first, or the voice would stop itself. "Quiet" and the key work at any time.
+  learn the room first, or the voice would stop itself. The bar says so, and "Quiet" and the key work at any time. Who goes
+  on talking is heard from their first word. Only a word or two alone stays without effect.
 
 ## Files
 
@@ -162,7 +165,7 @@ computer, and no agent hears it.
    answer to you. Talk over it after a few seconds. It stops, and the next turn also says under `heard` how far you listened.
 
    ```json
-   {"ask":"listen","to":"1 test"}
+   {"ask":"listen","to":"1 test","pressed":true}
    {"ask":"answer","answer":"a","part":0,"text":"All of the tests pass now. The first one was too slow, because it waited for the disk each time. I have changed it so that it keeps the file in memory. That makes the whole run about twice as fast. "}
    {"ask":"answer_done","answer":"a","part":0}
    ```

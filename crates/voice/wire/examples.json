@@ -1,6 +1,6 @@
 {
   "ask": [
-    { "ask": "listen", "to": "1 ses_first" },
+    { "ask": "listen", "to": "1 ses_first", "pressed": true },
     { "ask": "stop" },
     { "ask": "hold", "down": true },
     { "ask": "answer", "answer": "msg_1", "part": 0, "text": "The tests pass. " },
@@ -47,6 +47,7 @@
     { "tell": "went_on" },
     { "tell": "too_long" },
     { "tell": "locked" },
+    { "tell": "unsure" },
     { "tell": "installing", "what": "phonon", "done": 1000, "total": 64512352 },
     { "tell": "problem", "text": "Hex isn't running, and it writes down what you say. Start it and try again." }
   ]

@@ -2,7 +2,7 @@
 //! checksum and its license. They are downloaded when the user chooses a voice and never before.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,6 +10,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use voice_wire::{Files, LISTENING, License};
+
+/// The file that a program holds while it downloads.
+const BUSY: &str = "downloading.lock";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +246,7 @@ impl Store {
         if missing.iter().any(|file| file.unpack) && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return Err("This runs on Linux with an x86-64 processor only so far".into());
         }
+        let _busy = self.busy()?;
         let total = missing.iter().map(|file| file.bytes).sum();
         let mut done = 0;
         for file in missing {
@@ -266,6 +270,28 @@ impl Store {
             result.map_err(|why| format!("Downloading {} failed: {why}", file.to))?;
         }
         Ok(())
+    }
+
+    /// Says to the other programs that a download runs, until this is dropped or the program ends in any way.
+    fn busy(&self) -> Result<File, String> {
+        fs::create_dir_all(&self.root).map_err(|why| why.to_string())?;
+        let file = File::create(self.root.join(BUSY)).map_err(|why| why.to_string())?;
+        file.lock_shared().map_err(|why| why.to_string())?;
+        Ok(file)
+    }
+
+    /// Deletes what downloads left that were cut off, such as by switching the computer off. While one runs, here or in
+    /// another window, nothing happens.
+    pub fn tidy(&self) -> Result<(), String> {
+        let Ok(busy) = File::open(self.root.join(BUSY)) else {
+            // Nothing was ever downloaded.
+            return Ok(());
+        };
+        match busy.try_lock() {
+            Ok(()) => tidy(&self.root).map_err(|why| format!("What is left of a download can't be deleted: {why}")),
+            Err(TryLockError::WouldBlock) => Ok(()),
+            Err(TryLockError::Error(why)) => Err(why.to_string()),
+        }
     }
 
     /// Where a file is written until it is complete. Two windows never write the same one.
@@ -317,6 +343,24 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn tidy(folder: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let (name, is_folder) = (entry.file_name(), entry.file_type()?.is_dir());
+        // `part` gives them these names.
+        let mut ends = name.to_str().unwrap_or_default().rsplitn(3, '.');
+        let (kind, number) = (ends.next().unwrap_or_default(), ends.next().unwrap_or_default());
+        let left = number.len() == 16 && number.bytes().all(|c| c.is_ascii_hexdigit()) && ends.next().is_some();
+        match kind {
+            "part" if left && !is_folder => fs::remove_file(entry.path())?,
+            "unpacking" if left && is_folder => fs::remove_dir_all(entry.path())?,
+            _ if is_folder => tidy(&entry.path())?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn download(file: &Source, part: &Path, more: &mut dyn FnMut(u64)) -> Result<(), String> {
@@ -415,7 +459,10 @@ mod tests {
         ];
         for name in names {
             let mut voice = example();
-            voice.files[0].to = name.into();
+            // One more, that nothing else is wrong with.
+            let mut more = voice.files[0].clone();
+            more.to = name.into();
+            voice.files.push(more);
             assert!(Catalog::read().add(voice).is_err(), "{name}");
             let mut voice = example();
             let Speaks::Llama { model, .. } = &mut voice.speaks else { panic!() };
@@ -462,6 +509,29 @@ mod tests {
             assert_eq!(store.finish(&file, &one).is_ok(), fine, "{content}");
             assert_eq!(store.has(&file), fine);
         }
+        fs::remove_dir_all(store.root).unwrap();
+    }
+
+    #[test]
+    fn what_a_broken_download_left_is_deleted_when_none_runs() {
+        let store = empty("tidy");
+        store.tidy().unwrap();
+        let file =
+            Source { to: "a/b.gguf".into(), from: String::new(), bytes: 3, sha256: String::new(), unpack: false };
+        let running = store.busy().unwrap();
+        let part = store.part(&file).unwrap();
+        fs::write(&part, "ab").unwrap();
+        let unpacking = part.with_extension("unpacking");
+        fs::create_dir(&unpacking).unwrap();
+        fs::write(unpacking.join("x"), "x").unwrap();
+        let stays = [store.path(&file.to), store.path("a/my.part"), store.path("a/0123456789abcdef.part")];
+        stays.iter().for_each(|path| fs::write(path, "abc").unwrap());
+        store.tidy().unwrap();
+        assert!(part.exists() && unpacking.exists(), "another program works on them");
+        drop(running);
+        store.tidy().unwrap();
+        assert!(!part.exists() && !unpacking.exists());
+        assert!(stays.iter().all(|path| path.exists()), "nothing else is touched");
         fs::remove_dir_all(store.root).unwrap();
     }
 
