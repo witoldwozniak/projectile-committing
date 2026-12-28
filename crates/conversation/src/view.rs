@@ -751,17 +751,6 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             row().w_full().child(words.wrap_anywhere().shrink().min_w(0.0))
         }
     };
-    let rivals = actions::rivals(s.store(), id).into_iter().map(|(other, rule)| {
-        let place = if rule.project.is_none() { "This rule for all projects" } else { "This rule" };
-        let says = format!("{place} says something else, and is switched off when you take the new one:");
-        let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
-        col()
-            .key(format!("against-{id}-{other}"))
-            .w_full()
-            .gap(space::XS)
-            .child(line(says).font(text::SMALL).color(look.waits))
-            .child(line(rule.text.clone()).font(text::BODY).color(look.text))
-    });
     let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
     let project = actions::project_of(s.store(), &d.session, id);
     let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
@@ -786,7 +775,6 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
         .transition(motion::arrive())
         .child(title.wrap())
         .child(words)
-        .children(rivals)
         .child(buttons)
 }
 

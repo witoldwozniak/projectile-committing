@@ -1471,43 +1471,6 @@ fn many_files_leave_the_answers_in_sight() {
 }
 
 #[test]
-fn a_rule_that_contradicts_another_takes_its_place() {
-    let mut drawn = scene("conversation/against");
-    let shown = words(&mut drawn);
-    assert!(shown.contains("switched off when you take the new one") && shown.contains("Lamps are small."), "{shown}");
-    let states = |drawn: &Runtime<Window>| {
-        let one = |done: &Done| match done {
-            Done::Saved(Change::Save { id, content: Content::Rule(rule), .. }) => Some((id.clone(), rule.state)),
-            _ => None,
-        };
-        drawn.state.done.iter().filter_map(one).collect::<Vec<_>>()
-    };
-    let (on, off) = (("rule_1".to_owned(), tracker::RuleState::On), ("rule_2".to_owned(), tracker::RuleState::Off));
-    click(&mut drawn, "rule-all-rule_1");
-    assert_eq!(states(&drawn), std::slice::from_ref(&on), "the old one holds until the tracker has the new one");
-    refuse(&mut drawn, 1);
-    assert_eq!(states(&drawn), std::slice::from_ref(&on));
-    click(&mut drawn, "rule-all-rule_1");
-    done(&mut drawn, 2);
-    assert_eq!(states(&drawn), [on.clone(), on, off]);
-
-    // The one that holds can name the new one just as well, and other words change nothing about either.
-    let mut s = rule(Look::dark());
-    let mut record = s.store.records.get("rule_2").cloned().unwrap();
-    let Content::Rule(holds) = &mut record.content else { unreachable!() };
-    holds.against = Some("rule_1".into());
-    s.hear_tracker(tracker::Update::Record(Box::new(record)));
-    let mut drawn = open(s);
-    assert!(words(&mut drawn).contains("Lamps are small."));
-    click(&mut drawn, "rule-edit-rule_1");
-    run(&mut drawn, 5);
-    typed(&mut drawn, " Always.");
-    enter(&mut drawn, Mods::NONE);
-    done(&mut drawn, 1);
-    assert_eq!(states(&drawn), [("rule_1".to_owned(), tracker::RuleState::Suggested)]);
-}
-
-#[test]
 fn a_suggested_rule_waits_for_the_user() {
     let rule = |project: Option<&str>, text: &str, state: &str| {
         let mut fields = json!({ "text": text, "state": state, "from": { "session": ROOM, "message": "m01" } });

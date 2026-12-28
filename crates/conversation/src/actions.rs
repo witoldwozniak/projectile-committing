@@ -249,39 +249,17 @@ pub(crate) fn begin_wording<H: ConversationHost>(s: &mut H, session: &str, id: &
 /// Keeps the wording. It stays a suggestion until the user accepts it.
 pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
     if let Some((revision, rule)) = rule(s, session, id) {
-        save_rule(s, session, id, rule, revision, Vec::new());
+        save_rule(s, session, id, rule, revision);
     }
 }
 
-/// The rules that hold now and that the rule `id` can't hold beside, because one of the two names the other.
-pub(crate) fn rivals<'a>(store: &'a Store, id: &str) -> Vec<(&'a str, &'a Rule)> {
-    let rule = store.records.get(id).map(|record| &record.content);
-    let against = if let Some(Content::Rule(rule)) = rule { rule.against.as_deref() } else { None };
-    let holds = store.records.iter().filter_map(|record| match &record.content {
-        Content::Rule(rule) if rule.state == RuleState::On && record.id != id => Some((record.id.as_str(), rule)),
-        _ => None,
-    });
-    holds.filter(|(other, rule)| against == Some(*other) || rule.against.as_deref() == Some(id)).collect()
-}
-
-/// Switches off a rule that a new one took the place of.
-pub(crate) fn switch_off<H: ConversationHost>(s: &mut H, id: &str) {
-    let Some(record) = s.store().records.get(id) else { return };
-    let (revision, Content::Rule(rule)) = (record.revision, record.content.clone()) else { return };
-    if rule.state == RuleState::On {
-        let content = Content::Rule(Rule { state: RuleState::Off, ..rule });
-        s.save(Change::Save { id: id.to_owned(), content, revision });
-    }
-}
-
-/// Saves a rule. Those in `off` go once the tracker has it, so that no rule is lost when it doesn't take the new one.
-fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64, off: Vec<String>) {
+fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64) {
     let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
     let state = s.conversation_mut();
     if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
         writing.saving = true;
     }
-    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned(), off });
+    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned() });
 }
 
 /// The project that the rule `id` can be for, with its name: the one that it names, or else the one of `session`.
@@ -301,8 +279,7 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
     }
     let Some((revision, rule)) = rule(s, session, id) else { return };
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
-    let off = rivals(s.store(), id).into_iter().map(|(other, _)| other.to_owned()).collect();
-    save_rule(s, session, id, rule, revision, off);
+    save_rule(s, session, id, rule, revision);
 }
 
 pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str) {

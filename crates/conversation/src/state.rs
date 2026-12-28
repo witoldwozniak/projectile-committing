@@ -9,7 +9,7 @@ use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef};
 use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
-use crate::actions::{remove, switch_off};
+use crate::actions::remove;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
@@ -148,11 +148,9 @@ pub(crate) enum Saving {
         session: String,
         message: String,
     },
-    /// The rule as it was saved, and the rules that go once it holds.
     Rule {
         session: String,
         rule: String,
-        off: Vec<String>,
     },
     Note {
         session: String,
@@ -500,9 +498,8 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
             Some(Saving::Edit { session, message }) => {
                 state.room_mut(&session).edits.remove(&message);
             }
-            Some(Saving::Rule { session, rule, off }) => {
+            Some(Saving::Rule { session, rule }) => {
                 state.room_mut(&session).wordings.remove(&rule);
-                off.iter().for_each(|id| switch_off(s, id));
             }
             Some(Saving::Note { session, message }) => {
                 state.room_mut(&session).notes.remove(&message);
@@ -517,7 +514,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     let edit = state.room_mut(&session).edits.get_mut(&message);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
-                Some(Saving::Rule { session, rule, .. }) => {
+                Some(Saving::Rule { session, rule }) => {
                     let edit = state.room_mut(&session).wordings.get_mut(&rule);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
