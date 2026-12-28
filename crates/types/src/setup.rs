@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The general setup, and each project's own lines by the project's folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +60,7 @@ pub enum Reach {
 /// Where a secret is, such as `pass://vault/item/field`. Anything else is refused, so that a secret itself can't be stored
 /// by mistake.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "Value", into = "String")]
 pub struct Secret(String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,16 @@ impl TryFrom<String> for Secret {
         } else {
             Err("a secret has to be a reference: pass://vault/item/field".into())
         }
+    }
+}
+
+/// Takes whatever stands there, because serde's own error for a number or a list repeats it.
+impl TryFrom<Value> for Secret {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Secret, String> {
+        let words = if let Value::String(words) = value { words } else { String::new() };
+        Secret::try_from(words)
     }
 }
 
@@ -163,8 +174,13 @@ mod tests {
                 "{wrong}"
             );
         }
-        let read = serde_json::from_str::<Setup>(r#"{"secrets": {"TOKEN": "hunter2"}}"#).unwrap_err().to_string();
-        assert!(!read.contains("hunter2"), "{read}");
+        for wrong in
+            [r#""hunter2""#, "8675309", "-8675309", "86753.09", "true", r#"["hunter2"]"#, r#"{"a": "hunter2"}"#]
+        {
+            let setup = format!(r#"{{"secrets": {{"TOKEN": {wrong}}}}}"#);
+            let read = serde_json::from_str::<Setup>(&setup).unwrap_err().to_string();
+            assert!(read.starts_with("a secret has to be a reference: pass://vault/item/field at line"), "{read}");
+        }
     }
 
     #[test]
