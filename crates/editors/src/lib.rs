@@ -183,6 +183,8 @@ pub struct State {
     strange: Vec<Unsaved>,
     /// Some of it may still stand in what the window keeps, though it is saved.
     left: bool,
+    /// Something changed that wasn't drawn yet.
+    drawn_late: bool,
     /// On whose display each file was last drawn. A comment on it goes there, wherever the user is when it comes.
     shown: RefCell<BTreeMap<(String, String), String>>,
 }
@@ -325,12 +327,12 @@ pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx)
     }
     #[cfg(not(target_arch = "wasm32"))]
     if parts::open(s, editor, &place, false) {
-        poll(s, tx);
+        go(s, tx);
         return;
     }
     s.editors_mut().files.entry(place).or_insert_with(|| File::open(editor, directory, path)).keep_open();
     stay(s, directory, path);
-    poll(s, tx);
+    go(s, tx);
 }
 
 /// Whether the file is a link to one outside of its folder, or is behind such a link. An agent can make one, and what the
@@ -347,12 +349,12 @@ pub fn create<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut T
     let place = (directory.to_owned(), path.to_owned());
     #[cfg(not(target_arch = "wasm32"))]
     if parts::open(s, editor, &place, true) {
-        poll(s, tx);
+        go(s, tx);
         return;
     }
     s.editors_mut().files.entry(place).or_insert_with(|| File::create(editor, directory, path)).keep_open();
     stay(s, directory, path);
-    poll(s, tx);
+    go(s, tx);
 }
 
 /// A page that was asked to finish may go on.
@@ -383,7 +385,7 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
     file.close(page.is_some(), now)?;
     #[cfg(not(target_arch = "wasm32"))]
     page.into_iter().for_each(|page| page.ask_to_finish(true));
-    poll(s, tx);
+    go(s, tx);
     Ok(())
 }
 
@@ -432,10 +434,10 @@ pub fn quit<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
         finish(s.editors(), true);
     }
     s.editors_mut().files.values_mut().for_each(File::hurry);
-    poll(s, tx);
+    go(s, tx);
     // Pages may have sent something just now.
     s.editors_mut().files.values_mut().for_each(File::hurry);
-    poll(s, tx);
+    go(s, tx);
 }
 
 /// The window stays open after all.
@@ -519,7 +521,7 @@ pub fn restore<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
         state.files.insert((one.directory, one.path), file);
         state.left = true;
     }
-    poll(s, tx);
+    go(s, tx);
 }
 
 /// Takes in answers about files, and that one changed.
@@ -528,7 +530,7 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     s.editors_mut().files.values_mut().for_each(|file| file.hear(update));
     #[cfg(not(target_arch = "wasm32"))]
     s.editors_mut().parts.iter_mut().for_each(|(place, part)| part.hear(place, update));
-    poll(s, tx);
+    go(s, tx);
 }
 
 pub fn hear_tracker<H: EditorsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
@@ -571,7 +573,14 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.editors_mut().left = false;
         to_keep(s.editors()).into_iter().for_each(|kept| s.keep(UNSAVED, kept));
     }
-    follow(s) || changed
+    changed |= follow(s);
+    std::mem::take(&mut s.editors_mut().drawn_late) || changed
+}
+
+/// Polls between two frames. Whoever calls this can't draw, so the next [`poll`] says that something changed.
+fn go<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    let changed = poll(s, tx);
+    s.editors_mut().drawn_late |= changed;
 }
 
 /// Brings the files and what shows them together. Returns whether a page changed something.

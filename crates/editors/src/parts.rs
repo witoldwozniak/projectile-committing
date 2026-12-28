@@ -349,6 +349,17 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// The display opens each file that is on screen again before each frame. What comes in just then has to be drawn too.
+    #[test]
+    fn what_changes_while_a_file_is_opened_is_drawn() {
+        let mut s = Stage::new(State::default(), look::Look::dark(), &[], Place::Session("ses_file".into()));
+        let mut tx = Tx::default();
+        crate::open(&mut s, "/nowhere", "a.csv", &mut tx);
+        crate::open(&mut s, "/nowhere", "a.csv", &mut tx);
+        assert!(crate::poll(&mut s, &mut tx), "its page has come");
+        assert!(!crate::poll(&mut s, &mut tx), "once");
+    }
+
     #[test]
     fn only_the_web_mail_and_the_files_of_the_project_are_followed() {
         for good in [
