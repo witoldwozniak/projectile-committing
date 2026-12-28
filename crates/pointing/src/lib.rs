@@ -161,7 +161,8 @@ fn hear<H: PointingHost>(_: &mut H) -> bool {
 
 /// Offers a recording to the conversation in which it was made. Any source of recordings can call this.
 pub fn take_in<H: PointingHost>(s: &mut H, mut pointed: Pointed) {
-    let places: Vec<_> = pointed.marks.iter().map(|mark| place(&pointed, mark, s.shown())).collect();
+    let now = s.now();
+    let places: Vec<_> = pointed.marks.iter().map(|mark| place(&pointed, mark, s.shown(), now)).collect();
     let state = s.pointing_mut();
     if state.dealt.contains(&pointed.id) {
         return;

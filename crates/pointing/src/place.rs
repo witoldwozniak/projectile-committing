@@ -113,8 +113,8 @@ impl Why {
     }
 }
 
-/// Where `mark` was.
-pub fn place(pointed: &Pointed, mark: &Mark, record: &Record) -> Result<Placed, Why> {
+/// Where `mark` was. `now` is when the recording was read.
+pub fn place(pointed: &Pointed, mark: &Mark, record: &Record, now: Time) -> Result<Placed, Why> {
     let size = match pointed.surface {
         Surface::Window { size } => size,
         Surface::Elsewhere(why) => return Err(why),
@@ -123,6 +123,10 @@ pub fn place(pointed: &Pointed, mark: &Mark, record: &Record) -> Result<Placed, 
     // The times come from another program and can be anything.
     let from = start.saturating_add(mark.from).saturating_sub(GLIDES);
     let until = start.saturating_add(mark.until).saturating_add(UNSURE);
+    // The record says what is on screen now, and nothing of what comes. A clock that was set back makes such a recording.
+    if until > now {
+        return Err(Why::Unknown);
+    }
     let mut all = record.between(from, until).ok_or(Why::Unknown)?;
     let shown = all.next().ok_or(Why::Unknown)?;
     let same = |other: &crate::shown::Shown| {

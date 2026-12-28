@@ -88,6 +88,8 @@ pub(crate) mod here {
         let directory = "/work/lighthouse".to_owned();
         stage.drafts = vec![Draft { session: ROOT.into(), directory, words: None, unsent: false }];
         stage.part.record.note(split(START - 5000));
+        // Both captures are over.
+        stage.now = START + 120_000;
         take_in(&mut stage, captured(name));
         settle(&mut stage, &mut Tx::default());
         stage

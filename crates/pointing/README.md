@@ -22,7 +22,7 @@ A mark has a place only when all of this holds. Otherwise the message says why t
 
 - The recording is of one window, says that it was this app's, and there was no other window of this app.
 - It has the size that the window's content had, to one point.
-- It says when it began.
+- It says when it began, and that isn't later than now.
 - The display was the same from a second before the mark until 0.3 seconds after it: no scrolling, no other tab, and nothing
   that still glides to its place.
 - At least 80 percent of the mark is on one thing, and nothing covered it.
@@ -75,7 +75,8 @@ their quotation, and marks with impossible numbers are left out and counted.
   settings.
 - Two windows of this app both offer a capture, each to the conversation that was open in it.
 - When Hex sends the capture to an agent itself after the card came up, the card says so only once Hex has written it down.
-- At most 4 captures wait above the text box. The next one comes when one of them was added or thrown away.
+- At most 4 captures wait above the text box. The next one, and words that Hex adds later to one that waits, come when one of
+  them was added or thrown away.
 - At most 4 pictures and 40 marks of a capture are taken. The message says when there were more.
 - Menus of the desktop and small explanations beside the pointer aren't known to lie over the display. What the window draws
   itself over it is.

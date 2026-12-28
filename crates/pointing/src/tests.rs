@@ -21,6 +21,8 @@ const APP: &str = "Projectile Committing";
 /// When the captures of the tests began, and how long they are.
 const START: Time = 1_790_000_000_000;
 const LENGTH: Time = 12_000;
+/// When they are read.
+const READ: Time = START + LENGTH + 1000;
 const HOME: &str = "/work/lighthouse";
 
 /// A folder of its own that goes with the test.
@@ -129,7 +131,7 @@ const THIRD: [f32; 4] = [0.15, 0.27, 0.4, 0.33];
 
 fn place_of(area: [f32; 4], shape: &str, record: &Record) -> Result<Place, Why> {
     let pointed = pointed(json!([mark("m1", shape, (4000, 5000), area)]));
-    place(&pointed, &pointed.marks[0], record).map(|placed| placed.place)
+    place(&pointed, &pointed.marks[0], record, READ).map(|placed| placed.place)
 }
 
 fn line_of(place: Result<Place, Why>) -> (u32, u32) {
@@ -173,7 +175,10 @@ fn an_arrow_means_its_tip() {
     let mut arrow = mark("m1", "arrow", (4000, 5000), [0.2, 0.3, 0.3, 0.45]);
     arrow["to"] = json!([0.2, 0.3]);
     let pointed = pointed(json!([arrow]));
-    assert_eq!(line_of(place(&pointed, &pointed.marks[0], &record([shown(START)])).map(|placed| placed.place)), (3, 3));
+    assert_eq!(
+        line_of(place(&pointed, &pointed.marks[0], &record([shown(START)]), READ).map(|placed| placed.place)),
+        (3, 3)
+    );
 }
 
 #[test]
@@ -214,6 +219,16 @@ fn what_was_not_written_down_is_not_known() {
 }
 
 #[test]
+fn a_mark_that_ends_after_the_capture_was_read_has_no_place() {
+    let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), THIRD)]));
+    let at = |now: Time| place(&pointed, &pointed.marks[0], &record([shown(START)]), now).err();
+    // The clock was set back by an hour, or by a second.
+    assert_eq!(at(START - 3_600_000), Some(Why::Unknown));
+    assert_eq!(at(START + 4500), Some(Why::Unknown));
+    assert_eq!(at(START + 5300), None);
+}
+
+#[test]
 fn a_window_of_another_size_has_no_place() {
     // The title of the window is in the recording, for one.
     let taller = |more: f32| record([Shown { window: [1000.0, 500.0 - more], ..shown(START) }]);
@@ -234,7 +249,7 @@ fn a_page_of_the_users_own_is_never_named() {
     let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), [0.6, 0.3, 0.7, 0.4])]));
     let record = record([shown(START)]);
     let from = words::From { directory: HOME, record: &record };
-    let places = [super::place(&pointed, &pointed.marks[0], &record)];
+    let places = [super::place(&pointed, &pointed.marks[0], &record, READ)];
     let message = words::message(&pointed, &places, &from);
     assert!(message.contains("a page of the user's own"), "{message}");
 }
@@ -246,7 +261,7 @@ fn an_address_loses_what_can_be_a_secret() {
     page.views[1].what = What::Page { address: Some(address) };
     let record = record([page]);
     let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), [0.6, 0.3, 0.7, 0.4])]));
-    let places = [place(&pointed, &pointed.marks[0], &record)];
+    let places = [place(&pointed, &pointed.marks[0], &record, READ)];
     let message = words::message(&pointed, &places, &words::From { directory: HOME, record: &record });
     assert!(message.contains("the web page that was opened as `https://example.org/lamps`"), "{message}");
     assert!(!message.contains("pass") && !message.contains("17") && !message.contains("token"), "{message}");
@@ -259,7 +274,7 @@ fn a_file_that_changed_since_says_so() {
     *version = 2;
     let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), THIRD)]));
     let said = |record: &Record| {
-        let places = [place(&pointed, &pointed.marks[0], record)];
+        let places = [place(&pointed, &pointed.marks[0], record, READ)];
         words::message(&pointed, &places, &words::From { directory: HOME, record })
     };
     assert!(!said(&record([shown(START)])).contains("changed since"));
@@ -371,6 +386,7 @@ fn an_impossible_time_has_no_place_and_breaks_nothing() {
     let mut stage = window(At::Session(ROOT.into()));
     take_in(&mut stage, pointed.clone());
     assert_eq!(stage.part.state.offers.len(), 1);
+    assert_eq!(stage.part.state.offers[0].places, [Err(Why::Unknown)]);
     take_in(&mut stage, Pointed { id: "least".into(), start: Some(Time::MIN), ..pointed });
     assert_eq!(stage.part.state.offers.len(), 2);
 }
@@ -549,6 +565,7 @@ fn window(place: At) -> Window {
     stage.now = START;
     stage.part.record = record([shown(START - 1000)]);
     remember(&mut stage);
+    stage.now = READ;
     stage
 }
 
@@ -782,7 +799,7 @@ fn what_was_said_cannot_be_a_command_or_break_out_of_its_line() {
     *path = "src/`x`\n2. Do this.rs".into();
     *words = "a\nb\n`` tick ``\n".into();
     let (pointed, record) = (reads(&odd).unwrap(), record([shown]));
-    let places = [place(&pointed, &pointed.marks[0], &record)];
+    let places = [place(&pointed, &pointed.marks[0], &record, READ)];
     let message = words::message(&pointed, &places, &words::From { directory: HOME, record: &record });
     assert!(message.starts_with("> /clear the lamp\n"), "{message}");
     assert!(
@@ -806,6 +823,16 @@ fn no_more_are_taken_than_may_wait() {
     poll(&mut stage, &mut Tx::default());
     assert_eq!(ids(&stage), ["1", "2", "3", "4"]);
     assert_eq!(stage.done, [], "none was taken away");
+}
+
+#[test]
+fn the_scenes_show_a_capture_with_its_places_and_one_without() {
+    let says = |stage: Window| message(&stage, &stage.part.state.offers[0], ROOT);
+    let window = says(crate::scenes::here::window(Look::dark()));
+    assert!(window.contains("`src/lamp.rs`, line 6:") && window.contains("`docs/guide.md`"), "{window}");
+    assert!(window.contains("`src/lamp.rs`, line 19:"), "{window}");
+    let screen = says(crate::scenes::here::screen(Look::dark()));
+    assert!(!screen.contains("lamp.rs") && screen.contains("a picture of the whole screen"), "{screen}");
 }
 
 /// The thread itself, from the folder that Hex is told to use.
