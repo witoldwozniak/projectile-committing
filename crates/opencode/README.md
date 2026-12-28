@@ -82,7 +82,8 @@ What to know about the rest:
   reads the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has
   no `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`). A change
   of more than 200,000 bytes, and such a text that goes into a file, is cut at the end of a line, and `Approval::cut`
-  names the file. What is to be run is never cut.
+  names the file.
+  `AskedChange` reads the whole of it while the request waits. What is to be run is never cut.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   then `folder` is left out. A hook that changes only the folder can't be noticed.

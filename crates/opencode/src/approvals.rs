@@ -7,8 +7,10 @@ use opencode_kit::async_task::sleep_async;
 use opencode_kit::client::Server;
 use opencode_kit::model::parse_message;
 use serde_json::Value;
-use types::{Automation, Message, Runs, Step};
+use types::agents::Refusal;
+use types::{Automation, Change, Message, Runs, Step};
 
+use crate::calls::refusal;
 use crate::files;
 use crate::going_back::EDITS;
 use crate::translate;
@@ -93,6 +95,29 @@ pub async fn read(server: &Server, session: &str, id: &str) -> Rest {
     found
 }
 
+/// The whole change that the approval `id` of `session` would make to `path`.
+pub async fn change(server: &Server, session: &str, id: &str, path: &str) -> Result<String, Refusal> {
+    let no = |why: String| Refusal::Failed(why);
+    let listed = server.get(&format!("/api/session/{session}/permission")).await.map_err(|e| refusal(&e))?;
+    let row = listed["data"].as_array().into_iter().flatten().find(|row| row["id"] == *id);
+    let row = row.ok_or_else(|| no("This was answered already, so its change can't be read any more.".into()))?;
+    let mut changes = changes(&row["metadata"]);
+    if changes.is_empty()
+        && let Some((message, call)) = source(row)
+    {
+        let found = server.get(&format!("/api/session/{session}/message/{message}")).await.map_err(|e| refusal(&e))?;
+        changes = step(&found["data"], call, &row["metadata"]).map(|step| step.changes).unwrap_or_default();
+    }
+    let change = changes.into_iter().find(|change| change.path == path);
+    let change = change.ok_or_else(|| no(format!("This request doesn't change {path}.")))?;
+    change.patch.ok_or_else(|| no(format!("OpenCode doesn't say what would change in {path}.")))
+}
+
+/// The changes that the metadata `about` an approval name.
+fn changes(about: &Value) -> Vec<Change> {
+    about["files"].as_array().into_iter().flatten().filter_map(files::change).collect()
+}
+
 async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {
     let mut rest = said(approval);
     let Some((message, call)) = source(approval) else { return rest };
@@ -113,7 +138,7 @@ async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {
 fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
     let Message::Reply(reply) = translate::message(&parse_message(message)?) else { return None };
     let mut step = reply.steps().find(|step| step.id == id)?.clone();
-    let changes: Vec<_> = about["files"].as_array().into_iter().flatten().filter_map(files::change).collect();
+    let changes = changes(about);
     if !changes.is_empty() {
         step.changes = changes;
     }

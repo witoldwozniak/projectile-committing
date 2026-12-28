@@ -95,6 +95,12 @@ pub(crate) enum What {
         session: String,
         id: String,
     },
+    /// The whole change that the approval `request` would make to `path`.
+    AskedChange {
+        session: String,
+        request: String,
+        path: String,
+    },
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
     Guard {
         session: String,
@@ -472,6 +478,12 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Approval { session, id } => {
             let rest = approvals::read(server, &session, &id).await;
             vec![Heard::Approval { id, rest }]
+        }
+        What::AskedChange { session, request, path } => {
+            match approvals::change(server, &session, &request, &path).await {
+                Ok(patch) => vec![Heard::Update(Update::AskedChange { request, path, patch })],
+                Err(why) => vec![refused(ticket, why)],
+            }
         }
         What::Holds { directory } => {
             let holds = guard::holds(server, &directory).await;
@@ -1244,6 +1256,30 @@ mod tests {
             let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
             let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
             assert!(changes.first().is_none_or(has), "{changes:?}");
+        }
+    }
+
+    /// The window still shows the request, but somebody else answered it, or the server can't be asked.
+    #[test]
+    fn a_change_that_can_not_be_read_whole_is_refused_with_a_reason() {
+        let file = json!({"file": "a.md", "patch": "@@ -0,0 +1 @@\n+a", "additions": 1, "deletions": 0});
+        for (status, waits, reads) in
+            [(200, true, Ok("+a")), (200, false, Err("answered already")), (500, true, Err(""))]
+        {
+            let row = json!([{"id": "p", "metadata": {"files": [file]}}]);
+            let (server, _) = played(move |_, _| {
+                Some((status, json!({"data": if waits { row.clone() } else { json!([]) }, "message": "No."})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::AskedChange { session: "s".into(), request: "p".into(), path: "a.md".into() };
+            calls(Call { ticket: Some(Ticket(1)), what });
+            match (heard.recv_timeout(Duration::from_secs(20)).unwrap(), reads) {
+                (Heard::Update(Update::AskedChange { patch, .. }), Ok(end)) => assert!(patch.ends_with(end), "{patch}"),
+                (Heard::Update(Update::Refused { why, .. }), Err(words)) => {
+                    assert!(!why.words().is_empty() && why.words().contains(words), "{why:?}");
+                }
+                _ => panic!("{status} {waits}"),
+            }
         }
     }
 

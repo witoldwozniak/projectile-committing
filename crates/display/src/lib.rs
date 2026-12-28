@@ -462,7 +462,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Asked { .. } => {}
         }
     }
     reveal(s, &seen, tx);

@@ -479,6 +479,16 @@ impl Opencode {
             Command::Versions => self.call(Some(ticket), What::Versions),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
             Command::List { directory, path } => self.file(ticket, files::What::List { directory, path }),
+            Command::AskedChange { request, path } => match self.requests.get(&request) {
+                Some(asks) => {
+                    let session = asks.session().to_owned();
+                    self.call(Some(ticket), What::AskedChange { session, request, path });
+                }
+                None => {
+                    let why = "This was answered already, so its change can't be read any more.";
+                    self.refuse(ticket, Refusal::Failed(why.into()));
+                }
+            },
             Command::Read { directory, path } => self.file(ticket, files::What::Read { directory, path }),
             Command::Write { directory, path, text, from } => {
                 self.file(ticket, files::What::Write { directory, path, text, from });
