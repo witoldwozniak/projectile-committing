@@ -102,6 +102,13 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
+/// Something about what is shown below, which the user should know before they trust it.
+pub fn warning(look: &Look, words: &str) -> El {
+    let words = rune::text(format!("{words} It may do something else than it seems to.")).font(text::SMALL);
+    let line = row().key("warning").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.raised);
+    line.child(words.color(look.waits).wrap())
+}
+
 /// The key of the tabs of a side.
 pub fn strip_key(session: &str, at: usize) -> String {
     format!("tabs-{session}-{at}")

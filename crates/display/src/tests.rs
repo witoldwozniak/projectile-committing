@@ -367,6 +367,14 @@ fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
 }
 
 #[test]
+fn a_file_with_hidden_characters_says_so() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", "let a = 1;\nlet b = \"\u{202e}\";\n".as_bytes(), "2");
+    let words = words(&mut drawn(stage, LONE));
+    assert!(words.contains("Characters that you can't see are on line 2."), "{words}");
+}
+
+#[test]
 fn typed_text_stays_when_its_file_stops_being_text() {
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     files::typed(&mut stage, &id("src/lamp.rs"), "my words");
@@ -503,6 +511,11 @@ mod browser {
         const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
         t.oninput = t.onfocus = say; onresize = say; say()</script>";
 
+    /// Goes to other apps, and is still there.
+    const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
+        setTimeout(() => { location.href = 'mailto:keeper@example.org' }, 200);\
+        setTimeout(() => { document.title = 'still here' }, 600)</script>";
+
     /// Ways to send something out that leave the page where it is, by the names that [`serve_page`] tells. The page also
     /// tries `preconnect` and `stun`, which the browser's settings close for every page.
     const WAYS: [&str; 9] = ["fetch", "img", "frame", "script", "style", "prefetch", "beacon", "socket", "turn"];
@@ -572,7 +585,11 @@ mod browser {
                 }
                 // Browsers open connections ahead of time and ask for icons.
                 let path = lines[0].split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
-                let page = if path == "sends" { &*sends } else { PAGE };
+                let page = match &*path {
+                    "sends" => &*sends,
+                    "leaves" => LEAVES,
+                    _ => PAGE,
+                };
                 if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
                     return;
                 }
@@ -657,6 +674,26 @@ mod browser {
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
         let mut agents = web(address, Profile::Agents);
         until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
+
+        // A page that wants to open another app stays where it is, and that is said.
+        let mut leaves = web(&format!("{address}leaves"), Profile::Agents);
+        until(&mut leaves, "it goes on", |title| title == "still here", |_| ());
+        let says = words(&mut leaves);
+        assert!(says.contains("wanted to open another app") && !says.contains("doesn't open this page"), "{says}");
+        drop(leaves);
+
+        // A page of the project shows its new content.
+        let mut changes = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut changes, "docs/page.html", b"<title>first</title><p>1", "2");
+        let mut changes = drawn(changes, LONE);
+        until(&mut changes, "the first", |title| title == "first", |_| ());
+        for (version, wanted) in [("3", "second"), ("4", "third")] {
+            changes.update(|s, _| {
+                arrives(s, "docs/page.html", format!("<title>{wanted}</title><p>{version}").as_bytes(), version);
+            });
+            until(&mut changes, "the new content", |title| title == wanted, |_| ());
+        }
+        drop(changes);
 
         // An ordinary page gets through each way, so the servers would notice.
         let mut ordinary = web(&format!("{address}sends"), Profile::Agents);

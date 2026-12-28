@@ -91,6 +91,8 @@ struct Words {
     edit: TextEdit,
     rows: Vec<Vec<String>>,
     table: TableState,
+    /// The lines with characters that nobody sees.
+    hidden: Vec<u32>,
 }
 
 impl Files {
@@ -288,7 +290,7 @@ fn missing(path: &str) -> String {
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table }
+        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table, hidden: Vec::new() }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
@@ -301,6 +303,7 @@ impl Words {
     }
 
     fn format(&mut self, kind: Kind) {
+        self.hidden = kind::hidden(self.shared.text());
         if let Kind::Table(between) = kind {
             self.rows = kind::rows(self.shared.text(), between);
         }
@@ -488,6 +491,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .h_full()
         .child(bar)
         .children(words.and_then(|words| question::<H>(look, id, words)))
+        .children(words.filter(|words| !words.hidden.is_empty()).map(|words| {
+            frame::warning(look, &format!("Characters that you can't see are on {}.", kind::named(&words.hidden)))
+        }))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, Some(&id.1)))
 }

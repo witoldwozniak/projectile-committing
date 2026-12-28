@@ -8,7 +8,7 @@ use rune_kit::diff::{DiffState, DiffView, LineRange, parse};
 use types::agents::Since;
 use types::{Change, ChangeKind, Command, Item};
 
-use crate::{Asked, DisplayHost, comment, frame, request};
+use crate::{Asked, DisplayHost, comment, frame, kind, request};
 
 /// The folder, and since when.
 pub type Id = (String, Since);
@@ -20,6 +20,8 @@ pub struct All(HashMap<Id, Changes>);
 struct Changes {
     here: Option<DiffState>,
     counts: (u32, u32),
+    /// Where new lines have characters that nobody sees.
+    hidden: Vec<String>,
     problem: Option<String>,
     /// Something may have changed since.
     old: bool,
@@ -36,6 +38,7 @@ impl All {
             None => entry.here = Some(DiffState::new(files)),
         }
         entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
+        entry.hidden = changes.iter().filter_map(hidden).collect();
         (entry.problem, entry.asked) = (None, false);
     }
 
@@ -60,6 +63,23 @@ impl All {
     fn state_mut(&mut self, id: &Id) -> &mut DiffState {
         self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).expect("drawn only when it's here")
     }
+}
+
+/// Names the new lines of a change that have characters nobody sees.
+fn hidden(change: &Change) -> Option<String> {
+    let (mut at, mut found) = (0, Vec::new());
+    for line in change.patch.as_deref()?.lines() {
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            let new = hunk.split_once('+').map_or("", |(_, new)| new);
+            at = new.split(|letter: char| !letter.is_ascii_digit()).next()?.parse().unwrap_or(0);
+        } else if at > 0 && !line.starts_with(['-', '\\']) {
+            if line.strip_prefix('+').is_some_and(|line| !kind::hidden(line).is_empty()) {
+                found.push(at);
+            }
+            at += 1;
+        }
+    }
+    (!found.is_empty()).then(|| format!("{} of {}", kind::named(&found), change.path))
 }
 
 /// The change with the heading that Git gives it, which not every harness sends.
@@ -143,6 +163,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .w_full()
         .h_full()
         .child(bar)
+        .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
+            frame::warning(look, &format!("Characters that you can't see are on {}.", changes.hidden.join(", ")))
+        }))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, None))
 }
@@ -172,5 +195,19 @@ mod tests {
             assert_eq!(files[0].hunks.len(), 1);
         }
         assert!(parse(&patch(&change(ChangeKind::Modified, None)))[0].binary);
+    }
+
+    #[test]
+    fn new_lines_with_hidden_characters_are_named() {
+        let patch = "@@ -3,3 +7,3 @@\n door\n-a\u{202e}b\n+c\u{202e}d\n+++ x\u{200b}\n old\u{202e}\n@@ -20 +30 @@\n+e\u{200b}\n";
+        let change = Change {
+            path: "a.rs".into(),
+            change: ChangeKind::Modified,
+            added: 3,
+            removed: 1,
+            patch: Some(patch.into()),
+        };
+        assert_eq!(hidden(&change).as_deref(), Some("lines 8, 9, 30 of a.rs"));
+        assert_eq!(hidden(&Change { patch: Some("@@ -1 +1 @@\n-a\n+b\n".into()), ..change }), None);
     }
 }
