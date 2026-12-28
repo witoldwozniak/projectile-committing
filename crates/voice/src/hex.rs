@@ -49,6 +49,8 @@ impl Hex {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .proxy(None)
+            // One that Hex has closed meanwhile would fail, and with it what the user has just said.
+            .max_idle_connections(0)
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(130)))
             .build();
@@ -58,6 +60,20 @@ impl Hex {
     /// Whether it could write something down now, and why not.
     pub fn check(&self, language: Option<&str>) -> Result<(), String> {
         self.model(&self.place()?, language).map(|_| ())
+    }
+
+    /// Loads the model, which takes Hex seconds the first time. If that fails, the first turn says so.
+    pub fn warm_up(&self, language: Option<&str>) {
+        let Ok(place) = self.place() else { return };
+        let Ok(model) = self.model(&place, language) else { return };
+        let path = format!("models/{}/prepare?language={}", model.id, language.unwrap_or("en"));
+        let asked = self
+            .agent
+            .post(format!("http://127.0.0.1:{}/{path}", place.port))
+            .header("Authorization", format!("Bearer {}", place.token))
+            .send_empty();
+        // It is ready once Hex has nothing more to tell about it.
+        asked.ok().and_then(|mut answer| answer.body_mut().read_to_string().ok());
     }
 
     pub fn write(&self, sound: &[f32], language: Option<&str>) -> Result<String, String> {

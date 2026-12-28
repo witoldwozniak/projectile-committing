@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use voice::device::{Devices, Hear, Sound, Speaker};
+use voice::device::{Devices, Hear, Microphone, Sound, Speaker};
 use voice::ears::Runtime;
 use voice::hex::Hex;
 use voice::program::{Event, Places, run};
@@ -93,7 +93,11 @@ struct Inside {
     /// What the speaker still has to play, and all that it has played.
     waits: VecDeque<Vec<f32>>,
     played: Vec<f32>,
-    closed: bool,
+    /// Who hears what the devices do, while they are open.
+    speaker: Option<Arc<Mutex<Hear>>>,
+    microphone: Option<Arc<Mutex<Hear>>>,
+    runs: bool,
+    locked: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// How loud the speaker comes back, after how many seconds.
@@ -109,22 +113,21 @@ impl Room {
     }
 }
 
-impl Devices for Room {
-    fn open(&self, listen: bool, hear: Hear) -> Result<Box<dyn Speaker>, String> {
-        assert!(listen);
+impl Room {
+    /// Both devices work in the same rhythm, and each only while it is open.
+    fn begin(&self) {
         let room = self.inside.clone();
-        *room.lock().unwrap() = Inside::default();
         thread::spawn(move || {
             let (mut next, mut noise, mut said) = (Instant::now(), 1_u32, 0.0);
             loop {
                 let (heard, played) = {
                     let mut room = room.lock().unwrap();
-                    if room.closed {
+                    if room.speaker.is_none() && room.microphone.is_none() {
+                        room.runs = false;
                         return;
                     }
-                    let next = room.waits.pop_front();
-                    let played =
-                        Sound::Played { sound: next.clone().unwrap_or(vec![0.0; SPOKEN_FRAME]), asked: next.is_some() };
+                    let next = if room.speaker.is_some() { room.waits.pop_front() } else { None };
+                    let asked = next.is_some();
                     let playing = next.unwrap_or(vec![0.0; SPOKEN_FRAME]);
                     room.played.extend(&playing);
                     let before = room.played.len() - SPOKEN_FRAME;
@@ -145,32 +148,74 @@ impl Devices for Room {
                         }
                         heard.push(sample.clamp(-1.0, 1.0));
                     }
-                    (Sound::Heard(heard), played)
+                    let microphone = room.microphone.clone().map(|hear| (hear, Sound::Heard(heard)));
+                    let speaker = room.speaker.clone().map(|hear| (hear, Sound::Played { sound: playing, asked }));
+                    (microphone, speaker)
                 };
-                if !hear(played) || !hear(heard) {
-                    return;
+                for (hear, sound) in [played, heard].into_iter().flatten() {
+                    hear.lock().unwrap()(sound);
                 }
                 next += Duration::from_millis(10);
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
-        Ok(Box::new(Playing { room: self.inside.clone() }))
+    }
+
+    /// Whether the speaker and the microphone are open.
+    fn open(&self) -> (bool, bool) {
+        let room = self.inside.lock().unwrap();
+        (room.speaker.is_some(), room.microphone.is_some())
+    }
+
+    fn set(&self, change: impl FnOnce(&mut Inside)) {
+        let mut room = self.inside.lock().unwrap();
+        change(&mut room);
+        if !std::mem::replace(&mut room.runs, true) {
+            drop(room);
+            self.begin();
+        }
     }
 }
 
-struct Playing {
-    room: Arc<Mutex<Inside>>,
+impl Devices for Room {
+    fn speaker(&self, hear: Hear) -> Result<Box<dyn Speaker>, String> {
+        self.set(|room| room.speaker = Some(Arc::new(Mutex::new(hear))));
+        Ok(Box::new(Open { room: self.inside.clone(), speaker: true }))
+    }
+
+    fn microphone(&self, hear: Hear) -> Result<Box<dyn Microphone>, String> {
+        self.set(|room| room.microphone = Some(Arc::new(Mutex::new(hear))));
+        Ok(Box::new(Open { room: self.inside.clone(), speaker: false }))
+    }
+
+    fn watch_lock(&self, locked: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+        self.inside.lock().unwrap().locked = Some(locked);
+        Ok(())
+    }
 }
 
-impl Speaker for Playing {
+struct Open {
+    room: Arc<Mutex<Inside>>,
+    speaker: bool,
+}
+
+impl Speaker for Open {
     fn play(&mut self, sound: Vec<f32>) {
         self.room.lock().unwrap().waits.push_back(sound);
     }
 }
 
-impl Drop for Playing {
+impl Microphone for Open {}
+
+impl Drop for Open {
     fn drop(&mut self) {
-        self.room.lock().unwrap().closed = true;
+        let mut room = self.room.lock().unwrap();
+        if self.speaker {
+            room.speaker = None;
+            room.waits.clear();
+        } else {
+            room.microphone = None;
+        }
     }
 }
 
@@ -204,7 +249,7 @@ fn talking(choices: &str) -> Talking {
         .unwrap();
     });
     let mut talking = Talking { room, asks, tells, told: Vec::new() };
-    talking.ask(Ask::Listen);
+    talking.ask(Ask::Listen { to: "1 here".into() });
     talking.until("it listens", 20.0, |tell| *tell == Tell::State { state: State::Listening });
     talking
 }
@@ -256,7 +301,7 @@ impl Talking {
     }
 
     fn answer(&self, id: &str, text: &str) {
-        self.ask(Ask::Answer { id: id.into(), text: text.into() });
+        self.ask(Ask::Answer { answer: id.into(), part: 0, text: text.into() });
     }
 
     fn until(&mut self, what: &str, seconds: f32, is_it: impl Fn(&Tell) -> bool) -> (Instant, Tell) {
@@ -288,7 +333,7 @@ impl Talking {
 
     fn turn(&mut self, seconds: f32) -> (Instant, String, Option<String>) {
         let (when, tell) = self.until("a turn", seconds, |tell| matches!(tell, Tell::Turn { .. }));
-        let Tell::Turn { text, heard } = tell else { unreachable!("it was asked for") };
+        let Tell::Turn { text, heard, .. } = tell else { unreachable!("it was asked for") };
         println!("turn: {text:?}, heard: {heard:?}");
         (when, text.to_lowercase(), heard.map(|heard| heard.text))
     }
@@ -351,7 +396,7 @@ fn its_own_voice_in_the_microphone_starts_nothing() {
     ] {
         let mut talking = talking("{}");
         talking.answer("a", answer);
-        talking.ask(Ask::AnswerDone { id: "a".into() });
+        talking.ask(Ask::AnswerDone { answer: "a".into(), part: 0 });
         talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
         talking.until("it has finished", 40.0, |tell| *tell == Tell::State { state: State::Listening });
         talking.wait(1.0);
@@ -401,7 +446,7 @@ fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
     let answer =
         "Wszystkie testy już przechodzą. Pierwszy był za wolny. Teraz trzyma plik w pamięci. Możemy iść dalej.";
     talking.answer("a", answer);
-    talking.ask(Ask::AnswerDone { id: "a".into() });
+    talking.ask(Ask::AnswerDone { answer: "a".into(), part: 0 });
     talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
     talking.wait(0.5);
     let choices = serde_json::from_str(r#"{"voices":{"pl":"supertonic-m"}}"#).unwrap();
@@ -433,8 +478,56 @@ fn hearing_a_sample_in_between_takes_no_voice_away() {
     for (id, text) in [("a", "Testy już przechodzą. "), ("b", "The tests pass now. ")] {
         // A problem fails the test.
         talking.answer(id, text);
-        talking.ask(Ask::AnswerDone { id: id.into() });
+        talking.ask(Ask::AnswerDone { answer: id.into(), part: 0 });
         talking.until("the answer", 20.0, |tell| *tell == Tell::State { state: State::Speaking });
         talking.until("its end", 20.0, |tell| *tell == Tell::State { state: State::Listening });
     }
+}
+
+#[test]
+fn stopping_closes_the_microphone_and_the_speaker_and_keeps_what_was_said() {
+    for lock in [false, true] {
+        let mut talking = talking("{}");
+        talking.answer("a", ANSWER);
+        talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::Speaking });
+        assert_eq!(talking.room.open(), (true, true));
+        // They are in the middle of a sentence.
+        talking.room.say(&person("Please run only the first test, and then the second one.", "en"));
+        talking.until("it hears them", 5.0, |tell| *tell == Tell::State { state: State::Hearing });
+        thread::sleep(Duration::from_secs(1));
+        if lock {
+            talking.room.inside.lock().unwrap().locked.as_ref().unwrap()();
+            talking.until("it says why", 1.0, |tell| *tell == Tell::Locked);
+        } else {
+            talking.ask(Ask::Stop);
+        }
+        talking.until("it is off", 1.0, |tell| *tell == Tell::State { state: State::Off });
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(talking.room.open(), (false, false), "locked: {lock}");
+        let (_, tell) = talking.until("what was said", 20.0, |tell| matches!(tell, Tell::Turn { .. }));
+        assert!(matches!(tell, Tell::Turn { to, .. } if to == "1 here"));
+        assert_eq!(talking.room.open(), (false, false));
+    }
+}
+
+#[test]
+fn a_held_key_opens_the_microphone_and_nothing_else_does() {
+    let mut talking = talking(r#"{"choices":{"hold":true}}"#);
+    let words = person("Please run only the first test.", "en");
+    let seconds = words.len() as f32 / HEARS as f32;
+    assert_eq!(talking.room.open(), (true, false));
+    talking.ask(Ask::Hold { down: true });
+    talking.until("it hears them", 5.0, |tell| *tell == Tell::State { state: State::Hearing });
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(talking.room.open(), (true, true));
+    talking.room.say(&words);
+    thread::sleep(Duration::from_secs_f32(seconds + 0.2));
+    talking.ask(Ask::Hold { down: false });
+    // Somebody else goes on talking.
+    talking.room.say(&person("And now I say something that is not for the agent.", "en"));
+    let (_, text, _) = talking.turn(20.0);
+    assert_eq!(talking.room.open(), (true, false));
+    has(&text, &["first test"]);
+    assert!(!text.contains("agent"), "{text}");
+    assert!(!talking.wait(4.0).iter().any(|tell| matches!(tell, Tell::Turn { .. })));
 }

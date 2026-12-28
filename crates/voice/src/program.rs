@@ -124,6 +124,7 @@ struct Program<'a> {
 }
 
 enum Job {
+    WarmUp { language: Option<String> },
     Judge { pause: u64, sound: Vec<f32> },
     Write { turn: u64, sound: Vec<f32>, language: Option<String> },
 }
@@ -283,6 +284,7 @@ impl Program<'_> {
             return Err(why);
         }
         self.listens = true;
+        self.hear(Job::WarmUp { language });
         self.load_voices();
         self.talk.listen(to);
         Ok(())
@@ -612,6 +614,10 @@ impl Program<'_> {
 fn hear(jobs: &Receiver<Job>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>) {
     for job in jobs {
         let event = match job {
+            Job::WarmUp { language } => {
+                hex.warm_up(language.as_deref());
+                continue;
+            }
             Job::Judge { pause, sound } => Event::Judged { pause, finished: end.judge(&sound) },
             Job::Write { turn, sound, language } => {
                 Event::Written { turn, text: hex.write(&sound, language.as_deref()) }
@@ -675,3 +681,56 @@ fn say(
 }
 
 const _: () = assert!(SPOKEN_FRAME * FRAMES == SPEAKS);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct None;
+
+    impl Devices for None {
+        fn speaker(&self, _: Hear) -> Result<Box<dyn Speaker>, String> {
+            panic!("nobody asked for sound")
+        }
+        fn microphone(&self, _: Hear) -> Result<Box<dyn Microphone>, String> {
+            panic!("nobody asked to listen")
+        }
+        fn watch_lock(&self, _: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// What the program tells when it is asked this, with no models there.
+    fn tells(name: &str, asks: Vec<Ask>) -> Vec<Tell> {
+        let folder = std::env::temp_dir().join(format!("voice-program-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let places =
+            Places { models: folder.join("models"), choices: folder.join("voice.json"), hex: folder.join("hex.json") };
+        let (send, events) = channel();
+        for ask in asks {
+            send.send(Event::Ask(ask)).unwrap();
+        }
+        send.send(Event::End).unwrap();
+        let mut tells = Vec::new();
+        run(places, &None, send, events, &mut |tell| tells.push(tell)).unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+        tells
+    }
+
+    #[test]
+    fn nothing_is_downloaded_without_every_license() {
+        for (name, licenses) in [("no", vec![]), ("one", vec!["MIT".to_owned()])] {
+            let tells = tells(name, vec![Ask::Install { what: LISTENING.into(), licenses }]);
+            let [Tell::Setup { .. }, Tell::Problem { text }] = &tells[..] else { panic!("{tells:?}") };
+            assert!(text.contains("has to be shown first"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_voice_that_is_not_there_cannot_be_chosen_or_heard() {
+        let choices = Choices { voices: [("pl".to_owned(), "reverb".to_owned())].into(), ..Choices::default() };
+        let tells = tells("choose", vec![Ask::Choose { choices }, Ask::Sample { voice: "phonon".into() }]);
+        let problems = tells.iter().filter(|tell| matches!(tell, Tell::Problem { .. })).count();
+        assert_eq!((problems, tells.len()), (2, 3), "{tells:?}");
+    }
+}

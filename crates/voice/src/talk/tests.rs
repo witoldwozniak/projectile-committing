@@ -30,6 +30,8 @@ struct Room {
 fn room() -> Room {
     let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
     talk.listen("here".into());
+    // The room is known already.
+    talk.policy.learns_echo = 0.0;
     Room {
         talk,
         says: Ok("Run the tests.".into()),
@@ -270,6 +272,24 @@ fn talking_over_the_answer_stops_it_and_says_how_much_was_heard() {
     room.done("b");
     room.silence(1.0);
     assert_eq!(room.played(), format!("{stopped} All right."));
+}
+
+#[test]
+fn its_first_words_are_not_taken_for_the_user() {
+    let mut room = room();
+    room.talk.policy.learns_echo = 1.0;
+    room.answer("a", "One two three four five six seven eight nine ten eleven twelve thirteen fourteen. ");
+    room.user_talks(0.9);
+    assert!(room.turns().is_empty() && !room.states().contains(&State::Hearing));
+    // Who really talks still does so a moment later.
+    room.user_talks(0.3);
+    assert_eq!(room.states().last(), Some(&State::Hearing));
+    // It is known from then on, until the microphone is opened anew.
+    room.silence(1.0);
+    room.answer("b", "One two three four five. ");
+    room.silence(0.1);
+    room.user_talks(0.2);
+    assert_eq!(room.states().last(), Some(&State::Hearing));
 }
 
 #[test]

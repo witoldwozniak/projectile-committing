@@ -10,6 +10,12 @@ fn main() -> std::process::ExitCode {
     use voice::{folders, hex};
     use voice_wire::Tell;
 
+    // What was said would stand in a picture of the memory that the system writes when a program breaks.
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: it only reads the two numbers.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } != 0 {
+        eprintln!("Core dumps can't be switched off: {}", std::io::Error::last_os_error());
+    }
     let mut tell = |tell: Tell| {
         let mut out = stdout().lock();
         let line = serde_json::to_string(&tell).expect("what is told can be written");

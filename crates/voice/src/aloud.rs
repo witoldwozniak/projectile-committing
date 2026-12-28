@@ -39,7 +39,7 @@ pub fn say(text: &str, language: &str) -> String {
     for (at, word) in words.iter().enumerate() {
         let number = |at: Option<usize>| at.and_then(|at| words.get(at)).is_some_and(|word| is_number(word));
         let between = number(at.checked_sub(1)) && number(Some(at + 1));
-        let word = match &*text.split_whitespace().nth(at).expect("there are as many") {
+        let word = match text.split_whitespace().nth(at).expect("there are as many") {
             "*" if between => &signs.times,
             "-" | "–" if between => &signs.minus,
             _ => word,

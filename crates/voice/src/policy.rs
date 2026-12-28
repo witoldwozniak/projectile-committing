@@ -12,6 +12,9 @@ pub struct Policy {
     pub sure_over_voice: Sure,
     /// So much speech begins a turn, and stops the voice. If it was only a cough, the voice goes on after a moment.
     pub begins_after: f32,
+    /// So much of its own voice the echo canceller has to hear until it knows the room. Before that nobody can interrupt by
+    /// talking, because the voice would interrupt itself: in 9 of 72 first sentences, and in none after this.
+    pub learns_echo: f32,
     /// So much from before that belongs to the turn too.
     pub lead: f32,
     /// After so much silence the model is asked whether the sentence is finished, and from this on it is.

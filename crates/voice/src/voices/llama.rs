@@ -54,7 +54,7 @@ impl Llama {
             .arg(model)
             .arg("--mmproj")
             .arg(sound)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--parallel", "1", "--offline", "--no-webui"])
+            .args(arguments(port))
             .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -190,6 +190,13 @@ impl Llama {
     }
 }
 
+/// Only programs on this computer reach it, and only with the key. It asks nothing of the network.
+fn arguments(port: u16) -> Vec<String> {
+    let port = port.to_string();
+    let all = ["--host", "127.0.0.1", "--port", &port, "--parallel", "1", "--offline", "--no-webui"];
+    all.map(str::to_owned).into()
+}
+
 impl Model for Llama {
     fn rate(&self) -> usize {
         self.rate
@@ -235,6 +242,14 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nobody_else_reaches_the_server() {
+        let arguments = super::arguments(5000);
+        let host = arguments.iter().position(|one| one == "--host").unwrap();
+        assert_eq!(arguments[host + 1], "127.0.0.1");
+        assert!(arguments.contains(&"--offline".to_owned()));
+    }
+
     #[test]
     fn a_remark_in_parentheses_is_said_and_describes_no_voice() {
         for (text, said) in [

@@ -20,6 +20,9 @@ pub const HEARD_FRAME: usize = HEARS / FRAMES;
 pub const SPEAKS: usize = 48_000;
 pub const SPOKEN_FRAME: usize = SPEAKS / FRAMES;
 
+/// The mean square from which on a frame isn't silence.
+const AUDIBLE: f32 = 1e-5;
+
 /// Letters in a second of speech, to guess how long a sentence is that isn't complete yet.
 const PACE: f32 = 15.0;
 
@@ -82,6 +85,8 @@ pub struct Talk {
     /// count anew.
     voiced: usize,
     speaks: bool,
+    /// Frames of the app's own voice since the microphone was opened.
+    learned: usize,
     turn: Option<Turn>,
     /// What was said and is over, while it is being written down. Nothing can be added to it.
     said: Vec<Said>,
@@ -179,6 +184,7 @@ impl Talk {
             lead: VecDeque::new(),
             voiced: 0,
             speaks: false,
+            learned: 0,
             turn: None,
             said: Vec::new(),
             count: 0,
@@ -227,6 +233,7 @@ impl Talk {
         self.lead.clear();
         if self.ears != open {
             self.ears = open;
+            self.learned = 0;
             self.todo.push(Do::Microphone { open });
         }
     }
@@ -488,7 +495,8 @@ impl Talk {
         self.voiced = if self.speaks { (self.voiced + 2).min(2 * FRAMES) } else { self.voiced.saturating_sub(1) };
 
         let Some(turn) = &mut self.turn else {
-            if !self.choices.hold && self.voiced >= 2 * frames(self.policy.begins_after) {
+            let own = speaking && self.learned < frames(self.policy.learns_echo);
+            if !self.choices.hold && !own && self.voiced >= 2 * frames(self.policy.begins_after) {
                 self.begin_turn(false);
             }
             return;
@@ -715,6 +723,8 @@ impl Talk {
         } else {
             self.last = out[out.len() - 1];
         }
+        let loudness = out.iter().map(|sample| sample * sample).sum::<f32>() / out.len() as f32;
+        self.learned += usize::from(self.ears && loudness > AUDIBLE);
         self.tell_state();
     }
 

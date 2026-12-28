@@ -2,6 +2,7 @@
   "sure": { "speech": 0.5, "silence": 0.35 },
   "sure_over_voice": { "speech": 0.35, "silence": 0.2 },
   "begins_after": 0.1,
+  "learns_echo": 1.5,
   "lead": 0.6,
   "judged_after": 0.2,
   "finished": 0.5,
