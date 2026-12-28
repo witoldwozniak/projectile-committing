@@ -78,6 +78,7 @@ pub fn request(pending: &Pending) -> Request {
             message: message.clone(),
             input: input.as_deref().map_or_else(Vec::new, inputs),
             can_always: *can_save,
+            always: Vec::new(),
         }),
         Pending::Form { title, fields, .. } => {
             Ask::Questions(Questions { title: title.clone(), questions: fields.iter().map(question).collect() })

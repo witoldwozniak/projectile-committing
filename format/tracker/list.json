@@ -10,7 +10,7 @@
   "response": {
     "status": 200,
     "body": {
-      "revision": 13,
+      "revision": 14,
       "records": [
         {
           "id": "project_1",
@@ -323,6 +323,30 @@
               "project": "project_1"
             },
             "text": "We changed the map format today."
+          }
+        },
+        {
+          "id": "rule_1",
+          "revision": 14,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468558000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468558500
+          },
+          "kind": "rule",
+          "fields": {
+            "project": "project_1",
+            "text": "Name every lamp after its room.",
+            "state": "on",
+            "from": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            }
           }
         }
       ]
