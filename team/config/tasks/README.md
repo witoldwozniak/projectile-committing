@@ -65,6 +65,9 @@ A commit is merged only when it was made in the folder of the task whose session
 tells. In a folder where others work too, that session also has to have reported the pull request. Undoing takes the commits
 that were merged this way, and not those in the tracker's record, which any agent can change.
 
+Each undoing notes which commits it takes back. So new work of a task that was taken back can be taken back by itself, and what is
+gone already, or on its way to it, isn't taken back twice, also after a restart. What somebody took back by hand isn't known here.
+
 A merge is written down before GitHub is asked. Without a clear answer, GitHub is asked whether the pull request was merged.
 
 ## Rights

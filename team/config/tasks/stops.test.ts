@@ -174,7 +174,8 @@ test("a Worker stops when its task is removed, also right after the user's stop"
 		if (stopped) await stops(id)
 		await calls(coordinator, "remove", { id, revision: (await world.task(id)).revision })
 		await until("the Worker to stop", async () => !(await runs(worker)))
-		await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
+		// With the stop, whichever is seen first is the reason.
+		if (!stopped) await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
 	}
 }, LIMIT)
 

@@ -12,7 +12,7 @@ let folder: string
 let coordinator: string
 let number = 0
 beforeAll(async () => {
-	world = await World.start({ check_every_seconds: 2 })
+	world = await World.start({ starts_an_hour: 1000, check_every_seconds: 2 })
 	world.quiet()
 	folder = (await world.project("lamps", { "a.txt": "one\n", "b.txt": "one\n" }, true)).folder
 	coordinator = await world.session(folder)
