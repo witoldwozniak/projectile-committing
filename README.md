@@ -104,7 +104,8 @@ plugin's folder in the server's `opencode.json`:
 - Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
   files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
-  the usual ones of the user, also through links there, but not in others that a file of fontconfig names.
+  the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
+  is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
