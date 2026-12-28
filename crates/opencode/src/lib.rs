@@ -12,6 +12,7 @@ mod flights;
 mod going_back;
 mod guard;
 mod halts;
+mod holes;
 mod permissions;
 mod raw;
 mod requests;

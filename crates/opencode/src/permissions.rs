@@ -8,6 +8,10 @@ use types::agents::PermissionMode;
 /// The action of the rules that OpenCode's desktop adds to a session while it lends it a browser. They aren't ours.
 const BROWSER: &str = "browser";
 
+/// Where the mode stands in a session's metadata, which OpenCode keeps without looking inside. The rules alone can't
+/// always say which mode they were made from.
+const MODE: &str = "projectile-committing-mode";
+
 const ALL: &str = "*";
 
 /// Rules as action, resource and effect.
@@ -95,11 +99,15 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
     Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
 }
 
-/// What stands behind the mode's own rules in the session `info`: the denials that were known when they were written.
+/// What the session `info` denies apart from the mode's own rules: the denials that were known when they were written.
 pub fn denied_in(info: &Value) -> Vec<Value> {
-    let own = mode(info).map_or(usize::MAX, |mode| own(mode).len());
     let rules = info["permissions"].as_array().into_iter().flatten().filter(|rule| !is_browser(rule));
-    rules.skip(own).cloned().collect()
+    let rules: Vec<Value> = rules.cloned().collect();
+    match mode(info).map(own).and_then(|own| rules.strip_prefix(&own[..])) {
+        Some(denied) => denied.to_vec(),
+        // Somebody else wrote them.
+        None => rules.into_iter().filter(|rule| rule["effect"] == "deny").collect(),
+    }
 }
 
 fn rule(action: &str, resource: &str, effect: &str) -> Value {
@@ -118,15 +126,18 @@ pub fn replaced(info: &Value, mode: PermissionMode, agents: &[Value]) -> Vec<Val
     rules(mode, agents).into_iter().chain(lent).collect()
 }
 
-/// The mode of the session `info`. `None` for one without rules, or with rules that aren't of a mode.
+/// The mode of the session `info`. `None` for one that this app never gave any. When it can't be read, it's the one that
+/// allows the least.
 pub fn mode(info: &Value) -> Option<PermissionMode> {
-    let own: Vec<Value> = info["permissions"].as_array()?.iter().filter(|rule| !is_browser(rule)).cloned().collect();
-    // What was denied follows. One mode can begin like another, so the longest counts.
-    let begins = |mode: &PermissionMode| {
-        let rules = self::own(*mode);
-        own.starts_with(&rules) && own.get(rules.len()).is_none_or(|next| next["effect"] == "deny")
-    };
-    MODES.iter().map(|(mode, _)| *mode).filter(begins).max_by_key(|mode| self::own(*mode).len())
+    let kept = &info["metadata"][MODE];
+    (!kept.is_null()).then(|| serde_json::from_value(kept.clone()).unwrap_or(PermissionMode::AskFirst))
+}
+
+/// The metadata of the session `info` with `mode` in it.
+pub fn keep(info: &Value, mode: PermissionMode) -> Value {
+    let mut metadata = if info["metadata"].is_object() { info["metadata"].clone() } else { json!({}) };
+    metadata[MODE] = serde_json::to_value(mode).expect("a mode is a word");
+    metadata
 }
 
 #[cfg(test)]
@@ -134,16 +145,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mode_is_known_again_by_its_rules() {
+    fn a_mode_is_known_again_whatever_its_rules_are() {
         for (mode, _) in MODES {
             let mut info = json!({"permissions": [rule(BROWSER, ALL, "allow"), rule("shell", ALL, "deny")]});
             let agents = [rule("*", "*", "allow"), rule("shell", "rm *", "deny")];
             info["permissions"] = replaced(&info, mode, &agents).into();
-            assert_eq!(super::mode(&info), Some(mode));
+            info["metadata"] = keep(&json!({"metadata": {"theirs": 1}}), mode);
+            assert_eq!((super::mode(&info), &info["metadata"]["theirs"]), (Some(mode), &json!(1)));
             assert!(info["permissions"].as_array().unwrap().iter().any(is_browser), "the browser stays lent");
         }
         assert_eq!(mode(&json!({})), None);
-        assert_eq!(mode(&json!({"permissions": [rule("shell", ALL, "deny")]})), None);
+        assert_eq!(mode(&json!({"permissions": [rule(ALL, ALL, "allow")]})), None, "another program's");
+        assert_eq!(mode(&json!({"metadata": {MODE: "of a later version"}})), Some(PermissionMode::AskFirst));
     }
 
     /// As OpenCode decides (`packages/core/src/permission/policy.ts`): the last rule that fits.

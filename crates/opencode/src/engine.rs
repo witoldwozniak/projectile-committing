@@ -409,7 +409,7 @@ impl Opencode {
             Command::Viewed { session, until } => {
                 self.viewed.insert(session.clone(), until);
                 self.tell_session(&session);
-                self.write(Write::View { session, idle: until });
+                self.call(Some(ticket), What::Viewed { session, until });
             }
             Command::Display { session, directory, method, input } => {
                 let question = Question { ticket, session, directory, method, input };
@@ -479,6 +479,7 @@ impl Opencode {
         if !self.talks.contains_key(&session) {
             let mut talk = Talk::new(session.clone(), directory.clone(), exists);
             talk.listen(exists);
+            talk.unsure = !exists;
             self.talks.insert(session.clone(), talk);
             self.touch(&session);
             if exists && connected {
@@ -490,9 +491,25 @@ impl Opencode {
         }
         self.read_requests(GLOBAL.to_owned(), directory);
         if exists {
-            self.read_requests(session.clone(), String::new());
-            let root = self.family.root(&session).unwrap_or(&session).to_owned();
-            HashSet::from([root, session]).into_iter().for_each(|session| self.read_threads(session));
+            self.read_around(session);
+        }
+    }
+
+    /// Reads what belongs to an open session: what waits for the person in it, and its threads.
+    fn read_around(&mut self, session: String) {
+        self.read_requests(session.clone(), String::new());
+        let root = self.family.root(&session).unwrap_or(&session).to_owned();
+        HashSet::from([root, session]).into_iter().for_each(|session| self.read_threads(session));
+    }
+
+    /// The server named `session`. When it was opened before that, its messages are read now.
+    fn found(&mut self, session: &str) {
+        if let Some(talk) = self.talks.get_mut(session).filter(|talk| talk.unsure)
+            && self.link.is_some()
+        {
+            talk.found();
+            self.reload(session, true);
+            self.read_around(session.to_owned());
         }
     }
 
@@ -547,6 +564,8 @@ impl Opencode {
         };
         let first = starts.filter(|_| info.is_none());
         let talk = self.talks.get_mut(&session).expect("found above");
+        // The server will have it because of this.
+        talk.unsure = false;
         let waits = if command && theirs.command.is_some() {
             talk.post_shortcut(id, text, &mut self.runs)
         } else {
@@ -574,15 +593,7 @@ impl Opencode {
         let Some(request) = self.requests.send(id) else { return self.refuse(ticket, Refusal::Failed(gone.into())) };
         let (session, directory) = (request.session().to_owned(), request.directory().map(str::to_owned));
         self.news.push(Update::Answering { request: id.to_owned(), sent: true });
-        let id = id.to_owned();
-        self.write(match answer {
-            Answer::Answers(answer) => Write::Form { session, form: id, answer, directory },
-            Answer::Dismiss => Write::CancelForm { session, form: id, directory },
-            decision => {
-                let decision = translate::decision(&decision).expect("checked above").to_owned();
-                Write::Permission { session, request: id, decision }
-            }
-        });
+        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer });
     }
 
     fn read_catalog(&mut self, directory: String) {
@@ -623,6 +634,7 @@ impl Opencode {
             places.insert((GLOBAL.to_owned(), talk.directory.clone()));
             let exists = self.sessions.get(&talk.id).is_some();
             talk.listen(exists);
+            talk.unsure &= !exists;
             if exists {
                 places.insert((talk.id.clone(), String::new()));
                 roots.insert(self.family.root(&talk.id).unwrap_or(&talk.id).to_owned());
@@ -725,7 +737,7 @@ impl Opencode {
         talk.whole |= whole;
         if self.pages.leave(session.to_owned()) {
             let whole = std::mem::take(&mut talk.whole);
-            let asked = talk.ask();
+            let asked = talk.ask_page();
             self.call(None, What::Page { session: session.to_owned(), asked, whole });
         }
     }
@@ -830,7 +842,10 @@ impl Opencode {
                 sessions.iter().for_each(|info| self.family.learn(&info.id, info.parent.as_deref()));
                 let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
                 let missing = self.sessions.listed(sessions, epoch);
-                named.iter().for_each(|session| self.tell_session(session));
+                named.iter().for_each(|session| {
+                    self.tell_session(session);
+                    self.found(session);
+                });
                 // This may ask for the next list, which must count as newer than this one.
                 self.listed(List::Conversations);
                 missing.iter().for_each(|session| self.refresh(session));
@@ -965,6 +980,15 @@ impl Opencode {
                 let why = Refusal::Failed(guard::STOPPED.into());
                 self.news.push(Update::NotSent { session, message: id, text, why });
             }
+            Heard::Answered { request, taken: true } => self.answered(&request),
+            Heard::Answered { request, taken: false } => {
+                if let Some(request) = self.requests.failed(&request) {
+                    self.news.push(Update::Answering { request: request.id().to_owned(), sent: false });
+                    // It may have been answered elsewhere in the meantime.
+                    let (session, directory) = place(&request);
+                    self.read_requests(session, directory);
+                }
+            }
             Heard::Settings(Looked { directory, unreadable, full }) => {
                 if full {
                     self.ask_holds(directory.clone());
@@ -984,7 +1008,9 @@ impl Opencode {
                 self.guards.flying.remove(&session);
                 let lost = matches!(&problem, Some(Stopped::Wire(error)) if error.status().is_none());
                 if let Some(problem) = problem.filter(|_| !(lost && self.offline)) {
-                    self.news.push(Update::Problem(problem.why().words().to_owned()));
+                    let title = self.sessions.get(&session).map(|info| info.title.to_string());
+                    let title = title.filter(|title| !title.is_empty()).unwrap_or_else(|| "A conversation".into());
+                    self.news.push(Update::Problem(problem.why_not_new(&title, self.runs.on(&session))));
                 }
                 self.guard([]);
             }
@@ -1166,7 +1192,7 @@ impl Opencode {
             if let Some(session) = session {
                 if let Some(talk) = self.talks.get_mut(session) {
                     let why = format!("The messages didn't load: {}", plain(error));
-                    talk.load_problem = Some(why.clone());
+                    talk.failed(why.clone());
                     self.told.failed.insert(session.to_owned());
                     self.news.push(Update::MessagesFailed { session: session.to_owned(), why });
                 }
@@ -1176,12 +1202,6 @@ impl Opencode {
                 }
                 return;
             }
-        }
-        if let Some(request) = self.requests.failed(&error.path) {
-            self.news.push(Update::Answering { request: request.id().to_owned(), sent: false });
-            // It may have been answered elsewhere in the meantime.
-            let (session, directory) = place(&request);
-            self.read_requests(session, directory);
         }
         self.news.push(Update::Problem(plain(error)));
     }
@@ -1337,6 +1357,7 @@ impl Opencode {
         self.family.learn(&id, info.parent.as_deref());
         self.sessions.arrived(info);
         self.tell_session(&id);
+        self.found(&id);
         self.sort_out(None);
     }
 

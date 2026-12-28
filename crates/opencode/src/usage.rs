@@ -169,7 +169,10 @@ pub async fn limits(server: &Server, computer: Option<&dyn Computer>) -> (Vec<Pl
 
 /// Its program answers this without a model and without a session.
 fn ask_claude(computer: &dyn Computer) -> Result<Option<Plan>, String> {
-    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+    let talks = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+    // Without these it runs the person's hooks and starts their MCP servers, only to be asked for a number.
+    let alone = ["--setting-sources", "", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
+    let args = [&talks[..], &alone[..], &["--no-session-persistence"]].concat();
     let request = json!({"subtype": "get_usage", "skip_behaviors": true});
     let question = json!({"type": "control_request", "request_id": "limits", "request": request});
     let wanted = |line: &str| line.contains("\"control_response\"");
@@ -441,6 +444,35 @@ fn new_models(listed: &Value, before: Option<&str>) -> Result<(Vec<ModelChoice>,
 mod tests {
     use super::*;
     use crate::testing::live::Recorded;
+
+    /// Notes how it was asked, and has no such program.
+    struct Asked(std::sync::Mutex<Vec<String>>);
+
+    impl Computer for Asked {
+        fn ask(&self, _: &str, args: &[&str], _: &str, _: &dyn Fn(&str) -> bool) -> Result<Option<String>, String> {
+            *self.0.lock().unwrap() = args.iter().map(|arg| (*arg).to_owned()).collect();
+            Ok(None)
+        }
+
+        fn recall(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn keep(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn claude_is_asked_without_the_hooks_and_servers_of_the_person() {
+        let asked = Asked(std::sync::Mutex::default());
+        assert!(matches!(ask_claude(&asked), Ok(None)));
+        let args = asked.0.into_inner().unwrap();
+        let after = |name: &str| args.iter().position(|arg| arg == name).map(|at| args.get(at + 1).cloned());
+        assert_eq!(after("--setting-sources"), Some(Some(String::new())), "no settings, plugins or hooks");
+        assert!(after("--strict-mcp-config").is_some());
+        assert_eq!(after("--settings"), Some(Some(r#"{"disableAllHooks":true}"#.into())));
+    }
 
     #[test]
     fn the_limits_of_claude_are_read_from_its_programs_answer() {

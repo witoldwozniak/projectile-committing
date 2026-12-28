@@ -1,13 +1,15 @@
 //! One open session: what was said, and the messages on their way to the server.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::Incoming;
-use opencode_kit::model::{Message, Transcript, UNSEEN};
+use opencode_kit::model::{Assistant, Message, Part, Transcript, UNSEEN};
 use serde_json::Value;
 use types::UserMessage;
 use types::agents::{Waiting, When};
 
+use crate::holes::{Holes, Next};
 use crate::runs::Runs;
 
 /// A message for a running agent that the server's list of those that wait may not have yet.
@@ -25,6 +27,8 @@ pub struct Talk {
     pub loaded: bool,
     /// Where the messages before the oldest one here begin, when there are any.
     pub older: Option<String>,
+    /// It was opened before anybody said whether the server has it.
+    pub unsure: bool,
     /// Its details have to be read with its messages the next time.
     pub whole: bool,
     /// Those that the server says wait for the agent.
@@ -45,6 +49,9 @@ pub struct Talk {
     outbox: HashMap<String, String>,
     /// Replies whose text may have a hole, because the connection dropped while they were being written.
     gapped: HashSet<String>,
+    /// Their texts and their thoughts, which count their parts apart.
+    texts: Holes,
+    thoughts: Holes,
 }
 
 impl Talk {
@@ -56,6 +63,7 @@ impl Talk {
             directory,
             loaded: !exists,
             older: None,
+            unsure: false,
             whole: true,
             waiting: Vec::new(),
             posted: Vec::new(),
@@ -67,6 +75,8 @@ impl Talk {
             expected: None,
             outbox: HashMap::new(),
             gapped: HashSet::new(),
+            texts: Holes::default(),
+            thoughts: Holes::default(),
         }
     }
 
@@ -97,12 +107,23 @@ impl Talk {
     /// The connection dropped or is back: what's being written now may miss a piece.
     pub fn gap(&mut self) {
         self.gapped.extend(self.talk.open_steps());
+        self.texts.clear();
+        self.thoughts.clear();
     }
 
     /// The server's events come in from now on. `exists` says whether it has the session, which is then read again.
     pub fn listen(&mut self, exists: bool) {
         // A reply that's being written now started before anything of it could be heard.
         self.gapped = if exists { self.talk.open_steps() } else { HashSet::new() };
+        self.texts.clear();
+        self.thoughts.clear();
+    }
+
+    /// The server has it after all, so its messages are still to be read.
+    pub fn found(&mut self) {
+        self.unsure = false;
+        self.loaded = false;
+        self.listen(true);
     }
 
     /// The newest messages arrived, asked for with the number `asked`. `older` is where those before them begin.
@@ -122,7 +143,22 @@ impl Talk {
             self.talk = Transcript::new(self.id.clone(), kept);
         }
         let first = messages.first().map(|message| message.id().to_owned());
+        let mut follow = Vec::new();
+        for message in &mut messages {
+            let Message::Assistant(reply) = message else { continue };
+            if reply.completed.is_some() || reply.has_error() {
+                continue;
+            }
+            self.hold_back(reply);
+            let texts: Vec<Cow<str>> = texts(&reply.parts).map(|(_, text)| text).collect();
+            if let Some((part, pieces)) = self.texts.page(&reply.id, asked, &texts) {
+                follow.push((reply.id.clone(), part, pieces));
+            }
+        }
         self.talk.merge_caught(messages, &mut self.gapped);
+        for (reply, part, pieces) in follow {
+            pieces.iter().for_each(|piece| self.add(&reply, part, piece, crate::engine::now()));
+        }
         // Pages that were read before stay, and with them the place before the oldest of them.
         if first.is_none() || self.talk.messages.first().map(Message::id) == first.as_deref() {
             self.older = older;
@@ -139,7 +175,48 @@ impl Talk {
         messages
     }
 
-    /// The number to ask the server for its messages, or the list of those that wait, with.
+    /// What is being written of `reply`, a copy from a page, may be ahead of the pieces that were heard. They still come,
+    /// so the copy must not have them already.
+    fn hold_back(&self, reply: &mut Assistant) {
+        let known = self.talk.messages.iter().rev().find(|message| message.id() == reply.id);
+        let Some(Message::Assistant(known)) = known else { return };
+        let count = texts(&reply.parts).count();
+        let Some(part) = count.checked_sub(1) else { return };
+        if self.gapped.contains(&reply.id) && !self.texts.is_whole(&reply.id, part) {
+            return;
+        }
+        let (Some((at, new)), Some((_, heard))) = (texts(&reply.parts).nth(part), texts(&known.parts).nth(part)) else {
+            return;
+        };
+        if new.len() > heard.len() && new.starts_with(&*heard) {
+            let heard = heard.into_owned();
+            reply.parts.update(at, |part| {
+                if let Part::Text { text } = part {
+                    *text = heard.into();
+                }
+            });
+        }
+    }
+
+    fn add(&mut self, reply: &str, part: usize, piece: &str, now: i64) {
+        let session = self.id.clone();
+        self.talk.apply_delta_direct(&session, reply, true, Some(part), piece, now);
+    }
+
+    /// The number to ask the server for its messages with.
+    pub fn ask_page(&mut self) -> u64 {
+        let asked = self.ask();
+        self.texts.asks(asked);
+        asked
+    }
+
+    /// The messages that were asked for didn't come.
+    pub fn failed(&mut self, why: String) {
+        self.load_problem = Some(why);
+        self.texts.missed();
+    }
+
+    /// The number to ask the server with for the list of messages that wait.
     pub fn ask(&mut self) -> u64 {
         self.asked += 1;
         self.asked
@@ -172,7 +249,21 @@ impl Talk {
     /// Takes in a part of a reply that's being written. Returns whether the messages have to be read again.
     pub fn stream(&mut self, message: Incoming, now: i64) -> bool {
         match message {
-            Incoming::Delta(d) if self.has_hole(&d.assistant_message_id) => {}
+            Incoming::Delta(d) if self.has_hole(&d.assistant_message_id) => {
+                let (reply, part) = (&d.assistant_message_id, d.ordinal.map_or(0, |o| o as usize));
+                if d.event_type() != "session.text.delta" {
+                    // The server has no thoughts in its pages before they end.
+                    if self.thoughts.is_whole(reply, part) {
+                        self.talk.apply_delta_direct(&d.session_id, reply, false, Some(part), &d.delta, now);
+                    }
+                    return false;
+                }
+                match self.texts.piece(reply, part, &d.delta) {
+                    Next::Add => self.add(reply, part, &d.delta, now),
+                    Next::Join(pieces) => pieces.iter().for_each(|piece| self.add(reply, part, piece, now)),
+                    Next::Hold { ask } => return ask,
+                }
+            }
             Incoming::Delta(d) => {
                 let text = d.event_type() == "session.text.delta";
                 let part = d.ordinal.map(|o| o as usize);
@@ -185,6 +276,10 @@ impl Talk {
                 let (text, ended) = (p.event_type().starts_with("session.text."), p.event_type().ends_with(".ended"));
                 let part = p.ordinal.map(|o| o as usize);
                 let (session, reply) = (&p.session_id, &p.assistant_message_id);
+                if !ended {
+                    let holes = if text { &mut self.texts } else { &mut self.thoughts };
+                    holes.begins(reply, part.unwrap_or(0));
+                }
                 self.talk.apply_part_lifecycle_direct(
                     session,
                     reply,
@@ -217,6 +312,8 @@ impl Talk {
             match ty {
                 "session.step.ended" | "session.step.failed" => {
                     self.ended.insert(reply.to_owned(), self.asked);
+                    self.texts.forget(reply);
+                    self.thoughts.forget(reply);
                 }
                 // It is tried again.
                 "session.step.started" => {
@@ -228,8 +325,7 @@ impl Talk {
         self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1
     }
 
-    /// Whether a piece of text for `reply` can't be added, because pieces before it may be missing. The whole text
-    /// arrives when that part of the reply ends.
+    /// Whether a piece of text for `reply` can't simply be added, because pieces before it may be missing.
     fn has_hole(&mut self, reply: &str) -> bool {
         if self.gapped.contains(UNSEEN) && !self.talk.contains_id(reply) {
             self.gapped.insert(reply.to_owned());
@@ -306,6 +402,14 @@ impl Talk {
         self.talk.messages.retain(|m| m.id() != id);
         Some(text)
     }
+}
+
+/// The texts among `parts`, each with its place.
+fn texts(parts: &[Part]) -> impl Iterator<Item = (usize, Cow<'_, str>)> {
+    parts.iter().enumerate().filter_map(|(at, part)| match part {
+        Part::Text { text } => Some((at, text.as_cow())),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

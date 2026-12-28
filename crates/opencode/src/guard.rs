@@ -65,6 +65,19 @@ impl Stopped {
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
         }
     }
+
+    /// The same for the session `title`, which wasn't told anything: only its rules couldn't be brought up to date.
+    pub fn why_not_new(&self, title: &str, works: bool) -> String {
+        let why = match self {
+            Stopped::Rules(why) => format!("what the settings forbid now isn't known for sure: {why}."),
+            other => other.why().words().to_owned(),
+        };
+        if works {
+            format!("{title} works on under the rules it had, because {why} Stop it if something was forbidden since.")
+        } else {
+            format!("{title} keeps the rules it had for now, because {why}")
+        }
+    }
 }
 
 /// What the server says about the agents of a folder.
@@ -285,9 +298,9 @@ pub async fn guard(
         let known: Vec<Value> = now.into_iter().chain(permissions::denied_in(&info)).collect();
         permissions::replaced(&info, mode, &known)
     };
-    let rules = Value::from(rules);
-    if rules != info["permissions"] {
-        server.write("PATCH", &path, Some(json!({"permissions": rules}))).await?;
+    let (rules, metadata) = (Value::from(rules), permissions::keep(&info, mode));
+    if rules != info["permissions"] || metadata != info["metadata"] {
+        server.write("PATCH", &path, Some(json!({"permissions": rules, "metadata": metadata}))).await?;
     }
     let full = mode == PermissionMode::FullAccess;
     Ok(Some(Looked { directory: directory.to_owned(), unreadable: facts.unreadable, full }))

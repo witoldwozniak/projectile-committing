@@ -79,8 +79,6 @@ fn read_words(request: Read) -> String {
 
 fn write_words(write: &Write) -> String {
     match write {
-        Write::View { session, .. } => format!("view {session}"),
-        Write::Permission { session, .. } => format!("answer {session}"),
         Write::Cancel { .. } => END.to_owned(),
         _ => "other write".to_owned(),
     }
@@ -96,6 +94,8 @@ fn call_words(what: &What) -> String {
         What::AllDetails { .. } => "details".to_owned(),
         What::Failure { session } => format!("failure {session}"),
         What::Guard { session, .. } => format!("guard {session}"),
+        What::Answer { session, .. } => format!("answer {session}"),
+        What::Viewed { session, .. } => format!("view {session}"),
         What::Holds { directory } => format!("holds {directory}"),
         What::Approvals { session, .. } => format!("approvals {session}"),
         What::Resumed { session } => format!("resumed {session}"),

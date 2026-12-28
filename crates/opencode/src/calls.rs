@@ -9,7 +9,9 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use opencode_kit::async_task::{AsyncQueue, async_queue, spawn_async};
+use std::time::Duration;
+
+use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
 use opencode_kit::client::{Incoming, Prompt as TheirPrompt, Server};
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
@@ -17,7 +19,7 @@ use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
-use types::{Context, Ticket, Time, UsageOf};
+use types::{Answer, Context, Ticket, Time, UsageOf};
 
 use crate::approvals::{self, Rest};
 use crate::computer::Computer;
@@ -26,6 +28,7 @@ use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
+use crate::permissions;
 use crate::server::encode;
 use crate::translate;
 use crate::usage;
@@ -35,6 +38,10 @@ const GO_ON: &str = "Your work was interrupted. Continue from where you left off
 const GOES_ON: &str = "Goes on where it stopped.";
 /// How many of the last messages are looked through for the notice of a restart.
 const RECENT: usize = 20;
+
+/// How often, and how far apart, a message that was taken out is added again while the connection is gone.
+const PUT_BACK: usize = 20;
+const TRY_AGAIN: Duration = Duration::from_millis(500);
 
 pub(crate) struct Call {
     /// The command that it carries out. `None`: the adapter wants it by itself.
@@ -100,6 +107,18 @@ pub(crate) enum What {
     Versions,
 
     // Changing
+    /// The person's answer to `request`. `directory` is where a question of no session was asked.
+    Answer {
+        session: String,
+        request: String,
+        directory: Option<String>,
+        answer: Answer,
+    },
+    /// The person read `session` until then.
+    Viewed {
+        session: String,
+        until: Time,
+    },
     Start(Box<New>),
     Send {
         session: String,
@@ -208,6 +227,11 @@ pub(crate) enum Heard {
         session: String,
         id: String,
         text: String,
+    },
+    /// The answer to `request` arrived, or didn't.
+    Answered {
+        request: String,
+        taken: bool,
     },
     /// Files of the settings that can't be read.
     Settings(Looked),
@@ -444,6 +468,19 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
 
+        What::Answer { session, request, directory, answer } => {
+            let decision = translate::decision(&answer);
+            let sent = match (answer, decision) {
+                (_, Some(decision)) => server.reply_permission(&session, &request, decision).await,
+                (Answer::Answers(answers), _) => {
+                    server.reply_form_in(&session, &request, answers, directory.as_deref()).await
+                }
+                _ => server.cancel_form_in(&session, &request, directory.as_deref()).await,
+            };
+            let told = Heard::Answered { request, taken: sent.is_ok() };
+            std::iter::once(told).chain(done(ticket, sent)).collect()
+        }
+        What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
         What::Start(new) => start(server, shared, *new).await,
         What::Send { session, permissions, prompt } => {
             let id = prompt.id.clone().expect("every message has one");
@@ -643,6 +680,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     if let Some(mode) = permissions {
         let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref()).await?;
         body["permissions"] = rules.into();
+        body["metadata"] = permissions::keep(&Value::Null, mode);
         looked = Some(now);
     }
     if let Some(agent) = prompt.agent.take() {
@@ -824,6 +862,10 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
         match server.cancel_inbox(&session, row["id"].as_str().unwrap_or_default()).await {
             Ok(()) => out.push(row),
             Err(error) => {
+                if !error.failed_for_sure() {
+                    // It may be out.
+                    out.push(row);
+                }
                 failed = Some(error);
                 break;
             }
@@ -832,7 +874,7 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
     let mut heard = Vec::new();
     for row in &out {
         let body = Some(prompt_again(row, runs));
-        if let Err(error) = server.write("POST", &at(&session, "/prompt"), body).await {
+        if let Err(error) = put_back(server, &session, body).await {
             // It's nowhere now, so its text goes back to the person.
             let (id, text) =
                 (row["id"].as_str().unwrap_or_default(), row["payload"]["text"].as_str().unwrap_or_default());
@@ -843,6 +885,20 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
     }
     heard.extend(done(ticket, failed.map_or(Ok(()), Err)));
     heard
+}
+
+/// Adds a message that was taken out. The server adds none twice, so it's tried again when the connection broke.
+async fn put_back(server: &Server, session: &str, body: Option<Value>) -> Result<(), WireError> {
+    let mut tries = 0;
+    loop {
+        match server.write("POST", &at(session, "/prompt"), body.clone()).await {
+            Err(error) if error.status().is_none() && tries < PUT_BACK => {
+                tries += 1;
+                sleep_async(TRY_AGAIN).await;
+            }
+            result => return result.map(|_| ()),
+        }
+    }
 }
 
 /// Those of `rows` that have to be added again, in their new order and with their new text. `None` when `change` was made
@@ -928,6 +984,96 @@ mod tests {
             (Some("new"), Some("c"))
         );
         assert!(requeued(vec![row("a")], text("b")).is_none());
+    }
+
+    /// A server that answers each request with what `answer` says about its first line, or breaks off. Returns what it was
+    /// asked.
+    fn played(
+        answer: impl Fn(usize, &str) -> Option<(u16, Value)> + Send + 'static,
+    ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::new(&format!("http://{}", listener.local_addr().unwrap()));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let (mut first, mut length) = (String::new(), 0);
+                if reader.read_line(&mut first).is_err() || first.is_empty() {
+                    continue;
+                }
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = size.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let id = serde_json::from_slice::<Value>(&body).unwrap_or_default()["id"].as_str().map(str::to_owned);
+                let words = first.split(' ').take(2).map(str::to_owned).chain(id).collect::<Vec<_>>().join(" ");
+                let mut told = told.lock().unwrap();
+                told.push(words.clone());
+                if let Some((status, body)) = answer(told.len(), &words) {
+                    let body = body.to_string();
+                    let head = "content-type: application/json\r\nconnection: close";
+                    let answer =
+                        format!("HTTP/1.1 {status} X\r\n{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                    reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                }
+            }
+        });
+        (server, asked)
+    }
+
+    /// Puts b before a, and returns what was said until the command was answered.
+    fn reorder(server: Server) -> Vec<Update> {
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let change = Requeue::Order(vec!["b".into(), "a".into()]);
+        calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
+        let mut told = Vec::new();
+        loop {
+            let Heard::Update(update) = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { continue };
+            let last = matches!(update, Update::Done(_) | Update::Refused { .. });
+            told.push(update);
+            if last {
+                return told;
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_survives_a_connection_that_breaks_while_it_is_out() {
+        // The second message is taken out, and the server's word for it gets lost. Then nothing gets through for a while.
+        let (server, asked) = played(|count, words| match words {
+            "GET /api/session/s/inbox" => Some((200, json!({"data": [row("a"), row("b")]}))),
+            _ if words.starts_with("DELETE") && words.ends_with("/a") => None,
+            _ if words.starts_with("POST") && count < 6 => None,
+            _ => Some((200, json!({"data": {}}))),
+        });
+        let told = reorder(server);
+        assert!(matches!(&told[..], [Update::Refused { .. }]), "{told:?}");
+        let asked = asked.lock().unwrap();
+        let last: Vec<&str> = asked[asked.len() - 2..].iter().map(String::as_str).collect();
+        assert_eq!(last, ["POST /api/session/s/prompt b", "POST /api/session/s/prompt a"]);
+    }
+
+    #[test]
+    fn a_message_that_does_not_get_back_in_goes_back_to_the_person() {
+        let (server, _) = played(|_, words| match words {
+            "GET /api/session/s/inbox" => Some((200, json!({"data": [row("a"), row("b")]}))),
+            "POST /api/session/s/prompt a" => Some((400, json!({"message": "No."}))),
+            _ => Some((200, json!({"data": {}}))),
+        });
+        let told = reorder(server);
+        let back =
+            |update: &Update| matches!(update, Update::NotSent { message, text, .. } if message == "a" && text == "a");
+        assert!(back(&told[0]) && matches!(told[1], Update::Refused { .. }), "{told:?}");
     }
 
     #[test]

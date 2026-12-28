@@ -41,6 +41,32 @@ fn a_first_message_starts_a_conversation_and_the_reply_streams_in() {
     live.until("the server's word that it was read", |live| !live.store.session(&session).unwrap().unread());
 }
 
+/// A phone that is unlocked opens a conversation in the middle of a reply, again and again.
+#[test]
+fn a_reply_that_is_opened_while_it_is_written_goes_on_growing() {
+    let words: Vec<String> = (0..60).map(|n| format!("Sentence number {n} of this long reply. ")).collect();
+    let text = words.concat();
+    let mut live = start(&turns("Hello", json!([{"text": text, "pace": 40}])));
+    let session = live.say_first("Hello");
+    until_text(&mut live, &session);
+    let shown = |live: &Live| replies(live, &session).last().map(|reply| reply.text()).unwrap_or_default();
+    for _ in 0..3 {
+        live.new_window();
+        let directory = live.folder();
+        live.send(Command::Open { session: session.clone(), directory });
+        live.until("the messages", |live| !shown(live).is_empty());
+        let mut last = shown(&live);
+        for _ in 0..4 {
+            live.until("more of the reply", |live| shown(live).len() > last.len());
+            last = shown(&live);
+            assert!(text.starts_with(&last), "{last}");
+            assert!(replies(&live, &session)[0].completed.is_none(), "it was over too soon to see it grow");
+        }
+    }
+    live.until_quiet(&session);
+    assert_eq!(shown(&live), text);
+}
+
 #[test]
 fn the_picked_model_and_effort_answer() {
     let rules = json!({"rules": [{"model": "other", "turns": [{"text": "The other one."}]}]});
@@ -673,6 +699,43 @@ fn a_session_that_rests_gets_what_is_denied_since() {
     live.until("the rules without it", |live| !denied(live));
 }
 
+/// Another program changed the rules, so the denial is gone, and the next message brings no mode.
+#[test]
+fn every_message_puts_the_rules_right_first() {
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]}, {"said": "Go", "turns": [write("locked.md"), {"text": "Done."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &denies("locked.md"))]);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let free = json!({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]});
+    live.ask("PATCH", &format!("/api/session/{session}"), &free);
+    live.say(&session, "Go", When::Now);
+    until_said(&mut live, &session, "Done.");
+    assert!(!live.project.join("locked.md").exists());
+}
+
+/// It has the rules of who started it, and an agent of its own.
+#[test]
+fn a_thread_that_the_window_starts_keeps_to_what_its_agent_may_not_do() {
+    let markdown =
+        "---\nmode: all\npermissions:\n  - action: edit\n    resource: closed.md\n    effect: deny\n---\nWork.\n";
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Go", "turns": [write("closed.md"), {"text": "Done."}]},
+        {"said": "<background-result", "turns": [{"text": "Heard."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[(".opencode/agents/careful.md", markdown)]);
+    let parent = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &parent, "Hi.");
+    let place = types::agents::Place::Folder(live.folder());
+    let prompt = Prompt { agent: Some("careful".into()), ..live.prompt("Go") };
+    let thread = live.begin(place, Some(parent.clone()), None, prompt);
+    until_said(&mut live, &thread, "Done.");
+    assert!(!live.project.join("closed.md").exists());
+    assert_eq!(live.store.session(&thread).unwrap().permissions, Some(types::agents::PermissionMode::FullAccess));
+}
+
 #[test]
 fn settings_that_cannot_be_read_keep_what_was_denied() {
     use types::agents::PermissionMode::{AskFirst, FullAccess};
@@ -956,6 +1019,34 @@ fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
             live.until("no halt", |live| halted(live).is_none());
         }
     }
+}
+
+#[test]
+fn two_windows_go_on_once_when_a_limit_renews() {
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    let on = json!({"text": "It goes on, and it takes its time with that.", "pace": 300});
+    let mut live = start(&answers(&[("Work", limit), ("interrupted", on)]));
+    let mut others = [15, 30, 60, 120].map(|late| (late, live.another_window()));
+    let session = live.say_first("Work");
+    live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
+    live.until_quiet(&session);
+    let at = live.store.session(&session).unwrap().idle.unwrap() + 3000;
+    live.carry_out(Command::GoOn { session: session.clone(), model: None, at: Some(at) });
+    live.until("the end of the work", |live| {
+        // Each of them notices the time a little later than the one before.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for (late, other) in &mut others {
+            if !(at - 5..at + *late).contains(&now) {
+                other.poll();
+            }
+        }
+        let info = live.store.session(&session).unwrap();
+        let ended = matches!(info.outcome, Some(Outcome::Succeeded | Outcome::Stopped));
+        !live.store.works(&session) && ended && replies(live, &session).len() > 1
+    });
+    let texts: Vec<String> = replies(&live, &session)[1..].iter().map(|reply| reply.text()).collect();
+    assert_eq!(texts, ["It goes on, and it takes its time with that."]);
+    assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Succeeded));
 }
 
 #[test]

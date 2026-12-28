@@ -24,9 +24,11 @@ fn new() -> Opencode {
     asking().0
 }
 
-/// Makes the open conversation one that exists on the server.
+/// Makes the open conversation one that exists on the server, with nothing in it yet.
 fn exists(code: &mut Opencode) {
     code.hear_info(session(ROOT, None, "/work", 1));
+    code.hear(Incoming::Messages { session: ROOT.into(), messages: Vec::new() });
+    code.hear(Incoming::Children { parent: ROOT.into(), sessions: Vec::new() });
 }
 
 /// Shows a session that the server has.
@@ -338,6 +340,7 @@ fn a_fork_is_heard_of() {
 fn threads_that_are_gone_are_asked_about() {
     let (mut code, asked) = asking();
     exists(&mut code);
+    asked.take(&code);
     for id in ["ses_kept", "ses_gone"] {
         code.hear_info(session(id, Some(ROOT), "/work", 2));
     }
@@ -498,8 +501,7 @@ fn an_answer_goes_out_once_and_can_be_given_again_when_it_got_lost() {
     assert!(news.iter().any(|news| matches!(news, Update::Refused { ticket, .. } if *ticket == twice)));
     news.into_iter().for_each(|update| window.0.apply(update));
     assert!(window.0.answering("per_ses_root"));
-    let path = "/api/session/ses_root/permission/per_ses_root/reply";
-    code.hear(Incoming::Failed(WireError::new("POST", path, WireKind::TimedOut)));
+    code.hear_call(Heard::Answered { request: "per_ses_root".into(), taken: false });
     assert!(!window.hear(&mut code).answering("per_ses_root"));
     code.send(answer());
     event(&mut code, "permission.replied", json!({"requestID": "per_ses_root"}));
@@ -735,6 +737,8 @@ fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
     let error = json!({"type": "provider.quota", "message": "Usage limit reached"});
     event(&mut code, "session.step.failed", json!({"assistantMessageID": "msg_2", "error": error}));
     assert!(reply(window.hear(&mut code)).failure.is_some());
+    // Opening it asked first, and the command was the second.
+    let before = code.talks.get_mut(ROOT).unwrap().ask() - 1;
     let model = json!({"id": "m", "providerID": "p"});
     let open = json!({"id": "msg_2", "type": "assistant", "agent": "build", "model": model, "content": [],
         "time": {"created": 1}});
@@ -742,9 +746,9 @@ fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
         let messages = vec![theirs::parse_message(&open).unwrap()];
         Heard::Page { session: ROOT.into(), asked, messages, cursor: None }
     };
-    code.hear_call(page(1));
+    code.hear_call(page(before));
     assert!(reply(window.hear(&mut code)).failure.is_some());
-    code.hear_call(page(2));
+    code.hear_call(page(before + 1));
     assert!(reply(window.hear(&mut code)).failure.is_none(), "one that was asked for later knows better");
 }
 
@@ -784,6 +788,40 @@ fn what_nobody_can_answer_yet_is_refused_and_not_dropped() {
     let ticket = code.send(Command::Setups { directory: "/work".into(), method: "read".into(), input: json!({}) });
     let refused = |news: &Update| matches!(news, Update::Refused { ticket: about, why: Refusal::NotSupported(_) } if *about == ticket);
     assert!(code.poll().iter().any(refused));
+}
+
+#[test]
+fn a_conversation_that_was_opened_too_early_is_read_once_the_server_names_it() {
+    let (mut code, asked) = asking();
+    open(&mut code, "ses_old", "/work");
+    assert!(!asked.has(&code, "page ses_old"), "it may be a new one");
+    code.hear_info(session("ses_old", None, "/work", 1));
+    assert!(asked.has(&code, "page ses_old"));
+    assert!(!store(&mut code).talk("ses_old").is_some_and(|talk| talk.loaded), "it isn't empty for sure");
+    code.hear_info(session("ses_old", None, "/work", 1));
+    assert!(!asked.has(&code, "page ses_old"), "once is enough");
+    // One that begins here has nothing to read.
+    say(&mut code, "Hello");
+    asked.take(&code);
+    exists(&mut code);
+    assert!(!asked.has(&code, "page ses_root"));
+}
+
+#[test]
+fn rules_that_can_not_be_brought_up_to_date_are_not_called_a_refused_start() {
+    let (mut code, _asked) = asking();
+    exists(&mut code);
+    let words = |code: &mut Opencode| {
+        let problem = Some(Stopped::Rules("no answer".into()));
+        code.hear_call(Heard::Guarded { session: ROOT.into(), problem });
+        let problem = |news: Update| if let Update::Problem(why) = news { Some(why) } else { None };
+        code.poll().into_iter().find_map(problem).unwrap()
+    };
+    let rests = words(&mut code);
+    assert!(rests.contains("keeps the rules it had") && !rests.contains("Nothing was started"), "{rests}");
+    event(&mut code, "session.execution.started", json!({}));
+    let works = words(&mut code);
+    assert!(works.contains("works on under the rules it had") && works.contains("Stop it"), "{works}");
 }
 
 #[test]
