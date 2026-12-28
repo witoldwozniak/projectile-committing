@@ -238,22 +238,36 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | Method | Input | Example |
 |---|---|---|
 | `read` | `session` | `display/read.json` |
-| `show` | `session`, `file` | `display/show.json`, `display/show-beside.json` |
-| `resize` | `session`, `split`, `ratio` | `display/resize.json` |
-| `close` | `session`, `pane` | `display/close.json` |
+| `show` | `session`, `item`, `beside` | `display/show.json`, `display/show-tab.json`, `display/show-beside.json` |
+| `open` | `session`, `tab` | `display/open.json` |
+| `close` | `session`, `tab` | `display/close.json` |
+| `resize` | `session`, `ratio` | `display/resize.json` |
+| `typing` | `session`, `path`, `until` | `display/typing.json` |
 
-Each answers with the whole canvas after the change, and a refusal with its reason (`display/refused.json`). The
-examples follow each other in the order `read`, `show`, `show-beside`, `resize`, `close`. After every change, the event
-`rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so an older answer
-never undoes a newer event.
+Each answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The examples
+follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
+change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+an older answer never undoes a newer event.
+
+A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
+which one is `open`. `front` is the side that was used last: new tabs go there, and a window without room for two shows
+all tabs as if they were on one side. A tab says what it shows (`item`), who opened it (`by`, `user` or `agent`), and at
+which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
+there already brings its tab forward. With `beside`, a new tab goes to the other side.
+
+`typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
+agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
+and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
+other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
+its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
+there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
+the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
-name every canvas would be empty.
-
-What the display will show beside files is in `display/items.json`: folders, changes, web pages, terminals and the chats
-of other sessions, with the names that `types::Item` has. A web page
-with the `profile` `user` gets the user's sign-ins. The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this
+form when it's read.
 
 ## The settings
 
