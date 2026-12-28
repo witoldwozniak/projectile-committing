@@ -30,6 +30,12 @@ impl DisplayHost for Window {
     fn open_outside(&mut self, address: &str, _: &mut Tx) {
         self.done.push(host::Done::Followed(address.to_owned(), true));
     }
+    fn window(&self) -> Option<[f32; 2]> {
+        Some([1000.0, 800.0])
+    }
+    fn covered(&self) -> bool {
+        self.kept.contains_key("covered")
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, _: &str, config: terminal::TerminalConfig) -> Result<terminal::TerminalSession, String> {
         let restore = terminal::RestoreState {

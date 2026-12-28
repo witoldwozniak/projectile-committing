@@ -161,9 +161,10 @@ export function slides(root, port) {
       event.preventDefault();
       go(now + step);
     } else if (event.key === "Escape" && presents) present(false);
-    else if (event.key.toLowerCase() === "z" && (event.ctrlKey || event.metaKey)) {
+    else if (["z", "y"].includes(event.key.toLowerCase()) && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      travel(...(event.shiftKey ? [after, before] : [before, after]));
+      const redo = event.shiftKey || event.key.toLowerCase() === "y";
+      travel(...(redo ? [after, before] : [before, after]));
     }
   }
 

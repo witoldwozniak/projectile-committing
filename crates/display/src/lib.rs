@@ -25,6 +25,7 @@ mod links;
 mod merge;
 mod scenes;
 mod shared;
+mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +45,7 @@ pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
+pub use shown::record;
 #[cfg(not(target_arch = "wasm32"))]
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +93,8 @@ pub struct State {
     rooms: HashMap<String, [f32; 2]>,
     /// Pixels of the screen for one of the window's units.
     scale: f32,
+    /// What was on screen, for marks on a picture of it.
+    kept: shown::Kept,
 }
 
 /// What a ticket of the harness is about.
@@ -174,6 +178,12 @@ pub trait DisplayHost: Host {
         unreachable!("no part edits {}", file.1)
     }
 
+    /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
+    /// ones. "+" lists them, and opens them in the dialog.
+    fn left(&self, _directory: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
     /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
     fn own_pages(&self) -> Vec<OwnPage> {
@@ -187,6 +197,12 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+
+    /// The size of the window's content in the last frame, in points.
+    fn window(&self) -> Option<[f32; 2]>;
+
+    /// Whether something lay over the display in the last frame, such as a menu. The dialog of the display doesn't count.
+    fn covered(&self) -> bool;
 }
 
 /// A page that another part serves, for [`own_page`].
@@ -586,6 +602,13 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    shown::note(s);
+    let changed = prepare(s, tx);
+    shown::keep(s);
+    changed
+}
+
+fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     s.display_mut().scale = tx.scale();
     match s.display_mut().canvases.rested(Instant::now()) {
         Ok(Some(question)) => {

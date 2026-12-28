@@ -1,0 +1,110 @@
+{
+ "formatVersion": 1,
+ "annotation": {
+  "version": 1,
+  "id": "1790000000000-5e1f0c7ab2d94c3e8a6b0d1f2c3e4a5b",
+  "createdAtMs": 1790000013250,
+  "durationMs": 12400,
+  "target": {
+   "mode": "window",
+   "app": "Projectile Committing",
+   "windowTitle": "lighthouse - Projectile Committing",
+   "displayId": 1,
+   "frame": {
+    "x": 180,
+    "y": 120,
+    "width": 1240,
+    "height": 760,
+    "scale": 1
+   }
+  },
+  "transcript": {
+   "source": "hex",
+   "text": "The turn takes too long, make it ten seconds. The boots have to be dry, say why. And I don't understand this line.",
+   "segments": [
+    {
+     "t0": 300,
+     "t1": 10800,
+     "text": "The turn takes too long, make it ten seconds. The boots have to be dry, say why. And I don't understand this line."
+    }
+   ]
+  },
+  "strokes": [],
+  "marks": [
+   {
+    "id": "m1",
+    "strokes": [
+     0
+    ],
+    "t0": 2100,
+    "t1": 2900,
+    "boxNorm": [
+     0.7387,
+     0.2309,
+     0.8387,
+     0.2651
+    ],
+    "shape": "circle",
+    "description": "circle",
+    "frame": "frames/frame-01.png"
+   },
+   {
+    "id": "m2",
+    "strokes": [
+     1
+    ],
+    "t0": 5200,
+    "t1": 5700,
+    "boxNorm": [
+     0.1008,
+     0.3263,
+     0.2016,
+     0.3816
+    ],
+    "shape": "arrow",
+    "description": "arrow",
+    "frame": "frames/frame-01.png",
+    "from": [
+     0.2016,
+     0.3816
+    ],
+    "to": [
+     0.1008,
+     0.3329
+    ]
+   },
+   {
+    "id": "m3",
+    "strokes": [
+     2
+    ],
+    "t0": 9100,
+    "t1": 9600,
+    "boxNorm": [
+     0.6823,
+     0.5829,
+     0.8024,
+     0.5842
+    ],
+    "shape": "underline",
+    "description": "underline",
+    "frame": "frames/frame-01.png"
+   }
+  ],
+  "events": [],
+  "keyframes": [
+   {
+    "index": 1,
+    "t": 9700,
+    "reason": "mark",
+    "file": "frames/frame-01.png",
+    "event": "underline",
+    "markId": "m3"
+   }
+  ],
+  "contactSheet": "contact-sheet.png",
+  "video": "recording.mp4",
+  "videoOffsetMs": 120,
+  "audio": "audio.wav"
+ }
+}

@@ -187,6 +187,12 @@ test(`cells are copied and pasted, and undone, in ${where}`, async () => {
   expect(cell(sheet, 2, 2).f).toBe("=SUM(C1:C2)")
   await press(sheet, "Control+z")
   await until(() => !cell(sheet, 2, 2)?.f, "it is undone")
+  for (const key of ["Control+y", "Control+Shift+z"]) {
+    await press(sheet, key)
+    await until(() => cell(sheet, 2, 2)?.f, `${key} brings it back`)
+    await press(sheet, "Control+z")
+    await until(() => !cell(sheet, 2, 2)?.f, "it is undone again")
+  }
   await done(sheet)
 })
 
@@ -358,7 +364,10 @@ test("closing takes in the open cell of a file that was deleted", async () => {
   unlinkSync(sheet.path)
   await until(() => sheet.stands().stands === "unsaved", "it is noticed")
   sheet.say("close costs.sheet.json")
-  await until(() => existsSync(sheet.path) && sheet.stands().stands === "closed", "it is written anew")
+  await until(() => sheet.said().some((words) => words.includes("couldn't be saved")), "it comes back with the cell")
+  expect(existsSync(sheet.path)).toBe(false)
+  sheet.say("save costs.sheet.json")
+  await until(() => existsSync(sheet.path) && sheet.stands().stands === "saved", "it is written anew")
   expect(cell(sheet, 5, 3)?.v).toBe(42)
   await sheet.close()
 })

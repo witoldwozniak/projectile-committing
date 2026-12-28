@@ -26,7 +26,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 /// Keys the focused control left alone: the topmost thing that's open gets them first.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    popup::key(s, ev, tx) || s.key(ev, tx)
+    parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
 }
 
 fn main() -> ExitCode {

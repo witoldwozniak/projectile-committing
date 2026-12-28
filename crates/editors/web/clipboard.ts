@@ -14,20 +14,27 @@ const TEXT = "text/plain"
 const HTML = "text/html"
 const PNG = "image/png"
 
-/** `ask` posts to the window. */
-export function useWindowsClipboard(ask: (path: string, body: string) => Promise<Response>) {
-  const write = async (clip: Clip) => {
-    const answer = await ask("copy", JSON.stringify(clip))
-    if (!answer.ok) throw new DOMException("The window didn't take it.", "NotAllowedError")
+/** `where` gives the address at the window for `copy` and `paste`. */
+export function useWindowsClipboard(where: (what: string) => string) {
+  /** The page stands still until the window has answered, which takes a frame. Otherwise what is typed right behind a paste
+   * would land before it, and a second paste could overtake the first. */
+  const ask = (what: string, body = "") => {
+    const asked = new XMLHttpRequest()
+    asked.open("POST", where(what), false)
+    asked.send(body)
+    return asked
   }
-  const read = async (): Promise<Clip> => {
-    const answer = await ask("paste", "")
-    return answer.status === 200 ? answer.json() : { text: "" }
+  const write = (clip: Clip) => {
+    if (ask("copy", JSON.stringify(clip)).status !== 204) throw new DOMException("The window didn't take it.", "NotAllowedError")
+  }
+  const read = (): Clip => {
+    const answer = ask("paste")
+    return answer.status === 200 ? JSON.parse(answer.responseText) : { text: "" }
   }
 
   const clipboard = {
-    writeText: (text: string) => write({ text }),
-    readText: async () => (await read()).text,
+    writeText: async (text: string) => write({ text }),
+    readText: async () => read().text,
     async write(items: ClipboardItem[]) {
       const clip: Clip = { text: "" }
       for (const item of items) {
@@ -37,10 +44,10 @@ export function useWindowsClipboard(ask: (path: string, body: string) => Promise
         const image = await part(PNG)
         if (image) clip.image ??= await base64(image)
       }
-      await write(clip)
+      write(clip)
     },
     async read() {
-      const { text, html, image } = await read()
+      const { text, html, image } = read()
       const parts: Record<string, Blob> = {}
       if (text) parts[TEXT] = new Blob([text], { type: TEXT })
       if (html) parts[HTML] = new Blob([html], { type: HTML })
@@ -50,7 +57,19 @@ export function useWindowsClipboard(ask: (path: string, body: string) => Promise
   }
   Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true })
 
-  // The editor hears the key first, as in any browser. What the browser would do then is done here.
+  // The editor hears the key first, as in any browser. What the browser would do then is done here, before the page hears
+  // of anything else.
+  let next: (() => void) | undefined
+  const now = () => {
+    const act = next
+    next = undefined
+    try {
+      act?.()
+    } catch (why) {
+      console.warn(why)
+    }
+  }
+  for (const event of ["keydown", "beforeinput", "compositionstart", "pointerdown"]) window.addEventListener(event, now, true)
   window.addEventListener(
     "keydown",
     (event) => {
@@ -61,16 +80,19 @@ export function useWindowsClipboard(ask: (path: string, body: string) => Promise
       // An editor that prevents it has done all there is to do.
       let done = false
       event.preventDefault = () => void (done = true)
-      setTimeout(() => {
-        if (!done) (key === "v" ? paste(event.shiftKey) : copy(key === "x")).catch(console.warn)
-      })
+      next = () => {
+        if (done) return
+        if (key === "v") paste(event.shiftKey)
+        else copy(key === "x")
+      }
+      setTimeout(now)
     },
     true,
   )
 
   const target = () => document.activeElement ?? document.body
 
-  async function copy(cut: boolean) {
+  function copy(cut: boolean) {
     const data = new DataTransfer()
     const event = new ClipboardEvent(cut ? "cut" : "copy", { clipboardData: data, bubbles: true, cancelable: true })
     const at = target()
@@ -78,17 +100,17 @@ export function useWindowsClipboard(ask: (path: string, body: string) => Promise
       // An editor that writes by itself has left this empty.
       const text = data.getData(TEXT)
       const html = data.getData(HTML)
-      if (text || html) await write({ text, ...(html && { html }) })
+      if (text || html) write({ text, ...(html && { html }) })
       return
     }
     const text = picked(at)
     if (!text) return
-    await write({ text })
+    write({ text })
     if (cut) document.execCommand("delete")
   }
 
-  async function paste(plain: boolean) {
-    const clip = await read()
+  function paste(plain: boolean) {
+    const clip = read()
     const data = new DataTransfer()
     if (clip.text) data.setData(TEXT, clip.text)
     if (clip.html && !plain) data.setData(HTML, clip.html)

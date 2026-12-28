@@ -47,6 +47,14 @@ impl EditorsHost for App {
     }
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
         let id = (directory.to_owned(), path.to_owned());
+        let gone = self.display.editors.state.file(directory, path).is_some_and(editors::File::is_gone);
+        if session.is_none() && gone {
+            // A tab can only have a file that is there.
+            self.display.editors.kept_open.insert(id);
+            let words = "It waits under \"+\" on the display.";
+            let said = self.problem.take().map_or(words.to_owned(), |problem| format!("{problem}. {words}"));
+            return self.say(said.replace("..", "."));
+        }
         let on = |session: &&str| display::DisplayHost::directory(self, session).as_deref() == Some(directory);
         let last = self.display.editors.on.get(&id).map(|session| &**session);
         // The open session first: a tab that comes back is no use where the person isn't.
@@ -79,7 +87,7 @@ pub fn presented(s: &App) -> Option<El> {
 }
 
 /// While a page has the whole screen, every key is for it, also when nobody clicked it yet.
-pub fn key(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
+pub fn presenting(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let editors = &mut s.display.editors;
     let Some((file, asked)) = &mut editors.presents else { return false };
     let ends = pressed.key == rune::Key::Escape;
@@ -126,6 +134,13 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
         return note("Opening the file…");
     }
     editors::view(s, session, &file.0, &file.1)
+}
+
+/// The files in `directory` that couldn't be closed and that nobody sees now.
+pub fn left(s: &App, directory: &str) -> Vec<String> {
+    let Part { state, kept_open, .. } = &s.display.editors;
+    let waits = kept_open.iter().filter(|(one, path)| one == directory && state.is_open(one, path));
+    waits.map(|(_, path)| path.clone()).collect()
 }
 
 pub fn pages(s: &App) -> Vec<OwnPage> {
@@ -182,7 +197,7 @@ fn close(s: &mut App, tx: &mut Tx) {
             continue;
         }
         if let Err(why) = editors::close(s, &file.0, &file.1, tx) {
-            s.say(format!("{} was closed, and something in it isn't saved: {why}", file.1));
+            s.say(format!("{} was closed and isn't saved: {why}", file.1));
             s.show_file(None, &file.0, &file.1, tx);
         }
     }

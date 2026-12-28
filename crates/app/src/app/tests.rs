@@ -1,10 +1,12 @@
+use std::time::Duration;
+
+use ::approvals::TOO_SOON;
 use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
 };
 use rune::TextEdit;
 use serde_json::json;
-use session_view::dock::DockHost;
 
 use types::ModelChoice;
 use types::agents::When;
@@ -82,15 +84,24 @@ fn arrive(app: &mut App, sessions: Vec<SessionInfo>) {
 
 // Requests
 
+/// The click on "Allow once" for `request`.
+fn answer(app: &mut App, request: &str) {
+    let here = app.here().to_owned();
+    ::approvals::give(app, &here, request, types::Answer::Once, &mut Tx::default());
+}
+
 #[test]
 fn a_click_right_after_an_approval_appeared_is_ignored() {
     let mut app = app();
     event(&mut app, "permission.asked", approval(ROOT));
     app.poll(0.0, &mut Tx::default());
-    app.dock_reply_permission("per_ses_root", "once");
+    answer(&mut app, "per_ses_root");
+    assert!(!app.store.answering("per_ses_root"), "it isn't on the display yet");
+    app.approvals.state.shown_for(TOO_SOON - Duration::from_millis(1));
+    answer(&mut app, "per_ses_root");
     assert!(!app.store.answering("per_ses_root"));
-    app.approvals.state.grow_old();
-    app.dock_reply_permission("per_ses_root", "once");
+    app.approvals.state.shown_for(TOO_SOON);
+    answer(&mut app, "per_ses_root");
     assert!(app.store.answering("per_ses_root"));
 }
 
@@ -100,7 +111,7 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
     knows(&mut app, session("ses_other", None, "/work", 1));
     event(&mut app, "permission.asked", approval("ses_other"));
     app.open("ses_other", &mut Tx::default());
-    app.dock_reply_permission("per_ses_other", "once");
+    answer(&mut app, "per_ses_other");
     assert!(!app.store.answering("per_ses_other"));
 }
 
@@ -122,7 +133,7 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !app.dock_pending(session).is_empty();
+    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
     assert_eq!(app.state("ses_thread"), State::Waits);
@@ -816,7 +827,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(app.dock_pending(app.here()).len(), 1);
+    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]
@@ -1124,6 +1135,38 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
     }
 }
 
+/// The team starts without the tracker, so the window has to say what doesn't work then.
+#[test]
+fn a_tracker_that_is_not_there_is_said_until_it_is() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let polls = |app: &mut App, now: f64, news: Option<Update>| {
+        told.borrow_mut().news.extend(news);
+        app.poll(now, &mut Tx::default())
+    };
+    let gone = || Some(Update::Offline("Nobody answers.".into()));
+    // After a crash it is back in a moment.
+    polls(&mut app, 10.0, gone());
+    polls(&mut app, 12.0, None);
+    assert!(app.chat_trouble().is_empty());
+    polls(&mut app, 12.5, Some(Update::All(Vec::new())));
+    polls(&mut app, 20.0, gone());
+    polls(&mut app, 22.9, None);
+    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+
+    assert!(polls(&mut app, 23.0, None), "it is drawn");
+    let said = app.chat_trouble();
+    assert_eq!(said.len(), 1, "{said:?}");
+    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+        assert!(said[0].contains(words), "{said:?}");
+    }
+    assert!(!polls(&mut app, 24.0, None), "and not again and again");
+    polls(&mut app, 25.0, Some(Update::All(Vec::new())));
+    assert!(app.chat_trouble().is_empty());
+}
+
 /// The window on the page of the project in `/work`, and the folder with its files.
 fn on_setup() -> (App, Asked, std::path::PathBuf) {
     let (mut app, asked) = asking();
@@ -1409,14 +1452,14 @@ fn shows(file: &str) -> (App, Asked) {
 }
 
 /// Answers whatever was asked: whoever didn't ask it leaves it alone.
-fn answer(app: &mut App, update: impl Fn(Ticket) -> Update) {
+fn answer_all(app: &mut App, update: impl Fn(Ticket) -> Update) {
     // Backwards, so that what is asked meanwhile gets no answer yet.
     (1..200).rev().for_each(|ticket| display::hear(app, &update(Ticket(ticket)), &mut Tx::default()));
 }
 
 fn arrives(app: &mut App, data: &str) {
     let file = types::Attachment { data: Some(data.into()), ..Default::default() };
-    answer(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+    answer_all(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
 }
 
 fn edited<'a>(app: &'a mut App, file: &str) -> &'a mut ::editors::File {
@@ -1445,7 +1488,7 @@ fn a_file_on_screen_is_opened_by_its_editor_and_closed_with_its_tab() {
     canvas_event(&mut app, 2, "b.rs");
     app.poll(0.2, &mut Tx::default());
     assert!(is_open(&app, "a.md"), "what was typed is on its way");
-    answer(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
+    answer_all(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
     app.poll(0.3, &mut Tx::default());
     assert!(!is_open(&app, "a.md") && !is_open(&app, "b.rs"));
 }
@@ -1459,7 +1502,7 @@ fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
     app.poll(0.0, &mut Tx::default());
     asked.take(&app.agents);
     let full = types::Refusal::Failed("the disk is full".into());
-    answer(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
     assert!(app.problem.take().unwrap().contains("a.md was closed and couldn't be saved: the disk is full"));
     for _ in 0..3 {
         app.poll(0.1, &mut Tx::default());
@@ -1471,6 +1514,40 @@ fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
     app.quit();
     let left = app.kept.part(::editors::UNSAVED).expect("it is kept");
     assert!(left[0]["left"].as_str().unwrap().contains("two"), "{left}");
+}
+
+#[test]
+fn what_was_typed_in_a_deleted_file_waits_under_plus() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let changed = Update::FileChanged { directory: "/work".into(), path: "a.md".into() };
+    display::hear(&mut app, &changed, &mut Tx::default());
+    let gone = types::Refusal::NoFile { why: "There is no file a.md.".into(), path: "a.md".into() };
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
+    app.problem = None;
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    asked.take(&app.agents);
+    let tx = &mut Tx::default();
+    app.poll(9.0, tx);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("isn't saved") && said.ends_with("It waits under \"+\" on the display."), "{said}");
+    assert!(display::layer(&app).is_none(), "nothing pops up by itself");
+    app.poll(9.1, tx);
+    assert_eq!(app.problem, None, "it is said once");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    assert_eq!(::display::DisplayHost::left(&app, "/work"), ["a.md"]);
+    assert!(::display::DisplayHost::left(&app, "/other").is_empty());
+    let item = Item::File { path: "a.md".into(), lines: None };
+    display::show(&mut app, item, Beside::Over, tx);
+    app.poll(9.15, tx);
+    assert!(display::layer(&app).is_some() && ::display::DisplayHost::left(&app, "/work").is_empty());
+    let asks = asked.take(&app.agents);
+    assert!(!asks.iter().any(|ask| ask.starts_with("display ses_root show")), "no tab can have it: {asks:?}");
+    edited(&mut app, "a.md").discard();
+    display::key(&mut app, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE }, tx);
+    app.poll(9.2, tx);
+    assert!(!is_open(&app, "a.md"));
 }
 
 #[test]
@@ -1496,7 +1573,7 @@ fn a_window_that_closes_waits_for_an_editor_and_the_next_one_has_what_was_left()
     next.poll(0.0, tx);
     assert_eq!(edited(&mut next, "a.md").text(), "two\n");
     arrives(&mut next, "b25lCg==");
-    answer(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
     next.poll(0.0, tx);
     assert!(!is_open(&next, "a.md"), "nobody has it on a display, and it is saved");
     assert_eq!(next.kept.part(::editors::UNSAVED), Some(&json!([])));
@@ -1517,6 +1594,113 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     display::forget(&mut app, ROOT);
     app.poll(0.1, &mut Tx::default());
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
+}
+
+/// While a page presents, it is all that is there: whatever else takes keys must not be under them.
+#[test]
+fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
+    use ::editors::EditorsHost;
+    let file = ("/work".to_owned(), "a.excalidraw".to_owned());
+    for ends in ["the page", "two times Escape", "its tab"] {
+        let (mut app, _) = shows("a.excalidraw");
+        // {"type":"excalidraw","elements":[]}
+        arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+        let mut tx = Tx::default();
+        let other = rune::KeyEvent { key: rune::Key::Right, mods: Default::default() };
+        let escape = rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() };
+        assert!(!display::presenting(&mut app, &other, &mut tx), "nothing presents yet");
+        assert!(app.present(&file, true, &mut tx));
+        let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+        let all: Vec<_> = drawn.elements().into_iter().map(|one| one.path).collect();
+        assert!(all.iter().any(|path| path.contains("presents")), "{all:?}");
+        assert!(!all.iter().any(|path| path.contains("chat") || path.contains("columns")), "{all:?}");
+        let app = &mut drawn.state;
+        assert!(display::presenting(app, &other, &mut tx), "it gets every key");
+        match ends {
+            "the page" => drop(app.present(&file, false, &mut tx)),
+            // There is no browser here, so the page never answers.
+            "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
+            _ => {
+                canvas_event(app, 2, "b.rs");
+                display::forget(app, ROOT);
+                app.poll(0.1, &mut tx);
+            }
+        }
+        assert!(display::presented(app).is_none(), "{ends}");
+        assert!(!display::presenting(app, &other, &mut tx), "{ends}");
+    }
+}
+
+// Pointing at the display
+
+/// A capture with a picture and no marks, made in the open conversation.
+fn capture() -> ::pointing::Pointed {
+    let png = rune::encode_png_rgba8(1, 1, &[1, 2, 3, 255]).unwrap();
+    let pixels = rune::Pixels::from_rgba(1, 1, vec![1, 2, 3, 255]);
+    let picture = ::pointing::Picture { name: "capture-1.png".into(), png: png.into(), pixels, size: [1, 1] };
+    ::pointing::Pointed {
+        id: "one".into(),
+        said: "This is too dark.".into(),
+        silent: None,
+        start: Some(now_ms()),
+        length: 0,
+        surface: ::pointing::Surface::Elsewhere(::pointing::Why::WholeScreen),
+        marks: Vec::new(),
+        pictures: vec![picture],
+        missing: Vec::new(),
+        sent: false,
+    }
+}
+
+fn draw(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    crate::view::view(s, cx)
+}
+
+#[test]
+fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    ::pointing::take_in(&mut app, capture());
+    app.poll(1.0, &mut Tx::default());
+    app.clock = 2.0;
+    assert!(app.writing().is_empty());
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    host::click(&mut drawn, "capture-add");
+    let app = &drawn.state;
+    assert!(app.writing().edit.text.starts_with("This is too dark."), "{}", app.writing().edit.text);
+    assert_eq!(app.writing().files.len(), 1);
+    assert!(!app.writing().sending(), "only the user sends");
+}
+
+#[test]
+fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
+    let mut app = app();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    ::pointing::take_in(&mut app, capture());
+    delete(&mut app, ROOT);
+    app.poll(1.0, &mut Tx::default());
+    app.poll(2.0, &mut Tx::default());
+    assert_ne!(app.here(), ROOT);
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(host::words(&mut drawn).contains("The conversation it was made in was deleted."));
+    host::click(&mut drawn, "capture-add");
+    assert!(drawn.state.writing().edit.text.starts_with("This is too dark."));
+}
+
+#[test]
+fn what_lies_over_the_window_keeps_marks_from_a_place() {
+    let app = app();
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
+    drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.display.hidden.get());
+    // A window with room for one column shows the chat.
+    let narrow = host::draw(self::app(), (700.0, 800.0), draw);
+    assert!(narrow.state.display.hidden.get());
 }
 
 #[test]

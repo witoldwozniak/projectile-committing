@@ -37,13 +37,14 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has three other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has four other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
 - `edits(path)` says that there is one for files with this name.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
+- `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
 
 All editors of `crates/editors` are connected like that, in `crates/app/src/parts/display/editors.rs`.
 

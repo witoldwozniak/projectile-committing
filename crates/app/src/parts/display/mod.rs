@@ -1,5 +1,7 @@
 //! The "Display" part: connects the display to this window, and to the display PDFs and the editors (`editors.rs`).
 
+use std::cell::Cell;
+
 use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
 use host::Beside;
 use pdf::{Pdf, PdfHost, Pdfs};
@@ -11,13 +13,17 @@ use crate::app::{App, Page};
 
 mod editors;
 
-pub use display::{follow, forget, hear_tracker, ime, layer, read, trouble};
-pub use editors::{presented, shows_itself};
+pub use display::{follow, forget, hear_tracker, ime, key, layer, read, record, trouble};
+pub use editors::{presented, presenting, shows_itself};
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
     pub editors: editors::Part,
+    /// The size of the window's content, when the display was in the last frame.
+    pub window: Cell<Option<[f32; 2]>>,
+    /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
+    pub hidden: Cell<bool>,
     pdfs: Pdfs,
 }
 
@@ -38,6 +44,12 @@ impl DisplayHost for App {
     fn bring_forward(&mut self) {
         self.projects.canvas_first = true;
     }
+    fn window(&self) -> Option<[f32; 2]> {
+        self.display.window.get()
+    }
+    fn covered(&self) -> bool {
+        self.display.hidden.get()
+    }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
     }
@@ -49,6 +61,9 @@ impl DisplayHost for App {
     }
     fn editor(&self, session: &str, file: &Id, over: bool) -> El {
         editors::view(self, session, file, over)
+    }
+    fn left(&self, directory: &str) -> Vec<String> {
+        editors::left(self, directory)
     }
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)
@@ -86,11 +101,8 @@ pub fn end(s: &mut App) {
     s.display.pdfs.quit();
 }
 
-pub fn key(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    editors::key(s, pressed, tx) || display::key(s, pressed, tx)
-}
-
 pub fn view(s: &App) -> El {
+    s.display.hidden.set(false);
     display::view(s, App::here(s))
 }
 

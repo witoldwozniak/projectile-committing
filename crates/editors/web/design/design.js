@@ -85,9 +85,10 @@ export function design(root, port) {
   redo.onclick = () => travel(after, before);
   function key(event) {
     if (event.target.closest?.("textarea, input, [contenteditable]")) return;
-    if (event.key.toLowerCase() !== "z" || !(event.ctrlKey || event.metaKey)) return;
+    if (!["z", "y"].includes(event.key.toLowerCase()) || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    travel(...(event.shiftKey ? [after, before] : [before, after]));
+    const redo = event.shiftKey || event.key.toLowerCase() === "y";
+    travel(...(redo ? [after, before] : [before, after]));
   }
   addEventListener("keydown", key);
   new ResizeObserver(fit).observe(stage);

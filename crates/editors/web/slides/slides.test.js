@@ -222,10 +222,14 @@ test("what was taken back can be done again, until something else is changed", a
   await shows("Harbor");
   await page.keyboard.press("Control+Shift+z");
   await shows("One");
+  await page.keyboard.press("Control+y");
+  await shows("Two");
+  await page.click("[data-do=undo]");
+  await shows("One");
   await page.click("[data-do=redo]");
   await shows("Two");
   await expect(page.locator("[data-do=redo]")).toBeDisabled();
-  expect((await saved()).map((text) => /<h1>(\w+)/.exec(text)[1])).toEqual(["One", "Two", "One", "Harbor", "One", "Two"]);
+  expect((await saved()).map((text) => /<h1>(\w+)/.exec(text)[1])).toEqual(["One", "Two", "One", "Harbor", "One", "Two", "One", "Two"]);
   await page.click("[data-do=undo]");
   await shows("One");
   await type("Three");

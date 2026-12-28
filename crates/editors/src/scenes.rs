@@ -24,11 +24,15 @@ impl EditorsHost for Window {
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn copy(&mut self, clip: Clip, _: &mut Tx) {
-        self.kept.insert("clipboard".into(), json!(clip));
+        let mut kept = json!(clip);
+        kept["mark"] = json!(clip.mark);
+        self.kept.insert("clipboard".into(), kept);
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn paste(&mut self, place: (String, String), _: &mut Tx) {
-        let clip = serde_json::from_value(self.kept["clipboard"].clone()).expect("only `copy` and a test put it there");
+        let kept = &self.kept["clipboard"];
+        let clip: Clip = serde_json::from_value(kept.clone()).expect("only `copy` and a test put it there");
+        let clip = Clip { mark: kept["mark"].as_str().unwrap_or_default().to_owned(), ..clip };
         pasted(&self.part, &place, clip);
     }
 }
@@ -534,6 +538,45 @@ mod tests {
                 _ => None,
             });
             assert_eq!(writes.collect::<Vec<_>>(), [("/work/harbor", "two\nmore")]);
+        }
+    }
+
+    #[test]
+    fn a_new_file_is_not_made_behind_a_link_that_leads_out() {
+        let folder = std::env::temp_dir().join(format!("editors-new-link-{}", std::process::id()));
+        let (project, elsewhere) = (folder.join("project"), folder.join("elsewhere"));
+        std::fs::create_dir_all(elsewhere.join("new")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, project.join(".projectile")).unwrap();
+        let mut stage = opened(Look::dark(), DOC, "");
+        make(&mut stage, LIGHTHOUSE_COORDINATOR, project.to_str().unwrap(), &docs::Docs);
+        taken(&mut stage, Err(types::Refusal::Changed("it is there".into())));
+        let said = matches!(stage.done.last(), Some(host::Done::Said(words)) if words.contains("leads out"));
+        let left = std::fs::read_dir(elsewhere.join("new")).unwrap().count();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(said && left == 0, "{:?}", stage.done.last());
+    }
+
+    #[test]
+    fn why_a_file_is_not_saved_can_be_read_in_a_narrow_display() {
+        for width in [300.0, 740.0] {
+            let drawn = host::draw(unsaved(Look::dark()), (width, 860.0), doc);
+            let rect = |name: &str| {
+                let name = format!("#!{name}-{FOLDER}/{DOC}").replace("-/", "-%2F").replace('/', "%2F");
+                drawn.elements().into_iter().find(|one| one.path.ends_with(&name)).expect("it is drawn").rect
+            };
+            let [again, discard] = ["again", "discard"].map(rect);
+            assert!(discard[0] + discard[2] <= width, "{discard:?} at {width}");
+            let tree = drawn.accessibility_tree();
+            // The bar around them says the same, so the smallest one is meant.
+            let says = tree.nodes.iter().filter(|(_, node)| {
+                node.value().or(node.label()).is_some_and(|says| says.starts_with("Not saved: the disk is full"))
+            });
+            let words = says.filter_map(|(_, node)| node.bounds()).min_by(|a, b| a.area().total_cmp(&b.area()));
+            let words = words.expect("the words are drawn");
+            let beside = words.x1 <= f64::from(again[0]) || words.y1 <= f64::from(again[1]);
+            assert!(beside, "{words:?} and {again:?} at {width}");
         }
     }
 }
