@@ -1,11 +1,21 @@
 use super::*;
-use host::{Place, Stage};
+use host::Stage;
 use look::Look;
 use rune::Cx;
-use types::agents::Since;
-use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use serde_json::json;
+use types::agents::{Entry, Since, Terminal};
+use types::recordings::{self, LIGHTHOUSE_COORDINATOR as ROOT};
+use types::{Attachment, Change, ChangeKind};
 
 type Window = Stage<State>;
+
+/// What runs in the terminal of the scenes.
+#[cfg(not(target_arch = "wasm32"))]
+const TERMINAL: &str = "\x1b[34m~/lighthouse\x1b[0m $ cargo test\r\n\x1b[1;32m   Compiling\x1b[0m lamp v0.1.0\r\n\
+    \x1b[1;32m    Finished\x1b[0m test profile in 4.12s\r\n\r\nrunning 3 tests\r\n\
+    test the_lamp_turns ... \x1b[32mok\x1b[0m\r\ntest the_door_opens ... \x1b[32mok\x1b[0m\r\n\
+    test the_harbor_is_seen ... \x1b[31mFAILED\x1b[0m\r\n\r\n\x1b[31merror\x1b[0m: 1 test failed: żółta łódź 漁船\r\n\
+    \x1b[34m~/lighthouse\x1b[0m $ ";
 
 impl DisplayHost for Window {
     fn display(&self) -> &State {
@@ -14,46 +24,297 @@ impl DisplayHost for Window {
     fn display_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn waker(&self) -> Waker {
+        std::sync::Arc::new(|| {})
+    }
+    fn open_outside(&mut self, address: &str, _: &mut Tx) {
+        self.done.push(host::Done::Followed(address.to_owned(), true));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn terminal(&self, _: &str, config: terminal::TerminalConfig) -> Result<terminal::TerminalSession, String> {
+        let restore = terminal::RestoreState {
+            buffer: TERMINAL.into(),
+            cols: Some(config.cols),
+            rows: Some(config.rows),
+            scroll_y: None,
+            cursor: None,
+        };
+        terminal::TerminalSession::spawn_stream(config, Some(restore), self.waker()).map(|(session, _)| session)
+    }
+    /// A view of another part, as an editor and PDFs have one.
+    #[cfg(test)]
+    fn draws(&self, path: &str) -> bool {
+        path.ends_with(".tide")
+    }
+    #[cfg(test)]
+    fn draw(&self, file: Drawn) -> El {
+        let (id, says) = match file.content {
+            Raw::Text(text) => (file.file.clone(), format!("The tide says {text}")),
+            Raw::Bytes(bytes) => (file.file.clone(), format!("The tide has {} bytes", bytes.len())),
+        };
+        let higher = look::button(self.look(), "higher", &says);
+        higher.on_press(move |s: &mut Window, _: &mut Tx| typing(s, &id))
+    }
+    #[cfg(test)]
+    fn more(&self, _: &str) -> Vec<El> {
+        vec![look::button(self.look(), "open-tide", "New tide")]
+    }
 }
 
-pub fn scenes() -> Vec<Scene> {
-    vec![Scene::new("display/chat", "The place for a thread's chat, among other tabs", (740.0, 860.0), recorded, draw)]
+const GUIDE: &str = "# The first room\n\nYou find the door where the path meets the sea. Bring **the small lamp**.\n\n\
+    ## What you need\n\n- A lamp, see [the rooms](rooms.csv)\n- Dry boots\n- Two hours before the tide\n\n\
+    > Stand close to the window, and the harbor comes into view.\n\nThe [map](map.svg) shows the way. The lamp turns \
+    once in `12 s`:\n\n```rust\nlet turn = Duration::from_secs(12);\n```\n";
+const LAMP: &str = "//! The lamp at the top of the lighthouse.\n\nuse std::time::Duration;\n\n/// How long one turn takes.\n\
+    const TURN: Duration = Duration::from_secs(12);\n\npub struct Lamp {\n    lit: bool,\n    turned: Duration,\n}\n\n\
+    impl Lamp {\n    /// Turns it on by `passed`, and says where it points, from 0 to 1.\n    \
+    pub fn turn(&mut self, passed: Duration) -> f32 {\n        if !self.lit {\n            return self.at();\n        }\n        \
+    self.turned = (self.turned + passed) % TURN;\n        self.at()\n    }\n\n    fn at(&self) -> f32 {\n        \
+    self.turned.as_secs_f32() / TURN.as_secs_f32()\n    }\n}\n";
+const ROOMS: &str = "Room,Lamp,Window,Door\nThe first room,small,to the harbor,\"oak, with a bell\"\nThe stairs,none,none,open\n\
+    The watch room,big,all around,iron\nThe store,lantern,to the land,\"pine\"\n";
+const MAP: &str = include_str!("scenes/map.svg");
+#[cfg(not(target_arch = "wasm32"))]
+const PAGE: &str = include_str!("scenes/page.svg");
+const HUNKS: &str = "@@ -4,7 +4,8 @@\n \n /// How long one turn takes.\n-const TURN: Duration = Duration::from_secs(10);\n\
+    +const TURN: Duration = Duration::from_secs(12);\n \n pub struct Lamp {\n     lit: bool,\n+    turned: Duration,\n }\n";
+
+/// The files of the project, as the harness hands them out.
+fn file(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "docs/guide.md" => GUIDE,
+        "docs/rooms.csv" => ROOMS,
+        "docs/map.svg" => MAP,
+        "src/lamp.rs" => LAMP,
+        "docs/page.html" => "<h1>Rooms</h1>",
+        _ => return None,
+    })
 }
 
-fn recorded(look: Look) -> Window {
-    let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
-    Stage::new(State::default(), look, &recordings::lighthouse(), place)
+/// Lets the window ask, and answers as the harness would, until it asks for nothing more.
+fn serve(s: &mut Window) {
+    let mut from = 0;
+    loop {
+        poll(s, &mut Tx::default());
+        if from == s.done.len() {
+            return;
+        }
+        let asked: Vec<(usize, host::Done)> = s.done.iter().cloned().enumerate().skip(from).collect();
+        from = s.done.len();
+        for (at, asked) in asked {
+            let host::Done::Sent(command) = asked else { continue };
+            let ticket = Ticket(at as u64 + 1);
+            let update = match command {
+                Command::Read { path, .. } => match file(&path) {
+                    Some(text) => {
+                        let data = Some(kind::base64(text.as_bytes()));
+                        let file = Attachment { name: path, mime: String::new(), data };
+                        Update::File { ticket, file, version: "1".into() }
+                    }
+                    None => Update::Refused { ticket, why: Refusal::Failed(format!("There is no file {path}.")) },
+                },
+                Command::List { path, .. } => {
+                    let entry =
+                        |path: &str| Entry { path: path.trim_end_matches('/').into(), folder: path.ends_with('/') };
+                    let entries: &[&str] = match &*path {
+                        "" => &["docs/", "src/", "tests/", "Cargo.toml", "README.md"],
+                        "docs" => &["docs/guide.md", "docs/map.svg", "docs/page.html", "docs/rooms.csv"],
+                        _ => &["src/door.rs", "src/lamp.rs"],
+                    };
+                    Update::Listed { ticket, entries: entries.iter().map(|path| entry(path)).collect() }
+                }
+                Command::Changes { .. } => {
+                    let change = |path: &str, change, added, removed, patch: &str| Change {
+                        path: path.into(),
+                        change,
+                        added,
+                        removed,
+                        patch: Some(patch.into()),
+                    };
+                    let harbor = "@@ -0,0 +1,3 @@\n+# The harbor\n+\n+Two boats have room there.\n";
+                    let changes = vec![
+                        change("src/lamp.rs", ChangeKind::Modified, 2, 1, HUNKS),
+                        change("docs/harbor.md", ChangeKind::Added, 3, 0, harbor),
+                    ];
+                    Update::Changes { ticket, changes }
+                }
+                Command::Terminals { session } => {
+                    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+                    Update::Terminals { session, terminals }
+                }
+                _ => continue,
+            };
+            s.hear(update.clone());
+            hear(s, &update, &mut Tx::default());
+        }
+    }
+}
+
+/// A window whose display has these items, on one side or on two. A `true` is in front.
+fn shows(look: Look, sides: &[&[(Item, bool)]]) -> Window {
+    let mut stage = Stage::new(State::default(), look, &recordings::lighthouse(), Place::Session(ROOT.into()));
+    let mut next = 0;
+    let sides = sides.iter().map(|side| {
+        let from = next;
+        next += side.len();
+        let tab = |(at, (item, _)): (usize, &(Item, bool))| {
+            json!({"id": (from + at).to_string(), "item": item, "by": "agent", "shown": 1})
+        };
+        let open = side.iter().position(|(_, open)| *open).unwrap_or(0);
+        json!({"open": (from + open).to_string(), "tabs": side.iter().enumerate().map(tab).collect::<Vec<_>>()})
+    });
+    let sides: Vec<_> = sides.collect();
+    let canvas =
+        json!({"revision": 1, "next": next, "front": sides.len().saturating_sub(1), "sides": sides, "ratio": 0.5});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    stage.part.rooms =
+        HashMap::from([(format!("display-{ROOT}"), [2000.0, 800.0]), ("terminal-pty_1".into(), [720.0, 700.0])]);
+    serve(&mut stage);
+    stage
+}
+
+fn a(path: &str) -> Item {
+    Item::File { path: path.into(), lines: None }
+}
+
+fn changes() -> Item {
+    Item::Changes { since: Since::LastCommit }
+}
+
+fn thread(s: &Window) -> Item {
+    Item::Chat { session: s.store.threads(ROOT)[0].id.clone() }
 }
 
 fn draw(s: &Window, _: &mut Cx<Window>) -> El {
-    let thread = s.store.threads(LIGHTHOUSE_COORDINATOR)[0].id.clone();
-    let items = [
-        Item::File { path: "docs/guide.md".into(), lines: None },
-        Item::Chat { session: thread },
-        Item::Changes { since: Since::LastCommit },
-    ];
-    view(s, &items, 1)
+    rune::col().w_full().h_full().child(view(s, ROOT)).children(layer(s))
+}
+
+fn one(look: Look, item: Item) -> Window {
+    shows(look, &[&[(item, true), (changes(), false), (a("docs/guide.md"), false)]])
+}
+
+fn guide(look: Look) -> Window {
+    let recorded = Stage::new(State::default(), look, &recordings::lighthouse(), Place::Home);
+    shows(look, &[&[(a("docs/guide.md"), true), (thread(&recorded), false), (changes(), false)]])
+}
+
+fn split(look: Look) -> Window {
+    shows(
+        look,
+        &[&[(a("docs/guide.md"), true), (a("docs/rooms.csv"), false)], &[(a("src/lamp.rs"), true), (changes(), false)]],
+    )
+}
+
+fn code(look: Look) -> Window {
+    let lines = Some((14, 20));
+    let mut stage = one(look, Item::File { path: "src/lamp.rs".into(), lines });
+    comment::begin(&mut stage, ROOT, "src/lamp.rs", (16, 18), &mut Tx::default());
+    stage
+}
+
+/// The user typed while an agent changed the same line.
+fn clash(look: Look) -> Window {
+    let mut stage = shows(look, &[&[(Item::File { path: "src/lamp.rs".into(), lines: Some((1, 1)) }, true)]]);
+    let id = ("/work/lighthouse".to_owned(), "src/lamp.rs".to_owned());
+    files::typed(&mut stage, &id, &LAMP.replace("from_secs(12)", "from_secs(15)"));
+    let theirs = kind::base64(LAMP.replace("from_secs(12)", "from_secs(20)").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    stage.part.files.arrived(&id, &file, "2", false, std::sync::Arc::new(|| {}));
+    stage
+}
+
+fn picture(look: Look) -> Window {
+    let stage = one(look, a("docs/map.svg"));
+    stage.part.files.wait();
+    stage
+}
+
+/// Scenes have no browser, so a picture stands where the page would.
+fn page(look: Look) -> Window {
+    let address = "https://example.org/lamps".to_owned();
+    #[allow(unused_mut, reason = "without a browser there is no picture to put in")]
+    let mut stage = one(look, Item::Web { address, profile: Profile::Agents });
+    #[cfg(not(target_arch = "wasm32"))]
+    stage.part.web.stand_in(PAGE.as_bytes());
+    stage
+}
+
+fn dialog(look: Look) -> Window {
+    let mut stage = split(look);
+    show(&mut stage, ROOT, a("docs/rooms.csv"), Beside::Over, &mut Tx::default());
+    serve(&mut stage);
+    stage
+}
+
+/// What moves. Each click on the button is what an agent does next: a new tab, then something beside it.
+fn moves(s: &Window, cx: &mut Cx<Window>) -> El {
+    let agent = look::button(&s.look, "agent", "An agent shows something").on_press(|s: &mut Window, tx: &mut Tx| {
+        let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+        let mut tabs = vec![tab("0", a("docs/guide.md")), tab("2", changes())];
+        let first = s.part.canvases.get(ROOT).expect("it is shown").sides[0].tabs.iter().all(|tab| tab.id != "9");
+        tabs.push(tab("9", a("src/lamp.rs")));
+        let mut sides = vec![json!({"open": "9", "tabs": tabs})];
+        if !first {
+            sides.push(json!({"open": "10", "tabs": [tab("10", a("docs/rooms.csv"))]}));
+        }
+        let canvas =
+            json!({"revision": if first { 2 } else { 3 }, "next": 11, "front": 0, "ratio": 0.5, "sides": sides});
+        hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx);
+        serve(s);
+    });
+    let bar = rune::row().w_full().shrink_by(0.0).padding(look::space::S).child(agent);
+    rune::col().w_full().h_full().child(bar).child(draw(s, cx).grow(1.0).min_h(0.0))
+}
+
+pub fn scenes() -> Vec<Scene> {
+    const ONE: (f32, f32) = (740.0, 860.0);
+    const TWO: (f32, f32) = (1240.0, 760.0);
+    vec![
+        Scene::new("display/tabs", "Tabs, with a document in front", ONE, guide, draw),
+        Scene::new("display/split", "Two things side by side", TWO, split, draw),
+        Scene::new("display/narrow", "The same in a window without room for both", (900.0, 760.0), split, draw),
+        Scene::new("display/code", "Code at the lines an agent named, and a comment on it", ONE, code, draw),
+        Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
+        Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
+        Scene::new("display/picture", "A picture", ONE, picture, draw),
+        Scene::new("display/folder", "The files of the project", ONE, folder, draw),
+        Scene::new(
+            "display/changes",
+            "What changed in the code",
+            ONE,
+            |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
+            draw,
+        ),
+        Scene::new(
+            "display/terminal",
+            "A terminal",
+            ONE,
+            |look| one(look, Item::Terminal { name: "Terminal 1".into() }),
+            draw,
+        ),
+        Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
+        Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
+        Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
+        Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
+        Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
+    ]
+}
+
+fn folder(look: Look) -> Window {
+    let mut stage = one(look, Item::Folder { path: String::new() });
+    let id = ("/work/lighthouse".to_owned(), String::new());
+    stage.part.folders.open(&id, "docs");
+    serve(&mut stage);
+    stage
+}
+
+fn chat(look: Look) -> Window {
+    let recorded = Stage::new(State::default(), look, &recordings::lighthouse(), Place::Home);
+    let thread = thread(&recorded);
+    shows(look, &[&[(a("docs/guide.md"), false), (thread, true), (changes(), false)]])
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_threads_chat_has_its_place() {
-        let state = recorded(Look::dark());
-        let thread = state.store.threads(LIGHTHOUSE_COORDINATOR)[0].id.clone();
-        let mut drawn = host::draw(state, (740.0, 860.0), draw);
-        assert!(drawn.find(&format!("chat-{thread}")).is_some());
-        assert!(host::words(&mut drawn).contains("will be here"));
-    }
-
-    #[test]
-    fn a_canvas_with_an_unknown_shape_is_said() {
-        let mut stage = recorded(Look::dark());
-        let tv = serde_json::json!({"revision": 1, "root": {"kind": "tv"}});
-        let odd = Update::Display { ticket: None, session: LIGHTHOUSE_COORDINATOR.into(), answer: Ok(tv) };
-        hear(&mut stage, &odd, &mut Tx::default());
-        assert!(matches!(&stage.done[..], [host::Done::Said(words)] if words.starts_with("The canvas didn't change")));
-    }
-}
+#[path = "tests.rs"]
+mod tests;

@@ -212,12 +212,12 @@ fn the_displays_plugin_is_reached_from_both_sides() {
     let shown = |live: &Live| {
         live.told.iter().any(|told| {
             matches!(&told.update, Update::Display { ticket: None, answer: Ok(canvas), .. }
-            if canvas["root"]["file"] == "notes.md")
+            if canvas["sides"][0]["tabs"][0]["item"]["path"] == "notes.md")
         })
     };
     live.until("what the agent shows", shown);
     let (directory, method) = (live.folder(), "show".to_owned());
-    let input = json!({"session": session, "file": "gone.md"});
+    let input = json!({"session": session, "item": {"kind": "file", "path": "gone.md"}, "beside": false});
     let ticket = live.send(Command::Display { session, directory, method, input });
     let answer = move |live: &Live| {
         live.told.iter().find_map(|told| match &told.update {
