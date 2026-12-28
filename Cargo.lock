@@ -149,6 +149,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "delivery"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "opencode",
+ "ring",
+ "rune-dbus",
+ "serde",
+ "serde_json",
+ "tracker",
+ "types",
+]
+
+[[package]]
 name = "diffy"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -837,17 +852,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "project-icon"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-kit",
- "rune",
- "rune-jpeg",
- "serde_json",
-]
-
-[[package]]
 name = "projectile-committing"
 version = "0.1.0"
 dependencies = [
@@ -862,7 +866,6 @@ dependencies = [
  "opencode-kernel",
  "opencode-kit",
  "opencode-ui",
- "project-icon",
  "projects",
  "rune",
  "rune-kit-core",
@@ -880,9 +883,12 @@ dependencies = [
 name = "projects"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "host",
  "look",
  "rune",
+ "serde",
+ "serde_json",
  "types",
 ]
 
@@ -2127,6 +2133,9 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
+ "serde",
+ "serde_json",
  "types",
 ]
 
@@ -2134,6 +2143,7 @@ dependencies = [
 name = "tracker"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "serde",
  "serde_json",
  "types",

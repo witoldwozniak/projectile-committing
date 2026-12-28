@@ -8,3 +8,32 @@ What this repository contains of other projects, beside the packages that Cargo 
 | Fonts that come with Excalidraw | `crates/editors/web/whiteboard/dist/fonts/` | SIL Open Font License 1.1 and MIT, in [fonts.txt](crates/editors/web/whiteboard/fonts.txt) |
 | [parse5](https://github.com/inikulin/parse5) 8.0.0 and [entities](https://github.com/fb55/entities) 6.0.1 | `crates/editors/web/slides/dist/` and `crates/editors/web/design/dist/` | MIT and BSD 2-Clause, each with its text in [licenses.txt](crates/editors/web/slides/dist/licenses.txt) |
 | [Univer](https://github.com/dream-num/univer) 1.7.0 and the packages that it uses | `crates/editors/web/sheets/dist/` | Apache 2.0 and others, each with its text in [licenses.txt](crates/editors/web/sheets/dist/licenses.txt) |
+
+## OpenCode
+
+`team/config/setups/denied.ts` holds how permission rules match, from [OpenCode](https://github.com/anomalyco/opencode) at
+`e78283a2` (`packages/core/src/util/wildcard.ts`, `packages/core/src/permission/policy.ts`).
+
+```text
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -130,7 +130,9 @@ export function connect(editor: Editor): () => void {
   /** Tells the window whether the user is in the middle of something. */
   function tellBusy() {
     // What the user was in the middle of is known only here until it has been sent.
-    const busy = editor.busy() || (told && (touched || !!sending))
+    // While the file closes, that is so for every change: an editor can end a cell before its text has it, and then nobody
+    // counts it as open any more.
+    const busy = editor.busy() || ((told || finishing) && (touched || !!sending))
     if (busy === told || !viewer || over) return
     told = busy
     post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {

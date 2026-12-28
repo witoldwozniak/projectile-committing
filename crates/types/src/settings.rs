@@ -27,6 +27,8 @@ pub struct Settings {
     pub notifications: Notifications,
     /// Whether a note in the window takes the place of a notification while the window has the focus.
     pub notes_in_window: bool,
+    /// Notifications show commands and what was said also while the screen is locked.
+    pub words_when_locked: bool,
     /// Projects that are silent, by their folders.
     pub muted: BTreeSet<String>,
     pub sounds: bool,
@@ -60,6 +62,7 @@ impl Default for Settings {
             favorites: Vec::new(),
             notifications: Notifications::NeedsUser,
             notes_in_window: true,
+            words_when_locked: false,
             muted: BTreeSet::new(),
             sounds: true,
             silent: BTreeSet::new(),
