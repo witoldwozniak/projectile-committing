@@ -149,6 +149,7 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 automation: rest.automation.clone(),
                 step: rest.step.clone(),
                 folder: rest.folder.clone(),
+                cut: rest.cut.clone(),
             };
             // Maybe a hook changed the command, and the folder with it.
             let folder = approval.folder.clone().filter(|_| approval.fits() == Fits::Yes);

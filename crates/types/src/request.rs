@@ -32,6 +32,8 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// Not `expect`: in the browser it is small enough.
+#[allow(clippy::large_enum_variant, reason = "a handful wait at a time, and every view matches on it")]
 pub enum Ask {
     Approval(Approval),
     Questions(Questions),
@@ -70,6 +72,9 @@ pub struct Approval {
     /// be noticed: then this is the one that the agent wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The files whose change in `step` is shown only in part, because it is very large. The window has to say so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<String>,
 }
 
 impl Approval {

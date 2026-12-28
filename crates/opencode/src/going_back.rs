@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use opencode_kit::client::Server;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::Value;
 use types::agents::Refusal;
 
@@ -18,15 +18,26 @@ use crate::server::encode;
 const PAGE: usize = 200;
 
 /// The files that would be overwritten although they may hold something of the person's.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lost {
     /// Changed by hand for sure.
     changed: BTreeSet<String>,
     /// Nobody can tell who changed them.
     unclear: BTreeSet<String>,
+    /// What each of them held when it was looked at. One that the server doesn't let be read isn't here.
+    now: HashMap<String, Held>,
 }
 
 impl Lost {
+    /// Whether the person who was told of `named` knows all that would be overwritten: no other file, and none that holds
+    /// something else since.
+    pub fn is_known(&self, named: &Lost) -> bool {
+        self.changed.iter().chain(&self.unclear).all(|file| {
+            let was_named = named.changed.contains(file) || named.unclear.contains(file);
+            was_named && self.now.get(file) == named.now.get(file)
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.unclear.is_empty()
     }
@@ -266,6 +277,7 @@ async fn compare(
             Some(now) => same(&held, &Some(blob(now))) || same(&held, &Some(blob(&without_returns(now)))),
             None => held.is_none(),
         };
+        lost.now.insert(file.clone(), now.as_deref().map(blob));
         if !is_same {
             if converts {
                 lost.unclear.insert(file)
@@ -276,6 +288,18 @@ async fn compare(
     }
     // What nobody can tell isn't certain.
     lost.changed.retain(|file| !lost.unclear.contains(file));
+    let Lost { changed, unclear, now } = &mut lost;
+    now.retain(|file, _| changed.contains(file) || unclear.contains(file));
+    for file in changed.iter().chain(&*unclear) {
+        let path = below.as_ref().map_or(Some(file.as_str()), |below| file.strip_prefix(below.as_str()));
+        let Some(path) = path.filter(|_| !now.contains_key(file)) else { continue };
+        match content(server, directory, path).await {
+            Ok(held) => _ = now.insert(file.clone(), held.as_deref().map(blob)),
+            // The server answers, but doesn't show this one: a link that leads out of the folder, for example.
+            Err(error) if matches!(error.kind, WireKind::Status { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(lost)
 }
 
@@ -410,7 +434,7 @@ mod tests {
     fn only_what_is_certain_is_called_changed_by_hand() {
         let lost = |changed: &[&str], unclear: &[&str]| {
             let owned = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
-            match (Lost { changed: owned(changed), unclear: owned(unclear) }).why() {
+            match (Lost { changed: owned(changed), unclear: owned(unclear), ..Lost::default() }).why() {
                 Refusal::Overwrites { why, files, unclear } => (why, files, unclear),
                 other => panic!("{other:?}"),
             }
@@ -424,6 +448,24 @@ mod tests {
             "{why}"
         );
         assert_eq!((files.len(), unclear.len()), (1, 1));
+    }
+
+    #[test]
+    fn only_what_was_named_and_holds_the_same_is_known() {
+        let lost = |changed: &[&str], unclear: &[&str], now: &[(&str, Option<&str>)]| {
+            let owned = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+            let now = now.iter().map(|(file, held)| ((*file).to_owned(), held.map(str::to_owned))).collect();
+            Lost { changed: owned(changed), unclear: owned(unclear), now }
+        };
+        let named = lost(&["a"], &["b"], &[("a", Some("1")), ("b", None)]);
+        assert!(named.is_known(&named));
+        assert!(lost(&["a"], &[], &[("a", Some("1"))]).is_known(&named), "fewer than named");
+        assert!(Lost::default().is_known(&Lost::default()));
+        assert!(!named.is_known(&Lost::default()), "nothing was named");
+        assert!(!lost(&["a"], &["c"], &[("a", Some("1"))]).is_known(&named), "one that wasn't named");
+        assert!(!lost(&["a"], &[], &[("a", Some("2"))]).is_known(&named), "it holds something else");
+        assert!(!lost(&["a"], &[], &[("a", None)]).is_known(&named), "it was deleted");
+        assert!(!lost(&[], &["b"], &[("b", Some("1"))]).is_known(&named), "it is there again");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
-use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, Server};
+use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -425,12 +425,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Details { session } => details(server, shared, session).await.into_iter().collect(),
         What::AllDetails { asked } => {
             let look = shared.look();
-            let answer = server.get("/api/session?archived=false&order=desc&limit=500").await;
-            let sessions = answer.map(|mut answer| match answer["data"].take() {
-                Value::Array(rows) => rows,
-                _ => Vec::new(),
-            });
-            vec![Heard::AllDetails { asked, look, sessions }]
+            vec![Heard::AllDetails { asked, look, sessions: all_details(server).await }]
         }
         What::Failure { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
@@ -579,18 +574,23 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             Err(error) => vec![refused(ticket, refusal(&error))],
         },
-        What::Rewind { session, to, files, overwrite } => match rewind(server, &session, &to, files, overwrite).await {
-            Ok(lost) if !lost.is_empty() => vec![refused(ticket, lost.why())],
-            result => done(ticket, result),
-        },
-        What::UndoRewind { session, overwrite } => {
-            let lost = if overwrite { Ok(Lost::default()) } else { going_back::by_undo(server, &session).await };
-            match lost {
+        What::Rewind { session, to, files, overwrite } => {
+            match rewind(server, shared, &session, &to, files, overwrite).await {
                 Ok(lost) if !lost.is_empty() => vec![refused(ticket, lost.why())],
-                Ok(_) => done(ticket, server.revert_clear(&session).await),
-                Err(error) => done::<()>(ticket, Err(error)),
+                result => done(ticket, result),
             }
         }
+        What::UndoRewind { session, overwrite } => match going_back::by_undo(server, &session).await {
+            Ok(lost) if !shared.may_overwrite(&session, None, overwrite, &lost) => vec![refused(ticket, lost.why())],
+            Ok(_) => {
+                let cleared = server.revert_clear(&session).await;
+                if cleared.is_ok() {
+                    shared.went(&session);
+                }
+                done(ticket, cleared)
+            }
+            Err(error) => done::<()>(ticket, Err(error)),
+        },
         What::Compact { session, id } => done(ticket, server.compact(&session, &id, None).await),
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
@@ -661,6 +661,21 @@ fn context(window: &Value) -> Context {
 }
 
 /// `None` when it couldn't be read: the next change of the session asks again.
+/// The newest conversations and the newest threads. They are asked for apart, because the threads can be so many that they
+/// push the conversations off a list of both.
+async fn all_details(server: &Server) -> Result<Vec<Value>, WireError> {
+    let mut all: Vec<Value> = Vec::new();
+    for path in [SESSION_INDEX_PATH, "/api/session?archived=false&order=desc&limit=500"] {
+        let mut answer = server.get(path).await?;
+        let Value::Array(rows) = answer["data"].take() else {
+            return Err(WireError::new("GET", path, WireKind::Shape("no list of sessions in the reply".into())));
+        };
+        let known: HashSet<String> = all.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+        all.extend(rows.into_iter().filter(|row| row["id"].as_str().is_some_and(|id| !known.contains(id))));
+    }
+    Ok(all)
+}
+
 async fn details(server: &Server, shared: &Shared, session: String) -> Option<Heard> {
     let look = shared.look();
     let info = server.get(&at(&session, "")).await.ok()?;
@@ -722,8 +737,8 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     }
     if let Some(mode) = permissions {
         let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref()).await?;
+        body["metadata"] = permissions::keep(&Value::Null, mode, &rules);
         body["permissions"] = rules.into();
-        body["metadata"] = permissions::keep(&Value::Null, mode);
         looked = Some(now);
     }
     if let Some(agent) = prompt.agent.take() {
@@ -814,9 +829,21 @@ async fn halt(server: &Server, session: &str) -> Result<(), WireError> {
 }
 
 /// Goes back, or returns the files that it would overwrite and does nothing.
-async fn rewind(server: &Server, session: &str, to: &str, files: bool, overwrite: bool) -> Result<Lost, WireError> {
+async fn rewind(
+    server: &Server,
+    shared: &Shared,
+    session: &str,
+    to: &str,
+    files: bool,
+    overwrite: bool,
+) -> Result<Lost, WireError> {
+    // Also with `overwrite`: that is about the files that the person was told of, and more can have been changed since.
     let look = async || {
-        if files && !overwrite { going_back::by_rewind(server, session, to).await } else { Ok(Lost::default()) }
+        if !files {
+            return Ok::<_, WireError>(Lost::default());
+        }
+        let lost = going_back::by_rewind(server, session, to).await?;
+        Ok(if shared.may_overwrite(session, Some(to), overwrite, &lost) { Lost::default() } else { lost })
     };
     // Before the agent is stopped, because a refusal does nothing. And after: what it wrote last is known only then.
     let runs = server.get("/api/session/active").await?["data"][session].is_object();
@@ -832,7 +859,9 @@ async fn rewind(server: &Server, session: &str, to: &str, files: bool, overwrite
         }
     }
     let body = json!({"messageID": to, "files": files});
-    server.write("POST", &at(session, "/revert/stage"), Some(body)).await.map(|_| Lost::default())
+    server.write("POST", &at(session, "/revert/stage"), Some(body)).await?;
+    shared.went(session);
+    Ok(Lost::default())
 }
 
 /// Ends what runs, and takes back the messages `on_way`.
@@ -1162,7 +1191,7 @@ mod tests {
     fn thread() -> Value {
         let rules = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
         json!({"id": "s", "parentID": "p", "agent": "careful", "location": {"directory": "/work"},
-            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess)})
+            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess, &[])})
     }
 
     #[test]
@@ -1181,6 +1210,61 @@ mod tests {
         let asked = look(Some(thread()));
         assert_eq!(asked[0], "PATCH /api/session/s", "{asked:?}");
         assert!(asked.len() > 3, "it is checked afterwards: {asked:?}");
+    }
+
+    #[test]
+    fn an_agent_that_is_told_something_has_its_rules_first() {
+        let (server, asked) = played(|_, words| careful(words));
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let (session, id, text) = ("s".to_owned(), "m".to_owned(), "Go".to_owned());
+        calls(Call { ticket: Some(Ticket(1)), what: What::Tell { session, id, text, label: None, wake: true } });
+        assert!(matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::Update(Update::Done(_))));
+        let asked = asked.lock().unwrap();
+        let at = |words: &str| asked.iter().position(|asked| asked == words);
+        let (rules, told) = (at("PATCH /api/session/s"), at("POST /api/session/s/synthetic m"));
+        assert!(rules.is_some() && rules < told, "{asked:?}");
+    }
+
+    /// Whatever the server says instead of a list, only a clear "there is no such folder" means that nothing is there.
+    #[test]
+    fn a_folder_that_can_not_be_looked_into_stops_full_access() {
+        for (status, tag, starts) in
+            [(403, "ForbiddenError", false), (500, "UnknownError", false), (404, "FileNotFoundError", true)]
+        {
+            let (server, asked) = played(move |_, words| {
+                let list = words.contains("/api/fs/list");
+                if list { Some((status, json!({"_tag": tag, "message": "No."}))) } else { careful(words) }
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let permissions = Some(PermissionMode::FullAccess);
+            let new =
+                New { session: "s".into(), place: Place::Folder("/work".into()), parent: None, permissions, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            let why = match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Heard::NotSent { why, .. } => Some(why.words().to_owned()),
+                _ => None,
+            };
+            assert_eq!(why.is_none(), starts, "{status}: {why:?}");
+            assert!(why.is_none_or(|why| why.contains("the folder /work")), "{status}");
+            assert_eq!(asked.lock().unwrap().iter().any(|asked| asked.starts_with("POST")), starts);
+        }
+    }
+
+    /// A list of both would hold the threads only.
+    #[test]
+    fn many_threads_push_no_conversation_off_the_list() {
+        let (server, _) = played(|_, words| {
+            let row = |id: &str| json!({"id": id});
+            let rows =
+                if words.contains("parentID=null") { vec![row("talk")] } else { vec![row("thread"), row("talk")] };
+            Some((200, json!({"data": rows})))
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        calls(Call { ticket: None, what: What::AllDetails { asked: 0 } });
+        let Heard::AllDetails { sessions, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
+        let ids: Vec<String> = sessions.unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(ids, ["talk", "thread"]);
     }
 
     #[test]
