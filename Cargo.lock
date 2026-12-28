@@ -13,6 +13,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "authenticode"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "rune-update",
+]
+
+[[package]]
+name = "autocfg"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -31,6 +45,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "browser-extensions"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "base64",
+ "browser-policy",
+ "icu_normalizer",
+ "libc",
+ "net-trust",
+ "ring",
+ "rune-deflate",
+ "rune-sha",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "browser-pane"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "authenticode",
+ "base64",
+ "browser-extensions",
+ "browser-policy",
+ "leveldb-ro",
+ "libc",
+ "memchr",
+ "net-trust",
+ "opencode-i18n",
+ "ring",
+ "rune",
+ "rune-dbus",
+ "rune-sha",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tar-zst",
+ "uds_windows",
+ "ureq",
+ "windows",
 ]
 
 [[package]]
@@ -186,11 +245,16 @@ dependencies = [
 name = "display"
 version = "0.1.0"
 dependencies = [
+ "browser-pane",
  "host",
  "look",
  "rune",
  "rune-core",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "serde",
  "serde_json",
+ "terminal",
  "types",
 ]
 
@@ -259,6 +323,12 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
@@ -384,9 +454,9 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.12.3"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
  "hashbrown",
 ]
@@ -558,6 +628,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveldb-ro"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "snap",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -614,6 +692,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "net-trust"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
@@ -641,42 +728,8 @@ dependencies = [
  "rune",
  "rune-core",
  "serde_json",
+ "terminal",
  "types",
-]
-
-[[package]]
-name = "opencode-code-view"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-i18n",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "serde_json",
-]
-
-[[package]]
-name = "opencode-feature-files"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "browser-policy",
- "harness-log",
- "opencode-code-view",
- "opencode-i18n",
- "opencode-kernel",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "rustc-hash",
- "serde_json",
 ]
 
 [[package]]
@@ -740,17 +793,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "opencode-search"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "icu_normalizer",
- "icu_properties",
- "memchr",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -861,7 +903,6 @@ dependencies = [
  "host",
  "look",
  "opencode",
- "opencode-feature-files",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
@@ -1710,6 +1751,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
+dependencies = [
+ "rune-json",
+ "rune-sha",
+ "rune-win32",
+ "rune-zstd",
+]
+
+[[package]]
 name = "rune-vector"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
@@ -1791,6 +1843,11 @@ source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50ea
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-zstd"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
 
 [[package]]
 name = "rusqlite"
@@ -2011,6 +2068,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
+
+[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2069,6 +2132,47 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "tar-zst"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "rune-update",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "terminal"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "js-sys",
+ "memchr",
+ "net-trust",
+ "opencode-kit",
+ "polling",
+ "rune-core",
+ "rune-sha",
+ "serde_json",
+ "tungstenite",
+ "ureq-web",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2187,6 +2291,17 @@ dependencies = [
  "getrandom 0.4.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "uds_windows"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
+dependencies = [
+ "memoffset",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

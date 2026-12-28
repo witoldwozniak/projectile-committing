@@ -10,7 +10,8 @@
 //!   when there was none for a while. `mixed` says that the text has changes by the user and by somebody else, so what the
 //!   editor calculates from it belongs into the file.
 //! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
-//!   when it opened it, and what the user has made of that since.
+//!   when it opened it, and what the user has made of that since. With `&last=1` the page is being left and nothing in it
+//!   is open any more.
 //! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]).
 //! - `POST ask?viewer=2` takes a question to the [`Answers`] of a file that isn't read whole, and gives `{"ok": …}` or
 //!   `{"error": "…"}`. It is answered on the thread of its connection, so it may take a while.
@@ -375,6 +376,9 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             // Only the newest of a turn counts: each has all that the user changed since they got it.
             desk.sent.retain(|(before, _)| before.turn != sent.turn);
             desk.sent.push((sent, from));
+            if number("last") == Some(1) {
+                desk.busy = false;
+            }
             drop(desk);
             (open.waker)();
             NOTHING
@@ -518,6 +522,20 @@ mod tests {
             page.show(2, "two", true);
             assert_eq!(waits.join().unwrap().1, r#"{"turn":2,"text":"two","mixed":true}"#);
         });
+    }
+
+    #[test]
+    fn nothing_is_open_after_the_last_change_of_a_page() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        let to = |method: &str, path: &str, body: &str| ask(&server, method, &format!("{at}{path}"), "", body).0;
+        to("POST", "open", "");
+        to("GET", "next?viewer=1", "");
+        to("POST", "busy?viewer=1&now=1", "");
+        assert_eq!(to("POST", "change?viewer=1&last=0", &change(1)), 204);
+        assert!(page.is_busy().0);
+        assert_eq!(to("POST", "change?viewer=1&last=1", &change(1)), 204);
+        assert!(!page.is_busy().0);
     }
 
     #[test]

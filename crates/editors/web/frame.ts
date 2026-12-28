@@ -213,7 +213,11 @@ export function connect(editor: Editor): () => void {
     if (over || turn < 0) return
     editor.finish?.()
     const after = editor.text()
-    if (after !== sent) post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })).catch(() => {})
+    if (after === sent) return
+    // What the editor still holds on to isn't in this, and the window has to know.
+    const last = Number(!editor.busy())
+    post(`change?viewer=${viewer}&last=${last}`, JSON.stringify({ turn, before, after })).catch(() => {})
+    if (last) told = false
   }
   // A test of this file alone has no window.
   globalThis.window?.addEventListener("pagehide", left)

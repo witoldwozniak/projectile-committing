@@ -23,6 +23,8 @@ jobs:
       # The Rust version comes from rust-toolchain.toml: rustup installs it on first use.
       - run: cargo fmt --all --check
       # Compiling OpenCode and Rune takes most of the time, and they only change with Cargo.lock.
+      # Every job that uses this cache needs the same list of paths: the list is part of what a cache is found by. The last
+      # one is the terminal's library, which its build puts outside of `target`. Without it, `target` can't be linked.
       - uses: actions/cache@v6
         with:
           path: |
@@ -30,6 +32,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
@@ -71,6 +74,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - uses: oven-sh/setup-bun@v2

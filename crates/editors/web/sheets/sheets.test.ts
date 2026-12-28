@@ -43,10 +43,14 @@ const saved = (sheet: Sheet) => until(() => sheet.stands().stands === "saved", "
 
 /** Clicks a cell. The columns are 88 wide and the rows 24 high, right of the row numbers and below the letters. */
 async function click(sheet: Sheet, row: number, column: number) {
-  await sheet.page.mouse.click(46 + 88 * column + 44, 124 + 24 * row + 12)
-  // It is picked once its name stands above the sheet.
+  // It is picked once its name stands above the sheet. A busy sheet can miss a click, so it is clicked again.
   const name = `${String.fromCharCode(65 + column)}${row + 1}`
-  await sheet.page.waitForFunction((name) => [...document.querySelectorAll("input")].some((one) => one.value === name), name)
+  const isPicked = () =>
+    sheet.page.evaluate((name) => [...document.querySelectorAll("input")].some((one) => one.value === name), name)
+  await expect(async () => {
+    await sheet.page.mouse.click(46 + 88 * column + 44, 124 + 24 * row + 12)
+    await expect.poll(isPicked, { timeout: 1000 }).toBe(true)
+  }).toPass()
   await pause()
 }
 
