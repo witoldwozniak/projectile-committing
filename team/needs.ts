@@ -1,8 +1,8 @@
 // What `bun run install-app` needs to build everything, all looked for before anything is built.
 
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync, statfsSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 /** The version that tracker/package.blood names. Blood changes between versions, so no other one counts. */
 export const BLOOD = "0.0.25"
@@ -17,6 +17,10 @@ export interface Computer {
 	home: string
 	which(program: string): string | null
 	exists(path: string): boolean
+	/** What the file really is, behind every link. */
+	real(path: string): string
+	/** How many bytes are free where `path` is, or will be. */
+	free(path: string): number
 	/** What `program --version` says, or nothing when it fails. */
 	version(program: string): string
 }
@@ -25,6 +29,12 @@ export const computer: Computer = {
 	home: homedir(),
 	which: (program) => Bun.which(program),
 	exists: existsSync,
+	real: realpathSync,
+	free(path) {
+		while (!existsSync(path)) path = dirname(path)
+		const { bavail, bsize } = statfsSync(path)
+		return bavail * bsize
+	},
 	version(program) {
 		const { exitCode, stdout } = Bun.spawnSync([program, "--version"], { stdio: ["ignore", "pipe", "ignore"] })
 		return exitCode === 0 ? stdout.toString() : ""
@@ -42,7 +52,10 @@ export function blood(computer: Computer) {
 /** What is missing besides Blood, in words for the person. Empty when nothing is. */
 export function missing(computer: Computer) {
 	const needs: { what: string; packages: string[] }[] = []
-	if (!computer.which("cargo")) needs.push({ what: "Rust's `cargo`", packages: ["rustup"] })
+	const cargo = computer.which("cargo")
+	// Only the one of rustup takes the version that rust-toolchain.toml names. It is a link to `rustup` itself.
+	const other = cargo && basename(computer.real(cargo)) !== "rustup" ? `. The one at ${cargo} always uses its own version of Rust` : ""
+	if (!cargo || other) needs.push({ what: `Rust's \`cargo\`, as rustup installs it${other}`, packages: ["rustup"] })
 	if (!computer.which("cc")) needs.push({ what: "a C compiler, `cc`", packages: ["gcc"] })
 	const clang = computer.which("clang")
 	const version = clang && Number(/clang version (\d+)/.exec(computer.version(clang))?.[1])
@@ -58,6 +71,22 @@ export function missing(computer: Computer) {
 		`On Fedora: \`sudo dnf install ${packages.join(" ")}\`${rustup ? ", then `rustup-init` and a new terminal" : ""}`,
 		`Elsewhere, your system's packages have mostly the same names.${rustup ? " Rust is at https://rustup.rs" : ""}`,
 	].join("\n")
+}
+
+const GIGABYTE = 1e9
+/** What everything takes the first time: Cargo's downloads and Zig's, what is built, Blood and the app. Measured, and a bit. */
+const FIRST = 6 * GIGABYTE
+/** What it takes when `built` is there. */
+const AGAIN = 2 * GIGABYTE
+
+/** What the person should know before it begins, and whether there is too little space for it. */
+export function plan(computer: Computer, built: string) {
+	const again = computer.exists(join(built, "release"))
+	const [time, space] = again ? ["a few minutes, and up to 20 after a bigger update", AGAIN] : ["about 15 minutes, and longer with a slow connection", FIRST]
+	const least = Math.min(computer.free(built), computer.free(computer.home))
+	const gigabytes = (bytes: number) => `${(bytes / GIGABYTE).toFixed(1).replace(".0", "")} GB`
+	const said = `This takes ${time}. It needs up to ${gigabytes(space)} of space. Ctrl+C stops it at any time, and the next start goes on from there.`
+	return { said, tooLittle: least < space ? `Only ${gigabytes(least)} are free.` : undefined }
 }
 
 /** Downloads Blood's installer into `folder` and returns the command that runs it. Another Blood stays the one that `blood`

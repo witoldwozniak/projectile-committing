@@ -339,3 +339,40 @@ fn after_a_restart_nothing_is_decided_about_a_stopped_pair_before_the_conversati
     world.arrive(vec![session("ses_a"), session("ses_b")]);
     assert_eq!(settle(&mut world, &[written]).0, 1, "it isn't dropped");
 }
+
+/// Letters that are dropped before anything is decided must not each become one that says so.
+#[test]
+fn what_was_dropped_is_said_only_when_the_agents_may_go_on() {
+    let flood = |world: &mut World, revisions: std::ops::Range<u64>| {
+        let mut sent = Vec::new();
+        for revision in revisions {
+            post(world, revision, "ses_a", "ses_b");
+            for did in world.done() {
+                if let Did::Sent(ticket, Command::Tell { text, .. }) = did {
+                    world.agents(vec![Update::Done(ticket)]);
+                    sent.push(text);
+                }
+            }
+        }
+        sent
+    };
+    // The messages of both are asked for, and nobody answers yet.
+    let mut world = two();
+    assert_eq!(flood(&mut world, 1..81).len(), 20);
+    world.messages("ses_a", vec![]);
+    world.messages("ses_b", vec![]);
+    let (started, did) = settle(&mut world, &[]);
+    assert_eq!((started, asked(&did)), (0, 1), "now the user is asked");
+
+    // After a restart the conversations aren't known yet.
+    world.kill();
+    world.agents(vec![Update::Connected]);
+    assert_eq!(flood(&mut world, 81..141), [] as [&str; 0]);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[]).0, 0);
+    world.pass(1000);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    let texts = told_text(&settle(&mut world, &[]).1);
+    assert_eq!(texts.len(), 21);
+    assert!(texts[20].contains("100 more messages from the agent ses_a"), "{}", texts[20]);
+}

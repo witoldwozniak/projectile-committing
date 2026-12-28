@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { launcher, menuEntry } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
-import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload } from "./needs.ts"
+import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
@@ -36,9 +36,11 @@ async function run(command: string[], cwd: string, before = "") {
 	}
 	if ((await child.exited) === 0) return
 	const why = noDownload(last) ?? `\`${command.join(" ")}\` failed. What it says is above.`
-	console.error(`\n${why}\n${before || (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")}`)
+	console.error(`\n${why}\n${before || unchanged()}`)
 	process.exit(1)
 }
+
+const unchanged = () => (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")
 
 /** Says what comes, because some of it takes long. */
 const step = (number: number, what: string) => console.log(`\n== Step ${number} of 3: ${what}`)
@@ -53,7 +55,11 @@ async function getBlood() {
 	}
 	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-"))
 	try {
-		await run(await installer(computer, folder), folder, "Nothing was installed.")
+		const command = await installer(computer, folder).catch((problem: Error) => {
+			console.error(`Blood's installer didn't come: ${problem.message}\nNothing was installed. Without a connection, try again later.`)
+			process.exit(1)
+		})
+		await run(command, folder, "Nothing was installed.")
 	} finally {
 		rmSync(folder, { recursive: true })
 	}
@@ -72,6 +78,14 @@ if (lacks) {
 	console.error(`${blood(computer) ? "" : `${noBlood} This command offers to install it once the rest is there.\n\n`}${lacks}\n\nNothing was installed.`)
 	process.exit(1)
 }
+const repository = join(import.meta.dir, "..")
+const built = join(repository, "target")
+const { said, tooLittle } = plan(computer, built)
+console.log(said)
+if (tooLittle) {
+	console.error(`${tooLittle} Nothing was installed.`)
+	process.exit(1)
+}
 const builder = blood(computer) ?? (await getBlood())
 try {
 	await moveOldHome()
@@ -80,6 +94,14 @@ try {
 	console.error(problem.message)
 	process.exit(1)
 }
+// An installation that was cut off between the last two steps left the app under the other name.
+if (!existsSync(app) && existsSync(old)) renameSync(old, app)
+// From here on nobody is asked anything. A stop comes between two steps, so never while the app changes its place.
+const stop = () => {
+	console.error(`\nStopped. ${unchanged()} The next start goes on from here.`)
+	process.exit(130)
+}
+process.on("SIGINT", stop)
 rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
 mkdirSync(team, { recursive: true, mode: 0o700 })
@@ -87,8 +109,6 @@ mkdirSync(team, { recursive: true, mode: 0o700 })
 // One build for both, because they share most of what is built. `cargo install` would build that twice, and warn of things
 // that nobody can do anything about here.
 step(1, "the window and the program that delivers to agents. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
-const repository = join(import.meta.dir, "..")
-const built = join(repository, "target")
 await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery"], repository)
 mkdirSync(join(fresh, "bin"))
 for (const program of ["projectile-committing", "projectile-committing-delivery"]) cpSync(join(built, "release", program), join(fresh, "bin", program))
@@ -119,6 +139,8 @@ writeFileSync(join(applications, `${ID}.desktop`), menuEntry(ID, program))
 // The entry and the icon from before the program got its name.
 for (const old of [join(applications, `${OLD_ID}.desktop`), join(icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
 console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+
+process.off("SIGINT", stop)
 
 // What Cargo built is only needed to build again.
 if (process.stdin.isTTY && existsSync(built)) {

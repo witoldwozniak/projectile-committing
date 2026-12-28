@@ -42,6 +42,8 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
+/** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
+const END_MS = 8000
 /** How long the server waits for the tracker. The tests don't wait as long. */
 const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
 /** How much of a program's error output a message holds. */
@@ -70,8 +72,7 @@ async function connect() {
 		await ready(server, password)
 		await run([opencode, "auth", "login", "--server", url], { cwd: project, env: { ...env, OPENCODE_PASSWORD: password } })
 	} finally {
-		server.kill()
-		await server.exited
+		await end(server)
 	}
 }
 
@@ -159,9 +160,7 @@ class Team {
 			for (const window of open) window.kill()
 			// Its end is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
-			this.#delivery?.kill()
-			this.#server?.kill()
-			await Promise.all([this.#server?.exited, this.#delivery?.exited])
+			await Promise.all([end(this.#server), end(this.#delivery)])
 		}
 	}
 
@@ -193,6 +192,8 @@ class Team {
 					OPENCODE_SERVER_URL: url,
 					OPENCODE_SERVER_PASSWORD: password,
 					PROJECTILE_COMMITTING_CONTROL: control,
+					// It ends when this process does, however that ends.
+					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 				},
 				stdio: ["ignore", output, output],
 			})
@@ -339,9 +340,21 @@ async function tracked(signal: AbortSignal) {
 	return false
 }
 
+/** Asks a program to end, and makes it end when it doesn't, such as a server on a full disk. */
+async function end(program: Bun.Subprocess | undefined) {
+	if (!program) return
+	program.kill()
+	const late = setTimeout(() => program.kill("SIGKILL"), END_MS)
+	await program.exited
+	clearTimeout(late)
+}
+
 function serve(env: Env) {
 	const output = openSync(log, "w", 0o600)
-	return Bun.spawn([opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
+	// When this process is killed, the system ends the server too. Nobody else knows its password, and it would be in the
+	// way of the next team. `setpriv` comes with util-linux, so with every Linux that has a desktop.
+	need("setpriv", "Install it with `sudo dnf install util-linux`.")
+	return Bun.spawn(["setpriv", "--pdeathsig", "TERM", opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
 		cwd: project,
 		env,
 		stdin: "ignore",
@@ -460,6 +473,7 @@ try {
 	process.exit(0)
 } catch (problem) {
 	if (problem instanceof Problem) await tell(problem.message)
+	else if ((problem as NodeJS.ErrnoException).code === "ENOSPC") await tell(`The disk is full, so the team can't start or go on. Its data is in ${home}. Make room there, then open the app again.`)
 	else if (desktop) await tell(`Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`)
 	else throw problem
 	process.exit(1)

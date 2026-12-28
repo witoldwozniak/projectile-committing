@@ -28,6 +28,7 @@ tells you what waits for you while no window is open. `team/start.ts` starts it.
   OPENCODE_SERVER_URL, OPENCODE_SERVER_PASSWORD   the server that runs the agents
   PROJECTILE_COMMITTING_TRACKER                   the tracker's program, if it isn't `projectile-committing-tracker`
   PROJECTILE_COMMITTING_CONTROL                   the socket of the team, which opens windows
+  PROJECTILE_COMMITTING_TEAM                      the process that starts it, and with which it ends
 
 The data is in ~/.local/share/projectile-committing.";
 
@@ -72,6 +73,7 @@ fn variable(name: &str) -> Option<std::ffi::OsString> {
 fn run() -> Result<(), String> {
     // `None` is the end.
     let (next, all) = channel::<Option<Heard>>();
+    end_with_the_team()?;
     // Before any other thread starts, because each takes over which signals it hears.
     stop_on_signals(next.clone());
     let folder = files::data()?;
@@ -166,6 +168,21 @@ fn watch(file: PathBuf, hear: impl Fn(Heard) + Send + 'static) {
             thread::sleep(LOOK);
         }
     });
+}
+
+/// Without the team nobody could end this program, and the next team couldn't start its own. So the system ends it like
+/// `stop` does when the team is killed.
+fn end_with_the_team() -> Result<(), String> {
+    let Some(team) = variable("PROJECTILE_COMMITTING_TEAM") else { return Ok(()) };
+    let team = team.to_str().and_then(|id| id.parse::<libc::pid_t>().ok());
+    let team = team.ok_or("PROJECTILE_COMMITTING_TEAM isn't the number of a process.")?;
+    // SAFETY: both take and return numbers only.
+    let parent = unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM), 0, "Linux knows this signal");
+        libc::getppid()
+    };
+    // It may have gone before the system was asked.
+    if parent == team { Ok(()) } else { Err("The team that started this program is gone.".into()) }
 }
 
 /// SIGTERM, Ctrl+C and signing out end this program in order: the tracker finishes first.

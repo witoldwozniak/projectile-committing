@@ -843,21 +843,25 @@ impl Service {
         }
     }
 
-    /// Those who may go on hear how many letters weren't kept, after the ones that were.
+    /// Those who may go on hear how many letters weren't kept. That is decided when the ones that were have arrived: as long
+    /// as one of them waits, nobody has let these agents go on.
     fn say_dropped(&mut self) {
-        let held = |dropped: &Dropped| {
-            let names = [between(&dropped.from, &dropped.to), from_one(&dropped.from)];
-            names.iter().any(|name| self.memory.now.held.contains_key(name))
+        let waits = |dropped: &Dropped| {
+            self.memory.now.waiting.iter().any(|waiting| {
+                waiting.record.made.by == Author::Agent(dropped.from.clone())
+                    && self.address(waiting).as_deref() == Some(&dropped.to)
+            })
         };
-        let (still, free): (Vec<_>, Vec<_>) = self.memory.now.dropped.iter().cloned().partition(held);
+        let (still, free): (Vec<_>, Vec<_>) = self.memory.now.dropped.iter().cloned().partition(waits);
         if free.is_empty() {
             return;
         }
         self.known().dropped = still;
         for Dropped { from, to, count } in free {
+            let these = if count == 1 { "One more message".into() } else { format!("{count} more messages") };
             let text = format!(
-                "{count} more messages from the agent {from} were held back and not kept. They are in the tracker, as records of \
-                 the kind \"post\", \"forward\" or \"reaction\"."
+                "{these} from the agent {from} didn't reach you, because there were too many. What was written is in the \
+                 tracker, as records of the kind \"post\", \"forward\" or \"reaction\"."
             );
             let content = Content::Post(Post { to: Address::Session(to), text });
             let by = Mark { by: Author::Program(NAME.into()), at: self.wall };

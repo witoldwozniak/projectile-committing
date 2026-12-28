@@ -2,13 +2,15 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BLOOD, blood, installer, missing, noDownload, type Computer } from "./needs.ts"
+import { BLOOD, blood, installer, missing, noDownload, plan, type Computer } from "./needs.ts"
 
 /** A computer with these programs, and what each says of its version. */
 const having = (programs: Record<string, string>, files: string[] = []): Computer => ({
 	home: "/home/someone",
 	which: (program) => (program in programs ? `/usr/bin/${program}` : null),
 	exists: (path) => files.includes(path),
+	real: (path) => (path === "/usr/bin/cargo" ? "/home/someone/.cargo/bin/rustup" : path),
+	free: () => 100e9,
 	version: (path) => programs[path.slice("/usr/bin/".length)] ?? "",
 })
 const all = { cargo: "", cc: "", clang: "clang version 22.1.8 (Fedora 22.1.8-4.fc44)", "ld.lld": "" }
@@ -20,6 +22,23 @@ test("all that is missing is said at once, with the command for it", () => {
 	expect(missing(having(all))).toBe("")
 	const { "ld.lld": _, ...most } = all
 	expect(missing(having(most))).toContain("`sudo dnf install lld`\n")
+})
+
+test("a cargo that isn't rustup's counts as missing, because it ignores the version that is needed", () => {
+	const fedoras = missing({ ...having(all), real: (path) => path })
+	expect(fedoras).toContain("The one at /usr/bin/cargo always uses its own version of Rust")
+	expect(fedoras).toContain("`sudo dnf install rustup`, then `rustup-init`")
+})
+
+test("the time and the space are said first, and too little space is found", () => {
+	const first = plan(having(all), "/repository/target")
+	expect(first.said).toContain("about 15 minutes")
+	expect(first.said).toContain("up to 6 GB")
+	expect(first.tooLittle).toBeUndefined()
+	const again = plan(having(all, ["/repository/target/release"]), "/repository/target")
+	expect(again.said).toContain("up to 2 GB")
+	const full = (path: string) => ({ ...having(all), free: (at: string) => (at === path ? 1.5e9 : 100e9) })
+	for (const path of ["/repository/target", "/home/someone"]) expect(plan(full(path), "/repository/target").tooLittle).toBe("Only 1.5 GB are free.")
 })
 
 test("a Clang that is too old counts as missing, and a newer one doesn't", () => {

@@ -83,7 +83,7 @@ How it is started and stopped is in `format/README.md`. When it stops by itself 
 the same tokens, because OpenCode was told of them at its start. Each start that doesn't last makes the wait before the next
 one longer, from half a second to half a minute. The user is told after the third in a row, and at once when it can't start at
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
-ends with a message.
+ends with a message. When the team is killed, the system ends this program too, and with it the tracker.
 
 `tracker.json` is removed only when this program is told to end. When it fails, also at its start, the file stays, because the
 agents that run were told of what is in it. It is written only when something in it changes, so a full disk doesn't keep a
@@ -118,6 +118,9 @@ the server's variables, because every command of an agent would inherit those.
 - A post to a project goes to its latest conversation with the agent `coordinator`, and waits until there is one.
 
 ## Talking to it
+
+**The app's window doesn't do this yet.** Until it does, notes, the buttons on them, `problems` and what a click opens reach the
+person through the desktop and the log only. This is what is ready for it:
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
 open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window

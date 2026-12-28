@@ -12,9 +12,9 @@ OpenCode runs the agents. This folder only holds their instructions, their tools
 
 On the computer where you'll use it, Linux with an x64 processor:
 
-1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, `git`, `gh`,
-   `pass-cli`, and Blood, which builds the work tracker ([tracker/README.md](../tracker/README.md) says how to install
-   it). In this folder, run `bun install`.
+1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, Clang 16 or
+   newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh`, then
+   `rustup-init`. In this folder, run `bun install`.
 2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
    only, with these permissions and no others (GitHub adds *Metadata* by itself):
 
@@ -35,8 +35,9 @@ On the computer where you'll use it, Linux with an x64 processor:
      `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the tracker, which takes several minutes the first time, and puts
-   **Projectile Committing** in the app menu.
+4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
+   and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
+   it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
 
 ## Use it
 
@@ -51,10 +52,14 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+The team ends about 15 seconds after the last window is closed, when nothing works any more. Nothing runs after that, so a
+reminder that comes due later is shown at the next start.
+
 The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
 `bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
 `~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
 `~/.local/share/icons/hicolor/scalable/apps`.
+What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 To run this folder as it is instead, install the window and the program that delivers to agents with
 `cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker

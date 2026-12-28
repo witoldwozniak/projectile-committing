@@ -39,7 +39,8 @@ const config = {
  * then it writes down who asks for the tools of agents. */
 const DELIVERY = `
 import { appendFileSync, writeFileSync } from "node:fs"
-const { HOME, OPENCODE_SERVER_URL, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN } = process.env
+const { HOME, OPENCODE_SERVER_URL, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN, PROJECTILE_COMMITTING_TEAM } = process.env
+if (PROJECTILE_COMMITTING_TEAM !== String(process.ppid)) throw new Error("the wrong team")
 const early = await fetch(OPENCODE_SERVER_URL).then(() => "late", () => "early")
 appendFileSync(HOME + "/deliveries", [process.pid, early, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN ?? "none"].join(" ") + "\\n")
 await Bun.sleep(300)
@@ -120,6 +121,16 @@ function start(...given: (string | Record<string, string>)[]) {
 	})
 	started.push(child)
 	return child
+}
+
+/** Puts a copy of the start script in place whose OpenCode does this instead. */
+function standIn(does: string) {
+	script = join(home, "team/start.ts")
+	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
+	mkdirSync(dirname(opencode), { recursive: true })
+	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${does}'\n`)
+	chmodSync(opencode, 0o755)
 }
 
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
@@ -343,6 +354,40 @@ test("the program that delivers is started again when it ends by itself", async 
 	expect(written("problems")).toBe("")
 })
 
+/** The programs whose command line has these words. */
+const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
+
+test("nothing is left of a team that was killed, and the next one starts", async () => {
+	const real = join(import.meta.dir, "../target/debug/projectile-committing-delivery")
+	// Built by `cargo build -p delivery`. In CI only the server is looked at.
+	if (existsSync(real)) program("projectile-committing-delivery", `echo $$ >> "$HOME/deliveries"; exec ${real}`)
+	program("projectile-committing", `echo $$ >> "$HOME/windows"; exec sleep 60`)
+	const team = start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "500" })
+	await until("the window", () => windows().length === 1)
+	expect(running("opencode", `--port\0${port}\0`)).toHaveLength(1)
+	await Bun.sleep(2000)
+	expect(team.exitCode).toBeNull()
+	const delivery = deliveries()[0]![0]!
+	process.kill(team.pid, "SIGKILL")
+	await until("the end of the server", async () => running("opencode", `--port\0${port}\0`).length === 0)
+	if (existsSync(real)) await until("the end of the program that delivers", () => commandOf(delivery) === "")
+	// The window stays, because it may hold what the person wrote.
+	expect(commandOf(windows()[0]!)).not.toBe("")
+	start("--desktop")
+	await until("the next window", () => windows().length === 2)
+	windows().forEach((pid) => process.kill(Number(pid)))
+	expect(written("problems")).toBe("")
+})
+
+test("a server that doesn't end when it is asked to is made to", async () => {
+	standIn(`process.on("SIGTERM", () => {}); require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`)
+	const team = start("--desktop")
+	await until("the first question", () => existsSync(join(project(), "asked")))
+	expect(await start("stop").exited).toBe(0)
+	expect(await Promise.race([team.exited, Bun.sleep(12_000)])).toBe(0)
+	expect(running(`listen(${port}`)).toEqual([])
+}, 30_000)
+
 test("the team starts without the tracker, and finds it when it comes", async () => {
 	program("projectile-committing-delivery", `while [ ! -e "$HOME/later" ]; do sleep 0.05; done; exec ${process.execPath} "$HOME/delivery.ts"`)
 	start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "500" })
@@ -380,13 +425,7 @@ test("a stop during the start ends what the start is doing", async () => {
 })
 
 test("a stop during the start doesn't wait for a server that never answers", async () => {
-	script = join(home, "team/start.ts")
-	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
-	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
-	const silent = `require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`
-	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${silent}'\n`)
-	chmodSync(opencode, 0o755)
+	standIn(`require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`)
 	const team = start("--desktop")
 	await until("the first question", () => existsSync(join(project(), "asked")))
 	expect(await start("stop").exited).toBe(0)
