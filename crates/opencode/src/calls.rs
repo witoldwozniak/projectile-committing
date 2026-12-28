@@ -12,16 +12,17 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
-use opencode_kit::client::{Incoming, Prompt as TheirPrompt, Server};
-use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_session};
+use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, Server};
+use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
-use types::{Answer, Attachment, Context, Ticket, Time, UsageOf, UserMessage};
+use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMessage};
 
 use crate::approvals::{self, Rest};
+use crate::authors;
 use crate::computer::Computer;
 use crate::engine::{PAGE, plain};
 use crate::files;
@@ -187,6 +188,16 @@ pub(crate) enum What {
     },
 }
 
+/// A page of messages, the oldest first.
+#[derive(Debug)]
+pub(crate) struct Messages {
+    pub list: Vec<Message>,
+    /// Who wrote the messages like the user's, by id, where anything says so.
+    pub authors: HashMap<String, Author>,
+    /// Where the messages before them begin, when there are any.
+    pub older: Option<String>,
+}
+
 /// A session that doesn't exist yet, and its first message.
 pub(crate) struct New {
     pub session: String,
@@ -229,10 +240,10 @@ pub(crate) enum Heard {
         session: String,
         message: UserMessage,
     },
-    /// The answer to `request` arrived, or didn't.
+    /// The server took the answer to `request`, or didn't. `None`: nobody knows.
     Answered {
         request: String,
-        taken: bool,
+        taken: Option<bool>,
     },
     /// Files of the settings that can't be read.
     Settings(Looked),
@@ -251,13 +262,12 @@ pub(crate) enum Heard {
     Page {
         session: String,
         asked: u64,
-        messages: Vec<Message>,
-        cursor: Option<String>,
+        messages: Messages,
     },
     Older {
         ticket: Ticket,
         session: String,
-        answer: Result<(Vec<Message>, Option<String>), WireError>,
+        answer: Result<Messages, WireError>,
     },
     Queue {
         session: String,
@@ -484,7 +494,12 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 }
                 _ => server.cancel_form_in(&session, &request, directory.as_deref()).await,
             };
-            let told = Heard::Answered { request, taken: sent.is_ok() };
+            let taken = match &sent {
+                Ok(()) => Some(true),
+                Err(error) if error.failed_for_sure() => Some(false),
+                Err(_) => None,
+            };
+            let told = Heard::Answered { request, taken };
             std::iter::once(told).chain(done(ticket, sent)).collect()
         }
         What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
@@ -582,7 +597,7 @@ async fn page(server: &Server, session: String, asked: u64, whole: bool) -> Vec<
     let details = if whole { details(server, session.clone()).await } else { None };
     let path = at(&session, &format!("/message?limit={PAGE}&order=desc"));
     let page = match messages(server, &path).await {
-        Ok((messages, cursor)) => Heard::Page { session: session.clone(), asked, messages, cursor },
+        Ok(messages) => Heard::Page { session: session.clone(), asked, messages },
         Err(error) => Heard::Incoming(Incoming::Failed(error)),
     };
     let queue = Heard::Queue { session: session.clone(), asked, waiting };
@@ -594,11 +609,17 @@ async fn page(server: &Server, session: String, asked: u64, whole: bool) -> Vec<
 }
 
 /// A page of messages, the oldest first, and where the one before it begins.
-async fn messages(server: &Server, path: &str) -> Result<(Vec<Message>, Option<String>), WireError> {
-    let (page, _) = server.read_message_page(path, true, false).await?;
+async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
+    // Files stay on the server. The client's own call for a page leaves out who wrote a message.
+    let page = server.clone().with_media_refs().get(path).await?;
+    let shape = || WireError::new("GET", path, WireKind::Shape("no list of messages in the reply".into()));
+    let rows = page["data"].as_array().ok_or_else(shape)?;
+    let users = rows.iter().filter(|row| row["type"] == "user");
+    let authors = users.filter_map(|row| Some((row["id"].as_str()?.to_owned(), authors::named(&row["metadata"]))));
+    let authors = authors.filter(|(_, author)| !author.is_unknown()).collect();
     // The server names a next page behind the last one too.
-    let full = page.messages.len().max(page.stubs.len()) >= PAGE;
-    Ok((page.messages, page.next_cursor.filter(|_| full)))
+    let older = page["cursor"]["next"].as_str().filter(|_| rows.len() >= PAGE).map(str::to_owned);
+    Ok(Messages { list: parse_messages(&page), authors, older })
 }
 
 async fn inbox(server: &Server, session: &str) -> Result<Vec<Value>, WireError> {
@@ -713,7 +734,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         if shared.is_stopped(&id) {
             return Err(Stopped::ByPerson);
         }
-        server.send(&session, &prompt).await?;
+        post(server, &session, &prompt).await?;
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
@@ -726,6 +747,19 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             Err(stopped)
         }
     }
+}
+
+/// Sends what the user wrote, with a mark that says so. A shortcut has no place for one.
+async fn post(server: &Server, session: &str, prompt: &TheirPrompt) -> Result<(), WireError> {
+    let request = match server.prepare(session, prompt).await {
+        Prepared::Prompt(body) => {
+            let mut body: Value = serde_json::from_slice(&body).expect("the client makes it");
+            authors::mark(&mut body);
+            Prepared::Prompt(body.to_string().into_bytes())
+        }
+        command => command,
+    };
+    server.send_prepared(session, prompt, request).await.map(|_| ())
 }
 
 async fn send(
@@ -747,7 +781,7 @@ async fn send(
     if prompt.id.as_ref().is_some_and(|id| shared.is_stopped(id)) {
         return Err(Stopped::ByPerson);
     }
-    server.send(session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
+    post(server, session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
     Ok(looked)
 }
 
@@ -906,7 +940,8 @@ fn lost(row: &Value) -> UserMessage {
         data: file["data"].as_str().map(str::to_owned),
     });
     let files = files.collect();
-    UserMessage { id: text(&row["id"]), created: None, text: text(&row["payload"]["text"]), files }
+    let by = authors::named(&row["payload"]["metadata"]);
+    UserMessage { id: text(&row["id"]), created: None, text: text(&row["payload"]["text"]), files, by }
 }
 
 /// Adds a message that was taken out. The server adds none twice, so it's tried again when the connection broke.

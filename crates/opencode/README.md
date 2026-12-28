@@ -8,6 +8,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `engine.rs` | Commands, what arrives, what has to be asked again, and what is news |
 | `translate.rs` | OpenCode's types in ours |
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
+| `authors.rs` | Who wrote a message that OpenCode calls the user's |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
@@ -50,6 +51,15 @@ What to know about the rest:
   the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show only
   when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show twice
   until that part of the reply ends.
+- **Who wrote a message** (`UserMessage::by`, `authors.rs`): OpenCode gives an agent everything as a message of the user.
+  What this app sends carries a mark in the message's metadata (`projectile-committing-by`), which the agent doesn't see
+  and can't write with its tools. A program that prompts an agent by itself can name itself there:
+  `{"projectile-committing-by": {"program": "its name"}}`. OpenCode marks what an agent sends with its tool for other
+  sessions. Everything else is `Unknown`: what was written in another app of OpenCode, what an agent writes to its thread
+  after the first message, and the text of a shortcut. The mark isn't a proof: whoever has the server's password can set
+  it, also an agent that finds it.
+- **How a request ended** (`Ended`) comes right before its `Answered`. A dismissed question is `Unanswered`, whoever
+  dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`.
 - **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's client
   hands on a command without its folder and what stands around it, and a file without its change, so the adapter reads
   the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has no

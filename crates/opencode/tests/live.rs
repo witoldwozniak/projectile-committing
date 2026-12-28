@@ -844,6 +844,98 @@ fn full_access_says_when_nothing_holds_what_is_denied_without_a_window() {
     live.until("no warning", |live| !says(live));
 }
 
+fn authors(live: &Live, session: &str) -> Vec<(String, types::Author)> {
+    let messages = live.store.talk(session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+    let written = messages.iter().filter_map(|message| match message {
+        Message::User(message) => {
+            Some((message.text.lines().last().unwrap_or_default().to_owned(), message.by.clone()))
+        }
+        _ => None,
+    });
+    written.collect()
+}
+
+#[test]
+fn it_is_known_who_wrote_a_message() {
+    use types::Author::{Agent, Parent, Program, Unknown, User};
+    let task = |id: Option<&str>, prompt: &str| {
+        let mut input = json!({"agent": "general", "description": "Look", "prompt": prompt});
+        id.into_iter().for_each(|id| input["sessionID"] = id.into());
+        json!({"name": "subagent", "input": input})
+    };
+    let rules = json!({"rules": [
+        {"said": "Send someone", "turns": [{"tools": [task(None, "Look there")]}, {"text": "Sent."}]},
+        {"said": "<background-result", "turns": [{"text": "Heard."}], "again": true},
+        {"said": "", "turns": [{"text": "Yes."}], "again": true},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Yes.");
+    let prompt = |live: &Live, text: &str, metadata: Value| {
+        let mut body = json!({"text": text});
+        if !metadata.is_null() {
+            body["metadata"] = metadata;
+        }
+        live.ask("POST", &format!("/api/session/{session}/prompt"), &body);
+    };
+    // As OpenCode's own tool marks it (`packages/core/src/tool/plugin/cross-session.ts`).
+    prompt(&live, "From an agent", json!({"sessionOrigin": {"sessionID": "ses_other"}}));
+    prompt(&live, "From a program", json!({"projectile-committing-by": {"program": "nightly"}}));
+    prompt(&live, "From another app", Value::Null);
+    live.until("all of them", |live| authors(live, &session).len() == 4);
+    live.until_quiet(&session);
+    live.say(&session, "Send someone", When::Now);
+    live.until("the report", |live| said(live, &session).last().is_some_and(|text| text == "Heard."));
+    let all = [
+        ("Hello".to_owned(), User),
+        ("From an agent".to_owned(), Agent("ses_other".into())),
+        ("From a program".to_owned(), Program("nightly".into())),
+        ("From another app".to_owned(), Unknown),
+        ("Send someone".to_owned(), User),
+    ];
+    assert_eq!(authors(&live, &session), all);
+    let thread = live.store.threads(&session)[0].id.clone();
+
+    // Another window reads the same, also in the thread.
+    live.new_window();
+    for id in [&session, &thread] {
+        let directory = live.folder();
+        live.send(Command::Open { session: id.clone(), directory });
+    }
+    live.until("the messages", |live| authors(live, &session).len() == 5 && !authors(live, &thread).is_empty());
+    assert_eq!(authors(&live, &session), all);
+    live.until("who sent the thread", |live| {
+        authors(live, &thread) == [("Look there".to_owned(), Parent(session.clone()))]
+    });
+    live.say(&thread, "And now?", When::Now);
+    live.until("the answer", |live| authors(live, &thread).len() == 2);
+    assert_eq!(authors(&live, &thread)[1], ("And now?".to_owned(), User));
+}
+
+/// The server says nothing when an agent is stopped that waits for the person.
+#[test]
+fn an_approval_that_nobody_answered_is_told_from_one_that_somebody_did() {
+    use types::Ended::{Elsewhere, Here, Unanswered};
+    let shell = json!({"name": "shell", "input": {"command": "ls", "description": "List"}});
+    let rule = |round| json!({"said": format!("Go {round}"), "turns": [{"tools": [shell]}, {"text": "Done."}]});
+    let mut live = start(&json!({"rules": [rule(0), rule(1), rule(2)]}));
+    for (round, how) in [Here, Elsewhere, Unanswered].into_iter().enumerate() {
+        let session = live.say_first(&format!("Go {round}"));
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].id.clone();
+        match how {
+            Here => live.carry_out(Command::Answer { request: request.clone(), answer: Answer::Once }),
+            Elsewhere => {
+                let path = format!("/api/session/{session}/permission/{request}/reply");
+                live.ask("POST", &path, &json!({"decision": "once"}));
+            }
+            _ => live.carry_out(Command::Stop { session: session.clone() }),
+        }
+        let told = Update::Ended { request, how };
+        live.until("how it ended", |live| live.told.iter().any(|news| news.update == told));
+    }
+}
+
 #[test]
 fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
     use types::agents::Place;

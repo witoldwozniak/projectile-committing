@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Answer, Attachment, Catalog, Change, Context, Message, ModelChoice, Part, Plan, Project, Request, Session, Spent,
-    ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
+    Answer, Attachment, Catalog, Change, Context, Ended, Message, ModelChoice, Part, Plan, Project, Request, Session,
+    Spent, ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
 };
 
 /// Called from any thread when [`Agents::poll`] has something.
@@ -474,6 +474,11 @@ pub enum Update {
     Answering {
         request: String,
         sent: bool,
+    },
+    /// How a request ended. It comes right before its [`Update::Answered`].
+    Ended {
+        request: String,
+        how: Ended,
     },
     /// It was answered here or elsewhere, or isn't asked any more.
     Answered(String),
