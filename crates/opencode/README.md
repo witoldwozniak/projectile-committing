@@ -85,9 +85,10 @@ What to know about the rest:
   `AskedChange` reads the whole of it while the request waits. What is to be run is never cut.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
-  then `folder` is left out. A hook that changes only the folder can't be
-  noticed. OpenCode works out what `write`, `edit` and `patch` put into a file before it asks. When the person changes
-  the file by hand while the request waits, that is overwritten, and the change that is shown doesn't say so.
+  `folder` is left out unless they fit for sure. A hook that changes only the folder can't be noticed, and neither can one
+  that takes something out of a command, such as `cd docs &&`: OpenCode doesn't say what stood around what will run.
+  OpenCode works out what `write`, `edit` and `patch` put into a file before it asks. When the person changes the file by
+  hand while the request waits, that is overwritten, and the change that is shown doesn't say so.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes

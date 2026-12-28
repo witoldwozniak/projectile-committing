@@ -1,0 +1,46 @@
+name: Voice
+
+# Conversations with the real models, in real time. They stand apart from check.yml, so that a slow download or a slow
+# runner holds up nobody else.
+on:
+  pull_request:
+    paths: ["crates/voice/**", ".github/workflows/voice.yml", "!**.md"]
+  push:
+    branches: [main]
+    paths: ["crates/voice/**", ".github/workflows/voice.yml", "!**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conversations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PROJECTILE_VOICES: ${{ github.workspace }}/target/voices
+    steps:
+      - uses: actions/checkout@v7
+      # voices.json names every file with its checksum, so other models get another cache.
+      - uses: actions/cache@v6
+        with:
+          path: target/voices
+          key: voices-${{ hashFiles('crates/voice/voices.json') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/release
+          key: voice-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/voice/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: voice-${{ runner.os }}-
+      # Built first, so that the compiler doesn't slow down what runs in real time.
+      - run: cargo test --package voice --features models --release --locked --test conversation --no-run
+      - run: >
+          cargo test --package voice --features models --release --locked --test conversation --
+          --test-threads 1 --nocapture

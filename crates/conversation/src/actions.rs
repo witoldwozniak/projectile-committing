@@ -8,6 +8,7 @@ use rune::{Align, El, Icon, Side, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Kit, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::agents::When;
+use types::rules::{Contradicted, contradicted, outcome, project_of};
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
@@ -257,30 +258,33 @@ pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &s
 }
 
 fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64) {
-    let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+    let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule.clone()), revision });
     let state = s.conversation_mut();
     if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
         writing.saving = true;
     }
-    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned() });
+    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), id: id.to_owned(), rule });
 }
 
-/// The project that the rule `id` can be for, with its name: the one that it names, or else the one of `session`.
-pub(crate) fn project_of<'a>(store: &'a Store, session: &str, id: &str) -> Option<(&'a str, &'a str)> {
-    let rule = store.records.get(id).map(|record| &record.content);
-    let named = if let Some(Content::Rule(rule)) = rule { rule.project.as_deref() } else { None };
-    let named = named.and_then(|project| store.records.get(project));
-    let record = named.or_else(|| store.records.project_at(store.home(session)?))?;
-    if let Content::Project(project) = &record.content { Some((&record.id, &project.name)) } else { None }
+/// Each rule that contradicts the suggestion `id`, and what becomes of it, in words.
+pub(crate) fn contradicts(store: &Store, id: &str, rule: &Rule) -> Vec<(Contradicted, String)> {
+    // Taken for all projects, it meets every rule that it can contradict.
+    let general = Rule { project: None, ..rule.clone() };
+    let all = contradicted(&store.records, id, &general).into_iter();
+    all.map(|other| {
+        let says = outcome(store, rule, &other);
+        (other, says)
+    })
+    .collect()
 }
 
 /// Makes the suggestion a rule, for its project or for `all`.
 pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, all: bool) {
-    let project = project_of(s.store(), session, id).map(|(project, _)| project.to_owned());
+    let Some((revision, rule)) = rule(s, session, id) else { return };
+    let project = project_of(s.store(), &rule).map(|(project, _)| project.to_owned());
     if project.is_none() && !all {
         return s.say("The tracker doesn't know this project yet, so the rule can't be kept for it alone.".into());
     }
-    let Some((revision, rule)) = rule(s, session, id) else { return };
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
     save_rule(s, session, id, rule, revision);
 }

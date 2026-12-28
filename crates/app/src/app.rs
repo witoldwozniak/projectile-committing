@@ -17,7 +17,7 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part, tools};
+use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -27,6 +27,12 @@ pub const NAME: &str = "Projectile Committing";
 const LAST_WAIT: Duration = Duration::from_secs(2);
 /// Where they are kept when that isn't enough.
 const UNSAVED: &str = "tracker";
+/// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
+const TRACKER_AWAY: f64 = 3.0;
+/// What the person has to know while the tracker isn't there. The reason follows.
+const NO_TRACKER: &str = "The work tracker isn't running. Until it is, reactions, replies, tasks, reminders and messages \
+                          between agents don't work. It is tried again by itself. The logs are delivery.log and tracker.log in \
+                          ~/.local/share/projectile-committing.";
 
 /// What fills the window beside the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +41,16 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+}
+
+/// Whether the tracker is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tracked {
+    There,
+    /// Since then, by [`App::clock`]. It may be back in a moment.
+    Away(f64),
+    /// For so long that the person is told.
+    Missed,
 }
 
 pub struct App {
@@ -55,8 +71,10 @@ pub struct App {
     pub approvals: approvals::Part,
     pub projects: projects::Part,
     pub display: display::Part,
+    pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub clock: f64,
+    tracker_there: Tracked,
     pub page: Page,
     /// The session that's on screen, or was last. It always has a draft.
     open: String,
@@ -119,7 +137,9 @@ impl App {
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
             display: display::Part::default(),
+            pointing: pointing::Part::default(),
             clock: 0.0,
+            tracker_there: Tracked::There,
             page,
             open: id.clone(),
             last: HashMap::new(),
@@ -152,6 +172,7 @@ impl App {
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
         self.attach(waker);
+        pointing::connect(self);
     }
 
     /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until
@@ -240,7 +261,7 @@ impl App {
         self.unsaved.waits()
     }
 
-    fn attach(&mut self, waker: Waker) {
+    pub fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
@@ -253,9 +274,11 @@ impl App {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
         let mut changed = self.listen(tx);
+        changed |= self.miss_tracker(tx);
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
+        changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
@@ -293,6 +316,29 @@ impl App {
             ::tools::hear_tracker(self, &update, tx);
         }
         changed
+    }
+
+    /// Says that the tracker is away when it has been for a while. Returns whether there is something new to draw.
+    fn miss_tracker(&mut self, tx: &mut Tx) -> bool {
+        if self.store.records.offline.is_none() {
+            // What it told is drawn already.
+            self.tracker_there = Tracked::There;
+            return false;
+        }
+        let since = match self.tracker_there {
+            Tracked::There => self.clock,
+            Tracked::Away(since) => since,
+            Tracked::Missed => return false,
+        };
+        let left = since + TRACKER_AWAY - self.clock;
+        if left <= 0.0 {
+            self.tracker_there = Tracked::Missed;
+            return true;
+        }
+        self.tracker_there = Tracked::Away(since);
+        // Nothing else may happen until then.
+        tx.wake_after(Duration::from_secs_f64(left));
+        false
     }
 
     /// The store knows of everything at once, and the window acts on it when it draws next.
@@ -520,6 +566,7 @@ impl App {
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
         display::forget(self, session);
+        pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
@@ -568,7 +615,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        approvals::moved(self);
         opencode_ui::popup::dismiss(self, tx);
         if self.page != Page::Talk || !self.writes() {
             tx.blur();
@@ -613,7 +659,16 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
-        self.store.offline.iter().chain(&self.store.trouble).cloned().chain(self.tools.trouble()).collect()
+        let missed = self.tracker_there == Tracked::Missed;
+        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
+        self.store
+            .offline
+            .iter()
+            .chain(&self.store.trouble)
+            .cloned()
+            .chain(tracker)
+            .chain(self.tools.trouble())
+            .collect()
     }
 
     /// Everything to say above the text box.
@@ -662,11 +717,6 @@ impl App {
         // The rest is heard before the next frame.
         self.waker.iter().for_each(|wake| wake());
         ticket
-    }
-
-    pub fn stop(&mut self, tx: &mut Tx) {
-        self.ask(Command::Stop { session: self.open.clone() });
-        tx.instant();
     }
 }
 
