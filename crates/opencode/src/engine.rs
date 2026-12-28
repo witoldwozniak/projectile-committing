@@ -22,7 +22,7 @@ use self::halts::Halts;
 use crate::calls::{self, Call, Calls, Heard, New, Requeue, What};
 use crate::catalog::{Answers, Reader};
 use crate::computer::Computer;
-use crate::display::{self, About, Question};
+use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
 use crate::requests::{GLOBAL, Requests};
@@ -57,9 +57,9 @@ pub(crate) struct Link {
     pub reads: AsyncQueue<Read>,
     pub writes: AsyncQueue<Write>,
     pub inbox: Receiver<Incoming>,
-    /// What is asked of our own plugins, and their answers.
+    /// What is asked of the display's plugin, and its answers.
     pub display: AsyncQueue<Question>,
-    pub display_inbox: Receiver<Update>,
+    pub display_inbox: Receiver<display::Answer>,
     /// What this adapter asks by itself, and its answers.
     pub calls: Calls,
     pub calls_inbox: Receiver<Heard>,
@@ -189,11 +189,15 @@ impl Agents for Opencode {
     fn poll(&mut self) -> Vec<Update> {
         if let Some(link) = &self.link {
             let arrived: Vec<Incoming> = link.inbox.try_iter().collect();
-            let answers: Vec<Update> = link.display_inbox.try_iter().collect();
+            let answers: Vec<display::Answer> = link.display_inbox.try_iter().collect();
             let heard: Vec<Heard> = link.calls_inbox.try_iter().collect();
             arrived.into_iter().for_each(|message| self.take(message));
             heard.into_iter().for_each(|heard| self.hear_call(heard));
-            self.news.extend(answers);
+            self.news.extend(answers.into_iter().map(|display::Answer { ticket, session, answer }| Update::Display {
+                ticket: Some(ticket),
+                session,
+                answer,
+            }));
             self.take_catalogs();
             if self.alarm.1.try_iter().count() > 0 {
                 self.alarm_set = false;
@@ -369,10 +373,13 @@ impl Opencode {
                 self.write(Write::View { session, idle: until });
             }
             Command::Display { session, directory, method, input } => {
-                self.ask_plugin(Question { ticket, about: About::Display { session }, directory, method, input });
+                let question = Question { ticket, session, directory, method, input };
+                self.link().display.send(question).expect("the display's client stopped");
             }
-            Command::Setups { directory, method, input } => {
-                self.ask_plugin(Question { ticket, about: About::Setups, directory, method, input });
+            // "Tools and project setups" passes it on, like the display's.
+            Command::Setups { .. } => {
+                let why = "The plugin for tools and project setups isn't there yet.";
+                self.refuse(ticket, Refusal::NotSupported(why.into()));
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
             Command::Limits => self.call(Some(ticket), What::Limits),
@@ -398,10 +405,6 @@ impl Opencode {
                 self.file(ticket, files::What::EndTerminal { terminal, session });
             }
         }
-    }
-
-    fn ask_plugin(&self, question: Question) {
-        self.link().display.send(question).expect("the client of the plugins stopped");
     }
 
     fn file(&mut self, ticket: Ticket, what: files::What) {
@@ -834,12 +837,7 @@ impl Opencode {
             Incoming::PromptAccepted { session, id } => self.sent(session, id),
             Incoming::SendFailed { session, id, error } => {
                 // One that was deleted has let go of its messages.
-                if let Some(text) = self.talks.get_mut(&session).and_then(|talk| talk.give_back(&id)) {
-                    self.touch(&session);
-                    let sure = error.failed_for_sure();
-                    let why = if sure { Refusal::Failed(plain(&error)) } else { Refusal::Unsure(plain(&error)) };
-                    self.news.push(Update::NotSent { session: session.clone(), message: id, text, why });
-                }
+                self.not_sent(&session, id, calls::refusal(&error));
                 // The answer may have been lost rather than the message: see what the server has.
                 self.refresh(&session);
                 if self.sessions.get(&session).is_some() {
@@ -862,6 +860,14 @@ impl Opencode {
         }
     }
 
+    /// The message `id` goes back to the person.
+    fn not_sent(&mut self, session: &str, id: String, why: Refusal) {
+        if let Some(text) = self.talks.get_mut(session).and_then(|talk| talk.give_back(&id)) {
+            self.touch(session);
+            self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, why });
+        }
+    }
+
     /// An answer to what this adapter asked by itself.
     pub(crate) fn hear_call(&mut self, heard: Heard) {
         match heard {
@@ -873,6 +879,7 @@ impl Opencode {
                 self.news.push(update);
             }
             Heard::Incoming(message) => self.take(message),
+            Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
             Heard::Page { session, asked, messages, cursor } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.messages(messages, cursor, asked);
@@ -1096,13 +1103,15 @@ impl Opencode {
             | "provider.updated"
             | "command.updated"
             | "skill.updated" => {
+                if ty == "agent.updated" && self.link.is_some() {
+                    // Whoever works now goes on under what the settings forbid from here on. The others get it with their
+                    // next message.
+                    let running: Vec<String> = self.runs.iter().map(str::to_owned).collect();
+                    running.into_iter().for_each(|session| self.call(None, What::Guard { session }));
+                }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
             "project.updated" => self.read_list(List::Projects),
-            display::SETUPS_CHANGED => {
-                let directory = data["directory"].as_str().unwrap_or_default().to_owned();
-                self.news.push(Update::Setups { ticket: None, directory, answer: Ok(data.clone()) });
-            }
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();
                 self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });
@@ -1161,6 +1170,10 @@ impl Opencode {
                 }
             }
             _ => {}
+        }
+        // The rules of an agent aren't those of another, and a thread gets the rules of who started it.
+        if ty == "session.agent.selected" || (ty == "session.created" && data["parentID"].is_string()) {
+            self.call(None, What::Guard { session: session.to_owned() });
         }
         self.halts_event(session, ty, data);
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {

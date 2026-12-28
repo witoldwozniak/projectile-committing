@@ -8,9 +8,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
-use opencode_kit::async_task::{AsyncQueue, async_queue, spawn_async};
+use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
 use opencode_kit::client::{Incoming, Prompt as TheirPrompt, Server};
+use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -71,6 +73,10 @@ pub(crate) enum What {
     },
     /// What the approvals that a session waits for would allow from then on.
     Always {
+        session: String,
+    },
+    /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
+    Guard {
         session: String,
     },
     /// Whether the server went on with a session by itself after it restarted.
@@ -178,6 +184,12 @@ pub(crate) struct GoOn {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// The message `id` wasn't sent.
+    NotSent {
+        session: String,
+        id: String,
+        why: Refusal,
+    },
     /// In the words of OpenCode's client, for what it could have said as well.
     Incoming(Incoming),
     Page {
@@ -247,6 +259,7 @@ impl What {
             | What::Fork { session, .. }
             | What::Rewind { session, .. }
             | What::UndoRewind { session }
+            | What::Guard { session }
             | What::Compact { session, .. }
             | What::Update { session, .. }
             | What::Delete { session } => Some(session),
@@ -351,6 +364,12 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
+        What::Guard { session } => match guard(server, &session, None, None).await {
+            Ok(()) => Vec::new(),
+            // It was deleted since.
+            Err(Stopped::Wire(error)) if error.is_session_not_found() => Vec::new(),
+            Err(stopped) => vec![refused(ticket, stopped.why())],
+        },
         What::Always { session } => {
             let answer = server.get(&at(&session, "/permission")).await.unwrap_or_default();
             let rows = answer["data"].as_array().into_iter().flatten();
@@ -383,7 +402,8 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             let id = prompt.id.clone().expect("every message has one");
             vec![Heard::Incoming(match send(server, &session, permissions, &prompt).await {
                 Ok(()) => Incoming::PromptAccepted { session, id },
-                Err(error) => Incoming::SendFailed { session, id, error },
+                Err(Stopped::Wire(error)) => Incoming::SendFailed { session, id, error },
+                Err(stopped) => return vec![Heard::NotSent { session, id, why: stopped.why() }],
             })]
         }
         What::Move { session, message, delivery } => {
@@ -532,15 +552,88 @@ async fn start(server: &Server, new: New) -> Vec<Heard> {
             Heard::Incoming(Incoming::Created(info, None)),
             Heard::Incoming(Incoming::PromptAccepted { session, id }),
         ],
-        Err(error) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
+        Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
+        Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, WireError> {
+/// Why something wasn't done.
+enum Stopped {
+    Wire(WireError),
+    /// What the agent may not do couldn't be read, so its permission mode can't be set safely.
+    Rules(String),
+}
+
+impl From<WireError> for Stopped {
+    fn from(error: WireError) -> Stopped {
+        Stopped::Wire(error)
+    }
+}
+
+impl Stopped {
+    fn why(&self) -> Refusal {
+        match self {
+            Stopped::Wire(error) => refusal(error),
+            Stopped::Rules(why) => Refusal::Failed(format!(
+                "Nothing was started, because what the settings forbid the agent isn't known for sure: {why}."
+            )),
+        }
+    }
+}
+
+/// How often, and how far apart, a server that has just started is asked for its settings.
+const TRIES: usize = 10;
+const TRY_AGAIN: Duration = Duration::from_millis(300);
+
+/// The rules that `agent` has in `directory`, those of the server's settings among them.
+async fn agents_rules(server: &Server, directory: &str, agent: Option<&str>) -> Result<Vec<Value>, Stopped> {
+    let query = location_query(Some(directory));
+    let mut why = String::new();
+    for again in 0..TRIES {
+        if again > 0 {
+            sleep_async(TRY_AGAIN).await;
+        }
+        let read = async |what: &str| server.get_ready(&format!("/api/{what}{query}")).await;
+        let found = match (read("agent").await, read("config").await) {
+            (Ok(agents), Ok(settings)) => permissions::of_agent(&agents["data"], &settings, agent),
+            (Err(error), _) | (_, Err(error)) => Err(plain(&error)),
+        };
+        match found {
+            Ok(rules) => return Ok(rules),
+            Err(error) => why = error,
+        }
+    }
+    Err(Stopped::Rules(why))
+}
+
+/// Gives `session` the rules of `mode`, or of the one it has, together with what `agent`, or the one it has, may not do. A
+/// session without a mode keeps what it has.
+async fn guard(
+    server: &Server,
+    session: &str,
+    mode: Option<PermissionMode>,
+    agent: Option<&str>,
+) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    let Some(mode) = mode.or(permissions::mode(&info)) else { return Ok(()) };
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let agents = agents_rules(server, directory, agent.or(info["agent"].as_str())).await?;
+    let rules = Value::from(permissions::replaced(&info, mode, &agents));
+    if rules != info["permissions"] {
+        server.write("PATCH", &at(session, ""), Some(json!({"permissions": rules}))).await?;
+    }
+    Ok(())
+}
+
+async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let directory = match place {
         Place::Folder(directory) => directory,
         Place::NewWorktree { of, branch } => {
+            if permissions.is_some() {
+                // Before anything is made, because a worktree isn't taken back.
+                agents_rules(server, &of, prompt.agent.as_deref()).await?;
+            }
             let place = server.resolve_location(&of).await?;
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
@@ -549,14 +642,15 @@ async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, WireEr
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
     }
+    if let Some(mode) = permissions {
+        let agents = agents_rules(server, &directory, prompt.agent.as_deref()).await?;
+        body["permissions"] = permissions::rules(mode, &agents).into();
+    }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
     }
     if let Some(model) = prompt.model.take() {
         body["model"] = translate::model_body(&model);
-    }
-    if let Some(mode) = permissions {
-        body["permissions"] = permissions::rules(mode).into();
     }
     let created = server.write("POST", "/api/session", Some(body)).await?;
     let first = async {
@@ -564,17 +658,21 @@ async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, WireEr
             // A session with a parent begins in its parent's folder.
             server.move_session(&session, &directory).await?;
         }
+        if permissions.is_none() && parent.is_some() {
+            // It has its parent's rules, but not its parent's agent.
+            guard(server, &session, None, None).await?;
+        }
         server.send(&session, &prompt).await?;
-        server.get(&at(&session, "")).await
+        Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
         Ok(info) => Ok(parse_session(&info["data"])),
-        Err(error) => {
+        Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
-            if error.failed_for_sure() {
+            if !matches!(&stopped, Stopped::Wire(error) if !error.failed_for_sure()) {
                 server.delete_session(&session).await.ok();
             }
-            Err(error)
+            Err(stopped)
         }
     }
 }
@@ -584,12 +682,9 @@ async fn send(
     session: &str,
     permissions: Option<PermissionMode>,
     prompt: &TheirPrompt,
-) -> Result<(), WireError> {
-    if let Some(mode) = permissions {
-        let info = server.get(&at(session, "")).await?;
-        let rules = permissions::replaced(&info["data"], mode);
-        server.write("PATCH", &at(session, ""), Some(json!({"permissions": rules}))).await?;
-    }
+) -> Result<(), Stopped> {
+    // Also without a new mode: the settings may have changed since, and another agent may do other things.
+    guard(server, session, permissions, prompt.agent.as_deref()).await?;
     // Before the message, because OpenCode's client leaves them out for one that waits.
     if let Some(agent) = &prompt.agent {
         server.switch_agent(session, agent).await?;
@@ -597,7 +692,8 @@ async fn send(
     if let Some(model) = &prompt.model {
         server.switch_model(session, model).await?;
     }
-    server.send(session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await.map(|_| ())
+    server.send(session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
+    Ok(())
 }
 
 fn labelled(mut body: Value, label: Option<String>) -> Value {

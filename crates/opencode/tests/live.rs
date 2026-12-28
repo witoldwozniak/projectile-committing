@@ -166,15 +166,6 @@ fn the_displays_plugin_is_reached_from_both_sides() {
 }
 
 #[test]
-fn the_plugin_for_setups_is_said_to_be_missing_until_somebody_makes_it() {
-    let mut live = start(&json!({"rules": []}));
-    let directory = live.folder();
-    let ticket = live.send(Command::Setups { directory: directory.clone(), method: "read".into(), input: json!({}) });
-    let missing = Update::Setups { ticket: Some(ticket), directory, answer: Err(DisplayRefusal::NoPlugin) };
-    live.until("its absence", |live| live.told.iter().any(|told| told.update == missing));
-}
-
-#[test]
 fn a_server_that_comes_back_is_caught_up_with() {
     let script = json!({"rules": [{"turns": [{"text": "Before."}, {"text": "After."}]}]});
     let mut live = start(&script);
@@ -444,6 +435,72 @@ fn each_permission_mode_asks_for_what_it_should() {
         live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
         let ask_first = Some(PermissionMode::AskFirst);
         live.until("another mode", |live| live.store.session(&session).unwrap().permissions == ask_first);
+    }
+}
+
+/// What the settings and the agent forbid stays forbidden in every mode, also after a change of the mode and in a thread
+/// that an agent starts.
+#[test]
+fn what_is_denied_stays_denied_in_every_mode() {
+    use types::agents::{PermissionMode, Place};
+    let shell = |command: &str| json!({"name": "shell", "input": {"command": command, "description": "Try"}});
+    let edit = json!({"name": "write", "input": {"path": "locked.md", "content": "x"}});
+    let task =
+        json!({"name": "subagent", "input": {"agent": "general", "description": "Try", "prompt": "Try it there"}});
+    let settings = json!({
+        "permissions": [
+            {"action": "shell", "resource": "touch denied*", "effect": "deny"},
+            {"action": "shell", "resource": "touch denied-but-fine", "effect": "ask"},
+        ],
+        "agents": {
+            "build": {"permissions": [{"action": "edit", "resource": "locked.md", "effect": "deny"}]},
+            "general": {"permissions": [{"action": "shell", "resource": "touch general*", "effect": "deny"}]},
+        },
+    });
+    let files = [("notes.md", "# Notes\n"), ("opencode.json", &*settings.to_string())];
+    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits, PermissionMode::FullAccess] {
+        let rules = json!({"rules": [
+            {"said": "Go", "turns": [
+                {"tools": [shell("touch denied")]}, {"tools": [edit]},
+                {"tools": [shell("touch denied-but-fine")]}, {"text": "Done."},
+            ]},
+            {"said": "Again", "turns": [{"tools": [shell("touch denied")]}, {"tools": [edit]}, {"text": "Done again."}]},
+            {"said": "Send someone", "turns": [{"tools": [task]}, {"text": "Sent."}]},
+            {"said": "Try it there", "turns": [
+                {"tools": [shell("touch denied")]}, {"tools": [shell("touch general")]},
+                {"tools": [shell("touch allowed")]}, {"text": "Tried."},
+            ]},
+            {"said": "<background-result", "turns": [{"text": "Heard."}]},
+        ]});
+        let mut live = Live::start(&rules, "project", &files);
+        // Answers every approval with yes, until the agent said `end`.
+        let agree = |live: &mut Live, session: &str, end: &str| loop {
+            let done = |live: &Live| said(live, session).iter().any(|text| text == end);
+            live.until("an approval or the end", |live| !live.store.requests().is_empty() || done(live));
+            let Some(request) = live.store.requests().first().cloned() else { break };
+            live.send(Command::Answer { request: request.id.clone(), answer: Answer::Once });
+            live.until("the answer", |live| live.store.request(&request.id).is_none());
+        };
+        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
+        let session = live.begin(place, None, Some(mode), prompt);
+        agree(&mut live, &session, "Done.");
+        let there = |live: &Live| {
+            let files = ["denied", "locked.md", "general", "denied-but-fine", "allowed"];
+            files.into_iter().filter(|file| live.project.join(file).exists()).collect::<Vec<_>>()
+        };
+        assert_eq!(there(&live), ["denied-but-fine"], "{mode:?}");
+        live.until_quiet(&session);
+        // Another mode in the middle, and a thread that the agent starts under it.
+        let mut prompt = live.prompt("Again");
+        prompt.permissions = Some(PermissionMode::FullAccess);
+        live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+        agree(&mut live, &session, "Done again.");
+        live.until_quiet(&session);
+        assert_eq!(live.store.session(&session).unwrap().permissions, Some(PermissionMode::FullAccess));
+        assert_eq!(there(&live), ["denied-but-fine"], "{mode:?}, then full access");
+        live.say(&session, "Send someone", When::Now);
+        agree(&mut live, &session, "Heard.");
+        assert_eq!(there(&live), ["denied-but-fine", "allowed"], "{mode:?}, in a thread");
     }
 }
 

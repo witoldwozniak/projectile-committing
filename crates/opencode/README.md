@@ -16,7 +16,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
 | `catalog.rs` | The agents and models of a folder |
-| `display.rs` | Calls to our own plugins: the display's, and the one for tools and project setups |
+| `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Terminals for the display. It belongs to that part, and holds only its plan so far |
 | `server.rs` | Finds the server and the folder on it |
 | `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
@@ -24,11 +24,14 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 
 ## What it does
 
-Every command is carried out. What the server can't do is refused with a reason:
+Every command but `Setups` is carried out. What the server can't do is refused with a reason:
 
 - A message that waits can't bring another model, agent or permission mode. The server changes those at once, in the middle
   of the work before it. Such a message comes back (`NotSent`).
 - `GoOn` with a time needs a session that is `halted`.
+- `Setups` is left to "Tools and project setups", which brings the plugin.
+- A session with a permission mode doesn't start, and a message to it isn't sent, when the server doesn't say for sure what
+  its settings forbid.
 - A file outside the session's folder isn't written.
 
 What to know about the rest:
@@ -48,6 +51,11 @@ What to know about the rest:
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass. "Accept
   edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are none of
   the three show as `None`.
+- **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so the
+  adapter repeats those denials behind the mode's rules. It brings them up to date with every message, when the agent
+  changes, and when the settings change while an agent works. A thread that an agent starts gets a copy of the rules of
+  who started it. What only the thread's own agent may not do is added a moment after it began, and only while a window
+  is open.
 - **Files with a message:** one without `data` is a file of the project, by its path. The agent gets it, but OpenCode's
   client doesn't list it with the message afterwards.
 - **Shortcuts:** the server doesn't say where a command is from. One that lies in the project's `.opencode/commands` is the
@@ -59,8 +67,6 @@ What to know about the rest:
   the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that leads to
   the file.
 
-- **`Setups`** asks a plugin with the name `projectile-committing.setups` that doesn't exist yet, so the answer is
-  `NoPlugin`. Its event is `rpc.projectile-committing.setups.changed`, and has to name the folder as `directory`.
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
 ### Sessions that stand still

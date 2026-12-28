@@ -1,5 +1,5 @@
-//! Carries what the window asks of our own plugins in OpenCode, and the answers back, without looking inside either: the
-//! display's (`team/config/canvas`), and the one for tools and project setups, which isn't made yet.
+//! Carries what the display asks to its plugin in OpenCode (`team/config/canvas`), and the answers back, without looking
+//! inside either.
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, channel};
@@ -14,55 +14,40 @@ use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::Ticket;
-use types::agents::{DisplayRefusal, Update};
+use types::agents::DisplayRefusal;
 
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
 pub const RPC: &str = "command-center.canvas";
 /// The event that brings what changed.
 pub const CHANGED: &str = "rpc.command-center.canvas.changed";
-/// The same for the plugin for tools and project setups. What it sends names the folder as `directory`, and the window
-/// gets all of it.
-pub const SETUPS_RPC: &str = "projectile-committing.setups";
-pub const SETUPS_CHANGED: &str = "rpc.projectile-committing.setups.changed";
 /// How long the server gets to load the plugins of a folder, and how often it's asked meanwhile.
 const LOADING: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_millis(200);
 
-/// Which plugin is asked.
-#[derive(Clone)]
-pub enum About {
-    Display { session: String },
-    Setups,
-}
-
 pub struct Question {
     pub ticket: Ticket,
-    pub about: About,
+    pub session: String,
     pub directory: String,
     pub method: String,
     pub input: Value,
 }
 
-impl Question {
-    fn answered(self, answer: Result<Value, DisplayRefusal>) -> Update {
-        let ticket = Some(self.ticket);
-        match self.about {
-            About::Display { session } => Update::Display { ticket, session, answer },
-            About::Setups => Update::Setups { ticket, directory: self.directory, answer },
-        }
-    }
+pub struct Answer {
+    pub ticket: Ticket,
+    pub session: String,
+    pub answer: Result<Value, DisplayRefusal>,
 }
 
-/// Asks the plugins one question after the other, so changes are made in the order the person made them.
-pub fn connect(server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<Update>) {
+/// Asks the plugin one question after the other, so changes are made in the order the person made them.
+pub fn connect(server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<Answer>) {
     let (answers, inbox) = channel();
     let questions = async_queue("display", move |question: Question| {
         let (server, answers, waker) = (server.clone(), answers.clone(), waker.clone());
         async move {
             let answer = put(&server, &question).await.map_err(|error| refusal(&error));
             // Nobody listens any more once the window is closed.
-            if answers.send(question.answered(answer)).is_err() {
+            if answers.send(Answer { ticket: question.ticket, session: question.session, answer }).is_err() {
                 return ControlFlow::Break(());
             }
             waker();
@@ -73,11 +58,7 @@ pub fn connect(server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<
 }
 
 async fn put(server: &Server, question: &Question) -> Result<Value, WireError> {
-    let plugin = match question.about {
-        About::Display { .. } => RPC,
-        About::Setups => SETUPS_RPC,
-    };
-    let path = format!("/api/rpc/{plugin}/{}{}", question.method, location_query(Some(&question.directory)));
+    let path = format!("/api/rpc/{RPC}/{}{}", question.method, location_query(Some(&question.directory)));
     let started = Instant::now();
     let mut answer = loop {
         match server.write("POST", &path, Some(json!({ "input": question.input }))).await {
@@ -158,10 +139,9 @@ mod tests {
         let (questions, inbox) = connect(server, std::sync::Arc::new(|| {}));
         let (session, directory) = ("ses_root".to_owned(), "/work".to_owned());
         let input = json!({"session": session, "file": "a.md"});
-        let about = About::Display { session: session.clone() };
-        questions.send(Question { ticket: Ticket(7), about, directory, method: "show".into(), input }).ok().unwrap();
+        questions.send(Question { ticket: Ticket(7), session, directory, method: "show".into(), input }).ok().unwrap();
         let answer = inbox.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(answer, Update::Display { ticket: Some(Ticket(7)), session, answer: Ok(json!({"revision": 1})) });
+        assert_eq!((answer.ticket, answer.answer), (Ticket(7), Ok(json!({"revision": 1}))));
         answering.join().unwrap();
     }
 }

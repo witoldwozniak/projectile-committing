@@ -775,12 +775,33 @@ fn an_approval_says_what_it_would_allow_from_then_on() {
 }
 
 #[test]
-fn the_plugin_for_setups_is_asked_and_says_what_changed() {
+fn what_nobody_can_answer_yet_is_refused_and_not_dropped() {
+    let mut code = new();
+    let ticket = code.send(Command::Setups { directory: "/work".into(), method: "read".into(), input: json!({}) });
+    let refused = |news: &Update| matches!(news, Update::Refused { ticket: about, why: Refusal::NotSupported(_) } if *about == ticket);
+    assert!(code.poll().iter().any(refused));
+}
+
+#[test]
+fn the_rules_of_a_session_are_looked_at_when_its_agent_changes_or_it_begins() {
     let (mut code, asked) = asking();
-    let (directory, method) = ("/work".to_owned(), "read".to_owned());
-    code.send(Command::Setups { directory: directory.clone(), method, input: json!({"a": 1}) });
-    assert_eq!(asked.take(&code), [r#"setups /work read {"a":1}"#]);
-    let data = json!({"directory": "/work", "tools": []});
-    code.hear_event(display::SETUPS_CHANGED, &data);
-    assert!(code.poll().contains(&Update::Setups { ticket: None, directory, answer: Ok(data) }));
+    event(&mut code, "session.agent.selected", json!({}));
+    assert!(asked.has(&code, "guard ses_root"));
+    event(&mut code, "session.created", json!({"sessionID": "ses_thread", "parentID": ROOT}));
+    assert!(asked.has(&code, "guard ses_thread"));
+    event(&mut code, "session.execution.started", json!({}));
+    asked.take(&code);
+    code.hear_event("agent.updated", &json!({}));
+    assert!(asked.has(&code, "guard ses_root"), "it works with rules that may have changed");
+}
+
+#[test]
+fn a_script_that_runs_unattended_is_shown() {
+    let trigger = json!({"type": "cron", "cron": "0 9 * * *"});
+    let about = json!({"automation": "Tidy", "unattended": true, "trigger": trigger, "command": "rm -r out"});
+    let approval = json!({"id": "a", "sessionID": ROOT, "action": "automation", "resources": ["*"], "metadata": about});
+    let Ask::Approval(approval) = translate::request(&parse_permission(&approval).unwrap(), &[]).ask else { panic!() };
+    let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert!(approval.input.starts_with(&[line("runs unattended", "Tidy")]), "{:?}", approval.input);
+    assert!(approval.input.contains(&line("command", "rm -r out")));
 }
