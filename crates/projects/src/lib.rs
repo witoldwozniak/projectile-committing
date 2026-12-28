@@ -65,6 +65,8 @@ pub struct State {
     drag: Option<strip::Drag>,
     menu: Option<menu::Menu>,
     finder: Option<finder::Finder>,
+    /// The system's window for a folder is open.
+    picks: bool,
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
@@ -119,6 +121,9 @@ pub trait ProjectsHost: Host {
 
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
+
+    /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
+    fn same_folders(&self) -> bool;
 
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
@@ -259,14 +264,14 @@ pub fn covers<H: ProjectsHost>(s: &H) -> bool {
     state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
 }
 
+/// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
+pub const LAYER: &str = "over-the-window";
+
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     let over = [menu::view(s), finder::view(s), notes::view(s)];
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
 }
-/// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
-pub const LAYER: &str = "over-the-window";
-
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {

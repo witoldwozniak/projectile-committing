@@ -21,6 +21,9 @@ impl ProjectsHost for Window {
         #[cfg(not(test))]
         true
     }
+    fn same_folders(&self) -> bool {
+        true
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let ours = |draft: &&types::Draft| {
             draft.words.is_some()

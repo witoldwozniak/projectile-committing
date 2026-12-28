@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use host::{Beside, Place};
 use look::{corner, motion, size, space, text};
-use rune::{Align, Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
 use types::agents::Since;
 use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, Time};
@@ -434,6 +434,38 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     }
 }
 
+/// Has the user pick the folder of a project in a window of the system.
+fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    if std::mem::replace(&mut s.projects_mut().picks, true) {
+        return;
+    }
+    let options = FileDialogOptions { title: "Open a folder as a project".into(), ..Default::default() };
+    tx.open_folder(options, |s: &mut H, picked, tx| {
+        s.projects_mut().picks = false;
+        // One folder has one name. Through a link it would become a second project.
+        let folder = match picked {
+            Ok(None) => return,
+            Ok(Some(folder)) => {
+                folder.canonicalize().map_err(|e| format!("{} can't be opened: {e}.", folder.display()))
+            }
+            Err(e) => Err(format!("No folder can be picked here: {e}. Its path can still be typed.")),
+        };
+        let name = |folder: std::path::PathBuf| {
+            folder.into_os_string().into_string().map_err(|name| {
+                format!("{} can't be opened: its name isn't valid text (UTF-8).", name.to_string_lossy())
+            })
+        };
+        match folder.and_then(name) {
+            Ok(folder) => run(s, Act::Go(Place::New(folder)), tx),
+            Err(problem) => {
+                // It would stand behind the finder.
+                s.projects_mut().finder = None;
+                s.say(problem);
+            }
+        }
+    });
+}
+
 fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let Some(finder) = &s.projects().finder else { return };
     let (mode, query) = (finder.mode, finder.query.text.trim().to_owned());
@@ -509,7 +541,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .gap(space::M)
         .px(space::L)
         .child(bits::glyph(look, if finder.mode == Mode::Folder { &bits::FOLDER } else { &bits::SEARCH }, 16.0))
-        .child(field);
+        .child(field)
+        .children(
+            (finder.mode == Mode::Folder && s.same_folders())
+                .then(|| look::button(look, "pick-folder", "Browse …").on_press(|s: &mut H, tx: &mut Tx| pick(s, tx))),
+        );
     let found = &finder.found;
     let mut rows: Vec<El> = Vec::new();
     let mut group = "";
