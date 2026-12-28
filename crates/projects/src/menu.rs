@@ -77,6 +77,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         Of::Project(home) => {
             let folder = home.clone();
             item("new", "New conversation", Box::new(move |s, tx| s.go(Place::New(folder.clone()), tx)));
+            let folder = home.clone();
+            let act = move |s: &mut H, tx: &mut Tx| s.go(Place::Setup(Some(folder.clone())), tx);
+            item("setup", "What agents have to work with", Box::new(act));
             let muted = s.settings().muted.contains(home);
             let folder = home.clone();
             let words = if muted { "Speak up again" } else { "Mute" };

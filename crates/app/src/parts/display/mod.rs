@@ -1,7 +1,8 @@
-//! The "Display" part: connects the display to this window, and the editors to the display (`editors.rs`).
+//! The "Display" part: connects the display to this window, and to the display PDFs and the editors (`editors.rs`).
 
-use display::{DisplayHost, Drawn, Id, OwnPage, State, TerminalConfig, TerminalSession};
+use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
 use host::Beside;
+use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use serde_json::Value;
 use types::{Item, Update};
@@ -17,6 +18,7 @@ pub use editors::shows_itself;
 pub struct Part {
     pub state: State,
     pub editors: editors::Part,
+    pdfs: Pdfs,
 }
 
 impl DisplayHost for App {
@@ -48,15 +50,40 @@ impl DisplayHost for App {
     fn editor(&self, session: &str, file: &Id, over: bool) -> El {
         editors::view(self, session, file, over)
     }
-    fn draw(&self, file: Drawn) -> El {
-        unreachable!("no part draws {}", file.file.1)
-    }
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)
     }
     fn more(&self, session: &str) -> Vec<El> {
         editors::buttons(self, session)
     }
+    fn draws(&self, path: &str) -> bool {
+        pdf::is(path)
+    }
+    fn draw(&self, file: Drawn) -> El {
+        let bytes = match file.content {
+            // One without pictures can be all letters.
+            Raw::Text(text) => text.as_bytes(),
+            Raw::Bytes(bytes) => bytes,
+        };
+        let (key, (folder, path)) = (file.key.as_str(), file.file);
+        let file =
+            pdf::File { key, session: file.session, folder, path, bytes, version: file.version, from: file.from };
+        pdf::draw(self, &self.display.pdfs, file, &App::waker(self))
+    }
+}
+
+impl PdfHost for App {
+    fn pdf(&self, key: &str) -> Option<&Pdf> {
+        self.display.pdfs.get(key)
+    }
+    fn pdf_mut(&mut self, key: &str) -> Option<&mut Pdf> {
+        self.display.pdfs.get_mut(key)
+    }
+}
+
+/// The window is gone, and nobody can keep it open any more.
+pub fn end(s: &mut App) {
+    s.display.pdfs.quit();
 }
 
 pub fn view(s: &App) -> El {
@@ -75,7 +102,8 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let changed = display::poll(s, tx);
+    let waker = App::waker(s);
+    let changed = display::poll(s, tx) | s.display.pdfs.poll(&waker, tx);
     editors::poll(s, tx) | changed
 }
 

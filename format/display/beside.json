@@ -1,0 +1,20 @@
+{
+  "about": "A web page of the project asks for a file beside it. The content is in base64.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/beside?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "path": "docs/guide.md"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "data": "IyBndWlkZQ=="
+      }
+    }
+  }
+}

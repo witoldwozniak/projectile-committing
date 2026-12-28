@@ -67,7 +67,6 @@ impl Kept {
         Ok(Kept { folder, settings, parts, problem })
     }
 
-    #[cfg(test)]
     pub fn folder(&self) -> &Path {
         &self.folder
     }

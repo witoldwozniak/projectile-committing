@@ -42,7 +42,7 @@ const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis ap
 /** Shells, which read their commands from a file, from a word or from what runs before them. */
 const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|nu|pwsh)$/
 /** Programs that run the command that stands behind their own words. */
-const LAUNCH = new Set(
+export const LAUNCH = new Set(
 	"env sudo doas su runuser nohup timeout nice ionice chrt time stdbuf unbuffer setsid taskset numactl command exec builtin busybox chroot unshare nsenter strace ltrace systemd-run flock watch script firejail bwrap proot rtx mise asdf uv poetry pipenv nix npx bunx entr direnv pass-cli xargs parallel find fd".split(" "),
 )
 /** Programs that put more words behind the ones that stand there. */

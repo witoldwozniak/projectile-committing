@@ -4,6 +4,7 @@
 
 import { basename } from "node:path"
 import known from "./known.json"
+import { startsItself, WHY as ITSELF } from "./itself.ts"
 import { HOLE, type Word } from "./read.ts"
 import { Budget, TooLong, walk } from "./walk.ts"
 
@@ -32,6 +33,8 @@ export interface Known {
 	version: string[]
 	/** The oldest version that has what the app needs of it. */
 	oldest?: string
+	/** Variables that hold a token, or lead to a sign-in of the agents' own. With one, the tool ignores the user's. */
+	token?: { variables: string[]; renew: string; source: string }
 	signed_in?: { run: string[]; yes: Sign; no: Sign; source: string }
 	/** What the user runs to sign in. */
 	sign_in?: string
@@ -130,6 +133,7 @@ class Judge {
 		}
 		return worst(
 			walk(source, { itself, whole: this.whole, budget: this.#budget }).map((step) => {
+				if (startsItself(step, this.real)) return { rank: DENY, why: ITSELF }
 				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words
