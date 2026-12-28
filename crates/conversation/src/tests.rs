@@ -1458,6 +1458,8 @@ fn many_files_leave_the_answers_in_sight() {
         let mut drawn = drawn_as(s, size, draw);
         run(&mut drawn, 60);
         assert!(words(&mut drawn).contains("and 400 more"));
+        let ([_, _, _, h], _) = drawn.presented(&format!("overwrites-{ROOM}")).unwrap();
+        assert!(h < 400.0, "it leaves room for the chat: {h}");
         for button in ["overwrite", "keep-files", "leave-files"] {
             let ([x, y, w, h], _) = drawn.presented(&format!("{button}-{ROOM}")).unwrap();
             assert!(
@@ -1482,9 +1484,9 @@ fn a_rule_that_contradicts_another_takes_its_place() {
     };
     let (on, off) = (("rule_1".to_owned(), tracker::RuleState::On), ("rule_2".to_owned(), tracker::RuleState::Off));
     click(&mut drawn, "rule-all-rule_1");
-    assert_eq!(states(&drawn), [on.clone()], "the old one holds until the tracker has the new one");
+    assert_eq!(states(&drawn), std::slice::from_ref(&on), "the old one holds until the tracker has the new one");
     refuse(&mut drawn, 1);
-    assert_eq!(states(&drawn), [on.clone()]);
+    assert_eq!(states(&drawn), std::slice::from_ref(&on));
     click(&mut drawn, "rule-all-rule_1");
     done(&mut drawn, 2);
     assert_eq!(states(&drawn), [on.clone(), on, off]);

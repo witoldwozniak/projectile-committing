@@ -267,7 +267,8 @@ fn chatgpt(answer: &Value) -> Result<Option<Plan>, String> {
     let credits = result["rateLimitResetCredits"]["credits"].as_array();
     let resets = credits.map(|credits| {
         let kept = credits.iter().filter(|credit| credit["status"] == "available");
-        kept.filter_map(|credit| Some(BankedReset { until: credit["expiresAt"].as_i64()? * 1000 })).collect()
+        kept.filter_map(|credit| Some(BankedReset { id: String::new(), until: credit["expiresAt"].as_i64()? * 1000 }))
+            .collect()
     });
     // None at all needs no dates.
     let none = result["rateLimitResetCredits"]["availableCount"] == json!(0);
@@ -493,7 +494,7 @@ mod tests {
         assert_eq!(named, [("5 hours", Some(12.0)), ("Week", Some(80.0)), ("Week (Small model)", Some(5.0))]);
         assert_eq!(plan.limits[1].renews, Some(1_767_600_000_000));
         // The third was used already.
-        let until = [1_768_000_000_000, 1_769_000_000_000].map(|until| BankedReset { until });
+        let until = [1_768_000_000_000, 1_769_000_000_000].map(|until| BankedReset { id: String::new(), until });
         assert_eq!(plan.resets, Some(until.to_vec()));
     }
 
