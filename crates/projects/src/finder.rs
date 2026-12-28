@@ -241,12 +241,10 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     };
     if let Place::Session(here) = s.place() {
         add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
-        if let Some(info) = s.store().session(&here) {
-            if info.parent.is_some() && rests(s, &here) {
-                let away = is_away(s, info);
-                let words = if away { "Bring this thread back" } else { "Put this thread away" };
-                add(words, "", Act::Put(here.clone(), !away));
-            }
+        if let Some(info) = s.store().session(&here).filter(|info| info.parent.is_some() && rests(s, &info.id)) {
+            let away = is_away(s, info);
+            let words = if away { "Bring this thread back" } else { "Put this thread away" };
+            add(words, "", Act::Put(here.clone(), !away));
         }
         add("Open the changes", "/open changes", Act::Show(Item::Changes { since: Since::LastCommit }));
         add("Open the files", "/open files", Act::Show(Item::Folder { path: String::new() }));
