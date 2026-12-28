@@ -296,6 +296,9 @@ impl App {
             Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
         }
+        if projects::is_ours(self, update) {
+            return projects::hear(self, update, tx);
+        }
         conversation::hear(self, update, tx);
         text_box_part::hear(self, update, tx);
         approvals::hear(self, update, tx);

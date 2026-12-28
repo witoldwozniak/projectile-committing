@@ -908,6 +908,7 @@ dependencies = [
  "opencode-kit",
  "opencode-ui",
  "projects",
+ "ring",
  "rune",
  "rune-kit-core",
  "rune-knobs",

@@ -696,6 +696,72 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
 }
 
 #[test]
+fn every_project_gets_its_record_in_the_tracker_once() {
+    use types::tracker::{Change, Content, Project, ProjectState, Update};
+    let named = |name: &str, directory: &str| {
+        let (name, directory) = (name.to_owned(), directory.to_owned());
+        Content::Project(Project { name, directory, state: ProjectState::Active })
+    };
+    let record = |id: &str, content| types::tracker::Record {
+        revision: 4,
+        ..types::tracker::sample(id, types::tracker::Author::User, 1, content)
+    };
+    let window = || {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        let known = |id: &str, name: &str, directory: &str| {
+            parse_project(&json!({"id": id, "name": name, "canonical": directory, "vcs": "git", "time": {}})).unwrap()
+        };
+        arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2)]);
+        hear(&mut app, Incoming::Projects(vec![known("p_a", "Alpha", "/a"), known("p_b", "Beta", "/b")]));
+        (app, told)
+    };
+    let (mut app, told) = window();
+    let polls = |app: &mut App| (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    polls(&mut app);
+    assert!(told.borrow().sent.is_empty(), "nobody knows yet what the tracker has");
+    // Beta has one already, with another id and an older name.
+    told.borrow_mut().news.push(Update::All(vec![record("project_older", named("Bee", "/b"))]));
+    polls(&mut app);
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let of = |directory: &str| {
+        let fits = |change: &&Change| matches!(change, Change::Save { content: Content::Project(project), .. } if project.directory == directory);
+        sent.iter().filter(fits).cloned().collect::<Vec<_>>()
+    };
+    let beta = Change::Save { id: "project_older".into(), content: named("Beta", "/b"), revision: 4 };
+    assert_eq!(of("/b"), [beta], "only its name changes");
+    let [Change::Save { id, content, revision: 0 }] = &of("/a")[..] else { panic!("{sent:?}") };
+    assert!(id.starts_with("project_") && id.len() == 24 && *content == named("Alpha", "/a"), "{id}");
+    // Another window makes the same.
+    let (mut other, heard) = window();
+    heard.borrow_mut().news.push(Update::All(Vec::new()));
+    polls(&mut other);
+    assert!(heard.borrow().sent.iter().any(|change| matches!(change, Change::Save { id: same, .. } if same == id)));
+    // Once it is there, nothing is saved again, also after the connection was lost.
+    let all = vec![record(id, named("Alpha", "/a")), record("project_older", named("Beta", "/b"))];
+    for news in [Update::Offline("gone".into()), Update::All(all)] {
+        told.borrow_mut().news.push(news);
+        polls(&mut app);
+    }
+    let again = told.borrow().sent.iter().filter(|change| matches!(change, Change::Save { .. })).count();
+    assert_eq!(again, 0);
+}
+
+#[test]
+fn a_report_is_asked_for_in_the_conversation_of_the_coordinator() {
+    let (mut app, asked) = asking();
+    arrive(&mut app, vec![session("ses_other", None, "/other", 1)]);
+    asked.take(&app.agents);
+    crate::parts::projects::ask_for_a_report(
+        &mut app,
+        ::projects::Wanted { home: "/other".into(), session: "ses_other".into() },
+    );
+    let said = asked.take(&app.agents);
+    assert!(said.contains(&"send ses_other".to_owned()), "{said:?}");
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);

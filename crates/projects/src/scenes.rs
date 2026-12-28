@@ -90,6 +90,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
@@ -261,6 +262,19 @@ pub(crate) fn question() -> Note {
         opens: Place::Session("ses_harbor".into()),
         choices: vec![choice("go_on", "Let them go on"), choice("stop", "Stop")],
     }
+}
+
+/// Home with the tasks that can be started, and projects whose coordinator can be asked for a report.
+pub(crate) fn work(look: Look) -> Window {
+    let mut stage = start(look);
+    let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
+    stage.hear_tracker(tracker::Update::All(few.collect()));
+    // Harbor has a coordinator and no report. Garden has a report and nobody who could write another.
+    for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
+        let info = stage.store.session(id).unwrap().clone();
+        stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
+    }
+    stage
 }
 
 fn asked(look: Look) -> Window {

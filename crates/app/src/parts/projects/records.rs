@@ -1,0 +1,69 @@
+//! The project records of the work tracker. Tasks, reports and rules belong to one, so the window makes it for every project
+//! that it shows. How its id is made is in `format/README.md`.
+
+use std::collections::HashSet;
+
+use host::Host as _;
+use types::tracker::{Change, Content, Project, ProjectState, Update};
+
+use crate::app::App;
+
+#[derive(Default)]
+pub struct Records {
+    /// All records were heard. Before that a missing one says nothing.
+    known: bool,
+    /// What was saved already, by the folder and the name. What was refused isn't tried again.
+    saved: HashSet<(String, String)>,
+}
+
+/// The same for the same folder, so that two windows make the same record.
+fn id_of(directory: &str) -> String {
+    let hash = ring::digest::digest(&ring::digest::SHA256, directory.as_bytes());
+    let digits: String = hash.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("project_{digits}")
+}
+
+pub fn hear_tracker(s: &mut App, update: &Update) {
+    match update {
+        Update::All(_) => s.projects.records.known = true,
+        Update::Offline(_) => s.projects.records.known = false,
+        _ => {}
+    }
+}
+
+/// Makes the records that are missing, and gives a project the name that it has in the harness now.
+pub fn poll(s: &mut App) {
+    if !s.projects.records.known {
+        return;
+    }
+    let (projects, records) = (&s.store.projects, &s.store.records);
+    let change = |home: &String| {
+        let name = projects.name(home).to_owned();
+        let Some(record) = records.project_at(home) else {
+            let project = Project { name, directory: home.clone(), state: ProjectState::Active };
+            return Some((home.clone(), project, id_of(home), 0));
+        };
+        let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
+        // A folder that the harness has no project for is called by its last part, which is no reason to change a name.
+        let differs = projects.at(home).is_some() && project.name != name;
+        differs.then(|| (home.clone(), Project { name, ..project.clone() }, record.id.clone(), record.revision))
+    };
+    let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
+    for (home, project, id, revision) in changes {
+        if s.projects.records.saved.insert((home, project.name.clone())) {
+            s.save(Change::Save { id, content: Content::Project(project), revision });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_always_has_the_same_id() {
+        // As `printf %s /work/lighthouse | sha256sum` says it.
+        assert_eq!(id_of("/work/lighthouse"), "project_5d11f19154f2d207");
+        assert_ne!(id_of("/work/lighthouse"), id_of("/work/Lighthouse"));
+    }
+}

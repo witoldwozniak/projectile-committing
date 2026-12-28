@@ -1491,3 +1491,82 @@ fn a_look_without_a_network_counts_for_nothing_and_is_made_again_soon() {
         assert_eq!(asked(&stage), times, "after {answer:?}");
     }
 }
+
+#[test]
+fn a_task_is_started_with_one_click() {
+    let stage = crate::scenes::work(Look::dark());
+    let task = stage.store.records.get("task_next_2").unwrap().clone();
+    let tracker::Content::Task(before) = task.content.clone() else { panic!("it is a task") };
+    assert_eq!(before.state, tracker::TaskState::Next);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    assert!(drawn.find("start-task_next_0").is_none(), "that one waits for the user");
+    click(&mut drawn, "start-task_next_2");
+    let working = tracker::Task { state: tracker::TaskState::Working, session: None, ..*before };
+    let content = tracker::Content::Task(Box::new(working.clone()));
+    let saved = tracker::Change::Save { id: task.id.clone(), content: content.clone(), revision: task.revision };
+    assert_eq!(drawn.state.done, [Done::Saved(saved)], "and the task behind it isn't opened");
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    // It was refused: it can be started again.
+    let why = types::Refusal::Changed("Somebody changed it.".into());
+    drawn.update(|s, tx| {
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why: why.clone() }, tx);
+    });
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_some());
+    // It was saved: an agent gets it soon.
+    let record = tracker::Record { revision: task.revision + 1, content, ..task };
+    drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(record.clone()))));
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+}
+
+#[test]
+fn a_report_is_asked_for_and_waited_for() {
+    let stage = crate::scenes::work(Look::dark());
+    let home = folder("Harbor");
+    let key = format!("update-{home}");
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    assert!(words(&mut drawn).contains("No report yet"));
+    assert!(drawn.find("update-/work/lighthouse").is_some() && drawn.find("update-/work/garden").is_none());
+    let ask = |drawn: &mut Runtime<Window>| {
+        click(drawn, &key);
+        settle(drawn);
+        assert_eq!(wanted_reports(&mut drawn.state), [Wanted { home: home.clone(), session: "ses_harbor".into() }]);
+        assert!(drawn.find(&key).is_none() && words(drawn).contains("Asked for a report"));
+        report_asked(&mut drawn.state, &home, "msg_asks".into());
+    };
+    ask(&mut drawn);
+    // It didn't get there.
+    let why = types::Refusal::Failed("The server is busy.".into());
+    let (session, message, text) = ("ses_harbor".to_owned(), "msg_asks".to_owned(), String::new());
+    let lost = Update::NotSent { session, message, text, files: Vec::new(), why };
+    assert!(is_ours(&drawn.state, &lost));
+    drawn.update(|s, tx| hear(s, &lost, tx));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("It couldn't be asked: The server is busy."));
+    ask(&mut drawn);
+    // Nobody answers.
+    drawn.update(|s, _| s.now += 11 * bits::MINUTE);
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("No report came."));
+    ask(&mut drawn);
+    // An older one that arrives late isn't the answer, and the new one is.
+    let report = |s: &Window, id: &str, ago: types::Time| {
+        let empty = || String::new();
+        let (project, now) = ("project_harbor".to_owned(), format!("The ropes, {id}."));
+        let report = tracker::Report { project, now, waits: empty(), next: empty() };
+        let made = tracker::sample(id, tracker::Author::User, s.now - ago, tracker::Content::Report(report));
+        tracker::Update::Record(Box::new(made))
+    };
+    for (id, ago, waits) in [("report_old", bits::MINUTE, true), ("report_new", 0, false)] {
+        let told = report(&drawn.state, id, ago);
+        drawn.update(|s, tx| {
+            s.hear_tracker(told.clone());
+            hear_tracker(s, &told, tx);
+        });
+        settle(&mut drawn);
+        assert_eq!(words(&mut drawn).contains("Asked for a report"), waits, "{id}");
+    }
+    assert!(words(&mut drawn).contains("The ropes, report_new.") && drawn.find(&key).is_some());
+}

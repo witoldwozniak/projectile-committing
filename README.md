@@ -12,6 +12,8 @@ What it does today:
 - **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
+  While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it

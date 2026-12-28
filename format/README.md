@@ -109,6 +109,10 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - Whoever makes a record chooses its `id`: the kind, `_`, and letters or digits, at most 128 characters in all. They
   should be at least 16 random ones, so that no two are the same. The tracker doesn't check that, and the examples are
   shorter.
+- The window makes the record of every project that it shows and the tracker doesn't know, with the state `active`. Its id is
+  `project_` and the first 16 hex digits of the SHA-256 of `directory`, letter by letter as the harness names the folder. So
+  two windows make the same record. Everybody else finds a project by `directory`, because an older record can have
+  another id. The window changes only its `name`, to the one in the harness. A folder that moved is another project.
 - `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
