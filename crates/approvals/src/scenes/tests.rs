@@ -112,14 +112,45 @@ fn a_frame_that_never_came_on_the_display_starts_no_time() {
 
 #[test]
 fn a_frame_from_before_a_change_does_not_count_for_what_changed() {
-    let mut stage = approval(Look::dark());
-    let before = stage.part.turn;
-    stage.part.unread();
-    stage.part.shown(before);
-    assert_eq!(stage.part.places[LIGHTHOUSE_COORDINATOR].since, None);
-    let now = stage.part.turn;
-    stage.part.shown(now);
-    assert!(stage.part.places[LIGHTHOUSE_COORDINATOR].since.is_some());
+    let mut part = approval(Look::dark()).part;
+    part.shown_for(TOO_SOON);
+    let since = |part: &State| part.places[LIGHTHOUSE_COORDINATOR].since;
+    let before = part.turn;
+    part.unread();
+    part.shown(before);
+    assert_eq!(since(&part), None);
+    part.shown(part.turn);
+    let first = since(&part);
+    assert!(first.is_some());
+    // It is still what the person saw first, whatever else changes elsewhere.
+    part.pass(TOO_SOON);
+    part.shown(part.turn + 1);
+    assert_eq!(since(&part), first);
+}
+
+#[test]
+fn what_stands_there_has_to_be_read_again_when_the_window_comes_back() {
+    let mut part = approval(Look::dark()).part;
+    part.focus(true);
+    part.shown_for(TOO_SOON);
+    part.focus(true);
+    assert!(part.settled_in(LIGHTHOUSE_COORDINATOR));
+    part.focus(false);
+    part.shown(part.turn);
+    part.pass(TOO_SOON);
+    part.focus(true);
+    assert!(!part.settled_in(LIGHTHOUSE_COORDINATOR));
+}
+
+#[test]
+fn after_the_click_that_brought_the_window_to_the_front_the_card_has_to_be_read() {
+    let mut drawn = host::draw(approval(Look::dark()), SIZE, draw);
+    drawn.state.part.shown_for(TOO_SOON);
+    assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    let key = format!("once-{}", first(&drawn.state));
+    host::click(&mut drawn, &key);
+    assert_eq!(answered(&drawn), []);
+    assert!(!drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
 }
 
 #[test]
