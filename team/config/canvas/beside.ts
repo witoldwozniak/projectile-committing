@@ -10,21 +10,21 @@ import { Refusal } from "./layout.ts"
 /** A page that needs more than this is not one to look at here. */
 const LARGEST = 32 * 1024 * 1024
 
-/** Words in the names of files and folders that hold secrets. */
+/** What a page without scripts can show. It has no use for anything else, so nothing else is handed out, whatever its name. */
+const SHOWS = /\.(html?|css|svg|png|jpe?g|gif|webp|avif|bmp|ico|woff2?|ttf|otf|mp4|webm|mp3|m4a|ogg|wav)$/i
+/** Words in the names of folders that hold secrets. "tokens" isn't one: a design has its colors in there. */
 const SECRET = new Set(
-	("env token tokens password passwords passwd pwd secret secrets credential credentials kubeconfig htpasswd wallet serviceaccount " +
-		"pem key pfx p12 kdbx keystore jks tfstate tfvars dump sql").split(" "),
+	"env password passwords passwd pwd secret secrets credential credentials kubeconfig htpasswd wallet serviceaccount pem key keys keystore dump".split(" "),
 )
-/** Not data: `tokens.css` has the colors of a design. */
-const LOOKS = /\.(css|scss|html?|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf)$/i
+/** The same for files that can be shown. "password-reset.html" is a page like any other. */
+const LISTS = new Set(["passwords", "secrets", "credentials"])
 
 /** Whether a file or a folder is named like something that holds a secret. A page can't ask, so in doubt it gets nothing. */
 function secret(name: string, last: boolean) {
-	if (name.startsWith(".") || /^id_(rsa|dsa|ecdsa|ed25519)/i.test(name)) return true
-	if (last && LOOKS.test(name)) return false
+	if (name.startsWith(".")) return true
 	// "clientSecret" and "client_secret" are the same two words.
 	const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/)
-	return words.some((word, at) => SECRET.has(word) || SECRET.has(word + (words[at + 1] ?? "")))
+	return words.some((word, at) => (last ? LISTS.has(word) : SECRET.has(word) || SECRET.has(word + (words[at + 1] ?? ""))))
 }
 
 /** Whether these rules let an agent read anything. */
@@ -36,6 +36,7 @@ function reads(rules: readonly Rule[]) {
 
 /** The content of `path`, or the reason why the page doesn't get it. `rules` has those of each agent. */
 export async function beside(directory: string, path: string, rules: () => Promise<readonly (readonly Rule[])[]>): Promise<Uint8Array> {
+	if (process.platform !== "linux") throw new Refusal("Files beside a page are given only by a server on Linux: only there it can tell which file it opened.")
 	const root = await realpath(directory)
 	const asked = await inside(directory, path)
 	// It waits for nothing, such as a pipe that somebody put there after the look above.
@@ -55,6 +56,7 @@ async function read(file: FileHandle, root: string, path: string, asked: string,
 	const own = relative(root, real)
 	const names = new Set([path, asked, own])
 	const no = () => new Refusal(`A page doesn't get ${JSON.stringify(path)}: agents may not read it, or its name says that it holds a secret.`)
+	if (![...names].every((name) => SHOWS.test(name))) throw new Refusal(`A page doesn't get ${JSON.stringify(path)}: it gets pages, styles, pictures, fonts, sound and films only.`)
 	for (const name of names) if (name.split("/").some((part, at, all) => secret(part, at === all.length - 1))) throw no()
 	// An agent that reads nothing at all, such as the one that writes titles, says nothing about this file.
 	const every = (await rules()).filter(reads)
@@ -68,7 +70,7 @@ async function read(file: FileHandle, root: string, path: string, asked: string,
 	if (every.some((rules) => forbids(rules))) throw no()
 
 	const is = await file.stat()
-	if (!is.isFile()) throw new Refusal(`${JSON.stringify(path)} is not a file.`)
+	if (!is.isFile()) throw new Refusal(`${JSON.stringify(path)} is not a file, once it was open.`)
 	if (is.size > LARGEST) throw new Refusal(`${JSON.stringify(path)} is too large for a page here.`)
 	return file.readFile()
 }

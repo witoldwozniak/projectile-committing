@@ -35,7 +35,7 @@ jobs:
             ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
       - run: cargo test --workspace --locked
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
@@ -84,6 +84,7 @@ jobs:
         working-directory: team
       - run: cargo test --package opencode --features live --test live --locked
       - run: cargo test --package delivery --features live --test live --locked
+      - run: cargo test --package pointing --features live --test live --locked
 
   # The editors that run in a browser: what is built in is what their sources make, and their tests with a real browser.
   editors:
@@ -137,7 +138,7 @@ jobs:
       # Blood needs the first, the test of a backup the second.
       - run: clang --version && sqlite3 --version
       - run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch && blood check && blood lint && blood test

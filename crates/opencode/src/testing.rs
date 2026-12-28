@@ -1,6 +1,7 @@
 //! Tests play the server with this: they say what comes in, and see what is asked of it. Nothing goes over a network.
 
 pub mod live;
+mod own;
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, channel};

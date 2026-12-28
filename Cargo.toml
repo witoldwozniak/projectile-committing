@@ -14,10 +14,12 @@ publish = false
 [workspace.dependencies]
 approvals = { path = "crates/approvals" }
 conversation = { path = "crates/conversation" }
+delivery = { path = "crates/delivery" }
 display = { path = "crates/display" }
 editors = { path = "crates/editors" }
 host = { path = "crates/host" }
 look = { path = "crates/look" }
+pointing = { path = "crates/pointing" }
 opencode = { path = "crates/opencode" }
 pdf = { path = "crates/pdf" }
 projects = { path = "crates/projects" }

@@ -10,7 +10,7 @@ use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, finder, icons, timeline, work};
+use crate::{Places, ProjectsHost, asks, finder, icons, notes, timeline, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -33,7 +33,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         reminders: places.reminders.or_else(|| reminders(s)),
         ..places
     };
-    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", cards(s))];
+    let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
+    let projects = cards(s).into_iter().chain(without).collect();
+    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", projects)];
     all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
     timeline::watch(s, bits::page(look, "home", all))
 }
@@ -64,7 +66,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
         let place = Place::Session(first.id.clone());
         waiting(s, key, store.home(&first.id), Some(format!("#{}", s.name(&first.id))), words, place)
     });
-    let mut rows: Vec<El> = requests.chain(used_up).collect();
+    let mut rows: Vec<El> = requests.chain(used_up).chain(notes::rows(s)).chain(asks::rows(s)).collect();
     let note = match store.waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),
@@ -169,7 +171,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
 
 // What the tracker knows
 
-fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
+pub fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
     let project = record.content.project().and_then(|id| s.store().records.get(id));
     match project.map(|record| &record.content) {
         Some(Content::Project(project)) => &project.name,
@@ -192,6 +194,13 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         if let Content::Task(task) = &record.content
             && let Some((order, words, color)) = place(task.state)
         {
+            // The plugin for tasks puts the session in once an agent has it.
+            let starts = task.state == TaskState::Working && task.session.is_none() || asks::starting(s, record);
+            let words = match starts {
+                _ if asks::left(s, record, task) && !asks::starting(s, record) => "nobody started it",
+                true => "is being started",
+                false => words,
+            };
             found.push((order, task.position, record, &**task, words, color));
         }
     }
@@ -209,7 +218,9 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
             .child(look::badge(look, project_of(s, record)))
             .child(spacer())
-            .child(rune::text(words).font(text::SMALL).color(color).nowrap());
+            .child(rune::text(words).font(text::SMALL).color(color).nowrap())
+            // One that waits for the user's word has its button above, beside what it gives.
+            .children(asks::start(s, record, task).filter(|_| task.state != TaskState::NeedsUser));
         match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => row,
@@ -229,7 +240,10 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
         newest.retain(|known| known.content.project() != record.content.project());
         newest.insert(0, record);
     }
-    if newest.is_empty() {
+    let mut without = asks::can_report(s);
+    let can = without.clone();
+    without.retain(|home| !newest.iter().any(|record| asks::home_of(s, record) == Some(home)));
+    if newest.is_empty() && without.is_empty() {
         return None;
     }
     let cards = newest.into_iter().filter_map(|record| {
@@ -245,7 +259,9 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             .items_center()
             .gap(space::S)
             .child(look::badge(look, project_of(s, record)))
-            .child(bits::note(look, bits::ago(s.now(), record.made.at)));
+            .child(bits::note(look, bits::ago(s.now(), record.made.at)))
+            .child(spacer())
+            .children(asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::update_now(s, home)));
         let parts = [
             part("Now", &report.now, look.muted),
             part("Waits for you", &report.waits, look.waits),
@@ -254,7 +270,19 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
         let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);
         Some(card.child(head).children(parts.into_iter().flatten()))
     });
-    Some(col().w_full().gap(space::XS).children(cards))
+    let without = without.into_iter().map(|home| {
+        let name = s.store().projects.name(home);
+        card(look).key(format!("no-report-{home}")).padding(space::M).child(
+            row()
+                .items_center()
+                .gap(space::S)
+                .child(look::badge(look, name))
+                .child(bits::note(look, "No report yet"))
+                .child(spacer())
+                .child(asks::update_now(s, home)),
+        )
+    });
+    Some(col().w_full().gap(space::XS).children(cards).children(without))
 }
 
 /// What [`finder::edits`] gives.

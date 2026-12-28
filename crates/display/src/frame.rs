@@ -11,7 +11,7 @@ use types::agents::Since;
 use types::{Command, Item};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, changes, files, folder, term, web};
+use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -100,6 +100,12 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .child(place(part(0, first).key("side-0"), 0.0, left))
         .child(right.transition(motion::arrive()))
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+}
+
+/// Something about what is shown that it doesn't show by itself.
+pub fn told(look: &Look, words: &str) -> El {
+    let line = row().role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.raised);
+    line.child(rune::text(words.to_owned()).font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
 }
 
 /// Something about what is shown below, which the user should know before they trust it.
@@ -240,14 +246,16 @@ pub fn name_of(item: &Item) -> String {
 /// What a tab, or the dialog without one, shows.
 fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item) -> El {
     let directory = s.directory(session).unwrap_or_default();
-    match item {
+    let content = match item {
         Item::File { path, .. } => files::view(s, session, tab, &(directory, path.clone())),
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
-        Item::Changes { since } => changes::view(s, session, &(directory, *since)),
+        Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
-    }
+        Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
+    };
+    shown::placed::<H>(content, shown::key(session, tab))
 }
 
 /// What stands on the tab of `item`.
@@ -258,7 +266,8 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         Item::Folder { path } if path.is_empty() => "Files".to_owned(),
         Item::Folder { path } => last(path),
         Item::Changes { since } => {
-            let counts = s.display().changes.counts(&(s.directory(session).unwrap_or_default(), *since));
+            let counts =
+                s.display().changes.counts(&changes::Id::Since(s.directory(session).unwrap_or_default(), *since));
             counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
         }
         Item::Web { address, .. } => {
@@ -268,6 +277,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         }
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Asked { path, .. } => last(path),
     }
 }
 

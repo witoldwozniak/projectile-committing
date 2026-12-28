@@ -438,6 +438,35 @@ fn wide_tables_scroll_sideways() {
 }
 
 #[test]
+fn long_lines_of_code_in_a_document_scroll_to_their_end() {
+    let line = (1..=60).map(|at| format!("step_{at}")).collect::<Vec<_>>().join(" + ");
+    let mut stage = one(Look::dark(), a("docs/guide.md"));
+    arrives(&mut stage, "docs/guide.md", format!("```rust\n{line}\n```\n").as_bytes(), "2");
+    let mut page = drawn(stage, LONE);
+    let across = |page: &Runtime<Window>| {
+        let tree = page.accessibility_tree();
+        let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+        let above: HashMap<_, _> =
+            tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label().or(node.value()).is_some_and(|words| words.contains("step_60")))
+            .expect("it is drawn");
+        let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+        node.bounds().unwrap().x1 + around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[4])).sum::<f64>()
+    };
+    let width = f64::from(LONE.0);
+    assert!(across(&page) > width, "the line is longer than the display");
+    for _ in 0..60 {
+        page.wheel_xy(300.0, 118.0, -200.0, 0.0);
+        page.frame(1.0 / 60.0);
+    }
+    (0..30).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(across(&page) < width, "its end is at {}", across(&page));
+}
+
+#[test]
 fn a_narrow_page_keeps_its_reason_whole() {
     for (width, below) in [(460.0, true), (740.0, false)] {
         let page = drawn(project_page(Look::dark()), (width, 700.0));
@@ -488,12 +517,25 @@ fn addresses_are_kept_without_what_lets_somebody_in() {
         "c%6Fde",
         "user[password]",
         "X-Amz-Signature",
+        "sessionid",
+        "ASP.NET_SessionId",
+        "clientsecret",
+        "client_secret",
+        "passcode",
+        "pin",
+        "credentials",
+        "passphrase",
+        "code_verifier",
+        "invite",
     ] {
         for before in ["a?", "a?page=2&", "a#", "a;", "a#/b?"] {
             assert_eq!(kept(&format!("{before}{name}=1")), None, "{before}{name}");
         }
     }
     assert_eq!(kept("a;jsessionid=1?page=2"), None);
+    assert_eq!(kept("a?next=%2Fin%3Ftoken%3D1&page=2").as_deref(), Some("https://example.org/a?page=2"));
+    let named = without_secrets("https://me:lamp@example.org/@keeper?page=2");
+    assert_eq!(named.as_deref(), Some("https://example.org/@keeper?page=2"));
     assert_eq!(kept("a?%zz=1"), None, "it can't be read");
 }
 
@@ -521,6 +563,201 @@ fn undo_goes_back_to_the_file_as_it_was_opened_and_no_further() {
     assert_eq!(text(&page), opened);
 }
 
+#[test]
+fn what_a_request_would_change_is_shown_and_stays_after_the_answer() {
+    let asked = |s: &Window| {
+        let asks = s.done.iter().filter(|done| matches!(done, Done::Sent(Command::AskedChange { .. })));
+        asks.count()
+    };
+    let mut page = drawn(asked_change(Look::dark()), LONE);
+    assert!(words(&mut page).contains("lamp.rs") && words(&mut page).contains("from_secs(12)"));
+    // Nothing of it is asked for again: not after a while, and not with a new connection, when nobody may know it any more.
+    let once = asked(&page.state);
+    page.update(|s, tx| {
+        hear(s, &Update::Connected, tx);
+        poll(s, tx);
+    });
+    assert_eq!((once, asked(&page.state)), (1, 1));
+    assert!(words(&mut page).contains("No longer waits for an answer"), "no such request is known");
+    // The tab closes, and it isn't kept.
+    let is_here = |s: &Window| {
+        s.part.changes.counts(&changes::Id::Asked("per_first_lamp".into(), "src/lamp.rs".into())).is_some()
+    };
+    assert!(is_here(&page.state));
+    page.update(|s, tx| {
+        let empty = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": []});
+        s.part.canvases.changed(ROOT, &empty).unwrap();
+        poll(s, tx);
+    });
+    assert!(!is_here(&page.state));
+}
+
+#[test]
+fn a_change_says_that_somebody_waits_for_the_answer() {
+    let mut stage = asked_change(Look::dark());
+    let request = types::Request {
+        id: "per_first_lamp".into(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval::default()),
+    };
+    stage.store.apply(Update::Asked(request));
+    assert!(words(&mut drawn(stage, LONE)).contains("Waits for your answer"));
+}
+
+#[test]
+fn a_change_that_nobody_knows_any_more_says_why() {
+    let item = Item::Asked { request: "per_gone".into(), path: "a.md".into() };
+    let mut stage = one(Look::dark(), item);
+    let ticket = stage.done.iter().position(|done| matches!(done, Done::Sent(Command::AskedChange { .. })));
+    let ticket = Ticket(ticket.expect("it is asked for") as u64 + 1);
+    let why = Refusal::Failed("This request was answered already.".into());
+    hear(&mut stage, &Update::Refused { ticket, why }, &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    let says = words(&mut page);
+    assert!(says.contains("can't be shown") && says.contains("was answered already"), "{says}");
+}
+
+#[test]
+fn a_change_stays_while_only_the_dialog_has_it() {
+    let mut stage = asked_change(Look::dark());
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let empty = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": []});
+    stage.part.canvases.changed(ROOT, &empty).unwrap();
+    poll(&mut stage, &mut Tx::default());
+    let waits = |s: &Window| s.part.asked.values().any(|asked| matches!(asked, Asked::Changes(changes::Id::Asked(..))));
+    assert!(!waits(&stage), "the answer named itself, and nothing waits for its ticket");
+    assert!(words(&mut drawn(stage, LONE)).contains("from_secs(12)"));
+}
+
+#[test]
+fn a_move_is_told_by_what_the_server_sends() {
+    let folder = "/work/lighthouse";
+    let request = types::Request {
+        id: "per_first_lamp".into(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval::default()),
+    };
+    for (old, says) in [("src/old.rs", true), ("src/lamp.rs", false)] {
+        let mut stage = asked_change(Look::dark());
+        stage.store.apply(Update::Asked(request.clone()));
+        let patch = format!("Index: {folder}/{old}\n===\n--- {folder}/{old}\n+++ {folder}/{old}\n{HUNKS}");
+        let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+        hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+        let words = words(&mut drawn(stage, LONE));
+        assert_eq!(words.contains("src/old.rs goes away"), says, "{words}");
+        assert_eq!(words.contains("The file moves") || words.contains("its heading names"), says, "{words}");
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_told_above_the_change() {
+    let mut page = asked_with(&format!("{HUNKS}rm -rf docs\n"), LONE);
+    assert!(words(&mut page).contains("A part of this change can't be read here"));
+}
+
+#[test]
+fn a_long_path_stands_there_whole() {
+    let path = format!("{}lamp.rs", "a_long_folder/".repeat(12));
+    let item = Item::Asked { request: "per_1".into(), path: path.clone() };
+    let mut stage = one(Look::dark(), item);
+    let asked = Update::AskedChange { request: "per_1".into(), path, patch: HUNKS.into() };
+    hear(&mut stage, &asked, &mut Tx::default());
+    let page = drawn(stage, (480.0, 600.0));
+    let (right, _, height) = edges(&page, "a_long_folder/a_long_folder/");
+    assert!(right <= 480.0 && height > 30.0, "{right} {height}");
+}
+
+/// Shows the change `patch` in a display of this size.
+fn asked_with(patch: &str, size: (f32, f32)) -> Runtime<Window> {
+    let mut stage = asked_change(Look::dark());
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    hear(&mut stage, &Update::AskedChange { request, path, patch: patch.into() }, &mut Tx::default());
+    let mut page = drawn(stage, size);
+    (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    page
+}
+
+/// The right and the lower edge in the window of the text with `words`, and how high it is.
+fn edges(page: &Runtime<Window>, words: &str) -> (f64, f64, f64) {
+    let tree = page.accessibility_tree();
+    let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+    let above: HashMap<_, _> =
+        tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+    let mut texts = tree.nodes.iter().filter(|(_, node)| node.children().is_empty());
+    let shows = texts.find(|(_, node)| node.label().or(node.value()).is_some_and(|text| text.contains(words)));
+    let (id, node) = shows.unwrap_or_else(|| panic!("{words} is drawn"));
+    let around: Vec<_> = std::iter::successors(Some(id), |id| above.get(id).copied()).collect();
+    let moved = |at: usize| around.iter().filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[at])).sum::<f64>();
+    let bounds = node.bounds().expect("it has a place");
+    (bounds.x1 + moved(4), bounds.y1 + moved(5), bounds.y1 - bounds.y0)
+}
+
+#[test]
+fn no_part_of_a_line_is_out_of_sight() {
+    for width in [320.0, 480.0, 900.0] {
+        // Far to the right, and behind something without a place to break the line.
+        let unbroken = [("x".repeat(200), 200.0), ("/".repeat(200), 200.0), ("漢".repeat(150), 150.0)];
+        for (between, letters) in unbroken.into_iter().chain([(" ".repeat(200), 0.0), ("\t".repeat(80), 0.0)]) {
+            let page = asked_with(&format!("@@ -1 +1 @@\n-a\n+echo new{between};rm -rf ~/work\n"), (width, 600.0));
+            let (right, _, height) = edges(&page, "rm -rf");
+            assert!(right <= f64::from(width) + 1.0, "at {width}: it ends at {right}");
+            // A word that is cut at the edge takes less room than its letters need.
+            let rows = (letters * 7.0 / f64::from(width)).floor().max(1.0);
+            assert!(height >= rows * 18.0, "at {width}: {height} high for {rows} rows of {between}");
+        }
+    }
+}
+
+#[test]
+fn large_line_numbers_take_their_room() {
+    // Whatever the length of the word, Rune draws it only where it has room for it.
+    for (line, width) in [(9, 480.0), (50_000, 480.0), (5_000_000, 480.0), (5_000_000, 700.0)] {
+        for letters in 30..90 {
+            let mut page =
+                asked_with(&format!("@@ -{line} +{line} @@\n-a\n+{}\n", "x".repeat(letters)), (width, 400.0));
+            let gutter = 2.0 * 8.0 * f64::from(line.to_string().len() as u32) + 30.0;
+            let (_, _, height) = edges(&page, &"x".repeat(letters));
+            let fits = gutter + letters as f64 * 7.8 <= f64::from(width);
+            // Ours has the sign behind the number, and breaks where it must.
+            let ours = words(&mut page).lines().any(|words| words == format!("{line} +"));
+            assert!(fits || height > 30.0 || ours, "{letters} letters in line {line} at {width}");
+        }
+    }
+}
+
+#[test]
+fn a_line_that_rune_would_cut_is_whole_or_says_so() {
+    let line = "let a = 1; ".repeat(800);
+    let mut page = asked_with(&format!("@@ -1 +1 @@\n-a\n+{line}the end\n"), LONE);
+    assert!(words(&mut page).contains("the end"));
+    for _ in 0..80 {
+        page.wheel(300.0, 400.0, -200.0);
+        page.frame(1.0 / 60.0);
+    }
+    (0..40).for_each(|_| _ = page.frame(1.0 / 60.0));
+    assert!(edges(&page, "the end").1 <= f64::from(LONE.1), "it can be reached");
+    let mut page = asked_with(&format!("@@ -1 +1 @@\n-a\n+{}the end\n", line.repeat(4)), LONE);
+    let says = words(&mut page);
+    assert!(says.contains("One line is too long to be shown whole") && says.contains("more characters of this line"));
+}
+
+#[test]
+fn a_very_large_change_draws_what_is_on_screen() {
+    let lines: String = (1..=60_000).map(|at| format!("+const STEP_{at}: u32 = {at};\n")).collect();
+    let mut stage = asked_change(Look::dark());
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    let patch = format!("@@ -0,0 +1,60000 @@\n{lines}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    page.wheel(300.0, 400.0, -2000.0);
+    (0..10).for_each(|_| _ = page.frame(1.0 / 60.0));
+    let drawn = words(&mut page).matches("const STEP_").count();
+    assert!((10..1_000).contains(&drawn), "{drawn} lines");
+}
+
 /// Every view of something long gets to its end, by the wheel alone.
 #[test]
 fn each_kind_of_long_thing_scrolls_to_its_end() {
@@ -536,7 +773,7 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
             removed: 0,
             patch: Some(patch),
         };
-        s.part.changes.arrived(&("/work/lighthouse".into(), Since::LastCommit), &[change]);
+        s.part.changes.arrived(&changes::Id::Since("/work/lighthouse".into(), Since::LastCommit), &[change]);
     };
     let folder_of = |s: &mut Window| {
         let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
@@ -856,7 +1093,7 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     let mut stage = one(Look::dark(), changes());
     let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
     let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
-    stage.part.changes.arrived(&("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    stage.part.changes.arrived(&changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
     let mut drawn = drawn(stage, (480.0, 700.0));
     let says = words(&mut drawn);
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
@@ -1490,4 +1727,245 @@ mod browser {
         click(&mut whole, "web-again");
         until(&mut whole, "the first page again", |title| title == "on", |_| ());
     }
+}
+
+// The record of what was on screen
+
+/// A window that goes on like the real one: it looks at its state before each frame.
+fn runs(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = host::draw(stage, size, draw);
+    (0..3).for_each(|_| next(&mut drawn));
+    drawn
+}
+
+fn next(drawn: &mut Runtime<Window>) {
+    drawn.update(|s, tx| {
+        s.clock += 1.0;
+        s.now += 1000;
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+}
+
+/// What was on screen last, as far as it is written down.
+fn last(drawn: &Runtime<Window>) -> pointing::Shown {
+    let now = drawn.state.now;
+    let all = record(&drawn.state.part).between(now, now).expect("something is written down");
+    all.last().expect("between begins with one").clone()
+}
+
+fn lines(shown: &pointing::Shown) -> (&str, &[pointing::Row]) {
+    let of = |view: &'_ pointing::View| matches!(view.what, pointing::What::Lines { .. });
+    match &shown.views.iter().find(|view| of(view)).expect("a text is there").what {
+        pointing::What::Lines { path, rows, .. } => (path, rows),
+        _ => unreachable!("it was looked for"),
+    }
+}
+
+#[test]
+fn the_lines_of_code_are_written_down_where_they_are_drawn() {
+    let drawn = runs(split(Look::dark()), (1240.0, 760.0));
+    let shown = last(&drawn);
+    assert_eq!((shown.views.len(), &*shown.directory), (2, "/work/lighthouse"));
+    assert!(matches!(&shown.views[0].what, pointing::What::File { path } if path == "docs/guide.md"));
+    let (path, rows) = lines(&shown);
+    assert_eq!((path, rows[0].line, rows.len()), ("src/lamp.rs", 1, 27));
+    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 188.
+    let middle = (rows[5].top + rows[5].bottom) / 2.0;
+    assert!((middle - 188.0).abs() < 2.0, "{middle}");
+    assert!((rows[5].bottom - rows[5].top - 19.0).abs() < 0.5);
+    let pointing::What::Lines { words, .. } = &shown.views[1].what else { panic!() };
+    assert_eq!(words.lines().nth(5), Some("const TURN: Duration = Duration::from_secs(12);"));
+}
+
+#[test]
+fn a_scroll_and_another_tab_are_written_down_with_the_frame_that_showed_them() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let before = lines(&last(&drawn)).1.to_vec();
+    assert!(before.len() < 27, "only what is to be seen");
+    let since = drawn.state.now;
+    drawn.wheel(300.0, 200.0, -190.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    // Nobody looks at the window for a minute, and then something is drawn again.
+    drawn.state.now += 60_000;
+    next(&mut drawn);
+    let shown = last(&drawn);
+    let (_, after) = lines(&shown);
+    assert!(after[0].line > before[0].line + 5, "{after:?}");
+    assert!(shown.at <= since, "it counts from when it was drawn, not from when that was found out");
+
+    drawn.update(|s, _| s.part.canvases.open(ROOT, "1"));
+    // One frame draws it, the next hears where it is, and one more writes it down.
+    (0..3).for_each(|_| next(&mut drawn));
+    assert!(matches!(last(&drawn).views[..], [pointing::View { what: pointing::What::Changes, .. }]));
+}
+
+#[test]
+fn the_same_file_in_the_dialog_leaves_the_place_of_the_one_in_the_tab() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let scroll = |drawn: &mut Runtime<Window>, by: f32| {
+        drawn.wheel(300.0, 200.0, by);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(drawn));
+    };
+    scroll(&mut drawn, -190.0);
+    let before = lines(&last(&drawn)).1.to_vec();
+    drawn.update(|s, tx| show(s, ROOT, a("src/lamp.rs"), Beside::Over, tx));
+    (0..5).for_each(|_| next(&mut drawn));
+    scroll(&mut drawn, -57.0);
+    assert_ne!(lines(&last(&drawn)).1, before, "the dialog stands elsewhere");
+    drawn.state.part.over = None;
+    (0..10).for_each(|_| next(&mut drawn));
+    assert_eq!(lines(&last(&drawn)).1, before);
+}
+
+#[test]
+fn lines_that_were_named_in_a_tab_and_in_the_dialog_are_each_gone_to_once() {
+    let named = |lines| Item::File { path: "src/lamp.rs".into(), lines: Some(lines) };
+    let mut drawn = runs(one(Look::dark(), named((23, 24))), (740.0, 300.0));
+    let first = |drawn: &Runtime<Window>| lines(&last(drawn)).1[0].line;
+    let goes = |drawn: &mut Runtime<Window>, to: (u32, u32)| {
+        drawn.update(|s, tx| show(s, ROOT, named(to), Beside::Over, tx));
+        (0..5).for_each(|_| next(drawn));
+    };
+    goes(&mut drawn, (22, 22));
+    let there = first(&drawn);
+    assert!(there > 5, "the dialog goes to its own lines: {there}");
+    drawn.wheel(300.0, 200.0, 900.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..5).for_each(|_| next(&mut drawn));
+    assert_eq!(first(&drawn), 1, "it stays where the wheel left it");
+    // Another link to the same file.
+    drawn.state.part.over = None;
+    (0..3).for_each(|_| next(&mut drawn));
+    goes(&mut drawn, (22, 22));
+    assert_eq!(first(&drawn), there);
+}
+
+#[test]
+fn the_same_file_in_another_conversation_has_a_place_of_its_own() {
+    fn draw_here(s: &Window, _: &mut Cx<Window>) -> El {
+        let here = s.here().unwrap();
+        view(s, &here)
+    }
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let mut session = stage.store.session(ROOT).unwrap().clone();
+    session.id = "ses_other".into();
+    stage.hear(Update::Session(Box::new(session)));
+    let tab = json!({"id": "0", "item": a("src/lamp.rs"), "by": "agent", "shown": 1});
+    let canvas = json!({"revision": 1, "next": 1, "front": 0, "ratio": 0.5, "sides": [{"open": "0", "tabs": [tab]}]});
+    let shows = Update::Display { ticket: None, session: "ses_other".into(), answer: Ok(canvas) };
+    hear(&mut stage, &shows, &mut Tx::default());
+    let mut drawn = host::draw(stage, (740.0, 300.0), draw_here);
+    (0..3).for_each(|_| next(&mut drawn));
+    let top = lines(&last(&drawn)).1.to_vec();
+    drawn.wheel(300.0, 200.0, -190.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..3).for_each(|_| next(&mut drawn));
+    let scrolled = lines(&last(&drawn)).1.to_vec();
+    assert_ne!(scrolled, top);
+    // What is written down is always what is drawn: where the text really stands is asked of the frame.
+    for session in ["ses_other", ROOT] {
+        drawn.state.place = Place::Session(session.into());
+        (0..5).for_each(|_| next(&mut drawn));
+        let written = lines(&last(&drawn)).1.to_vec();
+        drawn.wheel(300.0, 200.0, -1.0);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(&mut drawn));
+        let moved = lines(&last(&drawn)).1.to_vec();
+        assert!(moved[0].line.abs_diff(written[0].line) <= 1, "{session}: {:?} {:?}", written[0], moved[0]);
+    }
+}
+
+#[test]
+fn a_change_that_comes_before_the_next_frame_does_not_change_what_was_seen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let theirs = kind::base64(LAMP.replace("//! The lamp", "//! Something new\n//! The lamp").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    let since = drawn.state.now;
+    drawn.state.part.files.arrived(&id("src/lamp.rs"), &file, "2", false, std::sync::Arc::new(|| {}));
+    next(&mut drawn);
+    let words = |shown: &pointing::Shown| match &shown.views[0].what {
+        pointing::What::Lines { words, version, .. } => (words.lines().next().unwrap().to_owned(), *version),
+        _ => panic!(),
+    };
+    let before = last(&drawn);
+    assert!(before.at <= since);
+    assert_eq!(words(&before).0, "//! The lamp at the top of the lighthouse.");
+    (0..3).for_each(|_| next(&mut drawn));
+    let after = last(&drawn);
+    assert_eq!(words(&after).0, "//! Something new");
+    assert_ne!(words(&before).1, words(&after).1);
+}
+
+#[test]
+fn typing_into_a_large_file_makes_the_record_no_larger_than_what_is_on_screen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let large = format!("{}{}", "x".repeat(5000), "\nlet tide = 1;".repeat(80_000));
+    for letters in 0..20 {
+        files::typed(&mut drawn.state, &id("src/lamp.rs"), &format!("{letters}{large}"));
+        next(&mut drawn);
+    }
+    let all = record(&drawn.state.part).between(drawn.state.now - 15_000, drawn.state.now).unwrap();
+    let sizes: Vec<usize> = all
+        .flat_map(|shown| &shown.views)
+        .map(|view| match &view.what {
+            pointing::What::Lines { words, rows, .. } => words.len() + std::mem::size_of_val(&rows[..]),
+            _ => 0,
+        })
+        .collect();
+    assert!(sizes.len() > 10, "each letter is another text");
+    assert!(sizes.iter().all(|size| *size < 2000), "{sizes:?}");
+}
+
+#[test]
+fn what_lies_over_the_display_hides_it_from_the_record() {
+    let mut drawn = runs(dialog(Look::dark()), (1240.0, 760.0));
+    let shown = last(&drawn);
+    let [pointing::View { what: pointing::What::File { path }, rect }] = &shown.views[..] else { panic!() };
+    assert_eq!(path, "docs/rooms.csv");
+    assert!(rect[0] > 100.0 && rect[2] < 930.0, "only the dialog: {rect:?}");
+    drawn.state.kept.insert("covered".into(), true.into());
+    next(&mut drawn);
+    assert!(last(&drawn).views.is_empty());
+}
+
+#[test]
+fn the_address_of_a_page_of_the_users_own_is_not_in_the_record() {
+    let mut stage = one(Look::dark(), a("docs/guide.md"));
+    let page = Item::Web { address: "https://bank.example/me".into(), profile: Profile::User };
+    show(&mut stage, ROOT, page, Beside::Tab, &mut Tx::default());
+    let Some(Done::Sent(Command::Display { input, .. })) = stage.done.last().cloned() else { panic!() };
+    let canvas = json!({"revision": 9, "next": 9, "front": 0, "ratio": 0.5,
+        "sides": [{"open": "8", "tabs": [{"id": "8", "item": input["item"], "by": "user", "shown": 1}]}]});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let shown = last(&runs(stage, LONE));
+    assert!(matches!(shown.views[..], [pointing::View { what: pointing::What::Page { address: None }, .. }]));
+}
+
+#[test]
+fn a_picture_is_written_down_where_it_is_and_not_the_room_around_it() {
+    let shown = last(&runs(picture(Look::dark()), LONE));
+    let [pointing::View { what: pointing::What::Picture { path }, rect: [_, _, width, height] }] = &shown.views[..]
+    else {
+        panic!("{}", shown.views.len())
+    };
+    assert_eq!(path, "docs/map.svg");
+    let drawn = include_str!("scenes/map.svg");
+    let side = |name: &str| {
+        let from = drawn.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        drawn[from..].split('"').next().unwrap().parse::<f32>().unwrap()
+    };
+    assert!((width / height - side("width") / side("height")).abs() < 0.01, "{width} by {height}");
+}
+
+#[test]
+fn code_that_is_longer_than_its_room_scrolls_and_goes_to_the_lines_an_agent_named() {
+    let named = Item::File { path: "src/lamp.rs".into(), lines: Some((23, 24)) };
+    let mut drawn = drawn(one(Look::dark(), named), (740.0, 300.0));
+    assert!(drawn.find("file-0-src/lamp.rs/scroll").is_some(), "there is something to scroll");
+    (0..3).for_each(|_| next(&mut drawn));
+    let shown = last(&drawn);
+    let (_, rows) = lines(&shown);
+    assert!(rows.iter().any(|row| row.line == 23), "{rows:?}");
 }

@@ -57,13 +57,21 @@ pub struct Versions {
     /// The question that wasn't answered yet.
     asked: Option<Ticket>,
     /// An answer that wasn't kept yet.
-    came: Option<types::Versions>,
+    came: Option<(types::Versions, bool)>,
+    /// The program that delivers to agents looks for them, so this window doesn't.
+    delivers: bool,
+    /// Nothing that can wait is looked for: the screen is locked, or the computer saves power.
+    rests: bool,
+    /// The last look found no newest version of anything, as without a network.
+    empty: bool,
     /// Why the last look failed.
     refused: Option<String>,
 }
 
 /// How often the app looks for updates by itself.
 const LOOKS: Time = bits::DAY;
+/// The same after a look that found nothing or failed.
+const SOONER: Time = bits::HOUR;
 /// How long a new model is news. Opening the page doesn't end that: it stands at the very bottom.
 const NEWS: Time = 7 * bits::DAY;
 
@@ -86,7 +94,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
         // What was asked before the connection was lost gets no answer any more.
         Update::Connected => (versions.connected, versions.asked) = (true, None),
         Update::Versions(found) => {
-            (versions.came, versions.asked, versions.refused) = (Some(found.clone()), None, None);
+            (versions.came, versions.asked, versions.refused) = (Some((found.clone(), true)), None, None);
         }
         Update::Refused { ticket, why } if versions.asked == Some(*ticket) => {
             (versions.asked, versions.refused) = (None, Some(why.words().to_owned()));
@@ -95,11 +103,33 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     }
 }
 
+/// Whether the program that delivers to agents is there. It looks for versions for every window, and the harness tells a new
+/// model only to whoever asks first.
+pub fn delivers<H: ProjectsHost>(s: &mut H, there: bool) {
+    s.projects_mut().versions.delivers = there;
+}
+
+/// That program found these. `now`: just now, and not before this window came.
+pub fn delivered<H: ProjectsHost>(s: &mut H, found: types::Versions, now: bool) {
+    s.projects_mut().versions.came = Some((found, now));
+}
+
+/// Whether to look for nothing that can wait.
+pub fn rest<H: ProjectsHost>(s: &mut H, rests: bool) {
+    s.projects_mut().versions.rests = rests;
+}
+
+pub fn rests<H: ProjectsHost>(s: &H) -> bool {
+    s.projects().versions.rests
+}
+
 /// When to look next. A time that is still to come, from a clock that was wrong, counts for nothing.
 fn due<H: ProjectsHost>(s: &H) -> Time {
     let (now, versions) = (s.now(), &s.projects().versions);
-    let last = [Some(s.projects().kept().updates.at), versions.tried].into_iter().flatten().filter(|at| *at <= now);
-    last.max().unwrap_or(0) + LOOKS
+    let past = |at: Time| if at <= now { at } else { 0 };
+    let again = if versions.empty || versions.refused.is_some() { SOONER } else { LOOKS };
+    let tried = versions.tried.map_or(0, |at| past(at) + again);
+    tried.max(past(s.projects().kept().updates.at) + LOOKS)
 }
 
 /// Keeps what was found, and looks for updates once a day, when the user wants that and is at the window. Returns whether
@@ -108,20 +138,34 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.now();
     let came = s.projects_mut().versions.came.take();
     let changed = came.is_some();
-    if let Some(found) = came {
+    if let Some((found, just_now)) = came {
+        let empty = found.programs.iter().all(|one| one.newest.is_none());
+        s.projects_mut().versions.empty = empty;
         keep(s, |kept| {
             let updates = &mut kept.updates;
-            updates.at = now;
-            let programs = found.programs.into_iter();
-            updates.programs =
-                programs.map(|one| (one.program, Program { installed: one.installed, newest: one.newest })).collect();
-            updates.models.retain(|_, at| now - *at < NEWS);
-            for model in found.models {
-                updates.models.entry(format!("{}/{}", model.provider, model.id)).or_insert(now);
+            // Nobody says when an older one was found, and one that found nothing doesn't count.
+            if !empty && (just_now || updates.at == 0) {
+                updates.at = now;
+            }
+            let before = std::mem::take(&mut updates.programs);
+            let programs = found.programs.into_iter().map(|one| {
+                // Without a network the newest that was known still is.
+                let newest = one.newest.or_else(|| before.get(&one.program)?.newest.clone());
+                (one.program, Program { installed: one.installed, newest })
+            });
+            updates.programs = programs.collect();
+            // One that is told again stays as it is, so that it isn't news twice.
+            let told: Vec<String> =
+                found.models.iter().map(|model| format!("{}/{}", model.provider, model.id)).collect();
+            updates.models.retain(|model, at| told.contains(model) || now - *at < NEWS);
+            for model in told {
+                updates.models.entry(model).or_insert(now);
             }
         });
     }
-    if !(s.projects().versions.connected && s.settings().look_for_updates && s.focused()) {
+    let versions = &s.projects().versions;
+    let looks = versions.connected && !versions.delivers && !versions.rests;
+    if !(looks && s.settings().look_for_updates && s.focused()) {
         return changed;
     }
     if now >= due(s) {

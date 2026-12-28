@@ -17,7 +17,7 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part, tools};
+use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -71,6 +71,7 @@ pub struct App {
     pub approvals: approvals::Part,
     pub projects: projects::Part,
     pub display: display::Part,
+    pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub clock: f64,
     tracker_there: Tracked,
@@ -136,6 +137,7 @@ impl App {
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
             display: display::Part::default(),
+            pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
             page,
@@ -169,7 +171,12 @@ impl App {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
+        match delivery::files::data() {
+            Ok(folder) => self.projects.delivery.connect(folder, projects::delivery::PATIENCE, waker.clone()),
+            Err(problem) => self.say(problem),
+        }
         self.attach(waker);
+        pointing::connect(self);
     }
 
     /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until
@@ -195,7 +202,7 @@ impl App {
                 told
             }
         };
-        if let Some(told) = told {
+        if let Some(told) = told.filter(|_| !projects::records::says_itself(self, update)) {
             self.problem = Some(told);
         }
     }
@@ -275,6 +282,7 @@ impl App {
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
+        changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
@@ -370,6 +378,9 @@ impl App {
             }
             Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
+        }
+        if projects::is_ours(self, update) {
+            return projects::hear(self, update, tx);
         }
         conversation::hear(self, update, tx);
         text_box_part::hear(self, update, tx);
@@ -562,6 +573,7 @@ impl App {
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
         display::forget(self, session);
+        pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
@@ -656,14 +668,9 @@ impl App {
     pub fn trouble(&self) -> Vec<String> {
         let missed = self.tracker_there == Tracked::Missed;
         let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
-        self.store
-            .offline
-            .iter()
-            .chain(&self.store.trouble)
-            .cloned()
-            .chain(tracker)
-            .chain(self.tools.trouble())
-            .collect()
+        let delivery = projects::delivery::trouble(self, tracker.is_some());
+        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
+        harness.chain(tracker).chain(delivery).chain(self.tools.trouble()).collect()
     }
 
     /// Everything to say above the text box.

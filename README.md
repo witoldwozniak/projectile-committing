@@ -12,6 +12,10 @@ What it does today:
 - **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
+  While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
+  the second time stands under "Waits for you" beside what it gives.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
@@ -35,6 +39,9 @@ What it does today:
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
+  the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
+  the message, and nothing is sent before you send that.
 - **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
   channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
   the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
@@ -42,6 +49,10 @@ What it does today:
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+- **Notes.** While the program that [delivers to agents](crates/delivery/README.md) runs, small notes in the window say
+  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
+  waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
+  reactions, replies and the like reach no agent.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
@@ -94,6 +105,9 @@ plugin's folder in the server's `opencode.json`:
 
 ## Known limits
 
+- On Linux, what you mark in a recording of Hex comes without the file and line, because Hex doesn't say which window it
+  recorded or where in it the marks are. The agent gets the marked picture and the words
+  ([what Hex would have to say](crates/pointing/README.md)).
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
@@ -127,11 +141,12 @@ plugin's folder in the server's `opencode.json`:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
 cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
+cargo test -p pointing --features live --test live --locked   # the same, with a capture of the screen
 cd team && bun run check
 ```
 

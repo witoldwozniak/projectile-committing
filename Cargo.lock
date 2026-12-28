@@ -591,6 +591,7 @@ dependencies = [
  "getrandom 0.4.3",
  "host",
  "look",
+ "pointing",
  "rune",
  "rune-core",
  "rune-kit-core",
@@ -904,6 +905,7 @@ dependencies = [
  "look",
  "pdf",
  "phone",
+ "pointing",
  "projects",
  "rune",
  "rune-theme-opencode",
@@ -1913,6 +1915,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pointing"
+version = "0.1.0"
+dependencies = [
+ "host",
+ "look",
+ "opencode",
+ "rune",
+ "rune-theme-opencode",
+ "serde",
+ "serde_json",
+ "types",
+]
+
+[[package]]
 name = "polling"
 version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2000,6 +2016,7 @@ version = "0.1.0"
 dependencies = [
  "approvals",
  "conversation",
+ "delivery",
  "display",
  "host",
  "look",
@@ -2007,7 +2024,9 @@ dependencies = [
  "opencode-kit",
  "opencode-ui",
  "pdf",
+ "pointing",
  "projects",
+ "ring",
  "rune",
  "rune-kit-core",
  "rune-knobs",
