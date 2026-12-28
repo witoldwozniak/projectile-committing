@@ -1218,8 +1218,19 @@ fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
     assert_eq!(info.parent.as_ref(), Some(&parent));
     assert_ne!(info.directory, live.folder());
     assert!(std::path::Path::new(&info.directory).join("notes.md").exists(), "{}", info.directory);
+    // The server puts it into its folder before it gets the message, and the window that sent it says so too.
     let texts = said(&live, &thread);
-    assert_eq!((texts.first().unwrap().as_str(), texts.last().unwrap().as_str()), ("Work", "Yes."));
+    assert!(texts[0].starts_with("It works in "), "{texts:?}");
+    assert_eq!(texts[1..], ["Work", "Yes."]);
+    let rows = live.ask("GET", &format!("/api/session/{thread}/message?order=asc"), &Value::Null);
+    let types: Vec<&str> = rows["data"].as_array().unwrap().iter().filter_map(|row| row["type"].as_str()).collect();
+    let at = |of: &str| types.iter().position(|one| *one == of);
+    assert!(at("user") > Some(0) && at("user") < at("assistant"), "{types:?}");
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: thread.clone(), directory });
+    live.until("its messages", |live| said(live, &thread).last().is_some_and(|text| text == "Yes."));
+    assert_eq!(said(&live, &thread), texts, "another window shows the same");
 }
 
 #[test]
