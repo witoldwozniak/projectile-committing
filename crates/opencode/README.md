@@ -113,8 +113,13 @@ What to know about the rest:
   the server has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
   What the adapter writes ends with a rule about `projectile-committing`, which nothing asks for. What is denied or
   asked about behind that rule, or anywhere when it isn't there, is somebody else's and stays when the mode or the
-  settings change. A session that an earlier build wrote doesn't have the rule, so it keeps all its denials for good,
-  also when the settings no longer have them.
+  settings change. **For each command the stricter of ours and theirs holds: "deny" before "ask" before "allow".** So
+  the adapter repeats denials behind what somebody added later and wants to be asked about, and an exception to them no
+  longer counts there. One rule
+  isn't kept: when somebody put others in the place of ours, "ask about everything" (`*` on `*`) among them is up to
+  the mode that the user chose. The browser that OpenCode's desktop lends an agent stays
+  lent, whatever denies it. A session that an earlier build wrote doesn't have the rule, so it keeps all its denials for
+  good, also when the settings no longer have them.
 - **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched,
   and shows no mode. A copy (`Fork`) has the mode of its original, but shows none until it is opened. The server takes
   the metadata only as a whole, so the adapter writes it only when the mode changes: otherwise it could bring back what
@@ -129,9 +134,10 @@ What to know about the rest:
   session that an agent made while no window listened gets its mode when a window connects or at its next step, because
   its first message names the maker. That needs the adapter's last rule in it, which the tool copies with the others:
   another program's rules can begin like a mode and mean something else. A session made without a message, or by an
-  earlier build, gets no mode. Getting one never allows anything that was asked about or denied before. The plugin asks
-  for each action what the acting agent may not do, so it holds both, by its code; nobody has tried it for a session
-  made this way. While a session has full access on a server without the plugin, `Trouble` says so.
+  earlier build, gets no mode. Getting one never allows anything that was asked about or denied before, so such a
+  session keeps what its maker's agent was denied for good. The plugin asks for each action what the acting agent may
+  not do, so it holds both, by its code; nobody has tried it for a session made this way. While a session has full
+  access on a server without the plugin, `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
   adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
   that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,

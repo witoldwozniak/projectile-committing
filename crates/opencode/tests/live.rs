@@ -901,6 +901,35 @@ fn a_session_of_another_program_keeps_its_rules_when_our_agent_writes_to_it() {
     }
 }
 
+/// Another program wants to be asked about every command, and the person once said "always" to one of them. That answers the
+/// question also for a command that the settings deny, unless the denial stands behind it.
+#[test]
+fn a_question_of_another_program_does_not_open_what_the_settings_deny() {
+    let shell = |command: &str| json!({"name": "shell", "input": {"command": command, "description": "Try"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [{"tools": [shell("touch one")]}, {"text": "Done one."}]},
+        {"said": "Two", "turns": [{"tools": [shell("touch denied")]}, {"tools": [shell("touch two")]}, {"text": "Done two."}]},
+    ]});
+    let denied = json!({"permissions": [{"action": "shell", "resource": "touch denied*", "effect": "deny"}]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &denied.to_string())]);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let path = format!("/api/session/{session}");
+    let mut permissions = live.ask("GET", &path, &Value::Null)["data"]["permissions"].clone();
+    permissions.as_array_mut().unwrap().push(json!({"action": "shell", "resource": "*", "effect": "ask"}));
+    live.ask("PATCH", &path, &json!({"permissions": permissions}));
+    live.say(&session, "One", When::Now);
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let request = live.store.requests()[0].id.clone();
+    live.carry_out(Command::Answer { request, answer: types::Answer::Always });
+    until_said(&mut live, &session, "Done one.");
+    live.say(&session, "Two", When::Now);
+    until_said(&mut live, &session, "Done two.");
+    let there = ["one", "denied", "two"].map(|file| live.project.join(file).exists());
+    assert_eq!(there, [true, false, true], "the second is allowed by \"always\"");
+}
+
 /// A window that keeps a message until the agent is done must not take the end of the turn before for the end of this one.
 #[test]
 fn when_an_agent_is_done_it_is_known_how_that_ended() {
