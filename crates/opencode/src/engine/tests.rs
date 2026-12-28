@@ -647,8 +647,12 @@ fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
     let (mut code, mut window) = (new(), Window::default());
     exists(&mut code);
     let id = say(&mut code, "Hello");
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    event(&mut code, "session.execution.started", json!({}));
+    event(&mut code, "session.execution.succeeded", json!({}));
     let prompt = Prompt { id: code.message_id(), text: "And".into(), ..Prompt::default() };
     code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().messages.len(), 2);
     code.send(Command::Rewind { session: ROOT.into(), to: id.clone(), files: false, overwrite: false });
     event(&mut code, "session.revert.committed", json!({"to": id}));
     assert!(window.hear(&mut code).talk(ROOT).unwrap().messages.is_empty());
