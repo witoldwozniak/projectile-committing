@@ -70,6 +70,9 @@ pub struct State {
     /// When the last turn of each session ended, as it was last heard. The store is ahead of that: it takes in all news
     /// before this part hears the first of it.
     ended: HashMap<String, Option<types::Time>>,
+    /// The messages that went out, and whether from the field ([`TextBoxHost::sent`]).
+    #[cfg(test)]
+    went: Vec<(String, bool)>,
     reading: files::Reading,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
@@ -100,6 +103,8 @@ impl State {
             saving: HashMap::new(),
             works: HashMap::new(),
             ended: HashMap::new(),
+            #[cfg(test)]
+            went: Vec::new(),
             reading: files::Reading::default(),
             ears,
             listening: None,
@@ -194,8 +199,9 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
-    /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
-    fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
+    /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
+    /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
+    fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
 }
 
 /// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.

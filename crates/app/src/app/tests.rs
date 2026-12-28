@@ -699,6 +699,19 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
     assert_eq!(going_on(&app, "/a"), all);
 }
 
+/// It can be one of another conversation, and nobody may have read the error yet.
+#[test]
+fn a_message_that_goes_out_by_itself_leaves_the_error_above_the_text_box() {
+    use text_box::TextBoxHost as _;
+    let mut app = app();
+    exists(&mut app);
+    for (from_field, stays) in [(false, true), (true, false)] {
+        app.problem = Some("no".into());
+        app.sent(ROOT, "msg_1", from_field, &mut Tx::default());
+        assert_eq!(app.problem.is_some(), stays);
+    }
+}
+
 #[test]
 fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
     let mut app = app();

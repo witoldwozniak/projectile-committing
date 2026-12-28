@@ -1084,6 +1084,48 @@ fn an_end_that_was_known_before_is_not_the_end_of_this_turn() {
     assert_eq!((asked(&drawn).len(), texts(&drawn).len()), (0, 1));
 }
 
+/// Only that one flies from there to its place in the conversation.
+#[test]
+fn the_window_hears_whether_a_message_came_out_of_the_field() {
+    let from_field = |drawn: &Drawn| {
+        let (id, from_field) = drawn.state.part.went.last().unwrap();
+        assert_eq!(*id, sent(drawn).0.id);
+        *from_field
+    };
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    type_in(&mut drawn, "Enter");
+    press(&mut drawn, Key::Enter);
+    assert!(from_field(&drawn));
+    // The answers to the question whether it waits: now, and when the turn is over by then.
+    for ends in [false, true] {
+        let mut drawn = on_harbor_with(model("garden", "wide"));
+        type_in(&mut drawn, "now");
+        if ends {
+            turn_ends(&mut drawn, Outcome::Succeeded, true);
+        }
+        drawn.update(|s, tx| crate::submit::steer(s, HARBOR, true, tx));
+        assert!(from_field(&drawn));
+    }
+    for goes_on in [false, true] {
+        let mut drawn = on_harbor_with(model("garden", "wide"));
+        queues(&mut drawn, "waited");
+        assert!(drawn.state.part.went.is_empty(), "it didn't go out yet");
+        turn_ends(&mut drawn, if goes_on { Outcome::Stopped } else { Outcome::Succeeded }, true);
+        if goes_on {
+            drawn.update(|s, tx| crate::submit::go_on(s, HARBOR, tx));
+        }
+        assert!(!from_field(&drawn));
+    }
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    change(&mut drawn, |draft| {
+        draft.edit.insert("mine");
+        draft.keep(Written::plain("again"), "no".into());
+    });
+    let id = draft(&drawn).listed()[0].id;
+    drawn.update(|s, tx| crate::submit::send_again(s, HARBOR, id, tx));
+    assert!(!from_field(&drawn));
+}
+
 /// The window takes in all news before the parts hear of it, one after the other.
 #[test]
 fn a_whole_turn_that_is_heard_at_once_ends_too() {

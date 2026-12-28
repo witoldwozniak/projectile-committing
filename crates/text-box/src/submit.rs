@@ -20,6 +20,15 @@ pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
     }
 }
 
+/// Where a message comes from that goes out.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    /// The text box, which is empty in the same moment.
+    Field,
+    /// It waited above the text box. What was picked for it alone comes back with it.
+    Waited(Picked),
+}
+
 /// What something that was written is, when it goes out.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Means {
@@ -91,7 +100,7 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
                 return menu::ask(s, session, Kind::Steer);
             }
             empty(s, session);
-            send_with(s, session, message, pick, Picked::default(), when, tx);
+            send_with(s, session, message, pick, Origin::Field, when, tx);
         }
     }
 }
@@ -123,10 +132,10 @@ pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mu
     if !now {
         keep_for_later(s, session, message, pick);
     } else if s.store().works(session) {
-        post(s, session, message, Picked::default(), Picked::default(), When::Now, tx);
+        post(s, session, message, Picked::default(), Origin::Field, When::Now, tx);
     } else {
         // The turn is over, so the choice counts.
-        post(s, session, message, pick, Picked::default(), When::Now, tx);
+        post(s, session, message, pick, Origin::Field, When::Now, tx);
     }
 }
 
@@ -165,7 +174,7 @@ fn is_done<H: TextBoxHost>(s: &H, session: &str) -> bool {
 fn send_later_now<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut Tx) {
     let draft = s.text_box_mut().draft_mut(session).expect("it keeps the message");
     if let Some(later) = draft.take_later(id) {
-        post(s, session, later.written, later.pick.clone(), later.pick, When::Now, tx);
+        post(s, session, later.written, later.pick.clone(), Origin::Waited(later.pick), When::Now, tx);
     }
 }
 
@@ -193,7 +202,7 @@ pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -
     let pick = choice::to_send(s, session);
     let runs = s.store().session(session).cloned();
     let prompt = s.text_box_mut().draft_mut(session)?.post(id, pick, runs.as_ref())?;
-    Some(go(s, session, prompt, when, tx))
+    Some(go(s, session, prompt, when, true, tx))
 }
 
 /// Sends one of the messages that didn't arrive again. One that may have arrived waits until the person says so twice.
@@ -215,7 +224,7 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
     // It may have been listed when the agent was allowed more.
     let own = pick.within(choice::now(s, session).permissions);
     let pick = own.clone().or(choice::to_send(s, session));
-    send_with(s, session, message, pick, own, when(s, session, false), tx);
+    send_with(s, session, message, pick, Origin::Waited(own), when(s, session, false), tx);
 }
 
 /// Sends `message`, which nobody else holds any more, or keeps it until it can go out with `pick`. One that is queued
@@ -225,7 +234,7 @@ fn send_with<H: TextBoxHost>(
     session: &str,
     message: Written,
     pick: Picked,
-    own: Picked,
+    from: Origin,
     when: When,
     tx: &mut Tx,
 ) {
@@ -233,26 +242,28 @@ fn send_with<H: TextBoxHost>(
     if waits_for_the_end(s, session, &pick) || when == When::Queued && kept {
         keep_for_later(s, session, message, pick);
     } else {
-        post(s, session, message, pick, own, when, tx);
+        post(s, session, message, pick, from, when, tx);
     }
 }
 
-/// `own`: what was picked for this message alone. It comes back with it.
 fn post<H: TextBoxHost>(
     s: &mut H,
     session: &str,
     message: Written,
     pick: Picked,
-    own: Picked,
+    from: Origin,
     when: When,
     tx: &mut Tx,
 ) {
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
-    draft.pick_for(&id, own);
+    let from_field = from == Origin::Field;
+    if let Origin::Waited(own) = from {
+        draft.pick_for(&id, own);
+    }
     let prompt = draft.send(id, message, pick, runs.as_ref());
-    go(s, session, prompt, when, tx);
+    go(s, session, prompt, when, from_field, tx);
 }
 
 /// Puts it into the text box.
@@ -265,7 +276,7 @@ pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx
     }
 }
 
-fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: &mut Tx) -> String {
+fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, from_field: bool, tx: &mut Tx) -> String {
     let (id, session) = (prompt.id.clone(), session.to_owned());
     s.text_box_mut().draft_mut(&session).expect("who sends has a text box").stopped = false;
     // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
@@ -284,7 +295,7 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: 
         Ask::Send { session: session.clone(), prompt, when }
     });
     s.text_box_mut().asked.insert(ticket, Asked::Send { session: session.clone(), message: id.clone() });
-    s.sent(&session, &id, tx);
+    s.sent(&session, &id, from_field, tx);
     id
 }
 
