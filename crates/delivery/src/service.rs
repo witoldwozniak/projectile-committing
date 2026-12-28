@@ -382,7 +382,10 @@ impl Service {
         let unclear = self.unclear().filter(|at| self.wall - at >= policy::UNCLEAR).count();
         let unclear = (unclear > 0).then(|| {
             let letters = if unclear == 1 { "One message to an agent has".into() } else { format!("{unclear} messages to agents have") };
-            format!("{letters} had no clear answer from OpenCode for more than ten minutes, and may not have arrived. The app keeps trying.")
+            format!(
+                "{letters} had no clear answer from OpenCode for more than ten minutes, and may not have arrived. The app \
+                 keeps trying."
+            )
         });
         self.problems.values().chain(asked).chain(lost).cloned().chain(unclear).collect()
     }

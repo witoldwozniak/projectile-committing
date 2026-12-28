@@ -45,6 +45,7 @@ A letter is a record of the tracker that an agent has to be told of.
 A kill between any two of these leads to the same letter being sent again. Letters to one session go one after the other,
 those to others don't wait for them. One without an answer is sent until there is one. One that is refused five times is
 given up. That is always said, whatever the settings are: to every window for a day, in the timeline and on standard error.
+One that has had no clear answer for ten minutes is among the `problems` in every window until it has one.
 
 When the tracker has another `history`, an older file took the place of its records. Then none of them is news, and only
 what changes from then on is told.
@@ -60,10 +61,19 @@ reminders and banked resets, and a time in the file that is still to come counts
 
 At most 20 letters within an hour may start an agent between the same two conversations, and 60 from one agent to all others
 (`policy.rs`). Anything from the user in one of the conversations starts the count again: a message, an answer, or
-something done with a message. In a thread, which an agent started, a written message doesn't count, because it comes from
-that agent and can't be told from the user's. So the user may be asked although they wrote there. Beyond that the letters are kept and the user is asked. "Let them go on" sends them. "Stop"
-drops them, and all that follow until the user does something in one of the conversations. The question is a
-notification with two buttons, and a note with `choices` in every window, whatever the settings for notifications are.
+something done with a message. That is in `delivery.json` too, so a restart doesn't forget it.
+
+- In a thread, which an agent started, a written message doesn't count, because it comes from that agent and can't be told
+  from the user's. So the user may be asked although they wrote there.
+- OpenCode only says that a request is gone. That counts as an answer when the agent goes on afterwards, not when its run
+  was stopped, and not in the first minute of a connection, when it may have gone at any time before.
+
+Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
+`choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and
+all that follow until the user does something in one of the conversations.
+
+From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
+one letter after the 20. The tracker still has them all.
 
 ## The tracker's life
 

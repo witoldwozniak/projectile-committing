@@ -264,7 +264,8 @@ fn let_them_go_on_and_what_the_user_did_survive_a_restart() {
     let mut world = two();
     write(&mut world, 1..22, &[]);
     world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
-    // Killed before it could deliver what waited.
+    // Killed before it heard that what waited has arrived.
+    world.done();
     world.kill();
     world.pass(1000);
     world.arrive(vec![session("ses_a"), session("ses_b")]);
@@ -300,6 +301,7 @@ fn only_so_many_letters_are_kept_and_the_rest_is_told_as_a_number() {
     world.kill();
     world.arrive(vec![session("ses_a"), session("ses_b")]);
     settle(&mut world, &[]);
+    world.pass(1000);
     world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
     let (started, did) = settle(&mut world, &[]);
     let texts = told_text(&did);
