@@ -91,3 +91,25 @@ fn srgb(light: f32) -> u8 {
     let value = if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
     (value * 255.0).round() as u8
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both buttons, one below the other from the top.
+    fn buttons(look: &Look, _: &mut Cx<Look>) -> El {
+        let icon = look::icon_button(look, "icon", "Close", &rune_theme_opencode::icons::CLOSE_SMALL);
+        col().w_full().h_full().child(look::button(look, "button", "Button")).child(icon)
+    }
+
+    #[test]
+    fn a_finger_gets_larger_buttons() {
+        for look in [Look::dark(), Look::lighter()] {
+            for (look, row, icon) in [(look, size::ROW, 28.0), (look.for_touch(), size::TOUCH, size::TOUCH)] {
+                let drawn = host::draw(look, (200.0, 200.0), buttons);
+                let middle = |key: &str| drawn.find(key).unwrap().1;
+                assert_eq!((middle("button"), middle("icon")), (row / 2.0, row + icon / 2.0));
+            }
+        }
+    }
+}

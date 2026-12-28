@@ -42,6 +42,8 @@ pub mod size {
     pub const PICTURE: f32 = 34.0;
     /// A row in a list, and a button.
     pub const ROW: f32 = 30.0;
+    /// The least height of whatever a finger touches.
+    pub const TOUCH: f32 = 44.0;
     /// The least width of each side when two things stand beside each other on the display.
     pub const BESIDE: f32 = 480.0;
 }
@@ -117,6 +119,10 @@ pub struct Look {
     /// The line where new messages begin.
     pub news: Color,
     pub tints: [Tint; 8],
+    /// How tall a row in a list and a button are: [`size::ROW`], or [`size::TOUCH`] on the phone.
+    pub row: f32,
+    /// The same for a button with only a picture on it.
+    pub icon: f32,
 }
 
 impl Look {
@@ -150,6 +156,8 @@ impl Look {
                 (0xa85c48, 0xe7947d),
             ]
             .map(|(fill, name)| Tint { fill: Color::srgb(fill), name: Color::srgb(name) }),
+            row: size::ROW,
+            icon: 28.0,
         }
     }
 
@@ -170,6 +178,11 @@ impl Look {
             tints: dark.tints.map(|tint| Tint { name: tint.name.mix(Color::WHITE, 0.15), ..tint }),
             ..dark
         }
+    }
+
+    /// The same look for fingers.
+    pub fn for_touch(self) -> Look {
+        Look { row: size::TOUCH, icon: size::TOUCH, ..self }
     }
 
     /// The colors for `name`. The same one always gets the same.
