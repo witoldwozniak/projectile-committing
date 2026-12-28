@@ -1,5 +1,7 @@
 //! The "Display" part: connects the display to this window.
 
+use std::cell::Cell;
+
 use display::{DisplayHost, Drawn, Raw, State, TerminalConfig, TerminalSession};
 use host::Beside;
 use pdf::{Pdf, PdfHost, Pdfs};
@@ -8,11 +10,15 @@ use types::Item;
 
 use crate::app::{App, Page};
 
-pub use display::{follow, forget, hear, hear_tracker, ime, key, layer, quit, read, saving, to_keep, trouble};
+pub use display::{follow, forget, hear, hear_tracker, ime, key, layer, quit, read, record, saving, to_keep, trouble};
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
+    /// The size of the window's content, when the display was in the last frame.
+    pub window: Cell<Option<[f32; 2]>>,
+    /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
+    pub hidden: Cell<bool>,
     pdfs: Pdfs,
 }
 
@@ -32,6 +38,12 @@ impl DisplayHost for App {
     }
     fn bring_forward(&mut self) {
         self.projects.canvas_first = true;
+    }
+    fn window(&self) -> Option<[f32; 2]> {
+        self.display.window.get()
+    }
+    fn covered(&self) -> bool {
+        self.display.hidden.get()
     }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
@@ -72,6 +84,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn view(s: &App) -> El {
+    s.display.hidden.set(false);
     display::view(s, App::here(s))
 }
 
