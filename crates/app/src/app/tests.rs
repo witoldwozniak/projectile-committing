@@ -812,6 +812,25 @@ fn what_could_not_be_saved_when_the_window_closed_is_sent_by_the_next_one() {
     assert_eq!(next.problem.as_deref(), Some("Not saved: the removal of an issue. issue_1 was changed since."));
 }
 
+#[test]
+fn a_kept_change_that_is_answered_while_the_window_closes_is_not_sent_again() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    app.save(a_reaction());
+    let left = app.unsaved.to_keep();
+    app.unsaved = Unsaved::default();
+    app.keep(UNSAVED, left);
+    app.save_what_was_left();
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    app.listen(&mut Tx::default());
+    assert!(!app.kept.part(UNSAVED).unwrap().is_null());
+    told.borrow_mut().news.push(Update::Done(Ticket(2)));
+    app.quit();
+    assert!(app.kept.part(UNSAVED).unwrap().is_null());
+}
+
 /// Neither the drafts nor the changes for the tracker wait for the other, or are lost with it.
 #[test]
 fn a_window_that_closes_keeps_the_drafts_and_what_the_tracker_has_not_confirmed() {
