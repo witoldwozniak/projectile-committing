@@ -25,6 +25,20 @@ The style follows Discord. The picture shows it.
 - Dark by default: `#121214` for the icons and channels, `#1A1A1E` for the chat, `#2C2C30` for what is selected, `#222327` for the text box and buttons, `#28282D` for lines. A lighter dark set comes with it: `#2C2D31`, `#323339`, `#414248`, `#393A40`, `#3C3D43`.
 - Discord's logo, font, icons and sounds aren't used. The font is an open one.
 
+### How the window moves
+
+The window should feel alive. Motion shows where something came from, where it went and who is at work.
+
+- **Things turn into each other.** A file's card in the chat grows into its tab on the display and shrinks back into it. A thread opens out of its message, a menu out of its button. When chat and display swap, both glide across.
+- **Messages arrive.** A sent message flies from the text box to its place. A streamed answer grows smoothly and not line by line. A finished turn folds itself into its one line.
+- **Agents look present.** One that thinks, runs a command or waits for the user moves in a way of its own, small enough to ignore and clear enough to read from the channel list.
+- **What the user touches answers.** Icons, buttons and rows give way under the pointer. Reactions pop, a dragged icon pushes the others aside, and a merged change or a finished task gets a small celebration.
+- **It never costs time.** Clicks and keys work while something still moves, a movement can be caught and turned around halfway, and nothing waits for one to end. What happens all the time is short and quiet, and what is rare may be big.
+- **It costs no power for nothing.** When nothing changes, the window draws nothing. A window that isn't visible stops moving.
+- When the system asks for less motion, movement becomes a short fade. A setting in the app does the same.
+
+All springs, times and distances are values in one place, like the colors, and every part uses those.
+
 ### What the display shows
 
 - Each channel has its own display, so switching channels switches the display too.
@@ -96,6 +110,16 @@ The style follows Discord. The picture shows it.
 - A notification comes when a limit is nearly used up, and when one is used up and the app asks what to do.
 - When a limit is used up, the app asks the user once for all threads that hit it: wait until it renews, with the time, or go on with another provider and model, which can be chosen for all of them or thread by thread. It says when a choice costs money. Until there is an answer the threads wait, and they go on by themselves once the limit renews. The app never switches on its own.
 
+- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude the user enters it, because no official way to read it was found.
+
+### While agents work
+
+- **The computer stays awake** while an agent works and for a minute after, and then may sleep as usual. The screen may still turn off. A thread that only waits for the user doesn't keep it awake. Closing a laptop's lid still puts it to sleep.
+- **Threads go on after a restart** of the app, the server or the computer, from where they were. One that fails again and again stops and says so.
+- **Updates:** the app looks for new versions of OpenCode, Claude Code and Codex and for new models, and says so in the settings. It installs nothing by itself.
+- **When the screen is locked or the computer saves power,** the app stops looking for things that can wait, such as updates, limits and changes on the Git server. Agents go on.
+- Each of the four has a switch in the settings, and all start switched on.
+
 ### What the tracker holds
 
 | Record | Fields to start with |
@@ -146,11 +170,21 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 - going back to an earlier message, in two steps so that it can be undone;
 - answering approvals and questions, and terminals.
 
-For usage, the server has `experimental.session.stats` (`packages/protocol/src/groups/session.ts:167`), `contextUsage` for one session (`:578`) and `experimental.usage.limits` (`groups/usage.ts`). The last one knows only OpenCode Console. For a Claude subscription, OpenCode's Claude Agent provider sees the plan's limit events (`packages/core/src/plugin/provider/claude-agent/`), and whether they can be read before a limit is hit is not known yet. Reading another program's stored sign-in to ask for them is out.
+For usage, the server has `experimental.session.stats` (`packages/protocol/src/groups/session.ts:167`), `contextUsage` for one session (`:578`) and `experimental.usage.limits` (`groups/usage.ts`). The last one knows only OpenCode Console. For a Claude subscription, OpenCode's Claude Agent provider sees the plan's limit events (`packages/core/src/plugin/provider/claude-agent/`), and Claude Code itself can be asked before a limit is hit, as below. Reading another program's stored sign-in to ask for them is out.
 
 For messages that the user didn't type, such as a reaction, the server has `session.synthetic`: it adds a message for the agent and either starts it or waits for its next run (`packages/protocol/src/groups/session.ts:460`). Sending the same ID twice adds it only once.
 
 Gaps in the client: it can't send such a message, it never says whether going back should restore files, although the server takes that choice, it asks only for the newest 80 messages of a conversation, and starting a session sends no permission rules, although the server accepts them (`packages/protocol/src/groups/session.ts:214`). OpenCode has no counterpart to T3 Code's "Auto" permission mode.
+
+**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
+
+**After a restart.** OpenCode's own server program goes on with interrupted sessions when it starts, at most ten times for one turn (`packages/core/src/session/execution/restart.ts`, called in `packages/server/src/process.ts`). A command that was running can run twice. No switch for it was found.
+
+**Staying awake.** On Linux `systemd-inhibit --what=sleep` holds the computer awake for as long as the program under it runs. T3 Code's `apps/server/src/background/KeepAwake.ts` does it for Linux, macOS and Windows.
+
+### Rune: motion
+
+At the pinned release Rune has springs that can be interrupted (`crates/rune-motion`, with named ones in `tokens.rs`), elements that turn into each other (`El::matched`), rows that grow and fold (`El::animate_layout`, `El::fold_glide`), delayed entrances (`El::enter_delay`) and the system's wish for less motion (`Cx::is_reduced_motion`). Its examples `motion-bento`, `matched` and `showreel` show them.
 
 ### T3 Code: what its interface does well
 
@@ -186,7 +220,7 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 - Shared types live in one crate that belongs to the "Foundation" part. A builder who needs a change there asks the coordinator, who has it made in a pull request of its own that every branch then takes in.
 - OpenCode and Rune stay at the pinned release until every part is merged.
 - A part is merged when its check passes, `check.yml` is green and the reviewer approves. After three rounds without approval the coordinator decides, and asks the user only if the plan doesn't answer it.
-- Each part brings its own scene: a picture drawn without a screen from recorded conversations. The reviewer looks at it.
+- Each part brings its own scene: a picture drawn without a screen from recorded conversations. The reviewer looks at it. What moves in a part is shown as a row of pictures from start to end, once as designed and once with less motion, and a test shows that a click in the middle still works.
 - Everything runs against the stand-in model in `dev/model.ts`, so building costs no model calls inside the app.
 
 ### Order
@@ -228,7 +262,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: everything meets in `src/app.rs` (2,381 lines) and leans on OpenCode's view types, so agents can't work side by side.
 - Check: the app does what it does today and all existing tests pass. A new test compares each crate's OpenCode dependencies with a list. Nothing may be added to it later. GitHub runs the tests of every crate, and a job with a real OpenCode server and the stand-in model.
-- Scope: a Cargo workspace with one crate per part; our own types and the interface to whatever runs the agents; recorded conversations as test data; colors, corners, type and spacing, as under "What the window looks like"; a gallery of scenes; places on the home screen that other parts fill. No new features.
+- Scope: a Cargo workspace with one crate per part; our own types and the interface to whatever runs the agents; recorded conversations as test data; colors, corners, type and spacing, as under "What the window looks like", and in the same place the springs, times and distances for "How the window moves", with one scene that shows each of them; a gallery of scenes; places on the home screen that other parts fill. No new features.
     - The list of OpenCode crates says for each who replaces it, or that it stays behind a wrapper: `session-view` (Conversation, Text box, Approvals), `opencode-feature-files` (Display), `opencode-pickers` (Text box), `opencode-ui` and `project-icon` (Projects, channels and home), `opencode-i18n` (each part for its own words), `opencode-kit` and `opencode-kernel` (stay, in the adapter). `browser-pane`, `terminal` and `hex-client` are on the list from the start as entries that stay, each behind a wrapper.
     - `dev/model.ts` becomes scriptable: several model names, any tool call and any reply from a test's script. Only this part changes it.
     - `check.yml` gets `--workspace` for clippy and tests.
@@ -245,7 +279,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **OpenCode adapter**
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
-- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, and survive a server restart.
+- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, read the limits of a Claude and a ChatGPT subscription and the banked resets of the second from recorded answers, list new versions, and go on with an interrupted conversation after a server restart, also when that is switched off, in which case it waits for the user.
 - Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
 - Pointers: `opencode-kit`'s `client/wire.rs`, `src/runs.rs`, `src/requests.rs`, `src/flights.rs`, `team/config/test-server.ts`.
 - Carries out: OpenCode Server runs the agents.
@@ -286,7 +320,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", the settings page, the notes inside the window that stand in for notifications, and muting a project.
+- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `src/start.rs`, `src/threads.rs`, `src/view.rs`, `src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
@@ -336,8 +370,8 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Delivery to agents**
 
 - Problem: reactions, replies, forwards and edits are only stored. Nothing tells the agent, and nothing tells the user what waits for them while the window is closed.
-- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due.
-- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications.
+- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due. With stand-ins for the system, everything under "While agents work" happens with its switch on and not with it off, and each banked reset is announced twice before it expires and never used.
+- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications, and it keeps the computer awake.
 - Pointers: OpenCode's `session.synthetic`; `team/start.ts`, which starts this program.
 - Carries out: what can be done with a message, notifications.
 - Order: after Tracker and OpenCode adapter.
