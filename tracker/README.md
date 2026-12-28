@@ -10,6 +10,7 @@ It is written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 ## Run it
 
 ```sh
+blood pkg fetch
 blood build tracker.main -o build/tracker
 build/tracker --access ~/.local/share/projectile-committing/tracker.json --records ~/.local/share/projectile-committing/tracker.sqlite
 ```
@@ -38,6 +39,7 @@ sh install.sh --version 0.0.25
 From this folder:
 
 ```sh
+blood pkg fetch   # once, and after `package.lock` changed
 blood check && blood lint
 blood test
 blood build --dev tracker.main -o build/tracker
