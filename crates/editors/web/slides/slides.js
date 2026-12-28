@@ -57,6 +57,7 @@ export function slides(root, port) {
     comment: port.comment,
     link: port.link,
     say: port.say,
+    arrived: (text) => arrive(text),
     typing: port.typing,
     drawn: () => {
       turn();
@@ -187,14 +188,17 @@ export function slides(root, port) {
   addEventListener("keydown", key);
   new ResizeObserver(fit).observe(stage);
 
+  function arrive(text) {
+    if (sheet.editing) return sheet.show(text);
+    if (text === source && sheet.paper) return;
+    // Going back past somebody else's change would take it away.
+    if (text !== source) before.length = 0;
+    return draw(text);
+  }
+
   return {
     /** The file as it is now, from the user, an agent or anyone else. */
-    show(text) {
-      if (text === source && sheet.paper) return;
-      // Going back past somebody else's change would take it away.
-      before.length = 0;
-      return draw(text);
-    },
+    show: arrive,
     /** What is typed and not saved yet is saved now. */
     finish: () => sheet.finish(),
   };

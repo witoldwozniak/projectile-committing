@@ -14,6 +14,7 @@ export class Sheet {
   /**
    * `on.save(source)` keeps a change, `on.comment({ lines, about, text })` passes one on, `on.link(address)` is a click
    * with Ctrl on a link, and `on.say(words)` tells the person something. `on.drawn()` comes after each new page.
+   * `on.arrived(source)` gets what `show` was given while someone typed, when that led to no change.
    */
   constructor(frame, bar, on, style) {
     Object.assign(this, { frame, bar, on, style });
@@ -38,7 +39,7 @@ export class Sheet {
     }
     if (this.paper?.source === source) return;
     const [left, top] = [this.frame.contentWindow?.scrollX ?? 0, this.frame.contentWindow?.scrollY ?? 0];
-    const number = this.picked && this.paper.numbers.get(this.paper.at(this.picked));
+    const number = this.picked && this.paper?.numbers.get(this.paper.at(this.picked));
     this.unpick();
     const paper = new Paper(source);
     const turn = (this.turn = (this.turn ?? 0) + 1);
@@ -67,7 +68,7 @@ export class Sheet {
     page.addEventListener("click", (event) => {
       const link = event.target.closest?.("a[href]");
       if (link) event.preventDefault();
-      if (link && (event.ctrlKey || event.metaKey)) return this.on.link(link.getAttribute("href"));
+      if (link && (event.ctrlKey || event.metaKey)) return this.on.link(this.paper.address(link));
       if (this.editing?.contains(event.target)) return;
       if (this.editing) this.finish();
       const target = this.#target(event.target);
@@ -79,6 +80,7 @@ export class Sheet {
       const target = this.paper.textAround(event.target);
       if (target) this.edit(target);
     });
+    page.addEventListener("auxclick", (event) => event.preventDefault());
     page.addEventListener("submit", (event) => event.preventDefault());
     page.addEventListener("keydown", (event) => this.#key(event));
     this.frame.contentWindow.addEventListener("scroll", () => this.#placeBar(), { passive: true });
@@ -149,22 +151,22 @@ export class Sheet {
   finish() {
     const shown = this.#stop();
     if (!shown) return;
-    if (shown.innerHTML === this.before) return this.#next(undefined);
+    if (shown.innerHTML === this.before) return this.#as(this.waiting);
     try {
       const source = this.paper.written(shown);
-      // What arrived meanwhile was made from the same file as this change, so the one who saves brings both together.
+      // What came meanwhile is of no use here: whoever keeps this change brings both together and shows the result.
+      this.waiting = undefined;
       this.on.save(source, this.paper.source);
-      this.#next(this.waiting ? undefined : source);
     } catch (problem) {
       if (!(problem instanceof Refused)) throw problem;
       this.on.say(problem.message);
-      this.#next(undefined, true);
+      this.#anew();
     }
   }
 
   /** Forgets what was typed. */
   giveUp() {
-    if (this.#stop()) this.#next(undefined, true);
+    if (this.#stop()) this.#anew();
   }
 
   #stop() {
@@ -175,13 +177,16 @@ export class Sheet {
     return shown;
   }
 
-  /** Draws what came while someone typed, `source`, or, when `anew`, the page as it was. */
-  #next(source, anew = false) {
-    const next = this.waiting ?? source ?? (anew ? this.paper.source : undefined);
+  /** Draws what came while someone typed, or else the page as it was before. */
+  #anew() {
+    const source = this.waiting ?? this.paper.source;
+    this.paper = undefined;
+    this.#as(source);
+  }
+
+  #as(source) {
     this.waiting = undefined;
-    if (next === undefined) return;
-    if (anew && next === this.paper.source) this.paper = undefined;
-    this.show(next);
+    if (source !== undefined) this.on.arrived(source);
   }
 
   #buildBar() {

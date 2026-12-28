@@ -78,6 +78,10 @@ export class Paper {
       node.childNodes.forEach(clean);
       if (!isElement(node)) return;
       node.attrs = node.attrs.filter(({ name }) => !name.startsWith("on") && !name.startsWith(NUMBER));
+      // A link keeps its look and leads nowhere, whichever button opens it.
+      const isLink = numbered && ["a", "area"].includes(node.tagName);
+      for (const one of isLink ? node.attrs : []) if (one.name === "href") one.value = "#";
+      if (isLink) node.attrs = node.attrs.filter(({ name }) => !["ping", "target", "download"].includes(name));
       const mark = marks.get(numbers.get(node));
       if (mark) node.attrs.push({ name: mark, value: "" });
       if (numbered) node.attrs.push({ name: NUMBER, value: String(numbers.get(node)) });
@@ -109,18 +113,29 @@ export class Paper {
     return this.stands.get(shown);
   }
 
-  /** The smallest element around `shown` whose text can be changed as one, or `undefined`. */
+  /**
+   * The smallest element around `shown` whose text can be changed as one, or `undefined`. One that also has blocks in it,
+   * such as a list below its text, can't: typing over it would take them away.
+   */
   textAround(shown) {
     for (let one = shown; one; one = one.parentElement) {
       const node = this.at(one);
       if (!node || !isElement(node)) return undefined;
       if (this.#within(node, NOT_TEXT)) return undefined;
       if (["html", "body"].includes(node.tagName)) return undefined;
+      const style = (one) => one.ownerDocument.defaultView.getComputedStyle(one).display;
       const own = inside(node).some((child) => isText(child) && child.value.trim());
-      const inline = one.ownerDocument.defaultView.getComputedStyle(one).display.startsWith("inline");
-      if (own && !(inline && this.#hasTextBeside(node))) return this.#place(node) ? one : undefined;
+      if (own && !(style(one).startsWith("inline") && this.#hasTextBeside(node))) {
+        const runs = [...one.querySelectorAll("*")].every((inner) => /^(inline|none|contents)/.test(style(inner)));
+        return runs && this.#place(node) ? one : undefined;
+      }
     }
     return undefined;
+  }
+
+  /** Where the link `shown` leads in the file. */
+  address(shown) {
+    return this.at(shown)?.attrs.find((one) => one.name === "href")?.value;
   }
 
   /** The first and the last line of what `shown` stands for. */
