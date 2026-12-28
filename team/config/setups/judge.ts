@@ -64,6 +64,7 @@ export interface Verdict {
 const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis apropos which whereis type cat ls ll head tail wc less more test [ mkdir touch".split(" "))
 /** Programs that take a word as a command to read. */
 const SHELLS = new Set("sh bash zsh dash ksh mksh ash fish busybox eval source . su runuser ssh watch parallel script env flock trap nu pwsh".split(" "))
+const READERS = /^(ba|z|da|k|mk|a|fi)?sh$/
 /** Programs that take code in another language. */
 const CODE = /^(python|pypy|node|nodejs|bun|deno|perl|ruby|php|lua|luajit|awk|gawk|mawk|nawk|tclsh|osascript|Rscript)[\d.]*$/i
 /** Programs that put more words behind the ones that stand there. */
@@ -94,8 +95,10 @@ export interface Question {
 export function judge(question: Question): Verdict {
 	const { tools, parts, opaque, whole } = question
 	const limited = [...tools].some(([, reach]) => reach !== "freely")
-	const judges = new Judge(tools, question.real)
+	const judges = new Judge(tools, question.real, whole ?? parts.join("\n"))
 	const found = parts.map((part) => judges.script(part, 0))
+	// Once more in one piece, so that nothing gets lost in how it was taken apart.
+	if (whole !== undefined) found.push(judges.script(whole, 0))
 	if (opaque?.startsWith("dynamic") && limited) found.push(judges.unclear())
 	const worst = found.reduce((a, b) => (b.rank > a.rank ? b : a), { rank: RANK.free } as Found)
 	if (worst.rank === RANK.deny) return { effect: "deny", why: worst.why }
@@ -116,6 +119,8 @@ class Judge {
 	constructor(
 		tools: Map<string, Reach>,
 		readonly real: (program: string) => string | undefined = () => undefined,
+		/** All that the agent wrote, for what goes from one command into another. */
+		readonly whole = "",
 	) {
 		for (const [tool, reach] of tools)
 			for (const name of [tool, ...(KNOWN.find((one) => one.name === tool)?.also ?? [])]) this.#reaches.set(name.toLowerCase(), { tool, reach })
@@ -157,6 +162,8 @@ class Judge {
 			else if (this.#limited && (name === "eval" || (shell && code))) all.push(this.unclear())
 		}
 		if (shell) for (const text of input) all.push(text !== "\0" ? this.script(text, depth + 1) : this.#limited ? this.unclear() : NOTHING)
+		// A shell that is given nothing reads its commands from whatever runs before it.
+		if (READERS.test(name) && input.length === 0 && this.#limited && rest.every((word) => word.fixed && /^-(?!\w*c)|^\+/.test(word.text) && !/^--(version|help)$/.test(word.text))) all.push(this.unclear(), this.#mention(this.whole))
 		if (name === "alias") for (const word of rest) all.push(this.script(word.text.replace(/^[^=]*=/, ""), depth + 1))
 		if (CODE.test(name)) for (const text of [...rest.map((word) => word.text), ...input]) all.push(this.#mention(text))
 		// Git runs what stands in some of its options and settings.

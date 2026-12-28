@@ -1,0 +1,232 @@
+// A real OpenCode server with this plugin, a stand-in for the model, for the tracker and for every known tool. Nothing it
+// does leaves its temporary home.
+
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
+import { TOKEN } from "./secrets.ts"
+import type { Rule } from "./tracker.ts"
+
+export const SECRET = "lamp-oil-4711-and-more"
+export const PASS_TOKEN = "pst_stand-in::KEY"
+const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
+
+/** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
+const PROGRAMS: Record<string, string> = {
+	gh: `case "$1 $2" in "--version "*) echo "gh version 2.80.0 (2026-01-01)";; "auth status") [ -e "$STANDINS/gh-in" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; };; *) echo "gh did: $*";; esac`,
+	cf: `case "$*" in --version) echo 0.9.0;; "auth whoami") echo '{ "authenticated": true }';; *) echo "cf did: $*";; esac`,
+	"proton-drive": `case "$*" in version) echo "proton-drive 1.0.2";; *) echo "drive did: $*";; esac`,
+	protonvpn: `case "$*" in --version) echo "Proton VPN CLI 1.0.0";; info) echo "Account: 'None'";; *) echo "vpn did: $*";; esac`,
+	just: `case "$*" in --version) echo "just 1.48.0";; *--dump*) cat "$PWD/just.json";; *) echo "just did: $*"; [ "$1" != fail ];; esac`,
+	direnv: `if [ "$1" = version ]; then echo 2.37.0; exit; fi
+[ "$1 $2" = "export json" ] || { echo "direnv did: $*"; exit; }
+grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
+sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
+	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
+[ -n "$PROTON_PASS_SESSION_DIR" ] || { echo "this is the user's own sign-in" >&2; exit 9; }
+case "$1 $2" in
+"info ") [ -e "$PROTON_PASS_SESSION_DIR/in" ];;
+"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "${PASS_TOKEN}" ] && touch "$PROTON_PASS_SESSION_DIR/in";;
+"item view") [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
+*) echo "pass did: $*";;
+esac`,
+}
+
+export class Server {
+	readonly #model
+	readonly #tracker
+	#process: Bun.Subprocess | undefined
+	#url = ""
+	#said = 0
+	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
+	/** The sessions that the tracker was called for. */
+	readonly callers = new Set<string>()
+
+	private constructor(
+		readonly home: string,
+		readonly answers: Answers[],
+	) {
+		this.#model = standIn({ rules: answers })
+		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => this.#track((await request.json()) as any, request.headers) })
+	}
+
+	static async start() {
+		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
+		const server = new Server(home, [])
+		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
+		for (const [name, script] of Object.entries(PROGRAMS)) {
+			writeFileSync(join(home, "bin", name), `#!/bin/bash\necho "${name} $*" >> "$STANDINS/log"\n${script}\n`)
+			chmodSync(join(home, "bin", name), 0o755)
+		}
+		writeFileSync(
+			join(home, "config/opencode.json"),
+			JSON.stringify({
+				update: "disable",
+				share: "disabled",
+				model: "standin/standin",
+				providers: {
+					standin: {
+						name: "Stand-in",
+						package: "@opencode/ai/providers/openai-compatible",
+						settings: { baseURL: server.#model.url, apiKey: "none" },
+						models: { standin: { name: "Stand-in" } },
+					},
+				},
+				mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } },
+				plugins: [{ package: import.meta.dir }],
+			}),
+		)
+		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }))
+		await server.#serve()
+		return server
+	}
+
+	async #serve() {
+		const port = 20_000 + Math.floor(Math.random() * 20_000)
+		this.#url = `http://127.0.0.1:${port}`
+		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
+			cwd: this.home,
+			env: {
+				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,
+				HOME: this.home,
+				STANDINS: join(this.home, "standins"),
+				OPENCODE_CONFIG_DIR: join(this.home, "config"),
+				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+				OPENCODE_DISABLE_MODELS_FETCH: "1",
+				OPENCODE_DISABLE_FREE_MODELS: "1",
+				OPENCODE_SERVER_PASSWORD: "test",
+				[TOKEN]: PASS_TOKEN,
+			},
+			stdout: Bun.file(join(this.home, "server.log")),
+			stderr: Bun.file(join(this.home, "server-errors.log")),
+		})
+		await until("the server", async () => {
+			const plugins = await this.call("GET", "plugin").catch(() => undefined)
+			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
+			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
+			return plugin?.state.status === "active"
+		}, 30_000)
+	}
+
+	async stop() {
+		this.#process?.kill()
+		await this.#process?.exited
+		await this.#model.stop()
+		await this.#tracker.stop(true)
+		rmSync(this.home, { recursive: true, force: true })
+	}
+
+	/** A new folder with a repository in it. */
+	project(name: string, files: Record<string, string> = {}) {
+		const folder = join(this.home, name)
+		mkdirSync(folder)
+		for (const [file, text] of Object.entries({ "README.md": `# ${name}\n`, ...files })) writeFileSync(join(folder, file), text)
+		const git = (...words: string[]) => Bun.spawnSync(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", ...words], { cwd: folder })
+		git("init", "-q")
+		git("add", "-A")
+		git("commit", "-qm", "Begin")
+		return folder
+	}
+
+	setups(setups: { general?: object; projects?: Record<string, object> }) {
+		writeFileSync(join(this.home, ".config/projectile-committing/setups.json"), JSON.stringify(setups))
+	}
+
+	standin(file: string, text = "") {
+		writeFileSync(join(this.home, "standins", file), text)
+	}
+
+	/** What the stand-ins were called with. */
+	log() {
+		return readFileSync(join(this.home, "standins/log"), "utf8")
+	}
+
+	async call(method: string, path: string, body?: unknown): Promise<any> {
+		const response = await fetch(`${this.#url}/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+		const text = await response.text()
+		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
+	}
+
+	async look(directory: string) {
+		let answer: any
+		// The plugin starts for each folder when it's first used.
+		await until("the plugin", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/look?location%5Bdirectory%5D=${encodeURIComponent(directory)}`, { input: {} })).type !== "rpc.unavailable")
+		const { output, ...rest } = answer
+		if (!output) throw new Error(JSON.stringify(rest))
+		return output
+	}
+
+	async session(directory: string, permissions: { action: string; resource: string; effect: string }[] = [{ action: "*", resource: "*", effect: "allow" }]): Promise<string> {
+		return (await this.call("POST", "session", { location: { directory }, permissions })).data.id
+	}
+
+	/** Says something, to which the model answers with `turns`. Returns right away. */
+	async say(session: string, ...turns: Turn[]) {
+		const words = `Message number ${++this.#said}.`
+		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#said}.` }] })
+		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words })
+		if (status !== 200) throw new Error(`The message was answered with ${status}`)
+		return words
+	}
+
+	/** Has the agent run a command. Says how it went: what came back, or that it waits for the user, and why. */
+	async shell(session: string, command: string): Promise<{ asked?: string; asks?: boolean; output: string }> {
+		await this.say(session, { tools: [{ name: "shell", input: { command, description: "Try it" } }] })
+		return this.outcome(session)
+	}
+
+	/** How the last tool call went. */
+	async outcome(session: string): Promise<{ asked?: string; asks?: boolean; output: string }> {
+		let asked: any
+		let step: any
+		const end = `Done with ${this.#said}.`
+		await until("the call to end or to ask", async () => {
+			asked = (await this.call("GET", `session/${session}/permission`)).data[0]
+			const messages = await this.messages(session)
+			step = messages.flatMap((message) => message.content ?? []).findLast((part) => part.type === "tool")
+			return asked !== undefined || JSON.stringify(messages).includes(end)
+		})
+		if (!asked) return { output: JSON.stringify(step?.state) }
+		await this.call("POST", `session/${session}/permission/${asked.id}/reply`, { decision: "reject", message: "No." })
+		await until("the end", async () => JSON.stringify(await this.messages(session)).includes(end))
+		return { asks: true, asked: asked.message, output: "" }
+	}
+
+	/** The newest messages, the oldest of them first. */
+	async messages(session: string): Promise<any[]> {
+		return (await this.call("GET", `session/${session}/context`)).data
+	}
+
+	/** Everything the model was told in its last call. */
+	seen() {
+		return this.#model.calls.at(-1)!.messages.map(({ text }) => text).join("\n")
+	}
+
+	/** The files under the home that hold `text`, with the logs of the server and its database. */
+	holding(text: string) {
+		const all = readdirSync(this.home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(this.home, "bin"))
+		return all.map((entry) => join(entry.parentPath, entry.name)).filter((path) => statSync(path).size < 200_000_000 && readFileSync(path).includes(text))
+	}
+
+	#track(body: any, head: Headers) {
+		const { name, arguments: words, _meta } = body.params
+		const answer = (value: unknown, isError = false) => Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: isError ? value : JSON.stringify(value) }], ...(isError && { isError }) } })
+		if (head.get("authorization") !== "Bearer agents-token") return new Response("signed out", { status: 401 })
+		this.callers.add(_meta["ai.opencode/sessionID"])
+		if (name === "tracker_list" && words.kind === "project") return answer({ revision: 1, records: [{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }] })
+		if (name === "tracker_list") return answer({ revision: 1, records: this.rules })
+		if (words.fields.state !== "suggested") return answer("Only the user can switch a rule on or off. Suggest it instead.", true)
+		const record = { id: `rule_${this.rules.length}`, revision: 1, kind: "rule" as const, fields: words.fields }
+		this.rules.push(record)
+		return answer(record)
+	}
+}
+
+export async function until(what: string, holds: () => Promise<boolean> | boolean, limit = 15_000) {
+	const end = Date.now() + limit
+	while (!(await holds())) {
+		if (Date.now() > end) throw new Error(`It took too long: ${what}`)
+		await Bun.sleep(40)
+	}
+}

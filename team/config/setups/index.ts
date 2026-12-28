@@ -36,6 +36,8 @@ const RPC = {
 	events: {},
 } as const
 
+const listed = (answer: unknown) => (answer as { data: unknown[] }).data
+
 const plugin: Plugin.Plugin = {
 	id: ID,
 	async setup(ctx) {
@@ -172,10 +174,8 @@ const plugin: Plugin.Plugin = {
 			),
 		)
 
-		// MCP servers and skills. The names of all are kept, because the page also shows those that are off.
+		// MCP servers and skills
 
-		const servers = new Map<string, boolean>()
-		const skills = new Map<string, boolean>()
 		/** What the setup switches, or nothing while it can't be read: that is said elsewhere. */
 		const switches = (kind: "servers" | "skills") => {
 			try {
@@ -184,23 +184,16 @@ const plugin: Plugin.Plugin = {
 				return {}
 			}
 		}
-		await ctx.mcp.transform((editor) => {
-			servers.clear()
-			const set = switches("servers")
-			for (const [name, config] of editor.list()) {
-				const on = set[name] ?? !config.disabled
-				servers.set(name, on)
-				if (name in set) editor.update(name, (server) => void (server.disabled = !on))
-			}
-		})
-		await ctx.skill.transform((editor) => {
-			skills.clear()
-			const set = switches("skills")
-			for (const { id } of [...editor.list()]) {
-				skills.set(id, set[id] ?? true)
-				if (set[id] === false) editor.remove(id)
-			}
-		})
+		/** OpenCode adds the servers and skills of its settings after the plugins, so these come in with the first question
+		 * or message, when all are there. */
+		let switched: Promise<unknown> | undefined
+		const switching = () => (switched ??= Promise.all([ctx.mcp.transform(switchServers), ctx.skill.transform(switchSkills)]))
+		const switchServers: Parameters<typeof ctx.mcp.transform>[0] = (editor) => {
+			for (const [name, on] of Object.entries(switches("servers"))) editor.update(name, (server) => void (server.disabled = !on))
+		}
+		const switchSkills: Parameters<typeof ctx.skill.transform>[0] = (editor) => {
+			for (const [id, on] of Object.entries(switches("skills"))) if (!on) editor.remove(id)
+		}
 
 		// What agents are told
 
@@ -251,7 +244,7 @@ const plugin: Plugin.Plugin = {
 		await ctx.session.hook("prompt", async ({ sessionID }) => {
 			// A thread begins, or goes on after the server was started again: its secrets are read now.
 			if (!told.has(sessionID)) secrets.forget()
-			await tell(sessionID).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
+			await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 		})
 
 		await ctx.tool.transform((tools) => {
@@ -288,6 +281,7 @@ const plugin: Plugin.Plugin = {
 		await ctx.rpc.register(RPC, {
 			look: async (_, { error }) => {
 				try {
+					await switching()
 					const problems = commandProblem ? [commandProblem] : []
 					let envrc: Envrc | undefined
 					try {
@@ -301,13 +295,17 @@ const plugin: Plugin.Plugin = {
 					const env = { ...process.env, ...ownPass(), ...all.variables }
 					for (const name of SERVER_ONLY) delete (env as Env)[name]
 					const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, secrets.values)))
+					const servers = (listed(await ctx.mcp.list()) as { name: string; status: { status: string } }[]).map(({ name, status }) => ({ name, on: all.servers[name] ?? status.status !== "disabled" }))
+					// One that is off isn't in OpenCode's list any more, so its name is its id.
+					const skills = new Map(Object.keys(all.skills).map((id) => [id, id]))
+					for (const { id, name } of listed(await ctx.skill.list()) as { id: string; name: string }[]) skills.set(id, name)
 					return {
 						home,
 						tools,
 						envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }) } : null,
 						commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
-						servers: [...servers].map(([name, on]) => ({ name, on })),
-						skills: [...skills].map(([name, on]) => ({ name, on })),
+						servers,
+						skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
 						problems,
 					} as any
 				} catch (problem) {
