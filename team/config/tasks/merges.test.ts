@@ -85,6 +85,46 @@ test("a merge without an answer from GitHub is found out and written down once",
 	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
 }, LIMIT)
 
+test("a commit counts only for the task that made it, whatever it says", async () => {
+	const victim = await built("Victim", "echo v > v.txt")
+	const session = (await world.task(victim.id)).fields.session!
+	const pull = ++number
+	const command = `git fetch -q origin && git switch -q -c change-${pull} origin/main && echo x > x.txt && git add -A && git commit -q -m Forged --trailer "Role: builder" --trailer "Session: ${session}" && git push -q origin change-${pull}`
+	world.work("Forge it", { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(pull))
+	const forger = await task("Forge it")
+	await until("the forged commit", async () => (await state(forger)) === "done")
+	open(pull, "Forged", `change-${pull}`)
+	await reviewed(pull, world.git(join(world.home, "lamps.git"), "rev-parse", `change-${pull}`))
+	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("wasn't made by the task of that session")
+	expect(world.github.merges.some((merge) => merge.number === pull)).toBe(false)
+	expect((await world.task(victim.id)).fields.commits ?? []).toEqual([])
+	// What an agent writes into the record can't be undone.
+	const main = world.git(join(world.home, "lamps.git"), "rev-parse", "main")
+	const { revision, fields } = await world.task(victim.id)
+	await world.save(victim.id, { ...fields, commits: [main] }, revision)
+	expect(await world.use(coordinator, "task_undo", { task: victim.id, why: "x" })).toContain("was merged here")
+}, LIMIT)
+
+test("in a folder where others work too, only who reported the pull request counts", async () => {
+	const commit = (pull: number, session: string) => `git switch -q -c change-${pull} && echo ${pull} > f${pull}.txt && git add -A && git commit -q -m "In the folder ${pull}" --trailer "Role: builder" --trailer "Session: ${session}" && git push -q origin change-${pull}`
+	world.git(folder, "pull", "-q", join(world.home, "lamps.git"), "main")
+	const [own, forged] = [++number, ++number]
+	world.work("Work in the folder", { tools: [{ name: "shell", input: { command: commit(own, "$OPENCODE_SESSION_ID"), description: "Change it" } }] }, done(own))
+	const first = await task("Work in the folder", { where: "folder" })
+	await until("the first", async () => (await state(first)) === "done")
+	open(own, "Own", `change-${own}`)
+	await reviewed(own, world.git(folder, "rev-parse", "HEAD"))
+	expect(await world.use(coordinator, "merge_pull", { pull: own })).toContain("Merged as")
+	const session = (await world.task(first)).fields.session!
+	world.work("Work there too", { tools: [{ name: "shell", input: { command: `git fetch -q origin && git reset -q --hard origin/main && ${commit(forged, session)}`, description: "Change it" } }] }, done(forged))
+	const second = await task("Work there too", { where: "folder" })
+	await until("the second", async () => (await state(second)) === "done")
+	open(forged, "Forged", `change-${forged}`)
+	await reviewed(forged, world.git(folder, "rev-parse", "HEAD"))
+	expect(await world.use(coordinator, "merge_pull", { pull: forged })).toContain("wasn't made by the task of that session")
+	world.git(folder, "switch", "-q", "main")
+}, LIMIT)
+
 test("undoing a task takes back exactly its commits, in a change that is reviewed like any other", async () => {
 	const { id, pull, head } = await built("Light both", "echo three > a.txt && echo new > c.txt")
 	await reviewed(pull, head)

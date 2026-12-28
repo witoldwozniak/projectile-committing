@@ -6,7 +6,7 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub, repositoryOf } from "./github.ts"
 import { Manager } from "../tasks/manager.ts"
 import { isUnreachable } from "../tasks/tracker.ts"
-import { type Book, merge, type MergeInput, patience, type Policy, review, type Standing, type Ledger, type ReviewInput } from "./rules.ts"
+import { type Book, merge, type MergeInput, patience, type Policy, review, signedBy, type Standing, type Ledger, type ReviewInput } from "./rules.ts"
 
 /** What the server knows and a command of an agent doesn't need. */
 const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"]
@@ -44,6 +44,7 @@ const plugin: Plugin.Plugin = {
 		const manager = Manager.of()
 		/** The timeline and the tasks. What goes wrong there never stands in the way of a review, and a merge can't be undone by it. */
 		const book: Book = {
+			makers: (commits, pull) => manager.makers(commits.map(({ sha, commit }) => ({ sha, sessions: signedBy(commit.message).map(({ session }) => session) })), pull.html_url),
 			before: (one) => manager.landing({ ...one, home }),
 			after: async (one, outcome) => {
 				try {

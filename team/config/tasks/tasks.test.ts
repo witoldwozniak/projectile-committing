@@ -281,12 +281,12 @@ test("a Coordinator in any folder reports when the user asks, and knows its proj
 test("the user makes, starts and stops tasks in the tracker, and that wins over what agents say", async () => {
 	const { id: project, folder } = await world.project("users")
 	const coordinator = await world.session(folder)
-	const fields = { project, goal: "Sweep the stairs", place: { folder }, check: "", state: "next", position: 1 }
+	const fields = { project, goal: "Sweep the stairs", place: { folder }, check: "", state: "next", position: 1, permissions: "full_access", model: LAMP }
 	const { revision } = await world.save("task_users1", fields)
 	await until("the Coordinator to hear of it", async () => (await heard(coordinator)).some((text) => text.includes("task_users1") && text.includes("> Sweep the stairs")))
 	// The user starts it, with more rights than the Coordinator could give.
 	world.work("Sweep the stairs", { tools: [{ name: "shell", input: { command: "sleep 30", description: "Sweep" } }] })
-	await world.save("task_users1", { ...fields, state: "working", permissions: "full_access", model: LAMP }, revision)
+	await world.save("task_users1", { ...fields, state: "working" }, revision)
 	await until("the Worker", async () => (await world.active()).includes((await world.task("task_users1")).fields.session ?? ""))
 	const task = await world.task("task_users1")
 	const worker = task.fields.session!
@@ -302,8 +302,9 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	// What an agent wrote into a task isn't the user's word, also when the user starts it.
 	const made = JSON.parse(JSON.stringify({ ...fields, goal: "Sweep the roof", permissions: "full_access", state: "next" }))
 	const theirs = await world.save("task_users2", { ...made, permissions: undefined })
+	await until("the Coordinator to hear of it", async () => (await heard(coordinator)).some((text) => text.includes("task_users2")))
 	const agents = await mcp("save", { kind: "task", id: "task_users2", revision: theirs.revision, fields: made }, coordinator)
-	await Bun.sleep(4500)
+	// At once, so that nobody sees the agent's change in between.
 	await world.save("task_users2", { ...made, state: "working" }, agents.revision)
 	await until("it to be refused", async () => (await state("task_users2")) === "failed")
 	expect((await world.events("task_users2")).at(-1)).toMatchObject({ what: "failed", why: expect.stringContaining("no permission mode") })

@@ -43,6 +43,9 @@ export interface Merge {
 
 /** Where it is written down what became of a pull request. */
 export interface Book {
+	/** The sessions that made these commits, by what is known about their tasks and not only by what the commits say. Fails
+	 * with the reason when a commit isn't by a session that it names. */
+	makers(commits: Commit[], pull: Pull): Promise<string[]>
 	/** Before GitHub is asked. After an end in the middle, whoever keeps the book asks GitHub what happened. */
 	before(merge: Merge): Promise<void>
 	/** The commit on the main branch, `"refused"`, or `"unsure"` when there was no clear answer. Returns what the agent has to
@@ -182,7 +185,9 @@ export async function merge(
 		return record.reviewer
 	}
 	await approval()
-	const commits = makers(await github.commits(input.pull, caller.signal))
+	const found = await github.commits(input.pull, caller.signal)
+	const commits = makers(found)
+	const by = book ? await book.makers(found, pull) : [...new Set(commits.map((maker) => maker.session))]
 	await checked(github, policy, input.pull, head, caller.signal, waiting)
 	// The tests can take many minutes. Meanwhile, another pull request may have been merged, or the approval taken back.
 	await mustNotConflict(github, policy, input.pull, caller.signal)
@@ -202,7 +207,7 @@ export async function merge(
 		title: pull.title,
 		head,
 		coordinator: caller.session,
-		makers: [...new Set(commits.map((maker) => maker.session))],
+		makers: by,
 		why: input.why ? `${input.why.trim()} ${approved}` : approved,
 		at: Date.now(),
 	}

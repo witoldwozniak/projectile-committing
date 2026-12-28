@@ -17,6 +17,12 @@ async function must(cwd: string, ...words: string[]) {
 	return out
 }
 
+/** Every commit that was made or checked out in the folder. Each worktree has a log of its own, so it says who made what. */
+export async function madeIn(folder: string): Promise<Set<string>> {
+	const { ok, out } = await git(folder, "log", "--walk-reflogs", "--format=%H", "HEAD")
+	return new Set(ok ? out.split("\n") : [])
+}
+
 /** The branch that everything is merged into, as it is on the server. In a repository without one it is the local one. */
 async function main(home: string, base: string) {
 	if (!(await git(home, "remote", "get-url", "origin")).ok) return "HEAD"

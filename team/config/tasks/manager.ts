@@ -16,7 +16,7 @@ import { type Choice, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
 import { Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
-import { look as lookAtUndo, type Look, undo } from "./undo.ts"
+import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
 import { added, brief, happened, held, line, nudge, prepared, report, result, settled, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
@@ -32,6 +32,15 @@ const USED_UP_WORDS = /usage limit|usage_limit_reached|subscription limit reache
 
 type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked"
 type LeadsTo = { session: string } | { commit: string } | { pull_request: string }
+
+/** What this plugin itself knows about a session that it made for a task. The tracker's record can be changed by any agent. */
+interface Worker {
+	task: string
+	project: string
+	directory: string
+	/** Nobody else works in its folder. */
+	alone: boolean
+}
 
 /** A task on its way to its first message. */
 interface Plan {
@@ -215,12 +224,13 @@ export class Manager {
 
 		const asked = wish.permissions ?? record?.fields.permissions ?? ready?.permissions
 		let mode: Mode | undefined
-		// What the user wrote into the task is their word, as long as no agent has touched it.
-		const theirs = record !== undefined && isUser(record.made.by) && isUser(record.changed.by) && !(await this.#storage.get(`touched:${record.id}`))
+		// The user's word is what the task said when they made it. The tracker only names who changed a record last, so what it
+		// says differently now may be by an agent, also when the user saved it since.
+		const theirs = record !== undefined && isUser(record.changed.by) && (unchanged(record) || (await this.#storage.get(`theirs:${record.id}`)) === saying(record.fields))
 		if (theirs && (record.fields.permissions && !wish.permissions || !parent)) mode = asked
 		else mode = await this.mode(parent?.id, asked)
 		// `task_start` asks OpenCode for whoever calls it. Here an agent wrote what the user started.
-		if (!starter && !theirs && !(await this.#mayStart(home, parent, role))) throw new Refused(`An agent wrote this task, and the project's Coordinator may not give a task to "${role}". Only the user can, with a task that they make themselves.`)
+		if (!starter && !theirs && !(await this.#mayStart(home, parent, role))) throw new Refused(`An agent wrote this task or may have changed it, and the project's Coordinator may not give a task to "${role}". Only the user can, with a task that they make themselves.`)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -370,6 +380,8 @@ export class Manager {
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
 		}
+		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
+		await this.#storage.set(`worker:${session}`, worker as any)
 		const text = brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: plan.undo.of } }] : []),
@@ -413,8 +425,9 @@ export class Manager {
 		const record = await this.tracker.task(id)
 		const project = await this.tracker.project(home)
 		if (!record || record.fields.project !== project.id) throw new Refused(`This project has no task ${id}.`)
-		const commits = record.fields.commits ?? []
-		if (commits.length === 0) throw new Refused(`The tracker knows no merged commit of the task ${id}, so there is nothing to take back${record.fields.pull_requests?.length ? `. Its pull requests are ${record.fields.pull_requests.join(", ")}` : ""}.`)
+		// Those that were merged here. The record can be changed by any agent.
+		const commits = ((await this.#storage.get(`merged:${id}`)) as string[] | undefined) ?? []
+		if (commits.length === 0) throw new Refused(`No commit of the task ${id} was merged here, so there is nothing to take back${record.fields.pull_requests?.length ? `. Its pull requests are ${record.fields.pull_requests.join(", ")}` : ""}.`)
 		const look = await lookAtUndo(home, this.#policy.base, commits)
 		const [started] = await this.start({ home, starter, goal: undoing(record, look.commits), agent: "builder", check: `The pull request takes back exactly ${look.commits.join(", ")}, and the project's checks pass.`, why, undo: { of: id, look } })
 		if (started?.status === "rejected") throw started.reason
@@ -524,6 +537,7 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
 		const parent = await this.#parentOf(record)
+		for (const pull of pulls) await this.#storage.set(`opened:${session}:${pull}`, true)
 		const ended = "The user has ended this task already, and that stays. Stop working on it."
 		const answer = await this.#change(record.id, (now) => {
 			if (endedByUser(now)) return { steps: [], answer: ended }
@@ -749,6 +763,26 @@ export class Manager {
 
 	// Merging
 
+	/** The sessions that made these commits. A commit counts for one that it names when it was made in the folder of its task.
+	 * Where others work too, that session also has to have reported the pull request. */
+	async makers(commits: { sha: string; sessions: string[] }[], pull: string): Promise<string[]> {
+		const makers = new Set<string>()
+		const logs = new Map<string, Set<string>>()
+		for (const { sha, sessions } of commits) {
+			let by = 0
+			for (const session of new Set(sessions)) {
+				const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
+				if (!worker) continue
+				if (!logs.has(session)) logs.set(session, await madeIn(worker.directory))
+				if (!logs.get(session)!.has(sha) || !(worker.alone || (await this.#storage.get(`opened:${session}:${pull}`)))) continue
+				makers.add(session)
+				by++
+			}
+			if (by === 0) throw new Refused(`The commit ${sha.slice(0, 7)} names the session ${sessions.join(", ")}, but it wasn't made by the task of that session, as far as can be told from its folder. So nobody could tell later which task to undo, and it isn't merged. Whoever made it has to sign it with its own session, push it again and end its task with the address of the pull request. Then it needs a new review.`)
+		}
+		return [...makers]
+	}
+
 	/** Before GitHub is asked: after a kill in between, it is asked whether the merge went through. */
 	async landing(landing: Landing) {
 		const key = `merge:${landing.repository}#${landing.pull}`
@@ -768,9 +802,10 @@ export class Manager {
 		try {
 			if (commit) {
 				const project = await this.tracker.project(landing.home)
-				const found = (await this.tracker.tasks()).filter(({ fields }) => fields.session && landing.makers.includes(fields.session))
-				for (const { id } of found) await this.#one(`task:${id}`, () => this.#merged(landing, commit, project.id, id))
-				if (found.length === 0) await this.#merged(landing, commit, project.id)
+				const workers = (await Promise.all(landing.makers.map((session) => this.#storage.get(`worker:${session}`)))) as unknown as (Worker | undefined)[]
+				const found = new Set(workers.flatMap((worker) => (worker ? [worker.task] : [])))
+				for (const id of found) await this.#one(`task:${id}`, () => this.#merged(landing, commit, project.id, id))
+				if (found.size === 0) await this.#merged(landing, commit, project.id)
 			}
 			await this.#storage.remove(key)
 		} catch (problem) {
@@ -786,6 +821,10 @@ export class Manager {
 		const about = task ?? project
 		const undoes = task && ((await this.#storage.get(`undoes:${task}`)) as string | undefined)
 		const same = [repository, pull, about]
+		if (task) {
+			const before = ((await this.#storage.get(`merged:${task}`)) as string[] | undefined) ?? []
+			await this.#storage.set(`merged:${task}`, [...new Set([...before, commit])])
+		}
 		await this.#do(about, [
 			...(task ? [{ change: { as: coordinator, task, add: { commits: [commit], pull_requests: [url] } } }] : []),
 			event(coordinator, { project, ...(task && { task }), who: coordinator, what: "merged", text: line(title, 300), why, leads_to: { pull_request: url } }, "merged", ...same),
@@ -851,11 +890,8 @@ export class Manager {
 	/** What the user did to a task in the window or on the phone. */
 	async #look(record: Kept<Task>) {
 		const { state, session, project } = record.fields
-		if (!isUser(record.changed.by)) {
-			// From now on what it says isn't only the user's word, also when the user saves it again.
-			if (isUser(record.made.by) && !session && !(await this.#storage.get(`touched:${record.id}`))) await this.#storage.set(`touched:${record.id}`, true)
-			return
-		}
+		if (!isUser(record.changed.by)) return
+		if (unchanged(record) && !session && !(await this.#storage.get(`theirs:${record.id}`))) await this.#storage.set(`theirs:${record.id}`, saying(record.fields))
 		if (this.#locks.has(`task:${record.id}`)) return
 		const home = async () => (await this.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory
 		if (state === "working" && !session) {
@@ -965,6 +1001,12 @@ export class Manager {
 
 /** Whether a run goes on, or was cut off by the end of the server. */
 const works = ({ time }: Session) => time.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
+
+/** Whether it is as the user made it: a change gets a mark of its own. */
+const unchanged = ({ made, changed }: Kept<Task>) => isUser(made.by) && isUser(changed.by) && made.at === changed.at
+
+/** All that a task says, apart from how far it is and where it stands in the list. */
+const saying = ({ state: _, position: __, ...fields }: Task) => JSON.stringify(sorted(fields))
 
 const endedByUser = (record: Kept<Task>) => isUser(record.changed.by) && ["done", "failed"].includes(record.fields.state)
 

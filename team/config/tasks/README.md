@@ -55,15 +55,21 @@ done already isn't done again. A worktree whose commands didn't finish is remove
 A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
 with the event and the message that belong to it.
 
+A commit is merged only when it was made in the folder of the task whose session it names, which Git's own log of that worktree
+tells. In a folder where others work too, that session also has to have reported the pull request. Undoing takes the commits
+that were merged this way, and not those in the tracker's record, which any agent can change.
+
 A merge is written down before GitHub is asked. Without a clear answer, GitHub is asked whether the pull request was merged.
 
 ## Rights
 
 - A task gets the permission mode of its Coordinator's conversation, or a stricter one. In a conversation without a mode, the
   settings hold, and the only mode that can be named is "ask first", because the others may allow more than the settings do.
-- Only a task that the user made and that no agent changed keeps the mode that stands in it.
-- When the user starts a task that an agent wrote or changed, its mode, role and folder count as the agent's word: they are held
-  to what the project's Coordinator may give.
+- A task keeps the mode, the role and the folder that the user gave it as long as it says what it said when they made it.
+  The tracker names only who changed a record last, so after any other change, also one by the user, nobody can tell whose word
+  it is. The same goes for one that is started before the plugin has seen it, so within about two seconds.
+- Such a task, and one that an agent wrote, is held to what the project's Coordinator may give. To give it more, the user makes a
+  new one.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
 - What the Worker's role may not do is denied in every mode, so a reviewer only reads, whoever starts it.
 - A Worker works in its project's folder or in a worktree of it, unless the user named another one.
@@ -86,8 +92,7 @@ behind `>`.
 - The worktree of a task stays when the task is over. `git worktree remove` takes it away.
 - An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
   about rights.
-- When an agent changes a task that the user made, and the user saves it again within two seconds, the plugin takes it for
-  the user's own words.
+- A pull request whose worktree was removed can't be merged, because nobody can tell any more who made it.
 
 ## Try it
 
