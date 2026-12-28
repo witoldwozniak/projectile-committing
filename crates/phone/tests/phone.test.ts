@@ -152,7 +152,11 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	await browser.send("ServiceWorker.enable")
 	const about = `request/${request!.id}`
 	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Asks to use shell", opens: about })
+	// Chromium forgets a notification when it is asked for the list while it shows it. The app asks when a request comes,
+	// and the computer sends seconds later.
+	await Bun.sleep(1000)
 	await browser.send("ServiceWorker.deliverPushMessage", { origin: new URL(world.url).origin, registrationId: await worker, data })
+	await Bun.sleep(1000)
 	const notes = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((note) => note.title))
 	await until("the notification", async () => (await notes()).includes("lighthouse: waits for you"))
 
