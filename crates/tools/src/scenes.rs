@@ -4,7 +4,8 @@ use rune::{Cx, El, Tx, col};
 use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, Record, Rule, RuleState};
 use types::{Reach, Setups, recordings};
 
-use crate::{Block, Differs, Found, State, ToolsHost, note, view};
+use crate::rules::section_of;
+use crate::{Block, Differs, Found, State, ToolsHost, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
 const SIZE: (f32, f32) = (1100.0, 2400.0);
@@ -70,13 +71,6 @@ pub(crate) fn scenes() -> Vec<Scene> {
             project,
         ),
         Scene::new(
-            "tools/suggestion",
-            "An agent suggests a rule below the message that corrected it",
-            (760.0, 160.0),
-            stage,
-            suggestion,
-        ),
-        Scene::new(
             "tools/changed",
             "The setup was changed by something else, and the user decides",
             (1100.0, 420.0),
@@ -86,9 +80,9 @@ pub(crate) fn scenes() -> Vec<Scene> {
         Scene::new(
             "tools/contradiction",
             "A suggested rule that contradicts one that holds",
-            (760.0, 220.0),
+            (900.0, 450.0),
             contradicting,
-            suggestion,
+            rules_alone,
         ),
     ]
 }
@@ -191,6 +185,7 @@ pub(crate) fn project(s: &Window, _: &mut Cx<Window>) -> El {
     view(s, Some(LIGHTHOUSE))
 }
 
-pub(crate) fn suggestion(s: &Window, _: &mut Cx<Window>) -> El {
-    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(note(s, &message()))
+fn rules_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = section_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }

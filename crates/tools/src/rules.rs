@@ -1,66 +1,81 @@
-//! Rules out of the user's corrections: the note below the message that one came from, and the list on the page. Agents
+//! Rules out of the user's corrections: the list on the page, and what becomes of those that contradict each other. The
+//! note below the message that one came from is drawn by "Conversation". Agents
 //! only suggest them. What makes one hold is the user's yes, and the tracker refuses it from anybody else.
 
-use look::{Mark, corner, space, text};
+use look::{Mark, space, text};
 use rune::{El, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::TextArea;
-use types::tracker::{Change, Content, MessageRef, Record, Rule, RuleState};
+use types::Ticket;
+use types::tracker::{Change, Content, Record, Records, Rule, RuleState};
 
 use crate::ToolsHost;
 use crate::page::{icon, line, section, small_button, words, written};
 use crate::write::{self, Block};
 
-/// The suggestions out of a message, for whoever draws it. A rule isn't among the records on a message.
-pub fn suggested<'a>(records: &'a types::tracker::Records, message: &MessageRef) -> Vec<&'a Record> {
-    let waits = |record: &&Record| matches!(&record.content, Content::Rule(rule) if rule.state == RuleState::Suggested && rule.from == *message);
-    records.iter().filter(waits).collect()
+/// A rule that holds and that contradicts another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contradicted {
+    pub id: String,
+    pub text: String,
+    /// The id of the project's record that it is for. `None`: for all projects.
+    pub project: Option<String>,
+    pub becomes: Becomes,
 }
 
-/// The small note below a message with a suggestion. Without one it is empty.
-pub fn note<H: ToolsHost>(s: &H, message: &MessageRef) -> El {
-    let look = s.look();
-    let notes = suggested(&s.store().records, message).into_iter().filter_map(|record| {
-        let Content::Rule(rule) = &record.content else { return None };
-        let title = row().items_center().gap(space::S).child(words(
-            "Keep to this from now on?".into(),
-            text::SMALL,
-            look.muted,
-        ));
-        Some(
-            col()
-                .key(format!("suggestion-{}", record.id))
-                .w_full()
-                .max_w(560.0)
-                .gap(space::XS)
-                .padding(space::S)
-                .radius(corner::ROW)
-                .fill(look.sunken)
-                .child(title)
-                .child(wording(s, record, rule))
-                .children(contradicts(s, record, rule))
-                .child(choices(s, record, rule)),
-        )
-    });
-    col().w_full().gap(space::XS).children(notes)
+/// What becomes of it when the other one begins to hold. The more special rule wins in its project, and the plugin tells
+/// each agent only the one that counts for it (`team/config/setups/tracker.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Becomes {
+    /// Both are for the same projects, so it is switched off. It stays in the list.
+    Off,
+    /// It is for all projects and stays on. The other one is an exception from it in its project.
+    HoldsElsewhere,
+    /// It is for one project and stays on there, as an exception from the other one, which is for all.
+    HoldsThere,
 }
 
-/// The rules that hold now and that contradict `rule`: one of the two names the other. A rule of another project isn't
-/// among them, because the two never meet.
-fn rivals<'a>(records: &'a types::tracker::Records, id: &str, rule: &Rule) -> Vec<(&'a Record, &'a Rule)> {
-    let others = records.iter().filter_map(|record| match &record.content {
-        Content::Rule(other) if record.id != id && other.state == RuleState::On => Some((record, other)),
-        _ => None,
+/// The rules that hold now and that contradict `rule`, whichever of the two names the other. `rule` is the one with the id
+/// `id` as it is going to be: a suggestion with the project it is taken for, or with `None` for all projects. Rules of two
+/// different projects never meet.
+pub fn contradicted(records: &Records, id: &str, rule: &Rule) -> Vec<Contradicted> {
+    rivals(records, id, rule).into_iter().map(|(_, _, contradicted)| contradicted).collect()
+}
+
+/// The changes that switch those off whose place `rule` takes. Send them only after the tracker confirmed the change that
+/// makes `rule` hold ([`types::tracker::Update::Done`]), and ask for them only then: otherwise the old rule can be off
+/// while nothing took its place.
+pub fn switched_off(records: &Records, id: &str, rule: &Rule) -> Vec<Change> {
+    let off = rivals(records, id, rule).into_iter().filter(|(.., one)| one.becomes == Becomes::Off);
+    let off = off.map(|(record, now, _)| Change::Save {
+        id: record.id.clone(),
+        content: Content::Rule(Rule { state: RuleState::Off, ..now.clone() }),
+        revision: record.revision,
     });
-    let meet = |other: &Rule| rule.project.is_none() || other.project.is_none() || rule.project == other.project;
-    others
-        .filter(|(record, other)| rule.against.as_ref() == Some(&record.id) || other.against.as_deref() == Some(id))
-        .filter(|(_, other)| meet(other))
-        .collect()
+    off.collect()
+}
+
+fn rivals<'a>(records: &'a Records, id: &str, rule: &Rule) -> Vec<(&'a Record, &'a Rule, Contradicted)> {
+    let found = records.iter().filter_map(|record| {
+        let Content::Rule(other) = &record.content else { return None };
+        let named = rule.against.as_ref() == Some(&record.id) || other.against.as_deref() == Some(id);
+        if record.id == id || other.state != RuleState::On || !named {
+            return None;
+        }
+        let becomes = match (&rule.project, &other.project) {
+            (one, two) if one == two => Becomes::Off,
+            (Some(_), None) => Becomes::HoldsElsewhere,
+            (None, Some(_)) => Becomes::HoldsThere,
+            _ => return None,
+        };
+        let (id, text, project) = (record.id.clone(), other.text.clone(), other.project.clone());
+        Some((record, other, Contradicted { id, text, project, becomes }))
+    });
+    found.collect()
 }
 
 /// What becomes of the rule that contradicts `rule`, before the user decides. For the same projects one takes the place of
 /// the other. A rule for one project is an exception from one for all, and both hold.
-fn outcome<H: ToolsHost>(s: &H, rule: &Rule, other: &Rule) -> String {
+fn outcome<H: ToolsHost>(s: &H, rule: &Rule, other: &Contradicted) -> String {
     let name = |project: &Option<String>| {
         let record = project.as_ref().and_then(|id| s.store().records.get(id));
         match record.map(|record| &record.content) {
@@ -103,16 +118,25 @@ fn project_of<H: ToolsHost>(s: &H, rule: &Rule) -> Option<String> {
 /// Shows the rules that contradict this one, so that the user decides with both in sight.
 fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> {
     let look = s.look();
-    let rivals = rivals(&s.store().records, &record.id, rule);
-    let rows = rivals.iter().map(|(other, against)| {
+    // One of its own project counts too, although a suggestion for all doesn't take its place: it can be taken for either.
+    let mut found = contradicted(&s.store().records, &record.id, rule);
+    if rule.state == RuleState::Suggested {
+        for project in [None, project_of(s, rule)] {
+            let taken = Rule { project, ..rule.clone() };
+            found.extend(contradicted(&s.store().records, &record.id, &taken));
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found.dedup_by(|a, b| a.id == b.id);
+    }
+    let rows = found.iter().map(|other| {
         col()
             .key(format!("against-{}-{}", record.id, other.id))
             .w_full()
             .gap(space::XS)
-            .child(words(outcome(s, rule, against), text::SMALL, look.muted).w_full().wrap())
-            .child(words(against.text.clone(), text::BODY, look.text).w_full().wrap_anywhere())
+            .child(words(outcome(s, rule, other), text::SMALL, look.muted).w_full().wrap())
+            .child(words(other.text.clone(), text::BODY, look.text).w_full().wrap_anywhere())
     });
-    (!rivals.is_empty()).then(|| col().w_full().gap(space::XS).children(rows))
+    (!found.is_empty()).then(|| col().w_full().gap(space::XS).children(rows))
 }
 
 /// What the user can do with a suggestion.
@@ -196,26 +220,27 @@ fn rewrite<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Vec<El> {
     save.into_iter().chain([cancel]).collect()
 }
 
-/// Saves a rule. When it begins to hold, those for the same projects that it contradicts are switched off, and stay in the
-/// list. One for all projects stays on beside its exception, and the plugin tells each agent the one that counts for it.
+/// Saves a rule. When it begins to hold, those whose place it takes are switched off once the tracker has it ([`saved`]).
 fn save<H: ToolsHost>(s: &mut H, record: &Record, rule: Rule) {
     s.tools_mut().rewriting = None;
     let begins =
         rule.state == RuleState::On && !matches!(&record.content, Content::Rule(now) if now.state == RuleState::On);
-    let off: Vec<Change> = if begins {
-        let rivals = rivals(&s.store().records, &record.id, &rule);
-        let off = rivals.into_iter().filter(|(_, now)| now.project == rule.project).map(|(other, now)| Change::Save {
-            id: other.id.clone(),
-            content: Content::Rule(Rule { state: RuleState::Off, ..now.clone() }),
-            revision: other.revision,
-        });
-        off.collect()
-    } else {
-        Vec::new()
-    };
-    s.save(Change::Save { id: record.id.clone(), content: Content::Rule(rule), revision: record.revision });
-    for change in off {
-        s.save(change);
+    let ticket =
+        s.save(Change::Save { id: record.id.clone(), content: Content::Rule(rule.clone()), revision: record.revision });
+    if begins {
+        s.tools_mut().beginning.push((ticket, record.id.clone(), rule));
+    }
+}
+
+/// The tracker made or refused the change `ticket`.
+pub(crate) fn saved<H: ToolsHost>(s: &mut H, ticket: Ticket, done: bool) {
+    let beginning = &mut s.tools_mut().beginning;
+    let Some(at) = beginning.iter().position(|(waits, ..)| *waits == ticket) else { return };
+    let (_, id, rule) = beginning.remove(at);
+    if done {
+        for change in switched_off(&s.store().records, &id, &rule) {
+            s.save(change);
+        }
     }
 }
 

@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use host::{Host, Place, Scene};
 use rune::{KeyEvent, TextEdit, Tx};
 use types::agents::DisplayRefusal;
-use types::{Command, Setup, Setups, Update, tracker};
+use types::{Command, Setup, Setups, Ticket, Update, tracker};
 
 pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
 pub use page::view;
-pub use rules::{note, suggested};
+pub use rules::{Becomes, Contradicted, contradicted, switched_off};
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
 pub fn scenes() -> Vec<Scene> {
@@ -43,6 +43,8 @@ pub struct State {
     wrong: Option<(&'static str, String)>,
     /// The rule whose words are being changed.
     rewriting: Option<(String, TextEdit)>,
+    /// Rules that begin to hold once the tracker says so, by the change that does it.
+    beginning: Vec<(Ticket, String, tracker::Rule)>,
     /// The last block that was written, and into which project. It is said beside its button.
     wrote: Option<(String, Block)>,
 }
@@ -167,7 +169,13 @@ fn why(refusal: &DisplayRefusal) -> String {
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: ToolsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
+pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
+    match update {
+        tracker::Update::Done(ticket) => rules::saved(s, *ticket, true),
+        tracker::Update::Refused { ticket, .. } => rules::saved(s, *ticket, false),
+        _ => {}
+    }
+}
 
 /// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
 /// what is there, once and again after each change.
@@ -188,7 +196,7 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, changed, contradicting, general, project, stage, suggestion};
+    use crate::scenes::{Window, changed, contradicting, general, project, stage};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -374,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_suggestion_is_accepted_for_one_project_or_all_with_other_words_or_waved_away() {
-        let mut drawn = page(suggestion);
+        let mut drawn = page(project);
         click(&mut drawn, "accept-here-rule_new");
         let (id, rule) = saved(&drawn);
         assert_eq!((id.as_str(), rule.state, rule.project.as_deref()), ("rule_new", RuleState::On, Some("project_1")));
@@ -388,35 +396,51 @@ mod tests {
         assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into(), revision: 1 })));
     }
 
+    /// Every rule that was saved, by its id.
+    fn states(drawn: &Runtime<Window>) -> Vec<(String, RuleState)> {
+        let changes = drawn.state.done.iter().map(|done| match done {
+            Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 }) => (id.clone(), rule.state),
+            other => panic!("this isn't a rule that was saved: {other:?}"),
+        });
+        changes.collect()
+    }
+
+    /// The tracker made the last change, or refused it.
+    fn answer(drawn: &mut Runtime<Window>, done: bool) {
+        let ticket = Ticket(drawn.state.done.len() as u64);
+        let why = types::Refusal::Failed("It can't.".into());
+        let update = if done { tracker::Update::Done(ticket) } else { tracker::Update::Refused { ticket, why } };
+        hear_tracker(&mut drawn.state, &update, &mut Tx::default());
+    }
+
     #[test]
-    fn of_two_rules_that_contradict_each_other_one_holds() {
-        let states = |drawn: &Runtime<Window>, skip: usize| -> Vec<(String, RuleState)> {
-            let changes = drawn.state.done.iter().skip(skip).map(|done| match done {
-                Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 }) => (id.clone(), rule.state),
-                other => panic!("this isn't a rule that was saved: {other:?}"),
-            });
-            changes.collect()
-        };
-        let one = |id: &str, state| (id.to_owned(), state);
-        let new = |drawn: &mut Runtime<Window>, key: &str| click(drawn, &format!("{key}-rule_new"));
-        // The old one is for all projects. For all, the new one takes its place.
-        let mut drawn = draw(contradicting(Look::dark()), SIZE, suggestion);
+    fn a_rule_takes_the_place_of_another_only_for_the_same_projects_and_once_it_holds() {
+        let on = ("rule_new".to_owned(), RuleState::On);
+        let off = ("rule_short".to_owned(), RuleState::Off);
+        let fresh = || draw(contradicting(Look::dark()), SIZE, project);
+        // The old one is for all projects. For all, the new one takes its place, once the tracker has it.
+        let mut drawn = fresh();
         let said = words(&mut drawn);
-        assert!(said.contains("Write long commit messages") && said.contains("Write short commit messages"), "{said}");
         assert!(said.contains("Taken for Lighthouse, the new one is an exception there."), "{said}");
-        new(&mut drawn, "accept-all");
-        assert_eq!(states(&drawn, 0), [one("rule_new", RuleState::On), one("rule_short", RuleState::Off)]);
-        // For one project it is an exception, and the old one stays. On the page too.
-        for view in [suggestion as fn(&Window, &mut rune::Cx<Window>) -> rune::El, project] {
-            let mut drawn = draw(contradicting(Look::dark()), SIZE, view);
-            new(&mut drawn, "accept-here");
-            assert_eq!(states(&drawn, 0), [one("rule_new", RuleState::On)]);
-        }
-        // One that contradicts nothing takes nothing with it, and waving one away leaves the old one as it is.
-        let mut drawn = draw(contradicting(Look::dark()), SIZE, project);
+        click(&mut drawn, "accept-all-rule_new");
+        assert_eq!(states(&drawn), std::slice::from_ref(&on));
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [on.clone(), off]);
+        // When the tracker refuses the new one, the old one stays.
+        let mut drawn = fresh();
+        click(&mut drawn, "accept-all-rule_new");
+        answer(&mut drawn, false);
+        assert_eq!(states(&drawn), std::slice::from_ref(&on));
+        // For one project it is an exception, and the old one stays.
+        let mut drawn = fresh();
+        click(&mut drawn, "accept-here-rule_new");
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [on]);
+        // One that contradicts nothing takes nothing with it.
+        let mut drawn = fresh();
         click(&mut drawn, "switch-rule_dusk");
-        new(&mut drawn, "wave-away");
-        assert_eq!(drawn.state.done.len(), 2);
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [("rule_dusk".to_owned(), RuleState::On)]);
     }
 
     /// The new rule was taken in the place of the old one, for all projects.
@@ -435,16 +459,35 @@ mod tests {
         stage.hear_tracker(tracker::Update::All(records));
         let mut drawn = draw(stage, SIZE, general);
         let said = words(&mut drawn);
-        assert!(
-            said.contains("It is switched off when you switch on the one above") && !said.contains("the new one"),
-            "{said}"
-        );
+        assert!(said.contains("It is switched off when you switch on the one above") && !said.contains("the new one"));
         click(&mut drawn, "switch-rule_short");
-        let changed = drawn.state.done.iter().filter_map(|done| match done {
-            Done::Saved(Change::Save { id, content: Content::Rule(rule), .. }) => Some((id.as_str(), rule.state)),
-            _ => None,
-        });
-        assert_eq!(changed.collect::<Vec<_>>(), [("rule_short", RuleState::On), ("rule_new", RuleState::Off)]);
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [("rule_short".into(), RuleState::On), ("rule_new".into(), RuleState::Off)]);
+    }
+
+    #[test]
+    fn the_more_special_rule_wins_in_its_project() {
+        let mut stage = contradicting(Look::dark());
+        let new = stage.store().records.get("rule_new").unwrap().clone();
+        let Content::Rule(new) = new.content else { unreachable!("it is a rule") };
+        let becomes = |stage: &Window, project: Option<&str>| {
+            let taken = tracker::Rule { project: project.map(str::to_owned), ..new.clone() };
+            let records = &stage.store().records;
+            let found = contradicted(records, "rule_new", &taken);
+            let off = switched_off(records, "rule_new", &taken).len();
+            (found.iter().map(|one| (one.id.clone(), one.becomes)).collect::<Vec<_>>(), off)
+        };
+        let old = |becomes| vec![("rule_short".to_owned(), becomes)];
+        assert_eq!(becomes(&stage, Some("project_1")), (old(Becomes::HoldsElsewhere), 0));
+        assert_eq!(becomes(&stage, None), (old(Becomes::Off), 1));
+        // Now the old one is for one project.
+        let mut record = stage.store().records.get("rule_short").unwrap().clone();
+        let Content::Rule(rule) = &mut record.content else { unreachable!("it is a rule") };
+        rule.project = Some("project_1".into());
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        assert_eq!(becomes(&stage, None), (old(Becomes::HoldsThere), 0));
+        assert_eq!(becomes(&stage, Some("project_1")), (old(Becomes::Off), 1));
+        assert_eq!(becomes(&stage, Some("project_2")), (vec![], 0));
     }
 
     #[test]

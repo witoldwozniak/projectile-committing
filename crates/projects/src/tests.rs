@@ -1249,3 +1249,20 @@ fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
     let [news, open, quiet] = TALL.get().map(|tall| tall.expect("the mark is there"));
     assert!((4.0..20.0).contains(&news) && open > 2.0 * news && quiet == 0.0, "{news}, {open}, {quiet}");
 }
+
+#[test]
+fn what_agents_have_to_work_with_opens_for_one_project_and_for_all() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut one = drawn(stage);
+    click(&mut one, "project-menu");
+    settle(&mut one);
+    click(&mut one, "menu-setup");
+    assert!(matches!(one.state.done.last(), Some(Done::Went(Place::Setup(Some(home)))) if home.contains("garden")));
+    let mut stage = project(Look::dark());
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    let mut all = drawn_in(stage, (1300.0, 2400.0));
+    click(&mut all, "open-setup");
+    assert_eq!(all.state.done.last(), Some(&Done::Went(Place::Setup(None))));
+}
