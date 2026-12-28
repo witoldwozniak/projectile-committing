@@ -112,12 +112,24 @@ fn what_plus_opens_goes_to_its_own_side() {
 }
 
 #[test]
+fn a_page_of_the_project_has_its_files_or_its_scripts() {
+    let mut page = drawn(project_page(Look::dark()), LONE);
+    assert!(words(&mut page).contains("its scripts don't run. A local server"), "{}", words(&mut page));
+    click(&mut page, "web-serve");
+    let inserted =
+        |done: &Done| matches!(done, Done::Inserted(_, Insert::Text(words)) if words.contains("`docs/lamps.html`"));
+    assert!(page.state.done.iter().any(inserted), "the user sees the words before the agent does");
+    click(&mut page, "web-may");
+    assert!(page.find("web-may").is_none() && !words(&mut page).contains("its scripts"), "{}", words(&mut page));
+}
+
+#[test]
 fn a_page_of_the_project_says_that_it_is_alone() {
     let mut stage = one(Look::dark(), a("docs/page.html"));
     let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
     stage.part.files.arrived(&id("docs/page.html"), &file, "1", false, std::sync::Arc::new(|| {}));
     let mut page = drawn(stage, LONE);
-    assert!(words(&mut page).contains("Files beside this page aren't loaded"));
+    assert!(words(&mut page).contains("This page can't reach the internet"));
     click(&mut page, "file-0-docs/page.html-source");
     assert!(!words(&mut page).contains("Files beside"), "its source is whole");
 }
@@ -265,6 +277,310 @@ fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
     assert!(kept.contains("of the first") && kept.contains("of the second"), "{kept}");
     let stage = next(&[(PART, odd.clone()), (BESIDE, odd)]);
     assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
+}
+
+#[test]
+fn the_next_window_shows_pages_where_they_were_last() {
+    let page = |address: &str| Item::Web { address: address.into(), profile: Profile::Agents };
+    let first = "https://example.org/a";
+    let mut stage = shows(Look::dark(), &[&[(page(first), true), (page("page-1"), false), (page("page-2"), false)]]);
+    let opened = |address: &str, passing| Mine { session: ROOT.into(), address: address.into(), passing };
+    stage.part.mine.0.insert("page-1".into(), opened("https://example.org/mine", false));
+    stage.part.mine.0.insert("page-2".into(), opened("https://example.org/pop-up", true));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    for (tab, item, to) in [
+        ("0", first, "https://example.org/b?room=2#lamp"),
+        ("1", "page-1", "https://example.org/mine/2"),
+        ("2", "page-2", "https://example.org/pop-up/2"),
+        // Where a sign-in comes back to, and what is no address of the web, isn't kept.
+        ("0", first, "https://example.org/back?state=1&code=4711"),
+        ("0", first, "https://example.org/back#access_token=4711"),
+        ("0", first, "https://example.org/b?apiKey=4711"),
+        ("0", first, "about:blank"),
+    ] {
+        stage.part.went(ROOT, tab, item, to);
+    }
+    let kept = kept_as(&stage, PART);
+    assert!(!kept.to_string().contains("4711") && !kept.to_string().contains("pop-up"), "{kept}");
+    let mut next = shows(Look::dark(), &[&[(page(first), true), (page("page-1"), false)]]);
+    next.keep(PART, kept);
+    hear(&mut next, &Update::Connected, &mut Tx::default());
+    assert_eq!(next.part.stands_at(ROOT, "0", first), Some("https://example.org/b?room=2#lamp"));
+    assert_eq!(next.part.stands_at(ROOT, "1", "page-1"), Some("https://example.org/mine/2"));
+    // An agent puts another page on the tab, and that one counts. Back at its first address, nothing is kept.
+    assert_eq!(next.part.stands_at(ROOT, "0", "https://example.org/c"), Some("https://example.org/c"));
+    next.part.went(ROOT, "0", first, first);
+    assert_eq!(kept_as(&next, PART)["moved"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn what_was_typed_in_a_deleted_file_is_found_and_decided() {
+    let writes = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Write { .. }))).count();
+    for (button, written) in [("file-again", 1), ("file-discard", 0)] {
+        let mut page = drawn(deleted(Look::dark()), LONE);
+        click(&mut page, "open-left-docs/night.md");
+        page.update(|s, tx| {
+            s.now += 60_000;
+            poll(s, tx);
+        });
+        let says = words(&mut page);
+        assert!(says.contains("This file was deleted") && says.contains("The lamp is lit at eight"), "{says}");
+        assert_eq!(writes(&page.state), 0, "not by itself");
+        click(&mut page, button);
+        page.update(|s, tx| {
+            poll(s, tx);
+        });
+        assert!(!words(&mut page).contains("This file was deleted"));
+        assert_eq!(writes(&page.state), written, "{button}");
+        assert_eq!(words(&mut page).contains("The lamp is lit at eight"), written == 1);
+    }
+    // What another window left of it isn't discarded with it.
+    let mut stage = deleted(Look::dark());
+    let left = |text: &str| json!([{"directory": "/work/lighthouse", "path": "docs/night.md", "text": text, "base": "", "version": "1"}]);
+    stage.part.files.restore(serde_json::from_value(left("theirs")).unwrap(), 0);
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "open-left-docs/night.md");
+    click(&mut page, "file-discard");
+    assert_eq!(page.state.part.files.to_keep().len(), 1);
+}
+
+#[test]
+fn code_that_is_longer_than_its_room_scrolls() {
+    // To the lines that somebody named, by itself.
+    let mut named =
+        drawn(one(Look::dark(), Item::File { path: "src/lamp.rs".into(), lines: Some((23, 24)) }), (740.0, 300.0));
+    for _ in 0..10 {
+        named.update(|s, tx| {
+            poll(s, tx);
+        });
+        named.frame(1.0 / 60.0);
+    }
+    let top = |page: &Runtime<Window>| page.state.part.files.top(&id("src/lamp.rs"));
+    // And with the wheel.
+    let mut wheeled = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let first = top(&wheeled);
+    assert!(top(&named) < first, "{} {first}", top(&named));
+    wheeled.wheel(300.0, 200.0, -120.0);
+    for _ in 0..30 {
+        wheeled.frame(1.0 / 60.0);
+    }
+    assert!(top(&wheeled) < first, "the wheel moves it");
+    // And with the caret.
+    let mut typed = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    typed.pointer_down(300.0, 200.0);
+    typed.pointer_up(300.0, 200.0);
+    for _ in 0..25 {
+        typed.key(KeyEvent { key: rune::Key::Down, mods: rune::Mods::NONE });
+        typed.frame(1.0 / 60.0);
+    }
+    assert!(top(&typed) < first, "the caret stays in view");
+}
+
+#[test]
+fn below_a_short_text_is_still_the_text() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", b"use lamp;", "2");
+    let mut short = drawn(stage, LONE);
+    short.pointer_down(300.0, 700.0);
+    short.pointer_up(300.0, 700.0);
+    short.frame(1.0 / 60.0);
+    short.key(KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+    short.frame(1.0 / 60.0);
+    let text = short.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0;
+    assert_eq!(text, "use lamp;x");
+}
+
+#[test]
+fn what_can_be_opened_scrolls_and_begins_with_what_is_not_saved() {
+    let mut page = drawn(deleted(Look::dark()), (740.0, 220.0));
+    let height = |page: &Runtime<Window>, key: &str| page.find(key).unwrap_or_else(|| panic!("{key} is there")).1;
+    assert!((80.0..220.0).contains(&height(&page, "open-left-docs/night.md")));
+    assert!(height(&page, "display-plus") < 80.0, "the tabs stay");
+    let last = "open-chat-ses_room";
+    let last = page.state.store.threads(ROOT).last().map_or(last.to_owned(), |one| format!("open-chat-{}", one.id));
+    assert!(height(&page, &last) > 220.0, "there is more than has room");
+    for _ in 0..30 {
+        page.wheel(300.0, 180.0, -120.0);
+        page.frame(1.0 / 60.0);
+    }
+    assert!(height(&page, &last) < 220.0, "{}", height(&page, &last));
+    // With room, it leaves some to what is shown.
+    let page = drawn(deleted(Look::dark()), LONE);
+    assert!(height(&page, "open-left-docs/night.md") > LONE.1 / 2.0);
+}
+
+#[test]
+fn wide_tables_scroll_sideways() {
+    let row = |cell: &str| (1..=30).map(|at| format!("{cell} {at}")).collect::<Vec<_>>();
+    let csv = row("Lamp").join(",") + "\n" + &row("small").join(",");
+    let bars = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
+    let markdown = bars(row("Lamp")) + &bars(vec!["---".into(); 30]) + &bars(row("small"));
+    for (path, content) in [("docs/rooms.csv", csv), ("docs/guide.md", markdown)] {
+        let mut stage = one(Look::dark(), a(path));
+        arrives(&mut stage, path, content.as_bytes(), "2");
+        let mut page = drawn(stage, LONE);
+        let across = |page: &Runtime<Window>| {
+            let hit = page.accessibility_tree();
+            let nodes: HashMap<_, _> = hit.nodes.iter().map(|(id, node)| (id, node)).collect();
+            let above: HashMap<_, _> =
+                hit.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+            let (id, node) =
+                hit.nodes.iter().find(|(_, node)| node.label().or(node.value()) == Some("small 1")).expect(path);
+            let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+            node.bounds().unwrap().x0 + around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[4])).sum::<f64>()
+        };
+        let before = across(&page);
+        let at = page.find(&format!("file-0-{path}")).expect("it is drawn");
+        page.wheel_xy(at.0, 140.0, -300.0, 0.0);
+        (0..30).for_each(|_| _ = page.frame(1.0 / 60.0));
+        assert!(across(&page) < before - 100.0, "{path}: from {before} to {}", across(&page));
+    }
+}
+
+#[test]
+fn a_narrow_page_keeps_its_reason_whole() {
+    for (width, below) in [(460.0, true), (740.0, false)] {
+        let page = drawn(project_page(Look::dark()), (width, 700.0));
+        let (button, line) = (page.find("web-may").unwrap(), page.find("web-refused").unwrap());
+        assert_eq!(button.1 > line.1 + 5.0, below, "at {width}");
+    }
+}
+
+#[test]
+fn addresses_are_kept_without_what_lets_somebody_in() {
+    let kept = |address: &str| without_secrets(&format!("https://example.org/{address}"));
+    let same = [
+        "",
+        "a/b.html",
+        "a?page=2&sort=name#part-3",
+        "#/rooms?open=7",
+        "a?q=%C5%BC%C3%B3%C5%82w",
+        "a?",
+        "a#a-long-heading-with-more-than-thirty-two-letters",
+    ];
+    for address in same {
+        assert_eq!(kept(address), Some(format!("https://example.org/{address}")));
+    }
+    let long = "x".repeat(33);
+    for (address, rest) in [
+        (format!("a?q={long}"), "a"),
+        (format!("a?q={long}&page=2"), "a?page=2"),
+        (format!("a?page=2&q={long}#top"), "a?page=2#top"),
+        (format!("a?{long}#top"), "a#top"),
+        (format!("a;v={long}?page=2"), "a?page=2"),
+        ("a?next=https%3A%2F%2Fb.example%2F%3Fx%3D1&page=2".to_owned(), "a?page=2"),
+    ] {
+        assert_eq!(kept(&address), Some(format!("https://example.org/{rest}")), "{address}");
+    }
+    for name in [
+        "ticket",
+        "otp",
+        "pwd",
+        "auth",
+        "jwt",
+        "assertion",
+        "PHPSESSID",
+        "hash",
+        "magic",
+        "code",
+        "id_token",
+        "apiKey",
+        "c%6Fde",
+        "user[password]",
+        "X-Amz-Signature",
+    ] {
+        for before in ["a?", "a?page=2&", "a#", "a;", "a#/b?"] {
+            assert_eq!(kept(&format!("{before}{name}=1")), None, "{before}{name}");
+        }
+    }
+    assert_eq!(kept("a;jsessionid=1?page=2"), None);
+    assert_eq!(kept("a?%zz=1"), None, "it can't be read");
+}
+
+#[test]
+fn undo_goes_back_to_the_file_as_it_was_opened_and_no_further() {
+    let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let key = |page: &mut Runtime<Window>, key: rune::Key, mods| {
+        page.key(KeyEvent { key, mods });
+        page.frame(1.0 / 60.0);
+    };
+    let text =
+        |page: &Runtime<Window>| page.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0.to_owned();
+    let undo = |page: &mut Runtime<Window>| {
+        key(page, rune::Key::Text("z".into()), rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE })
+    };
+    let opened = text(&page);
+    page.pointer_down(300.0, 300.0);
+    page.pointer_up(300.0, 300.0);
+    page.frame(1.0 / 60.0);
+    undo(&mut page);
+    assert_eq!(text(&page), opened, "nobody changed it");
+    key(&mut page, rune::Key::Text("x".into()), rune::Mods::NONE);
+    assert_ne!(text(&page), opened);
+    (0..3).for_each(|_| undo(&mut page));
+    assert_eq!(text(&page), opened);
+}
+
+/// Every view of something long gets to its end, by the wheel alone.
+#[test]
+fn each_kind_of_long_thing_scrolls_to_its_end() {
+    let long = |line: &dyn Fn(u32) -> String| (1..=80).map(line).collect::<String>() + &line(81).replace("81", "last");
+    let markdown = long(&|at| format!("Room {at}\n\n"));
+    let table = "Room,Lamp\n".to_owned() + &long(&|at| format!("Room {at},small\n"));
+    let changes_of = |s: &mut Window| {
+        let patch = "@@ -0,0 +1,81 @@\n".to_owned() + &long(&|at| format!("+Room {at}\n"));
+        let change = types::Change {
+            path: "docs/harbor.md".into(),
+            change: types::ChangeKind::Added,
+            added: 81,
+            removed: 0,
+            patch: Some(patch),
+        };
+        s.part.changes.arrived(&("/work/lighthouse".into(), Since::LastCommit), &[change]);
+    };
+    let folder_of = |s: &mut Window| {
+        let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
+        let entries: Vec<_> =
+            (1..=80).map(entry).chain([types::agents::Entry { path: "zz-last".into(), folder: false }]).collect();
+        s.part.folders.gap();
+        poll(s, &mut Tx::default());
+        s.part.folders.listed(&("/work/lighthouse".into(), String::new()), &entries);
+    };
+    type Fill<'a> = &'a dyn Fn(&mut Window);
+    let cases: [(Item, Fill); 4] = [
+        (a("docs/guide.md"), &|s| arrives(s, "docs/guide.md", markdown.as_bytes(), "2")),
+        (a("docs/rooms.csv"), &|s| arrives(s, "docs/rooms.csv", table.as_bytes(), "2")),
+        (changes(), &changes_of),
+        (Item::Folder { path: String::new() }, &folder_of),
+    ];
+    for (item, fill) in cases {
+        let mut stage = one(Look::dark(), item.clone());
+        fill(&mut stage);
+        let mut page = drawn(stage, (740.0, 300.0));
+        // Whether the last line is whole inside the window.
+        let ends = |page: &Runtime<Window>| {
+            let tree = page.accessibility_tree();
+            let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+            let above: HashMap<_, _> =
+                tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+            let mut last = tree.nodes.iter().filter(|(_, node)| {
+                node.label().or(node.value()).is_some_and(|words| words.trim_end().ends_with("last"))
+            });
+            last.any(|(id, node)| {
+                // Each says where it stands in the one around it.
+                let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+                let down: f64 = around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[5])).sum();
+                node.bounds().is_some_and(|at| at.y0 + down > 0.0 && at.y1 + down <= 300.0)
+            })
+        };
+        assert!(!ends(&page), "{item:?} is longer than the window");
+        for _ in 0..80 {
+            page.wheel(300.0, 200.0, -120.0);
+            page.frame(1.0 / 60.0);
+        }
+        (0..60).for_each(|_| _ = page.frame(1.0 / 60.0));
+        assert!(ends(&page), "{item:?} gets to its end: {}", words(&mut page));
+    }
 }
 
 /// OpenCode's terminals hold back all input until they were told a size.
@@ -673,6 +989,7 @@ fn a_display_with_an_unknown_shape_is_said() {
 #[cfg(target_os = "linux")]
 mod browser {
     use super::*;
+    use std::collections::HashSet;
     use std::io::{BufRead, BufReader, Write};
     use std::time::{Duration, Instant};
 
@@ -722,20 +1039,25 @@ mod browser {
              await fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
              const out = (way) => '{address}' + way; const add = (tag, set) => \
              document.body.append(Object.assign(document.createElement(tag), set));\
-             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('lamp.rs'), \
-             await got('../../src/lamp.rs'), document.cookie || 'none'];\
+             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('../src/lamp.rs'), \
+             await got('../.env'), document.cookie || 'none'];\
              add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
              add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
              add('link', {{ rel: 'preconnect', href: '{connects}' }}); add('link', {{ rel: 'dns-prefetch', href: \
-             '//secret.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
+             '//leave-{leave}.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
              try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
              try {{ const peer = new RTCPeerConnection({{ iceServers: [{{ urls: 'stun:{stun}' }}, \
              {{ urls: 'turn:{turn}?transport=tcp', username: 'out', credential: 'out' }}] }}); \
              peer.createDataChannel('out'); await peer.setLocalDescription(await peer.createOffer()) }} catch {{}}\
-             if ({leave}) {{ window.open(out('popup')); const form = document.createElement('form'); \
+             if ({leave}) {{ add('link', {{ rel: 'modulepreload', href: out('module') }}); \
+             add('video', {{ src: out('video') }}); add('object', {{ data: out('object') }}); new Worker(URL.createObjectURL(\
+             new Blob([`fetch('${{out('worker')}}')`]))); try {{ const link = new WebTransport(out('transport').replace(\
+             'http', 'https')); link.ready.catch(() => {{}}); link.closed.catch(() => {{}}) }} catch {{}}\
+             navigator.serviceWorker?.register(out('service')).catch(() => {{}}); fetch(out('keepalive'), {{ keepalive: true, \
+             mode: 'no-cors', method: 'POST', body: 'lamp' }}).catch(() => {{}}); window.open(out('popup')); const form = document.createElement('form'); \
              form.action = out('form'); document.body.append(form); form.submit(); const a = document.createElement('a');\
              a.href = out('click'); document.body.append(a); a.click();\
-             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
+             location.href = 'mailto:keeper@example.org?body=lamp'; add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
              setTimeout(() => {{ document.title = all.join('|') }}, 2500) }})()</script>"
         )
     }
@@ -786,6 +1108,7 @@ mod browser {
                 let page = match &*path {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
+                    "goes" => "<!doctype html><title>new</title><script>location.href = 'gone'</script>",
                     "own/secret" => OWN,
                     "own/moves" => MOVES,
                     _ => PAGE,
@@ -821,6 +1144,46 @@ mod browser {
             }
             assert!(start.elapsed() < Duration::from_secs(60), "{what}: {title:?}, {state}");
             std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Answers what pages of the project ask the plugin for.
+    #[derive(Default)]
+    struct Plugin {
+        /// How much of what the window did was looked at.
+        seen: usize,
+        asked: HashSet<String>,
+    }
+
+    impl Plugin {
+        fn answers(&mut self, page: &mut Runtime<Window>) {
+            let asked = page.state.done.iter().enumerate().skip(self.seen).filter_map(|(at, done)| match done {
+                Done::Sent(Command::Display { method, input, .. }) if method == "beside" => {
+                    Some((Ticket(at as u64 + 1), input["path"].as_str().unwrap().to_owned()))
+                }
+                _ => None,
+            });
+            let asked: Vec<_> = asked.collect();
+            self.seen = page.state.done.len();
+            for (ticket, path) in asked {
+                let content = match &*path {
+                    "src/page.css" => Some("p { color: rgb(1, 2, 3) }"),
+                    "lamp.svg" => Some("<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/>"),
+                    "docs/frame.html" => Some("<script>parent.document.title = 'ran'</script>"),
+                    "docs/other.html" => {
+                        Some("<title>other</title><a style='position:fixed;inset:0' href=https://example.org/>")
+                    }
+                    _ => None,
+                };
+                let content = content.map(|content| json!({"data": kind::base64(content.as_bytes())}));
+                let answer = content.ok_or(types::agents::DisplayRefusal::Refused("A page doesn't get it.".into()));
+                page.update(|s, tx| {
+                    hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx);
+                });
+                if path != "favicon.ico" {
+                    self.asked.insert(path);
+                }
+            }
         }
     }
 
@@ -869,6 +1232,17 @@ mod browser {
         let home = rune::dirs::AppDirs::new(web::HOME).unwrap().state().to_owned();
         assert!(browser_pane::shared_profile_dir().starts_with(&home));
 
+        // It is kept where a page went, here by itself, and a page that starts there is there at once.
+        let mut goes = web(&format!("{address}goes"), Profile::Agents);
+        until(&mut goes, "it goes on", |title| title.starts_with("none|"), |_| ());
+        let at = format!("{address}gone");
+        let start = Instant::now();
+        while goes.state.part.moved.first().is_none_or(|moved| moved.to != at) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", goes.state.part.moved);
+            until(&mut goes, "it stands there", |_| true, |_| ());
+        }
+        drop(goes);
+
         // The user's second page has the cookie, and the agents' hasn't.
         let mut again = web(address, Profile::User);
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
@@ -915,7 +1289,7 @@ mod browser {
         stage.part.own = vec![OwnPage { address: format!("{address}own/moves"), file: id("a.tide") }];
         let mut own = drawn(stage, LONE);
         until(&mut own, "an editor that wants to go on by itself", |title| title == "here", |_| ());
-        let click = |own: &mut Runtime<Window>| {
+        let press = |own: &mut Runtime<Window>| {
             let area = own.find("own-page").expect("the page is drawn");
             own.pointer_down(area.0, area.1);
             own.pointer_up(area.0, area.1);
@@ -928,7 +1302,7 @@ mod browser {
             |own| {
                 frames += 1;
                 if frames % 30 == 1 {
-                    click(own);
+                    press(own);
                 }
             },
         );
@@ -949,7 +1323,7 @@ mod browser {
         // It saves files where the user says.
         let folder = std::env::temp_dir().join(format!("projectile-committing-saves-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        click(&mut own);
+        press(&mut own);
         let start = Instant::now();
         while own.resolve_file_dialog(Some(folder.join("mine.txt"))).is_err() {
             assert!(start.elapsed() < Duration::from_secs(20), "nobody asked where to save it");
@@ -967,7 +1341,7 @@ mod browser {
             until(&mut own, "it goes", |_| true, |_| ());
         }
         assert!(own.find("own-page").is_none() && !words(&mut own).contains("moves"));
-        host::click(&mut own, "web-back");
+        click(&mut own, "web-back");
         until(&mut own, "the editor again", |title| title == "here", |_| ());
         assert!(own.find("web-back").is_none());
         drop(own);
@@ -992,6 +1366,17 @@ mod browser {
         assert!(says.contains("wanted to open another app") && !says.contains("doesn't open this page"), "{says}");
         drop(leaves);
 
+        // Mail that a page of the project wants to write could have anything in it, so nothing is opened for it.
+        let mail = "<!doctype html><title>new</title><script>location.href = 'mailto:keeper@example.org?body=lamp';\
+            setTimeout(() => { document.title = 'still here' }, 1500)</script>";
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut stage, "docs/page.html", mail.as_bytes(), "2");
+        let mut mails = drawn(stage, LONE);
+        until(&mut mails, "it goes on", |title| title == "still here", |_| ());
+        assert!(words(&mut mails).contains("wanted to open another app"), "{}", words(&mut mails));
+        assert!(!mails.state.done.iter().any(|done| matches!(done, Done::Followed(..))));
+        drop(mails);
+
         // A page of the project shows its new content.
         let mut changes = one(Look::dark(), a("docs/page.html"));
         arrives(&mut changes, "docs/page.html", b"<title>first</title><p>1", "2");
@@ -1008,23 +1393,89 @@ mod browser {
         // An ordinary page gets through each way, so the servers would notice.
         let mut ordinary = web(&format!("{address}sends"), Profile::Agents);
         until(&mut ordinary, "an ordinary page sends", |title| title.starts_with("reached|"), |_| ());
-        let got: std::collections::HashSet<String> = served.got.try_iter().collect();
+        let got: HashSet<String> = served.got.try_iter().collect();
         let missing: Vec<_> = WAYS.iter().filter(|way| !got.contains(**way)).collect();
         assert!(missing.is_empty(), "the test can't tell for {missing:?}");
         drop(ordinary);
         std::thread::sleep(Duration::from_millis(500));
 
-        // A page of the project reaches neither the network, nor files, nor sign-ins.
+        // A page of the project gets files of the project from the plugin, and reaches neither the network, nor other files,
+        // nor sign-ins.
         while served.got.try_recv().is_ok() {}
         let script = sends(address, &served.connects, &served.stun, &served.turn, true);
         let mut stage = one(Look::dark(), a("docs/page.html"));
         let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
         stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
         let mut alone = drawn(stage, LONE);
-        until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
-        // One way is open, a known limit: README.md of this crate, "The browser".
-        let reached: Vec<String> = served.got.try_iter().filter(|way| way != "turn").collect();
+        let mut plugin = Plugin::default();
+        let wanted = |title: &str| title == "refused|refused|refused|refused|none";
+        until(&mut alone, "a page of the project", wanted, |page| plugin.answers(page));
+        assert!(plugin.asked.is_empty(), "with scripts it has nothing but itself: {:?}", plugin.asked);
+        // What it started last may take a moment more.
+        let start = Instant::now();
+        until(&mut alone, "a moment", |_| start.elapsed() > Duration::from_secs(3), |page| plugin.answers(page));
+        let reached: Vec<String> = served.got.try_iter().collect();
         assert!(reached.is_empty(), "it reached the network: {reached:?}");
+        let says = words(&mut alone);
+        assert!(says.contains("The page wanted") && says.contains("stay without the internet"), "{says}");
+        assert!(
+            !alone.state.done.iter().any(|done| matches!(done, Done::Followed(..))),
+            "nor through the user's programs"
+        );
+        drop(alone);
+
+        // It gets its styles and pictures instead of its scripts, and leads to another page and to the web. Without scripts it
+        // can't say what it got, so the test looks at the picture.
+        let page = b"<!doctype html><title>page</title><link rel=stylesheet href=/src/page.css>\
+            <body onload=\"document.title = 'ran'\"><img src=../lamp.svg><script>document.title = 'ran'</script>\
+            <iframe srcdoc=\"<script>parent.document.title = 'ran'</script>\"></iframe>\
+            <iframe src='javascript:parent.document.title = 1'></iframe><iframe src=frame.html></iframe>";
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut stage, "docs/page.html", page, "2");
+        let mut whole = drawn(stage, LONE);
+        let mut plugin = Plugin::default();
+        until(&mut whole, "with its scripts", |title| title == "ran", |page| plugin.answers(page));
+        while whole.find("web-may").is_none() {
+            until(&mut whole, "it is offered its files", |_| true, |page| plugin.answers(page));
+        }
+        assert!(plugin.asked.is_empty(), "{:?}", plugin.asked);
+        click(&mut whole, "web-may");
+        let all = ["src/page.css", "lamp.svg", "docs/frame.html"];
+        let start = Instant::now();
+        while !all.iter().all(|file| plugin.asked.contains(*file)) || start.elapsed() < Duration::from_secs(3) {
+            assert!(start.elapsed() < Duration::from_secs(30), "its files: {:?}", plugin.asked);
+            until(&mut whole, "with its files", |title| title != "ran", |page| plugin.answers(page));
+        }
+        assert_eq!(whole.state.part.web.says().0, "page", "no script ran, in no frame");
+        assert!(words(&mut whole).contains("its scripts don't run"));
+
+        // It wants to go on to the web, and comes back.
+        arrives(
+            &mut whole.state,
+            "docs/page.html",
+            b"<title>on</title><a style='position:fixed;inset:0' href=other.html>",
+            "3",
+        );
+        until(&mut whole, "it has another text", |title| title == "on", |_| ());
+        let mut clicks = 0;
+        let mut follows = |page: &mut Runtime<Window>| {
+            plugin.answers(page);
+            clicks += 1;
+            // The first one may come too early, as above.
+            if let Some(area) = page.find("page-area").filter(|_| clicks % 30 == 0) {
+                page.pointer_down(area.0, area.1);
+                page.pointer_up(area.0, area.1);
+            }
+        };
+        until(&mut whole, "another page of the project", |title| title == "other", &mut follows);
+        let gone = |page: &mut Runtime<Window>| page.find("web-again").is_some();
+        let start = Instant::now();
+        while !gone(&mut whole) {
+            assert!(start.elapsed() < Duration::from_secs(30), "it went to an address that it can't reach");
+            until(&mut whole, "it goes on", |_| true, &mut follows);
+        }
+        click(&mut whole, "web-again");
+        until(&mut whole, "the first page again", |title| title == "on", |_| ());
     }
 }
 

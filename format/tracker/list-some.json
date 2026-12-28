@@ -11,11 +11,12 @@
     "status": 200,
     "body": {
       "history": "history_1",
-      "revision": 14,
+      "revision": 16,
       "records": [
         {
           "id": "issue_1",
           "revision": 2,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468546000

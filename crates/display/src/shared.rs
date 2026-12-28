@@ -43,6 +43,10 @@ pub struct Shared {
     reading: bool,
     /// Both changed the same lines: the file as it is, and the choice.
     clash: Option<(String, Option<String>, Clash)>,
+    /// Somebody deleted the file. Only the user says whether it is made again ([`Self::again`]).
+    deleted: bool,
+    /// The user said so, and it isn't there yet.
+    makes: bool,
     /// Why it wasn't saved. The next key tries again.
     failed: Option<String>,
     /// Why it couldn't be read. The next key tries again, and so does whatever says that the file changed.
@@ -77,6 +81,8 @@ impl Shared {
             old: false,
             reading: false,
             clash: None,
+            deleted: false,
+            makes: false,
             failed: None,
             unread: None,
             typed: None,
@@ -132,7 +138,8 @@ impl Shared {
     /// Why nothing saves the text before the user does something about it.
     pub fn stuck(&self) -> Option<&str> {
         let clash = self.clash.as_ref().map(|_| "an agent changed the same lines");
-        self.failed().or(clash).filter(|_| self.unsaved())
+        let deleted = self.deleted.then_some("the file was deleted");
+        deleted.or(self.failed()).or(clash).filter(|_| self.unsaved())
     }
 
     /// Whether the file is open anywhere. Agents don't wait for an answer that nobody can give.
@@ -151,7 +158,7 @@ impl Shared {
 
     /// Whether there is something that isn't in the file yet.
     pub fn unsaved(&self) -> bool {
-        self.text != self.base
+        self.text != self.base || self.makes
     }
 
     pub fn failed(&self) -> Option<&str> {
@@ -224,12 +231,13 @@ impl Shared {
     }
 
     fn waits(&self) -> Waits {
-        if self.clash.is_some() || self.failed().is_some() { Waits::ForUser } else { Waits::ForRest }
+        if self.clash.is_some() || self.deleted || self.failed().is_some() { Waits::ForUser } else { Waits::ForRest }
     }
 
     /// The file has what was on its way.
     pub fn written(&mut self, version: String) {
         let Some(text) = self.writing.take() else { return };
+        self.makes = false;
         self.base = text;
         self.version = Some(version);
         self.another &= self.unsaved();
@@ -260,17 +268,33 @@ impl Shared {
         self.unread = Some(why);
     }
 
-    /// There is no such file any more. What the user typed makes it again. Returns whether that is so.
+    /// There is no such file any more. What the user typed stays, and they say what becomes of it. Returns whether there is
+    /// anything of theirs.
     pub fn gone(&mut self) -> bool {
-        self.reading = false;
+        (self.reading, self.writing) = (false, None);
         if !self.unsaved() {
             return false;
         }
-        (self.base, self.version, self.clash, self.unread) = (String::new(), None, None, None);
+        (self.clash, self.unread, self.failed) = (None, None, None);
+        // Without a version it wasn't there before either, and the user is making it.
+        self.deleted = self.version.is_some();
         true
     }
 
+    /// Whether the user has to say what becomes of a deleted file.
+    pub fn deleted(&self) -> bool {
+        self.deleted
+    }
+
+    /// The user wants the deleted file back, with what they see.
+    pub fn again(&mut self, now: Time) {
+        (self.deleted, self.makes) = (false, true);
+        (self.base, self.version) = (String::new(), None);
+        self.typed = Some(now - REST);
+    }
+
     fn take(&mut self, theirs: String, version: Option<String>) -> bool {
+        (self.deleted, self.makes) = (false, false);
         let merged = merge(&self.base, &self.text, &theirs);
         let before = std::mem::take(&mut self.text);
         (self.text, self.clash) = match merged {
@@ -322,8 +346,10 @@ mod tests {
 
         /// Does what the window asks for, until it asks for nothing more. Returns until when agents were told to wait.
         fn serve(&mut self, shared: &mut Shared, now: Time) -> Option<Time> {
-            let mut until = None;
+            let (mut until, mut steps) = (None, 0);
             while let Some(next) = shared.next(now) {
+                steps += 1;
+                assert!(steps < 20, "it never comes to rest: {next:?}");
                 match next {
                     Next::Typing { until: time } => until = Some(time),
                     Next::Read => match &self.text {
@@ -521,13 +547,55 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_was_deleted_meanwhile_is_made_again_from_what_the_user_typed() {
+    fn a_deleted_file_is_made_again_only_when_the_user_says_so() {
+        // The watch says it first, or the harness when the text is to be written.
+        for watched in [true, false] {
+            let (mut disk, mut shared) = opened();
+            shared.type_in("door\n".into(), 0);
+            disk.text = None;
+            if watched {
+                shared.changed();
+                disk.serve(&mut shared, REST);
+            } else {
+                while !matches!(shared.next(REST), Some(Next::Write { .. })) {}
+                shared.gone();
+            }
+            // Neither time, nor typing on, nor a new connection is a yes.
+            shared.type_in("door\nlamp\n".into(), 2 * REST);
+            disk.serve(&mut shared, 10 * REST);
+            shared.lost();
+            disk.serve(&mut shared, 20 * REST);
+            assert_eq!((&disk.text, shared.deleted(), shared.text()), (&None, true, "door\nlamp\n"));
+            // Nor is the next window.
+            let mut next = Shared::left(shared.to_keep().pop().unwrap(), 20 * REST);
+            disk.serve(&mut next, 30 * REST);
+            assert!(disk.text.is_none() && next.deleted());
+            next.again(30 * REST);
+            disk.serve(&mut next, 30 * REST);
+            assert_eq!((disk.text(), next.keeps(), next.deleted()), ("door\nlamp\n", false, false));
+        }
+    }
+
+    #[test]
+    fn an_empty_file_can_be_made_again_and_one_that_comes_back_is_brought_together() {
         let (mut disk, mut shared) = opened();
-        shared.type_in("door\n".into(), 0);
+        shared.type_in(String::new(), 0);
         disk.text = None;
         shared.changed();
         disk.serve(&mut shared, REST);
-        assert_eq!(disk.text(), "door\n");
+        shared.again(REST);
+        disk.serve(&mut shared, REST);
+        assert_eq!((disk.text(), shared.keeps()), ("", false));
+
+        let (mut disk, mut shared) = opened();
+        shared.type_in("big door\nlamp\nwindow\n".into(), 0);
+        disk.text = None;
+        shared.changed();
+        disk.serve(&mut shared, REST);
+        disk.change("door\nlamp\nwindow\nharbor\n");
+        shared.changed();
+        disk.serve(&mut shared, 9 * REST);
+        assert_eq!((disk.text(), shared.deleted()), ("big door\nlamp\nwindow\nharbor\n", false));
     }
 
     #[test]

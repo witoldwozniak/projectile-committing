@@ -175,7 +175,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .h_full()
         .child(strip)
         .child(look::line_across(look))
-        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
         .children(sheet)
 }
 
@@ -272,6 +272,9 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
     }
 }
 
+/// The sheet with it leaves room for what is on the display, and scrolls when it has more.
+const SHEET: f32 = 360.0;
+
 /// What the user can open. An editor adds a button here that makes a new file and shows it.
 fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     let look: &Look = s.look();
@@ -281,6 +284,19 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
             crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
         })
     };
+    // Over the window, because a deleted file can't have a tab.
+    let left = s.directory(session).map(|directory| s.display().files.stuck_in(&directory)).unwrap_or_default();
+    let left = left.into_iter().map(|path| {
+        let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
+        look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::show(s, &session, item.clone(), host::Beside::Over, tx);
+        })
+    });
+    let left: Vec<El> = left.collect();
+    let left = (!left.is_empty()).then(|| {
+        let words = rune::text("Not saved, waits for you").font(text::SMALL).color(look.muted);
+        col().w_full().gap(space::S).child(words).child(row().w_full().flex_wrap().gap(space::XS).children(left))
+    });
     let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
     let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
     let new = {
@@ -306,8 +322,10 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
         .children(running)
         .child(new)
-        .children(s.more(session))
-        .children(threads);
+        .children(s.more(session));
+    // Any number of them can be there, so they come last.
+    let threads: Vec<El> = threads.collect();
+    let threads = (!threads.is_empty()).then(|| row().w_full().flex_wrap().gap(space::XS).children(threads));
     let address = {
         let session = session.to_owned();
         TextInput::new(&s.display().address)
@@ -326,13 +344,18 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     col()
         .key("display-sheet")
         .w_full()
-        .shrink_by(0.0)
+        .shrink_by(1.0)
+        .min_h(0.0)
+        .max_h(SHEET)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .padding(space::M)
         .gap(space::S)
         .fill(look.side)
+        .children(left)
         .child(rune::text("Open").font(text::SMALL).color(look.muted))
         .child(buttons)
         .child(row().w_full().max_w(420.0).child(address.w_full()))
+        .children(threads)
         .transition(motion::arrive())
 }
 

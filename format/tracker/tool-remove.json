@@ -16,7 +16,7 @@
         "name": "remove",
         "arguments": {
           "id": "report_2",
-          "revision": 18
+          "revision": 20
         },
         "_meta": {
           "ai.opencode/sessionID": "ses_first_room"
