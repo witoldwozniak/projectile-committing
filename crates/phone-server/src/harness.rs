@@ -1,0 +1,203 @@
+//! Listens to OpenCode for the phones that are locked: what there is to tell them, and which folders have work in them.
+//! The page has its own connection, which goes through `server.rs`.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use opencode::Opencode;
+use types::{Agents as _, Settings, Store, Time, Update};
+
+use crate::files;
+use crate::notes::{Due, Notes};
+use crate::phones::Phones;
+use crate::push::{Failure, Sender};
+
+/// How often to look whether something is due, when nothing else happens.
+const TICK: Duration = Duration::from_millis(500);
+/// How often to look for OpenCode at another address while it doesn't answer.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// How to reach OpenCode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    /// The host with its port.
+    pub host: String,
+    /// The `Authorization` header.
+    pub auth: Option<String>,
+}
+
+/// What the program knows about OpenCode, for all of its threads.
+pub struct Harness {
+    upstream: RwLock<Upstream>,
+    folders: RwLock<HashSet<String>>,
+}
+
+pub fn now() -> Time {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.expect("the clock is before 1970").as_millis() as Time
+}
+
+/// Finds OpenCode, and connects to it.
+fn find() -> Result<(Upstream, Opencode), String> {
+    let server = opencode::find_server()?;
+    let host = server.base.strip_prefix("http://").map(|rest| rest.rsplit('@').next().expect("one at least"));
+    let host = host.filter(|host| !host.contains('/')).ok_or_else(|| {
+        format!(
+            "{} isn't an address like http://127.0.0.1:4096, and no other is supported.",
+            opencode::address(&server)
+        )
+    })?;
+    let upstream = Upstream { host: host.to_owned(), auth: server.auth_header().map(str::to_owned) };
+    Ok((upstream, Opencode::new(server)))
+}
+
+/// The window's settings, read again when the file changes.
+pub struct Chosen {
+    file: PathBuf,
+    changed: Option<SystemTime>,
+    pub settings: Settings,
+}
+
+impl Chosen {
+    pub fn read(file: &Path) -> Result<Chosen, String> {
+        let settings = files::read(file)?.unwrap_or_default();
+        Ok(Chosen { file: file.to_owned(), changed: changed(file), settings })
+    }
+
+    /// With a mistake in the file, the last ones that could be read stay, and the mistake is said once.
+    pub fn refresh(&mut self) {
+        let now = changed(&self.file);
+        if now == self.changed {
+            return;
+        }
+        self.changed = now;
+        match files::read(&self.file) {
+            Ok(settings) => self.settings = settings.unwrap_or_default(),
+            Err(problem) => eprintln!("{problem}. The settings from before stay."),
+        }
+    }
+}
+
+fn changed(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|about| about.modified()).ok()
+}
+
+impl Harness {
+    pub fn upstream(&self) -> Upstream {
+        self.upstream.read().expect("nobody panics while holding it").clone()
+    }
+
+    /// Whether OpenCode has a project or a conversation in `folder`.
+    pub fn knows(&self, folder: &str) -> bool {
+        self.folders.read().expect("nobody panics while holding it").contains(folder)
+    }
+
+    /// Connects, and listens in a thread of its own from then on.
+    pub fn start(
+        phones: Arc<Mutex<Phones>>,
+        sender: Arc<Sender>,
+        notes: Notes,
+        chosen: Chosen,
+    ) -> Result<Arc<Harness>, String> {
+        let (upstream, opencode) = find()?;
+        let harness = Arc::new(Harness { upstream: RwLock::new(upstream), folders: RwLock::default() });
+        let mut listener =
+            Listener { harness: harness.clone(), store: Store::default(), phones, sender, notes, chosen };
+        std::thread::Builder::new()
+            .name("listener".into())
+            .spawn(move || listener.listen(opencode))
+            .map_err(|problem| format!("No thread to listen to OpenCode: {problem}"))?;
+        Ok(harness)
+    }
+}
+
+struct Listener {
+    harness: Arc<Harness>,
+    store: Store,
+    phones: Arc<Mutex<Phones>>,
+    sender: Arc<Sender>,
+    notes: Notes,
+    chosen: Chosen,
+}
+
+fn connect(opencode: &mut Opencode) -> Receiver<()> {
+    let (ring, rings) = channel();
+    // Nobody listens any more when another address was found.
+    opencode.connect(Arc::new(move || drop(ring.send(()))));
+    rings
+}
+
+impl Listener {
+    fn listen(&mut self, mut opencode: Opencode) {
+        let mut rings = connect(&mut opencode);
+        let mut looked = Instant::now();
+        loop {
+            // A ring, or some time passed: both are a reason to look.
+            rings.recv_timeout(TICK).ok();
+            while rings.try_recv().is_ok() {}
+            self.hear(opencode.poll());
+            if self.store.offline.is_some() && looked.elapsed() >= LOOK {
+                looked = Instant::now();
+                // It may have come back with another port or password. While it isn't there, the adapter tries on.
+                if let Ok((upstream, found)) = find()
+                    && upstream != self.harness.upstream()
+                {
+                    eprintln!("OpenCode is at {} now.", upstream.host);
+                    *self.harness.upstream.write().expect("nobody panics while holding it") = upstream;
+                    (self.store, opencode) = (Store::default(), found);
+                    rings = connect(&mut opencode);
+                }
+            }
+            self.chosen.refresh();
+            if let Err(problem) = self.tell() {
+                eprintln!("{problem}");
+            }
+        }
+    }
+
+    fn hear(&mut self, updates: Vec<Update>) {
+        // A folder stays known after its last conversation is gone, as it does in OpenCode.
+        let folders = updates.iter().flat_map(|update| match update {
+            Update::Projects(projects) => projects.iter().map(|project| project.directory.clone()).collect(),
+            Update::Session(session) => vec![session.directory.clone()],
+            _ => Vec::new(),
+        });
+        self.harness.folders.write().expect("nobody panics while holding it").extend(folders);
+        updates.into_iter().for_each(|update| self.store.apply(update));
+    }
+
+    fn tell(&mut self) -> Result<(), String> {
+        let phones = || self.phones.lock().expect("nobody panics while holding it");
+        let listening: Vec<_> = phones().all().iter().filter(|phone| phone.push.is_some()).cloned().collect();
+        let push = |phone: &crate::phones::Phone| phone.push.clone().expect("only those are listed");
+        let addresses: Vec<String> = listening.iter().map(|phone| push(phone).endpoint).collect();
+        let due = self.notes.due(&self.store, &self.chosen.settings, &addresses, now())?;
+        for Due { phone: address, note } in due {
+            let phone = listening.iter().find(|phone| push(phone).endpoint == address).expect("it is one of them");
+            let topic = topic(&note.about);
+            let sent = self.sender.send(&push(phone), &topic, &note.message(), now());
+            let due = Due { phone: address, note };
+            match sent {
+                Ok(()) => self.notes.done(&due)?,
+                Err(Failure::Gone) => {
+                    eprintln!("{} doesn't take notifications any more.", phone.name);
+                    phones().subscribe(phone, None)?;
+                }
+                Err(Failure::Other(problem)) => {
+                    let again = if self.notes.failed(&due, now())? { "It is tried again." } else { "It is given up." };
+                    eprintln!("A notification for {} wasn't sent. {problem} {again}", phone.name);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The name of a message at the push service, which takes 32 letters at most. It says nothing about the content.
+fn topic(about: &str) -> String {
+    let hash = ring::digest::digest(&ring::digest::SHA256, about.as_bytes());
+    hash.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}

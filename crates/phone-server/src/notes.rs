@@ -1,0 +1,296 @@
+//! What a phone is told while nobody looks at it: what waits for the user, what failed and what finished, as the settings
+//! of the window say.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use types::settings::Notifications;
+use types::{Outcome, Settings, Store, Time};
+
+use crate::files;
+
+/// What is dealt with this soon needs no notification: the user is at the computer.
+pub const GRACE: i64 = 4_000;
+/// How long to wait before a message that didn't get to the push service is sent again, and how often that is done.
+const AGAIN: i64 = 15_000;
+const TRIES: u8 = 5;
+/// How many of those that were sent are remembered.
+const REMEMBERED: usize = 2_000;
+/// The longest title and text, in letters. No phone shows more.
+const TITLE: usize = 80;
+const TEXT: usize = 240;
+
+/// A notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// Names what it is about. Nobody is told of the same thing twice.
+    pub about: String,
+    title: String,
+    text: String,
+    /// The place in the app that a touch opens, as the page knows it (`crates/phone/src/place.rs`).
+    opens: String,
+}
+
+impl Note {
+    /// What the page's worker gets (`crates/phone/page/worker.js`).
+    pub fn message(&self) -> String {
+        json!({ "about": self.about, "title": self.title, "text": self.text, "opens": self.opens }).to_string()
+    }
+}
+
+fn short(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= most {
+        return line;
+    }
+    line.chars().take(most - 1).collect::<String>() + "…"
+}
+
+/// All there is to tell right now. `since`: what happened before doesn't count, because no phone listened yet.
+pub fn wanted(store: &Store, settings: &Settings, since: Time) -> Vec<Note> {
+    if settings.notifications == Notifications::Off {
+        return Vec::new();
+    }
+    let note = |about: String, home: Option<&str>, title: String, text: String, opens: String| {
+        let title = match home {
+            Some(home) => format!("{}: {title}", store.projects.name(home)),
+            None => title,
+        };
+        Note { about, title: short(&title, TITLE), text: short(&text, TEXT), opens }
+    };
+    let loud = |home: &Option<&str>| home.is_none_or(|home| !settings.muted.contains(home));
+
+    let requests = store.requests().iter().filter(|request| !store.answering(&request.id));
+    let requests = requests.map(|request| (request, store.home_of_request(request))).filter(|(_, home)| loud(home));
+    let requests = requests.map(|(request, home)| {
+        let opens = format!("request/{}", request.id);
+        note(format!("request/{}", request.id), home, "waits for you".into(), request.words(), opens)
+    });
+
+    let limits = store.used_up().into_iter().filter_map(|by| {
+        let heard = by.sessions.iter().find(|session| loud(&store.home(&session.id)))?;
+        let (provider, limit) = (&by.used_up.provider, by.used_up.limit.as_deref().unwrap_or("limit"));
+        let about = format!("limit/{provider}/{limit}/{}", by.used_up.renews.unwrap_or_default());
+        let text = match by.sessions.len() {
+            1 => "One thread waits until you say how to go on.".to_owned(),
+            count => format!("{count} threads wait until you say how to go on."),
+        };
+        let opens = format!("session/{}", heard.id);
+        Some(note(about, None, format!("{provider}: the {limit} is used up"), text, opens))
+    });
+
+    // A thread reports to its coordinator, which tells the user.
+    let ended = store.all_conversations().into_iter().filter(|session| session.unread() && !store.works(&session.id));
+    let ended = ended.filter_map(|session| {
+        let idle = session.idle.filter(|idle| *idle >= since)?;
+        let title = match session.outcome? {
+            Outcome::Failed => "failed",
+            Outcome::Succeeded if settings.notifications == Notifications::Everything => "finished",
+            Outcome::Succeeded | Outcome::Stopped => return None,
+        };
+        let home = store.home(&session.id);
+        let about = format!("{title}/{}/{idle}", session.id);
+        loud(&home).then(|| note(about, home, title.into(), session.title.clone(), format!("session/{}", session.id)))
+    });
+    requests.chain(limits).chain(ended).collect()
+}
+
+/// What each phone was told, kept for the next start.
+#[derive(Default, Serialize, Deserialize)]
+struct Sent {
+    /// When the first phone began to listen.
+    since: Option<Time>,
+    /// The phone's address at the push service and what it was told of, the oldest first.
+    told: Vec<(String, String)>,
+}
+
+/// A message that a phone should get now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub phone: String,
+    pub note: Note,
+}
+
+pub struct Notes {
+    file: PathBuf,
+    sent: Sent,
+    told: HashSet<(String, String)>,
+    /// What is wanted and wasn't sent: when to send it, and how often that failed.
+    waits: HashMap<(String, String), (Time, u8)>,
+}
+
+impl Notes {
+    pub fn read(folder: &Path) -> Result<Notes, String> {
+        let file = folder.join("phone-told.json");
+        let sent: Sent = files::read(&file)?.unwrap_or_default();
+        let told = sent.told.iter().cloned().collect();
+        Ok(Notes { file, sent, told, waits: HashMap::new() })
+    }
+
+    /// What to send now to `phones`, which are addresses at push services. Call it again and again: something is due
+    /// only after it was wanted for [`GRACE`], and not any more once it was dealt with.
+    pub fn due(
+        &mut self,
+        store: &Store,
+        settings: &Settings,
+        phones: &[String],
+        now: Time,
+    ) -> Result<Vec<Due>, String> {
+        if phones.is_empty() {
+            self.waits.clear();
+            return if self.sent.since.take().is_some() { self.save() } else { Ok(()) }.map(|()| Vec::new());
+        }
+        if self.sent.since.is_none() {
+            self.sent.since = Some(now);
+            self.save()?;
+        }
+        let wanted = wanted(store, settings, self.sent.since.expect("set above"));
+        let all = phones.iter().flat_map(|phone| wanted.iter().map(move |note| (phone, note)));
+        let new: Vec<(&String, &Note)> =
+            all.filter(|(phone, note)| !self.told.contains(&((*phone).clone(), note.about.clone()))).collect();
+        let before = std::mem::take(&mut self.waits);
+        let mut due = Vec::new();
+        for (phone, note) in new {
+            let key = (phone.clone(), note.about.clone());
+            let (at, failed) = before.get(&key).copied().unwrap_or((now + GRACE, 0));
+            if now >= at {
+                due.push(Due { phone: phone.clone(), note: note.clone() });
+            }
+            self.waits.insert(key, (at, failed));
+        }
+        Ok(due)
+    }
+
+    /// The push service has it, or it was given up.
+    pub fn done(&mut self, due: &Due) -> Result<(), String> {
+        let key = (due.phone.clone(), due.note.about.clone());
+        self.waits.remove(&key);
+        self.told.insert(key.clone());
+        self.sent.told.push(key);
+        let extra = self.sent.told.len().saturating_sub(REMEMBERED);
+        self.sent.told.drain(..extra).for_each(|old| {
+            self.told.remove(&old);
+        });
+        self.save()
+    }
+
+    /// The push service doesn't have it. Returns whether it is tried again.
+    pub fn failed(&mut self, due: &Due, now: Time) -> Result<bool, String> {
+        let key = (due.phone.clone(), due.note.about.clone());
+        let failed = self.waits.get(&key).map_or(0, |(_, failed)| *failed) + 1;
+        if failed >= TRIES {
+            return self.done(due).map(|()| false);
+        }
+        self.waits.insert(key, (now + AGAIN, failed));
+        Ok(true)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        files::write(&self.file, &self.sent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phones::tests::Folder;
+    use types::{Request, Session, Update, recordings};
+
+    const PHONE: &str = "https://web.push.apple.com/a";
+
+    fn ended(id: &str, idle: Time, outcome: Outcome) -> Update {
+        let title = format!("About {id}");
+        let (idle, outcome, directory) = (Some(idle), Some(outcome), "/work/lamp".to_owned());
+        Update::Session(Box::new(Session { id: id.into(), title, idle, outcome, directory, ..Session::default() }))
+    }
+
+    fn asked() -> Request {
+        Request { session: None, directory: Some("/work/lamp".into()), ..recordings::approval() }
+    }
+
+    fn abouts(due: &[Due]) -> Vec<&str> {
+        due.iter().map(|due| due.note.about.as_str()).collect()
+    }
+
+    #[test]
+    fn a_request_is_told_once_also_after_a_restart() {
+        let folder = Folder::new();
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        store.apply(Update::Asked(asked()));
+        let mut notes = Notes::read(&folder.0).unwrap();
+        assert_eq!(notes.due(&store, &settings, &phones, 0), Ok(Vec::new()));
+        assert_eq!(notes.due(&store, &settings, &phones, GRACE - 1), Ok(Vec::new()));
+        let due = notes.due(&store, &settings, &phones, GRACE).unwrap();
+        assert_eq!(abouts(&due), [format!("request/{}", asked().id)]);
+        assert!(due[0].note.message().contains("lamp: waits for you"));
+        notes.done(&due[0]).unwrap();
+        assert_eq!(notes.due(&store, &settings, &phones, 9 * GRACE), Ok(Vec::new()));
+        let mut notes = Notes::read(&folder.0).unwrap();
+        assert_eq!(notes.due(&store, &settings, &phones, 10 * GRACE), Ok(Vec::new()));
+        assert_eq!(notes.due(&store, &settings, &phones, 12 * GRACE), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn what_was_answered_is_not_told() {
+        let folder = Folder::new();
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        let mut notes = Notes::read(&folder.0).unwrap();
+        store.apply(Update::Asked(asked()));
+        assert_eq!(notes.due(&store, &settings, &phones, 0), Ok(Vec::new()));
+        store.apply(Update::Answering { request: asked().id, sent: true });
+        assert_eq!(notes.due(&store, &settings, &phones, GRACE), Ok(Vec::new()));
+        store.apply(Update::Answered(asked().id));
+        assert_eq!(notes.due(&store, &settings, &phones, 2 * GRACE), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_message_that_does_not_get_through_is_sent_again_and_then_given_up() {
+        let folder = Folder::new();
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        store.apply(Update::Asked(asked()));
+        let mut notes = Notes::read(&folder.0).unwrap();
+        notes.due(&store, &settings, &phones, 0).unwrap();
+        let mut now = GRACE;
+        for turn in 1..=TRIES {
+            let due = notes.due(&store, &settings, &phones, now).unwrap();
+            assert_eq!(due.len(), 1, "try {turn}");
+            assert_eq!(notes.failed(&due[0], now), Ok(turn < TRIES));
+            assert_eq!(notes.due(&store, &settings, &phones, now + 1), Ok(Vec::new()));
+            now += AGAIN;
+        }
+        assert_eq!(notes.due(&store, &settings, &phones, now), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_settings_say_what_is_told() {
+        let mut store = Store::default();
+        store.apply(Update::Asked(asked()));
+        store.apply(ended("failed", 5, Outcome::Failed));
+        store.apply(ended("good", 5, Outcome::Succeeded));
+        store.apply(ended("stopped", 5, Outcome::Stopped));
+        store.apply(ended("old", 1, Outcome::Failed));
+        let mut settings = Settings::default();
+        let told = |settings: &Settings| -> Vec<String> {
+            let mut told: Vec<String> = wanted(&store, settings, 2).into_iter().map(|note| note.about).collect();
+            told.sort();
+            told
+        };
+        let request = format!("request/{}", asked().id);
+        assert_eq!(told(&settings), ["failed/failed/5".to_owned(), request.clone()]);
+        settings.notifications = Notifications::Everything;
+        assert_eq!(told(&settings), ["failed/failed/5".to_owned(), "finished/good/5".to_owned(), request]);
+        settings.muted.insert("/work/lamp".into());
+        assert!(told(&settings).is_empty());
+        settings.muted.clear();
+        settings.notifications = Notifications::Off;
+        assert!(told(&settings).is_empty());
+    }
+
+    #[test]
+    fn a_long_text_is_cut_between_letters() {
+        assert_eq!(short("a  b\nc", 9), "a b c");
+        assert_eq!(short("żółwżółw", 5), "żółw…");
+    }
+}
