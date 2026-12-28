@@ -1,12 +1,16 @@
 {
-  "about": "The person opens a file. The first one fills the canvas.",
+  "about": "The user opens a file.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
         "session": "ses_lighthouse",
-        "file": "docs/guide.md"
+        "item": {
+          "kind": "file",
+          "path": "docs/guide.md"
+        },
+        "beside": false
       }
     }
   },
@@ -16,12 +20,24 @@
       "output": {
         "revision": 1,
         "next": 2,
-        "root": {
-          "kind": "pane",
-          "id": "1",
-          "shown": 1,
-          "file": "docs/guide.md"
-        }
+        "sides": [
+          {
+            "open": "1",
+            "tabs": [
+              {
+                "id": "1",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/guide.md"
+                },
+                "by": "user",
+                "shown": 1
+              }
+            ]
+          }
+        ],
+        "front": 0,
+        "ratio": 0.5
       }
     }
   }

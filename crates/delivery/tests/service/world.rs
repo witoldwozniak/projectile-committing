@@ -319,7 +319,7 @@ pub fn ended(id: &str, idle: Time, outcome: Outcome) -> Session {
 }
 
 pub fn said(id: &str, text: &str) -> Message {
-    Message::User(UserMessage { id: id.into(), created: Some(START), text: text.into(), ..Default::default() })
+    Message::User(UserMessage { id: id.into(), created: Some(START), text: text.into(), ..UserMessage::default() })
 }
 
 pub fn answered(id: &str, text: &str) -> Message {
