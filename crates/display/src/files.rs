@@ -477,9 +477,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 known.source = !known.source;
             })
         });
-    // Otherwise a page with its styles in another file would only look broken.
+    // Otherwise a page with something from the web in it would only look broken.
     let alone = (files.formatted(id) == Some(Kind::Page)).then(|| {
-        let words = "Files beside this page aren't loaded";
+        let words = "This page can't reach the internet";
         rune::text(words).key("page-alone").font(text::SMALL).color(look.muted).truncate().min_w(0.0)
     });
     let bar = frame::bar(look)

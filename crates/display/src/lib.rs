@@ -18,6 +18,8 @@ mod comment;
 mod files;
 mod folder;
 mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod gate;
 mod kind;
 mod links;
 mod merge;
@@ -373,6 +375,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
+            state.web.gap();
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
             restore(s);
@@ -383,6 +386,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Display { ticket: Some(ticket), session, answer } => {
             let state = s.display_mut();
+            if state.web.brought(*ticket, answer) {
+                return;
+            }
             let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             if mine && let (Ok(_), Some(canvas)) = (answer, state.canvases.get(session)) {
@@ -433,6 +439,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
     let state = s.display_mut();
+    state.web.not_brought(ticket, why.words());
     match state.asked.remove(&ticket) {
         Some(Asked::Read(id)) => state.files.unread(&id, why.words()),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),

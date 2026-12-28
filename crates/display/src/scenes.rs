@@ -94,6 +94,7 @@ fn file(path: &str) -> Option<&'static str> {
         "docs/map.svg" => MAP,
         "src/lamp.rs" => LAMP,
         "docs/page.html" => "<h1>Rooms</h1>",
+        "docs/lamps.html" => "<link rel=stylesheet href=lamps.css><h1>Lamps</h1><script src=lamps.js></script>",
         _ => return None,
     })
 }
@@ -254,6 +255,17 @@ fn dialog(look: Look) -> Window {
     stage
 }
 
+fn project_page(look: Look) -> Window {
+    let mut stage = one(look, a("docs/lamps.html"));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stage.part.web.stand_in(PAGE.as_bytes());
+        let page = ("/work/lighthouse".to_owned(), "docs/lamps.html".to_owned());
+        stage.part.web.choose(page, crate::gate::May::HaveFiles);
+    }
+    stage
+}
+
 /// What moves. Each click on the button is what an agent does next: a new tab, then something beside it.
 fn moves(s: &Window, cx: &mut Cx<Window>) -> El {
     let agent = look::button(&s.look, "agent", "An agent shows something").on_press(|s: &mut Window, tx: &mut Tx| {
@@ -301,6 +313,13 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),
+        Scene::new(
+            "display/project-page",
+            "A page of the project with its files, so its scripts don't run",
+            ONE,
+            project_page,
+            draw,
+        ),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
         Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),

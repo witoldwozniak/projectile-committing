@@ -112,12 +112,20 @@ fn what_plus_opens_goes_to_its_own_side() {
 }
 
 #[test]
+fn a_page_of_the_project_has_its_files_or_its_scripts() {
+    let mut page = drawn(project_page(Look::dark()), LONE);
+    assert!(words(&mut page).contains("Its scripts don't run while it has files"), "{}", words(&mut page));
+    click(&mut page, "web-may");
+    assert!(page.find("web-may").is_none() && !words(&mut page).contains("Its scripts"), "{}", words(&mut page));
+}
+
+#[test]
 fn a_page_of_the_project_says_that_it_is_alone() {
     let mut stage = one(Look::dark(), a("docs/page.html"));
     let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
     stage.part.files.arrived(&id("docs/page.html"), &file, "1", false, std::sync::Arc::new(|| {}));
     let mut page = drawn(stage, LONE);
-    assert!(words(&mut page).contains("Files beside this page aren't loaded"));
+    assert!(words(&mut page).contains("This page can't reach the internet"));
     click(&mut page, "file-0-docs/page.html-source");
     assert!(!words(&mut page).contains("Files beside"), "its source is whole");
 }
@@ -673,6 +681,7 @@ fn a_display_with_an_unknown_shape_is_said() {
 #[cfg(target_os = "linux")]
 mod browser {
     use super::*;
+    use std::collections::HashSet;
     use std::io::{BufRead, BufReader, Write};
     use std::time::{Duration, Instant};
 
@@ -712,20 +721,25 @@ mod browser {
              await fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
              const out = (way) => '{address}' + way; const add = (tag, set) => \
              document.body.append(Object.assign(document.createElement(tag), set));\
-             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('lamp.rs'), \
-             await got('../../src/lamp.rs'), document.cookie || 'none'];\
+             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('../src/lamp.rs'), \
+             await got('../.env'), document.cookie || 'none'];\
              add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
              add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
              add('link', {{ rel: 'preconnect', href: '{connects}' }}); add('link', {{ rel: 'dns-prefetch', href: \
-             '//secret.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
+             '//leave-{leave}.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
              try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
              try {{ const peer = new RTCPeerConnection({{ iceServers: [{{ urls: 'stun:{stun}' }}, \
              {{ urls: 'turn:{turn}?transport=tcp', username: 'out', credential: 'out' }}] }}); \
              peer.createDataChannel('out'); await peer.setLocalDescription(await peer.createOffer()) }} catch {{}}\
-             if ({leave}) {{ window.open(out('popup')); const form = document.createElement('form'); \
+             if ({leave}) {{ add('link', {{ rel: 'modulepreload', href: out('module') }}); \
+             add('video', {{ src: out('video') }}); add('object', {{ data: out('object') }}); new Worker(URL.createObjectURL(\
+             new Blob([`fetch('${{out('worker')}}')`]))); try {{ const link = new WebTransport(out('transport').replace(\
+             'http', 'https')); link.ready.catch(() => {{}}); link.closed.catch(() => {{}}) }} catch {{}}\
+             navigator.serviceWorker?.register(out('service')).catch(() => {{}}); fetch(out('keepalive'), {{ keepalive: true, \
+             mode: 'no-cors', method: 'POST', body: 'lamp' }}).catch(() => {{}}); window.open(out('popup')); const form = document.createElement('form'); \
              form.action = out('form'); document.body.append(form); form.submit(); const a = document.createElement('a');\
              a.href = out('click'); document.body.append(a); a.click();\
-             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
+             location.href = 'mailto:keeper@example.org?body=lamp'; add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
              setTimeout(() => {{ document.title = all.join('|') }}, 2500) }})()</script>"
         )
     }
@@ -810,6 +824,46 @@ mod browser {
             }
             assert!(start.elapsed() < Duration::from_secs(60), "{what}: {title:?}, {state}");
             std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Answers what pages of the project ask the plugin for.
+    #[derive(Default)]
+    struct Plugin {
+        /// How much of what the window did was looked at.
+        seen: usize,
+        asked: HashSet<String>,
+    }
+
+    impl Plugin {
+        fn answers(&mut self, page: &mut Runtime<Window>) {
+            let asked = page.state.done.iter().enumerate().skip(self.seen).filter_map(|(at, done)| match done {
+                Done::Sent(Command::Display { method, input, .. }) if method == "beside" => {
+                    Some((Ticket(at as u64 + 1), input["path"].as_str().unwrap().to_owned()))
+                }
+                _ => None,
+            });
+            let asked: Vec<_> = asked.collect();
+            self.seen = page.state.done.len();
+            for (ticket, path) in asked {
+                let content = match &*path {
+                    "src/page.css" => Some("p { color: rgb(1, 2, 3) }"),
+                    "lamp.svg" => Some("<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/>"),
+                    "docs/frame.html" => Some("<script>parent.document.title = 'ran'</script>"),
+                    "docs/other.html" => {
+                        Some("<title>other</title><a style='position:fixed;inset:0' href=https://example.org/>")
+                    }
+                    _ => None,
+                };
+                let content = content.map(|content| json!({"data": kind::base64(content.as_bytes())}));
+                let answer = content.ok_or(types::agents::DisplayRefusal::Refused("A page doesn't get it.".into()));
+                page.update(|s, tx| {
+                    hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx);
+                });
+                if path != "favicon.ico" {
+                    self.asked.insert(path);
+                }
+            }
         }
     }
 
@@ -920,22 +974,88 @@ mod browser {
         // An ordinary page gets through each way, so the servers would notice.
         let mut ordinary = web(&format!("{address}sends"), Profile::Agents);
         until(&mut ordinary, "an ordinary page sends", |title| title.starts_with("reached|"), |_| ());
-        let got: std::collections::HashSet<String> = served.got.try_iter().collect();
+        let got: HashSet<String> = served.got.try_iter().collect();
         let missing: Vec<_> = WAYS.iter().filter(|way| !got.contains(**way)).collect();
         assert!(missing.is_empty(), "the test can't tell for {missing:?}");
         drop(ordinary);
         std::thread::sleep(Duration::from_millis(500));
 
-        // A page of the project reaches neither the network, nor files, nor sign-ins.
+        // A page of the project gets files of the project from the plugin, and reaches neither the network, nor other files,
+        // nor sign-ins.
         while served.got.try_recv().is_ok() {}
         let script = sends(address, &served.connects, &served.stun, &served.turn, true);
         let mut stage = one(Look::dark(), a("docs/page.html"));
         let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
         stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
         let mut alone = drawn(stage, LONE);
-        until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
-        // One way is open, a known limit: README.md of this crate, "The browser".
-        let reached: Vec<String> = served.got.try_iter().filter(|way| way != "turn").collect();
+        let mut plugin = Plugin::default();
+        let wanted = |title: &str| title == "refused|refused|refused|refused|none";
+        until(&mut alone, "a page of the project", wanted, |page| plugin.answers(page));
+        assert!(plugin.asked.is_empty(), "with scripts it has nothing but itself: {:?}", plugin.asked);
+        // What it started last may take a moment more.
+        let start = Instant::now();
+        until(&mut alone, "a moment", |_| start.elapsed() > Duration::from_secs(3), |page| plugin.answers(page));
+        let reached: Vec<String> = served.got.try_iter().collect();
         assert!(reached.is_empty(), "it reached the network: {reached:?}");
+        let says = words(&mut alone);
+        assert!(says.contains("The page wanted") && says.contains("stay without the internet"), "{says}");
+        assert!(
+            !alone.state.done.iter().any(|done| matches!(done, Done::Followed(..))),
+            "nor through the user's programs"
+        );
+        drop(alone);
+
+        // It gets its styles and pictures instead of its scripts, and leads to another page and to the web. Without scripts it
+        // can't say what it got, so the test looks at the picture.
+        let page = b"<!doctype html><title>page</title><link rel=stylesheet href=/src/page.css>\
+            <body onload=\"document.title = 'ran'\"><img src=../lamp.svg><script>document.title = 'ran'</script>\
+            <iframe srcdoc=\"<script>parent.document.title = 'ran'</script>\"></iframe>\
+            <iframe src='javascript:parent.document.title = 1'></iframe><iframe src=frame.html></iframe>";
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut stage, "docs/page.html", page, "2");
+        let mut whole = drawn(stage, LONE);
+        let mut plugin = Plugin::default();
+        until(&mut whole, "with its scripts", |title| title == "ran", |page| plugin.answers(page));
+        while whole.find("web-may").is_none() {
+            until(&mut whole, "it is offered its files", |_| true, |page| plugin.answers(page));
+        }
+        assert!(plugin.asked.is_empty(), "{:?}", plugin.asked);
+        click(&mut whole, "web-may");
+        let all = ["src/page.css", "lamp.svg", "docs/frame.html"];
+        let start = Instant::now();
+        while !all.iter().all(|file| plugin.asked.contains(*file)) || start.elapsed() < Duration::from_secs(3) {
+            assert!(start.elapsed() < Duration::from_secs(30), "its files: {:?}", plugin.asked);
+            until(&mut whole, "with its files", |title| title != "ran", |page| plugin.answers(page));
+        }
+        assert_eq!(whole.state.part.web.says().0, "page", "no script ran, in no frame");
+        assert!(words(&mut whole).contains("Its scripts don't run"));
+
+        // It wants to go on to the web, and comes back.
+        arrives(
+            &mut whole.state,
+            "docs/page.html",
+            b"<title>on</title><a style='position:fixed;inset:0' href=other.html>",
+            "3",
+        );
+        until(&mut whole, "it has another text", |title| title == "on", |_| ());
+        let mut clicks = 0;
+        let mut follows = |page: &mut Runtime<Window>| {
+            plugin.answers(page);
+            clicks += 1;
+            // The first one may come too early, as above.
+            if let Some(area) = page.find("page-area").filter(|_| clicks % 30 == 0) {
+                page.pointer_down(area.0, area.1);
+                page.pointer_up(area.0, area.1);
+            }
+        };
+        until(&mut whole, "another page of the project", |title| title == "other", &mut follows);
+        let gone = |page: &mut Runtime<Window>| page.find("web-again").is_some();
+        let start = Instant::now();
+        while !gone(&mut whole) {
+            assert!(start.elapsed() < Duration::from_secs(30), "it went to an address that it can't reach");
+            until(&mut whole, "it goes on", |_| true, &mut follows);
+        }
+        click(&mut whole, "web-again");
+        until(&mut whole, "the first page again", |title| title == "on", |_| ());
     }
 }

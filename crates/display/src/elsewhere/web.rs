@@ -1,7 +1,9 @@
 //! Web pages where the browser can't run, such as in the phone's own: a note in their place.
 
 use rune::{El, Tx};
-use types::Profile;
+use serde_json::Value;
+use types::agents::DisplayRefusal;
+use types::{Profile, Ticket};
 
 use crate::{DisplayHost, Seen, files, frame};
 
@@ -15,6 +17,14 @@ impl Web {
     pub fn works(&self) -> bool {
         false
     }
+
+    pub fn brought(&mut self, _: Ticket, _: &Result<Value, DisplayRefusal>) -> bool {
+        false
+    }
+
+    pub fn not_brought(&mut self, _: Ticket, _: &str) {}
+
+    pub fn gap(&mut self) {}
 }
 
 /// What the user typed as the address of a page.
