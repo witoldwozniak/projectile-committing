@@ -11,7 +11,7 @@ use types::{BankedReset, Command, Limit, Plan, Refusal, Spent, Ticket, Time, Tok
 
 use crate::bits::{self, DAY};
 use crate::doing::home_of;
-use crate::{ProjectsHost, work};
+use crate::{ProjectsHost, settings, work};
 
 /// The most threads of one project that are asked about. The latest count.
 const THREADS: usize = 40;
@@ -120,7 +120,7 @@ fn ask_limits<H: ProjectsHost>(s: &mut H) {
 
 /// Reads the limits again after a while, as long as the user is at the window.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
-    let Some(next) = s.projects().usage.limits.next.filter(|_| s.focused()) else { return };
+    let Some(next) = s.projects().usage.limits.next.filter(|_| s.focused() && !settings::rests(s)) else { return };
     if s.now() >= next {
         ask_limits(s);
     }
