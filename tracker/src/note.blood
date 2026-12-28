@@ -1,0 +1,34 @@
+/// The note beside the file with the records, which says how far its changes had come. It shows at the next start whether an
+/// older file took its place, such as a backup.
+namespace tracker
+
+/// What the note says. One that can't be read says nothing, and then the history begins anew.
+pub fn read_note(path: str) -> Option<Note> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    (try std.json.decode<Note>(text)).ok()
+}
+
+/// Keeps the note up to date with each change of the store below. It isn't brought to disk each time: after a power cut
+/// it may be behind, and that is harmless, because only a note that is ahead of the file counts.
+pub layer Store.Noted(path: str): Store needs { Store, std.sys.Fs, std.sys.Stdio } {
+    fn write(record: Record) -> u64 fails { StoreError } {
+        let revision = Store.write(record)?
+        write_note(path, Note { history: Store.history()?, revision })
+        revision
+    }
+
+    fn remove(id: str) -> u64 fails { StoreError } {
+        let revision = Store.remove(id)?
+        write_note(path, Note { history: Store.history()?, revision })
+        revision
+    }
+
+    ..
+}
+
+/// The change itself is saved, so a note that can't be written fails no call.
+pub fn write_note(path: str, note: Note) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.write_text(path, std.json.encode(note)) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$path can't be written: $kind. If older records are put back, readers may not notice.")
+    }
+}

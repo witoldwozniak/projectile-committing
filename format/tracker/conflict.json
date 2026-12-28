@@ -28,14 +28,14 @@
       "message": "issue_1 was changed since.",
       "record": {
         "id": "issue_1",
-        "revision": 16,
+        "revision": 17,
         "made": {
           "by": "user",
           "at": 1798468546000
         },
         "changed": {
           "by": "user",
-          "at": 1798468547000
+          "at": 1798468580000
         },
         "kind": "issue",
         "fields": {
