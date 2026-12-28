@@ -87,10 +87,10 @@ impl Unsaved {
         written(self.left.iter().chain(self.waiting.iter().filter(|w| w.kept).map(|w| &w.change)))
     }
 
-    /// What the next window has to send again. `None`: nothing is left, and nothing stands in the file.
-    pub fn to_keep(&self) -> Option<Value> {
+    /// What the next window has to send again, as it stands in the file. `null`: nothing.
+    pub fn to_keep(&self) -> Value {
         let left = self.left.iter().chain(&self.refused).chain(self.waiting.iter().map(|waiting| &waiting.change));
-        Some(written(left)).filter(|left| !left.is_null())
+        written(left)
     }
 }
 

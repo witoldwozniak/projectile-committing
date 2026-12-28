@@ -38,8 +38,8 @@ is the version of the format. A reader that knows another one says so and doesn'
 
 The program that delivers to agents starts the tracker, and starts it again when it ends by itself:
 
-1. It picks a free port and makes three tokens, each of at least 128 random bits and all different. It writes them with the
-   address to `tracker.json` in the data folder (`~/.local/share/projectile-committing`), with rights for the user only,
+1. It picks a free port and makes three tokens and a `proof`, each of at least 128 random bits and all
+   different. It writes them with the address to `tracker.json` in the data folder (`~/.local/share/projectile-committing`), with rights for the user only,
    `0600`: `tracker/access.json`.
 2. It starts `projectile-committing-tracker`, from `PATH` or from where `PROJECTILE_COMMITTING_TRACKER` says, with the data
    folder as the only argument. It writes the tracker's standard error to `tracker.log` there, also what Blood says when it
@@ -52,6 +52,24 @@ The program that delivers to agents starts the tracker, and starts it again when
    got the token for agents when it started.
 
 A program that finds no file, or nobody at the address, looks again after a second.
+
+After a crash, another program on this computer can take the tracker's port. So nobody sends a token before the one who
+answers has proved that it is the tracker:
+
+1. On a new connection, ask `GET /v1/health?challenge=<random>`, without a token (`tracker/health-proof.json`). The challenge
+   has 32 to 128 hexadecimal digits in small letters, new and random for each connection.
+2. The field `proof` of the answer has to be the HMAC-SHA256 of `<port>:<challenge>`, in hexadecimal digits. The key is the
+   text of `proof` as it stands in `tracker.json`, byte for byte, also when it looks like hexadecimal digits. The port is the
+   one of the address in that file. The `proof` from the file itself is never sent.
+3. Only then send the call with the token, **on the same connection**. The next connection needs a proof of its own.
+
+Until the proof is there, the answer may be a stranger's. So read at most 10,000 bytes of it, with its head, and wait at most
+5 seconds for all of it, not for each part. Otherwise a stranger can fill the memory or keep the program waiting for ever.
+
+**Known limit:** OpenCode can't ask for the proof and sends the token for agents to whoever is at the address. A program that
+took the port gets it that way. With it, once the tracker is back, it can read every record and act as any agent. It can't
+touch projects, edits, accepted rules or the choice in a duel, or remove what the user made. Only starting OpenCode anew with a
+new token ends that.
 
 Every call but `GET /v1/health` (`tracker/health.json`) needs `Authorization: Bearer <token>`. Which token it is decides
 who made a change, so nobody can sign a change with somebody else's name:
@@ -91,8 +109,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - Whoever makes a record chooses its `id`: the kind, `_`, and letters or digits, at most 128 characters in all. They
   should be at least 16 random ones, so that no two are the same. The tracker doesn't check that, and the examples are
   shorter.
-- `made.by` is the author of the words, and `changed.by` whoever touched them last. What agents may change is under
-  [The tools of agents](#the-tools-of-agents), and it keeps `made.by` true.
+- `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
+  issue or a task, which every agent may change. What agents may do is under
+  [The tools of agents](#the-tools-of-agents).
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
@@ -147,8 +166,8 @@ What goes wrong is said with a status, and a body with the name of the problem f
 | 403 | `not_allowed` | The token isn't for this (`tracker/not-allowed.json`), or the call comes from a web page or for another host |
 | 404 | `unknown` | No such record or address (`tracker/unknown.json`) |
 | 409 | `conflict` | It has changed since. `record` has it as it is, or `null` |
-| 500 | `failed` | The tracker couldn't, such as on a full disk, and nothing is saved |
-| 500 | `unsure` | It may be saved, but the disk didn't confirm it. Sending the same change again is safe, and is confirmed only when all is on disk |
+| 500 | `failed` | The tracker couldn't, and nothing is saved |
+| 500 | `unsure` | It may be saved, but the disk didn't confirm it, such as when it is full. From then on every change gets this answer, until the disk has confirmed all that is there. Sending the same change again is safe |
 
 What isn't HTTP at all, or has a head of more than 8 KiB, gets a status and no such body.
 
@@ -191,13 +210,15 @@ own programs may do everything.
 
 | Kind | Make | Change | Remove |
 |---|---|---|---|
-| `event`, `report`, `reaction`, `reply`, `bookmark`, `reminder`, `edit`, `forward`, `post` | Yes | Their own | Their own |
+| `event`, `report`, `reaction`, `reply`, `bookmark`, `reminder`, `forward`, `post` | Yes | Their own | Their own |
 | `issue`, `task` | Yes | Everybody's | Their own |
 | `duel` | Without a `choice` | Their own, until the user has chosen, and never the `choice` | Their own, until the user has chosen |
 | `rule` | Only as `suggested` | Their own while it is suggested | Their own while it is suggested |
-| `project` | No | No | No |
+| `project`, `edit` | No | No | No |
 
-Their own is what the same session made. The rest is refused (`tracker/tool-rule.json`), so nothing becomes a rule without
+Their own is what the same session made. In `who` of an event, an agent can name itself or another agent, because a
+Coordinator tells what a Worker did, but never the user or a program. Edits are the user's, because the tracker doesn't know
+who wrote a message. The rest is refused (`tracker/tool-rule.json`), so nothing becomes a rule without
 the user.
 
 The names are short, because a harness puts the server's name in front: `tracker_list` in OpenCode, with a server named
@@ -217,22 +238,36 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | Method | Input | Example |
 |---|---|---|
 | `read` | `session` | `display/read.json` |
-| `show` | `session`, `file` | `display/show.json`, `display/show-beside.json` |
-| `resize` | `session`, `split`, `ratio` | `display/resize.json` |
-| `close` | `session`, `pane` | `display/close.json` |
+| `show` | `session`, `item`, `beside` | `display/show.json`, `display/show-tab.json`, `display/show-beside.json` |
+| `open` | `session`, `tab` | `display/open.json` |
+| `close` | `session`, `tab` | `display/close.json` |
+| `resize` | `session`, `ratio` | `display/resize.json` |
+| `typing` | `session`, `path`, `until` | `display/typing.json` |
 
-Each answers with the whole canvas after the change, and a refusal with its reason (`display/refused.json`). The
-examples follow each other in the order `read`, `show`, `show-beside`, `resize`, `close`. After every change, the event
-`rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so an older answer
-never undoes a newer event.
+Each answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The examples
+follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
+change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+an older answer never undoes a newer event.
+
+A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
+which one is `open`. `front` is the side that was used last: new tabs go there, and a window without room for two shows
+all tabs as if they were on one side. A tab says what it shows (`item`), who opened it (`by`, `user` or `agent`), and at
+which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
+there already brings its tab forward. With `beside`, a new tab goes to the other side.
+
+`typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
+agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
+and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
+other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
+its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
+there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
+the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
-name every canvas would be empty.
-
-What the display will show beside files is in `display/items.json`: folders, changes, web pages, terminals and the chats
-of other sessions, with the names that `types::Item` has. A web page
-with the `profile` `user` gets the user's sign-ins. The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this
+form when it's read.
 
 ## The settings
 

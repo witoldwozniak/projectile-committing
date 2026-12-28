@@ -106,7 +106,13 @@ priv fn may_save(kind: Kind, fields: std.json.Value, there: Option<Record>, auth
     match kind.agents {
         .Read => fail refuse("Only the user can make or change $name.")
         .Share => ()
-        .Own => if !own { fail refuse("An agent can only change $name that it made itself.") }
+        .Own => {
+            if !own { fail refuse("An agent can only change $name that it made itself.") }
+            // The user and our programs say themselves what they did.
+            if kind.name == "event" && fields.get_view("who") is .Some(who) && who.get_view("agent") is .None {
+                fail refuse("An agent can only write down what it or another agent did.")
+            }
+        }
         .Suggest => {
             if text_in(fields, "state") != Option.Some("suggested") {
                 fail refuse("Only the user can switch a rule on or off. Suggest it instead.")

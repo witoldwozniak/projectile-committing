@@ -30,6 +30,7 @@ fn scenes() -> Vec<Scene> {
         approvals::scenes(),
         projects::scenes(),
         display::scenes(),
+        editors::scenes(),
         tools::scenes(),
         duel::scenes(),
         voice_view::scenes(),
@@ -100,7 +101,7 @@ mod tests {
         let scenes = scenes();
         let names: HashSet<&str> = scenes.iter().map(|scene| scene.name).collect();
         assert_eq!(names.len(), scenes.len());
-        for part in ["look", "conversation", "text-box", "approvals", "projects", "display"] {
+        for part in ["look", "conversation", "text-box", "approvals", "projects", "display", "editors"] {
             assert!(names.iter().any(|name| name.split('/').next() == Some(part)), "{part} has no scene");
         }
     }

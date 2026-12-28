@@ -13,7 +13,7 @@ use types::agents::{Entry, Refusal, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
-use crate::guard::is_no_file;
+use crate::guard::{Shared, is_no_file};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -63,9 +63,9 @@ pub(crate) enum What {
     },
 }
 
-pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
+pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
-        What::Terminals { session } => return terminals(server, ticket, session).await,
+        What::Terminals { session } => return terminals(server, shared, ticket, session).await,
         What::StartTerminal { session, name, command } => {
             let terminal = TerminalCreate::new(name);
             let terminal = match command {
@@ -84,17 +84,18 @@ pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) 
                 }
                 Err(error) => Err(error),
             };
-            return changed_terminals(server, ticket, started.map(|_| ()), Some(session)).await;
+            return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;
         }
         What::EndTerminal { terminal, session } => {
             let ended = server.terminal_remove(&terminal).await;
-            return changed_terminals(server, ticket, ended, session).await;
+            return changed_terminals(server, shared, ticket, ended, session).await;
         }
         What::Watch { directory, path } => {
             let watched = format!("/api/experimental/fs/watch{}", location_query(Some(&directory)));
             let watched = server.write("POST", &watched, Some(json!({"path": path}))).await;
             // Nobody asked for it when it's only renewed.
-            watched.map(|_| ticket.map(Update::Done)).map_err(|e| refusal(&e))
+            let watched = watched.map(|_| ticket.map(Update::Done));
+            watched.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })
         }
         what => {
             let ticket = ticket.expect("only a command asks for this");
@@ -120,13 +121,13 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
         }
         What::List { directory, path } => {
             let query = if path.is_empty() { String::new() } else { format!("&path={}", encode(&path)) };
-            let listed =
-                get(format!("/api/fs/list{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
+            let listed = get(format!("/api/fs/list{}{query}", location_query(Some(&directory)))).await;
+            let listed = listed.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })?;
             Update::Listed { ticket, entries: entries(&listed)? }
         }
         What::Read { directory, path } => {
             let bytes = content(server, &directory, &path).await.map_err(failed)?;
-            let bytes = bytes.ok_or_else(|| Refusal::Failed(format!("There is no file {path}.")))?;
+            let bytes = bytes.ok_or_else(|| no_file(&path))?;
             let mime = mime(&path, &bytes);
             let data = data_url(mime, &bytes);
             let data = data.split_once("base64,").map(|(_, data)| data.to_owned());
@@ -138,8 +139,11 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             let before = content(server, &directory, &path).await.map_err(failed)?;
             let now = before.as_deref().map(version);
             if now != from {
-                let why = if now.is_none() { "was deleted" } else { "was changed" };
-                return Err(Refusal::Changed(format!("{path} {why} since you opened it.")));
+                if now.is_none() {
+                    let why = format!("{path} was deleted since you opened it.");
+                    return Err(Refusal::NoFile { why, path });
+                }
+                return Err(Refusal::Changed(format!("{path} was changed since you opened it.")));
             }
             if now.is_none() {
                 // One that leads out of the folder isn't there either, says the server, but it would write to it.
@@ -170,6 +174,10 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
         }
         _ => unreachable!("answered before"),
     })
+}
+
+fn no_file(path: &str) -> Refusal {
+    Refusal::NoFile { why: format!("There is no file {path}."), path: path.to_owned() }
 }
 
 fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
@@ -313,7 +321,8 @@ fn mime(path: &str, bytes: &[u8]) -> &'static str {
 
 // Terminals
 
-async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
+async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
+    let look = shared.look();
     match server.terminal_list(&session).await {
         Ok(list) => {
             let terminals = list.into_iter().map(|info| Terminal {
@@ -321,7 +330,7 @@ async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> 
                 name: info.user_title.unwrap_or(info.title),
                 runs: matches!(info.status, PtyStatus::Running),
             });
-            vec![Heard::Update(Update::Terminals { session, terminals: terminals.collect() })]
+            vec![Heard::Terminals { session, look, terminals: terminals.collect() }]
         }
         Err(error) => vec![refused(ticket, terminal_refusal(&error))],
     }
@@ -329,6 +338,7 @@ async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> 
 
 async fn changed_terminals(
     server: &Server,
+    shared: &Shared,
     ticket: Option<Ticket>,
     result: Result<(), WireError>,
     session: Option<String>,
@@ -338,7 +348,7 @@ async fn changed_terminals(
     }
     let mut heard: Vec<Heard> = ticket.map(|ticket| Heard::Update(Update::Done(ticket))).into_iter().collect();
     if let Some(session) = session {
-        heard.extend(terminals(server, None, session).await);
+        heard.extend(terminals(server, shared, None, session).await);
     }
     heard
 }
