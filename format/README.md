@@ -35,11 +35,22 @@ is the version of the format. A reader that knows another one says so and doesn'
 
 ### Finding it and signing in
 
-Whoever starts the tracker picks a free port and makes three tokens, each of at least 128 random bits and all
-different. It writes them with the address to `tracker.json` in the data folder
-(`~/.local/share/projectile-committing`, with rights for the user only, `0600`): `tracker/access.json`. Then it starts the
-tracker, which reads the same file ([tracker/README.md](../tracker/README.md)), and removes the file when the tracker is
-stopped. A program that finds no file, or nobody at the address, looks again after a second.
+The program that delivers to agents starts the tracker, and starts it again when it ends by itself:
+
+1. It picks a free port and makes three tokens, each of at least 128 random bits and all different. It writes them with the
+   address to `tracker.json` in the data folder (`~/.local/share/projectile-committing`), with rights for the user only,
+   `0600`: `tracker/access.json`.
+2. It starts `projectile-committing-tracker`, from `PATH` or from where `PROJECTILE_COMMITTING_TRACKER` says, with the data
+   folder as the only argument. It writes the tracker's standard error to `tracker.log` there, also what Blood says when it
+   ends the process. The tracker never writes a token there.
+3. The tracker reads `tracker.json`, listens at that address only, and keeps the records in `tracker.sqlite` in the same
+   folder. If the file is missing, isn't in the format or has wider rights, if the port is taken, or if another tracker uses
+   the same records, it says so and ends with status 1.
+4. `SIGTERM` ends it after the call that it is answering, with status 0. Streams of changes end then, within about a second.
+   After that `tracker.json` is removed. After a crash the tracker is started again with the same file, because OpenCode
+   got the token for agents when it started.
+
+A program that finds no file, or nobody at the address, looks again after a second.
 
 Every call but `GET /v1/health` (`tracker/health.json`) needs `Authorization: Bearer <token>`. Which token it is decides
 who made a change, so nobody can sign a change with somebody else's name:

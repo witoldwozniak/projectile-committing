@@ -11,18 +11,15 @@ It is written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 
 ```sh
 blood pkg fetch
-blood build tracker.main -o build/tracker
-build/tracker --access ~/.local/share/projectile-committing/tracker.json --records ~/.local/share/projectile-committing/tracker.sqlite
+blood build tracker.main -o build/projectile-committing-tracker
+build/projectile-committing-tracker ~/.local/share/projectile-committing
 ```
 
-Whoever starts it writes `tracker.json` first, with a free port and three new tokens
-([format/README.md](../format/README.md), "Finding it and signing in"), and removes it when the tracker is stopped for good.
-The tracker reads the file once, at its start. It makes the file with the records if it isn't there, for the user's eyes
-only.
+The argument is the data folder. It has to hold `tracker.json` with the address and the tokens. What it looks like, who
+writes it and who starts the tracker is in [format/README.md](../format/README.md), "Finding it and signing in". The records
+are in `tracker.sqlite` in the same folder, made if it isn't there, for the user's eyes only.
 
-It runs until it is ended, and may be ended at any time: what it confirmed is on disk. It says on standard error why it
-can't start, and ends with status 1. Some errors inside Blood end the whole process with status 101. Start it again then, with
-the same or another port and tokens.
+What the tracker confirmed is on disk, however it ends. Some errors inside Blood end the whole process with status 101.
 
 A backup of the running tracker is taken with SQLite's own command: `sqlite3 tracker.sqlite ".backup copy.sqlite"`. Copying the
 file alone misses what is still in `tracker.sqlite-wal`.
@@ -42,7 +39,7 @@ From this folder:
 blood pkg fetch   # once, and after `package.lock` changed
 blood check && blood lint
 blood test
-blood build --dev tracker.main -o build/tracker
+blood build --dev tracker.main -o build/projectile-committing-tracker
 cargo test -p tracker --features live --test live --locked   # the window's connection against the built program: needs `sqlite3`
 ```
 
@@ -54,7 +51,7 @@ cargo test -p tracker --features live --test live --locked   # the window's conn
 | `sqlite.blood` | Our own store, a SQLite file |
 | `server.blood` | The HTTP calls, the sign-in and the stream of changes |
 | `tools.blood` | The tools of agents |
-| `main.blood` | The start |
+| `main.blood` | The start and the stop |
 | `suite_tests.blood` | What the tracker does, through its calls and its tools, once with SQLite and once with `memory_tests.blood`, a second store for tests |
 | `stores_tests.blood` | Both stores answer the same, whatever happens to them |
 | `format_tests.blood` | Every example in `format/tracker/` is answered as it says |

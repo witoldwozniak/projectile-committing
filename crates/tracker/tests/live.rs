@@ -2,9 +2,11 @@
 //! command `sqlite3`, the original one.
 
 use std::collections::BTreeSet;
+use std::fs::Permissions;
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
@@ -29,6 +31,7 @@ impl Running {
         let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
         let folder = std::env::temp_dir().join(format!("tracker-{}-{number}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
+        write_access(&folder, free_port());
         Running { program: run(&folder), folder }
     }
 
@@ -37,7 +40,7 @@ impl Running {
     }
 
     fn records(&self) -> PathBuf {
-        self.folder.join("records.sqlite")
+        self.folder.join("tracker.sqlite")
     }
 
     /// Ends the program in the middle of whatever it does, as a crash would.
@@ -65,19 +68,42 @@ impl Drop for Running {
     }
 }
 
-/// What starts the tracker does this: it picks a port, writes down how to sign in, and starts it.
-fn run(folder: &Path) -> Child {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// What starts the tracker writes down first how to reach it, for the user's eyes only.
+fn write_access(folder: &Path, port: u16) {
     let token = |of: &str| format!("{of}-0123456789abcdef0123456789abcdef");
     let tokens = Tokens { window: token("window"), agents: token("agents"), delivery: token("delivery") };
     let access = Access { url: format!("http://127.0.0.1:{port}"), tokens };
-    std::fs::write(folder.join("tracker.json"), serde_json::to_string(&access).unwrap()).unwrap();
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tracker/build/tracker");
+    let file = folder.join("tracker.json");
+    std::fs::write(&file, serde_json::to_string(&access).unwrap()).unwrap();
+    std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+}
+
+/// After a crash the tracker is started again with the same file, so at the same port with the same tokens.
+fn run(folder: &Path) -> Child {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tracker/build/projectile-committing-tracker");
     Command::new(&built)
-        .args(["--access", "tracker.json", "--records", "records.sqlite"])
-        .current_dir(folder)
+        .arg(folder)
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("{}: {e}. Build it first, as tracker/README.md says.", built.display()))
+}
+
+/// How a program that ends by itself ended: whether well, and what it said.
+fn ended(mut program: Child) -> (bool, String) {
+    let start = Instant::now();
+    while program.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            program.kill().unwrap();
+            panic!("it didn't end");
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let out = program.wait_with_output().unwrap();
+    (out.status.success(), String::from_utf8(out.stderr).unwrap())
 }
 
 /// The window's end of it.
@@ -214,7 +240,7 @@ fn nothing_that_was_confirmed_is_missing_after_the_program_was_killed_during_a_w
         let missing: Vec<_> = confirmed.iter().filter(|id| after.records.get(id).is_none()).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
-    // The window that was open all the time found the tracker again, at another address.
+    // The window that was open all the time found the tracker again.
     first.until("the reconnection", |first| confirmed.iter().all(|id| first.records.get(id).is_some()));
 }
 
@@ -239,6 +265,56 @@ fn a_backup_during_a_write_is_whole() {
         let kept: usize = sqlite(&copy, "SELECT count(*) FROM records").parse().unwrap();
         assert!(kept >= before, "{kept} of {before}");
     }
+}
+
+#[test]
+fn it_stops_cleanly_when_asked_to() {
+    let mut tracker = Running::start();
+    let mut window = tracker.window();
+    window.save("project_1", project(), 0);
+    // Asked in the middle of writes, and with a window that listens.
+    let tickets: Vec<Ticket> = (0..200)
+        .map(|_| {
+            window.connection.send(Change::Save { id: new_id(&issue("")), content: issue("Light a room"), revision: 0 })
+        })
+        .collect();
+    window.until("the first writes", |window| window.done(tickets[3]));
+    let id = tracker.program.id().to_string();
+    assert!(Command::new("kill").args(["-TERM", &id]).status().unwrap().success());
+    let stopped = ended(std::mem::replace(&mut tracker.program, Command::new("true").spawn().unwrap()));
+    assert_eq!(stopped, (true, String::new()));
+    assert!(!tracker.folder.join("tracker.sqlite-wal").exists(), "all is in the one file");
+    tracker.start_again();
+    window.until("the rest", |window| tickets.iter().all(|ticket| window.done(*ticket)));
+    assert_eq!(window.records.iter().count(), 201);
+}
+
+#[test]
+fn it_says_why_it_cannot_start() {
+    let tracker = Running::start();
+    tracker.window().save("project_1", project(), 0);
+    let refused = |folder: &Path, why: &str| {
+        let (well, said) = ended(run(folder));
+        assert!(!well && said.contains(why), "{said}");
+        assert!(!said.contains("0123456789abcdef"), "a token was written down: {said}");
+    };
+    // Another one with the same records, even at another port.
+    let port = std::fs::read_to_string(tracker.access()).unwrap();
+    write_access(&tracker.folder, free_port());
+    refused(&tracker.folder, "Another tracker already uses");
+    std::fs::write(tracker.access(), port).unwrap();
+
+    let other = tracker.folder.join("other");
+    std::fs::create_dir(&other).unwrap();
+    refused(&other, "tracker.json");
+    std::fs::copy(tracker.access(), other.join("tracker.json")).unwrap();
+    refused(&other, "can't listen at port");
+    std::fs::set_permissions(other.join("tracker.json"), Permissions::from_mode(0o640)).unwrap();
+    refused(&other, "rights have to be 0600");
+    write_access(&other, free_port());
+    let whole = std::fs::read_to_string(other.join("tracker.json")).unwrap();
+    std::fs::write(other.join("tracker.json"), &whole[..whole.len() - 2]).unwrap();
+    refused(&other, "isn't in the format");
 }
 
 /// Runs the original SQLite's own command.

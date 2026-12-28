@@ -2,18 +2,18 @@
 /// "Finding it and signing in"), and starts it again when it stops.
 namespace tracker
 
-/// How often listeners are looked after when nothing happens.
-priv const TICK_MS: u64 = 1_000
+/// How often listeners are looked after when nothing happens, and how soon a wish to stop is noticed.
+priv const TICK_MS: u64 = 100
+/// How long answers may still take to arrive once the tracker stops. Streams of changes end then.
+priv const DRAIN_MS: u64 = 1_000
 /// The longest body of a call.
 priv const LONGEST_BODY: u64 = 4 * 1024 * 1024
 
 /// The work tracker of Projectile Committing.
 @derive(cli.Command)
 struct Options {
-    @cli.Command(value_name: "FILE", help: "the file with the address to listen at and the tokens (tracker.json)")
-    access: str
-    @cli.Command(value_name: "FILE", help: "the SQLite file with the records, made if it isn't there")
-    records: str
+    @cli.Command(positional: true, value_name: "FOLDER", help: "the data folder, with tracker.json, where the records are kept too")
+    folder: str
 }
 
 @derive(std.Json)
@@ -28,7 +28,8 @@ pub struct Stop { message: str }
 
 /// Reads where to listen and who may call.
 pub fn read_access(text: str) -> (u16, Tokens) fails { Stop } {
-    let access = std.json.decode<Access>(text) catch { error => fail Stop { message: "it can't be read: $error" } }
+    // What stands in the file is never repeated in a message, because of the tokens.
+    let access = std.json.decode<Access>(text) catch { _ => fail Stop { message: "it isn't in the format" } }
     let start = "http://127.0.0.1:"
     if !access.url.starts_with(start) { fail Stop { message: "the address has to begin with $start" } }
     let port = std.num.parse_u64(access.url[start.len()..]) ?? 0
@@ -48,15 +49,33 @@ priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.set_file_mode(file, 0o600)?
 }
 
-priv fn serve(port: u16)
+/// The file with the address and the tokens is for the user's eyes only.
+priv fn check_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    if std.sys.Fs.stat(path)?.mode & 0o177 != 0 {
+        fail Stop { message: "others could read it, its rights have to be 0600" }
+    }
+}
+
+/// Stops the server when the system or a person asks for it. The call that is being answered gets its answer.
+layer Stopping(signals: view std.sys.SignalWatcher): http.Ticker needs { std.sys.Signals } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        match (try std.sys.Signals.try_recv(signals)) {
+            .Ok(.None) => .Continue
+            // Without a way to hear of signals it couldn't be stopped cleanly later either.
+            .Ok(.Some(_)) | .Err(_) => .Stop
+        }
+    }
+}
+
+priv fn serve(listener: std.os.Fd)
     needs {
         http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane,
         std.sys.Net, std.sys.Poll, std.sys.Clock,
     }
     fails { std.sys.IoError }
 {
-    let config = http.Config { max_body: LONGEST_BODY }
-    http.serve_exchange(port, http.ServeOptions { config, tick_ms: .Some(TICK_MS) }) catch {
+    let options = http.ServeOptions { config: http.Config { max_body: LONGEST_BODY }, tick_ms: .Some(TICK_MS), drain_ms: DRAIN_MS }
+    http.serve_exchange_on(listener, options) catch {
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
         // The addresses stand in this program, so only a mistake in it leads here.
         _ => assert false
@@ -65,24 +84,40 @@ priv fn serve(port: u16)
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let options = cli.try_parse_env_as<Options>("tracker", "0.1.0") catch { usage => return cli.report(move usage) }
+        let options = cli.try_parse_env_as<Options>("projectile-committing-tracker", "0.1.0") catch {
+            usage => return cli.report(move usage)
+        }
+        let access = std.path.join(options.folder, "tracker.json")
+        let records = std.path.join(options.folder, "tracker.sqlite")
         try {
-            let (port, tokens) = read_access(std.sys.Fs.read_text(options.access)?)?
-            make_private(options.records)?
+            let signals = std.sys.Signals.open([.Term, .Int])?
+            defer signals.close() ?? ()
+            check_private(access)?
+            let (port, tokens) = read_access(std.sys.Fs.read_text(access)?)?
+            // The system lets go of it when the program ends, however it ends.
+            let .Some(lock) = std.sys.Fs.try_lock_path(records)? else {
+                fail StoreError { message: "Another tracker already uses $records." }
+            }
+            defer lock.release()
+            let listener = http.listen(port) catch {
+                std.sys.IoError { kind, .. } => fail StoreError { message: "It can't listen at port $port: $kind." }
+            }
+            defer std.sys.Net.close_quiet(move listener)
+            make_private(records)?
             provide {
-                sql.sqlite.Open(options.records, .{}), Store.Sqlite, Server(tokens),
-                http.WorkerLane.None, http.PipeLane.None, http.SseHub.None, http.Ticker.None,
+                sql.sqlite.Open(records, .{}), Store.Sqlite, Server(tokens), Stopping(signals),
+                http.WorkerLane.None, http.PipeLane.None, http.SseHub.None,
             } {
                 prepare()?
-                serve(port)?
+                serve(listener)?
             }
             0
         } catch {
-            Stop { message } => report("${options.access}: $message")
+            Stop { message } => report("$access can't be used: $message.")
             StoreError { message } => report(message)
-            std.sys.IoError { path, kind } => report("$path: $kind")
-            std.Malformed { .. } => report("${options.access} isn't text.")
-            error => report("The records in ${options.records} couldn't be opened: $error.")
+            std.sys.IoError { path, kind } => report("$path: $kind.")
+            std.Malformed { .. } => report("$access isn't text.")
+            error => report("The records in $records couldn't be opened: $error.")
         }
     }
 }
