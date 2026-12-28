@@ -18,13 +18,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use voice::device::{Devices, Hear, Microphone, Sound, Speaker};
-use voice::ears::Runtime;
+use voice::ears::{Detector, Runtime};
+use voice::echo::Echo;
 use voice::hex::Hex;
+use voice::policy::Policy;
 use voice::program::{Event, Places, run};
 use voice::store::{Catalog, Speaks, Store};
-use voice::talk::{HEARS, SPEAKS, SPOKEN_FRAME};
+use voice::talk::{Do, Frame, HEARS, SPEAKS, SPOKEN_FRAME, Talk};
 use voice::voices::Voice;
-use voice_wire::{Ask, State, Tell};
+use voice_wire::{Ask, Choices, State, Tell};
 
 fn store() -> Store {
     let usual = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/voices");
@@ -97,11 +99,33 @@ struct Inside {
     speaker: Option<Arc<Mutex<Hear>>>,
     microphone: Option<Arc<Mutex<Hear>>>,
     runs: bool,
+    /// There is no microphone any more.
+    unplugged: bool,
     locked: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// How loud the speaker comes back, after how many seconds.
 const WALLS: [(f32, f32); 5] = [(0.060, 0.35), (0.067, -0.18), (0.079, 0.12), (0.096, -0.07), (0.130, 0.04)];
+
+/// What comes back into the microphone at this sample of what is played.
+fn echo(played: &[f32], at: usize) -> f32 {
+    let from = |(late, loud): (f32, f32)| {
+        let back = (late * SPEAKS as f32) as usize;
+        // A small speaker distorts what is loud.
+        at.checked_sub(back).map_or(0.0, |at| (played[at] * 1.5).tanh() / 1.5 * loud)
+    };
+    WALLS.into_iter().map(from).sum()
+}
+
+/// The noise of the room and of the microphone.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 as f32 / u32::MAX as f32 - 0.5) * 0.002
+    }
+}
 
 impl Room {
     fn say(&self, sound: &[f32]) {
@@ -118,7 +142,7 @@ impl Room {
     fn begin(&self) {
         let room = self.inside.clone();
         thread::spawn(move || {
-            let (mut next, mut noise, mut said) = (Instant::now(), 1_u32, 0.0);
+            let (mut next, mut noise, mut said) = (Instant::now(), Noise(1), 0.0);
             loop {
                 let (heard, played) = {
                     let mut room = room.lock().unwrap();
@@ -133,19 +157,11 @@ impl Room {
                     let before = room.played.len() - SPOKEN_FRAME;
                     let mut heard = Vec::new();
                     for at in 0..SPOKEN_FRAME {
-                        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                         // The recording has a third of the rate.
                         if at % 3 == 0 {
                             said = room.says.pop_front().unwrap_or(0.0);
                         }
-                        let mut sample = said + (noise as f32 / u32::MAX as f32 - 0.5) * 0.002;
-                        for (late, loud) in WALLS {
-                            let back = (late * SPEAKS as f32) as usize;
-                            // A small speaker distorts what is loud.
-                            let echo =
-                                (before + at).checked_sub(back).map_or(0.0, |at| (room.played[at] * 1.5).tanh() / 1.5);
-                            sample += echo * loud;
-                        }
+                        let sample = said + noise.next() + echo(&room.played, before + at);
                         heard.push(sample.clamp(-1.0, 1.0));
                     }
                     let microphone = room.microphone.clone().map(|hear| (hear, Sound::Heard(heard)));
@@ -184,6 +200,9 @@ impl Devices for Room {
     }
 
     fn microphone(&self, hear: Hear) -> Result<Box<dyn Microphone>, String> {
+        if self.inside.lock().unwrap().unplugged {
+            return Err("There is no microphone".into());
+        }
         self.set(|room| room.microphone = Some(Arc::new(Mutex::new(hear))));
         Ok(Box::new(Open { room: self.inside.clone(), speaker: false }))
     }
@@ -224,6 +243,13 @@ struct Talking {
     asks: Sender<Event>,
     tells: Receiver<(Instant, Tell)>,
     told: Vec<(Instant, Tell)>,
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        // Otherwise it goes on listening beside the next test.
+        self.asks.send(Event::End).ok();
+    }
 }
 
 fn talking(choices: &str) -> Talking {
@@ -407,6 +433,102 @@ fn its_own_voice_in_the_microphone_starts_nothing() {
     }
 }
 
+/// Its first sentences are the hardest, because the canceller doesn't know the room yet. This one needs no clock, so it
+/// tries many of them.
+#[test]
+fn its_first_sentences_do_not_stop_themselves() {
+    let store = store();
+    let catalog = Catalog::read();
+    let runtime = Runtime::open(&store.path(catalog.program("onnxruntime"))).unwrap();
+    let says = [
+        (
+            "en",
+            "phonon",
+            [
+                "All of the tests pass now.",
+                "The first one was too slow.",
+                "I found it.",
+                "Shall I open a pull request?",
+                "Hello, I can hear you.",
+                "Yes, that works.",
+            ],
+        ),
+        (
+            "pl",
+            "supertonic-f",
+            [
+                "Wszystkie testy już przechodzą.",
+                "Znalazłam błąd.",
+                "Pierwszy był za wolny.",
+                "Tak, to działa.",
+                "Otworzyć pull requesta?",
+                "Sprawdzam jeszcze raz.",
+            ],
+        ),
+    ];
+    let mut stopped = Vec::new();
+    for (language, voice, sentences) in says {
+        let mut voice = Voice::load(catalog.voice(voice).unwrap(), &catalog, &store, Some(&runtime)).unwrap();
+        let sounds = sentences.map(|text| {
+            let mut sound = Vec::new();
+            let mut add = |piece: &[f32]| {
+                sound.extend_from_slice(piece);
+                true
+            };
+            voice.speak(text, &mut add).unwrap();
+            sound
+        });
+        for first in 0..sentences.len() {
+            // How long it was silent before.
+            for lead in [5, 130, 200] {
+                let choices = Choices { language: Some(language.into()), ..Choices::default() };
+                let mut talk = Talk::new(Policy::read(), choices, 11);
+                let mut echoes = Echo::new();
+                let mut detector = Detector::load(&runtime, &store.path("silero-vad/model.onnx")).unwrap();
+                let (mut played, mut noise) = (Vec::new(), Noise(1));
+                talk.listen("1 here".into());
+                for frame in 0.. {
+                    if frame == lead {
+                        for at in 0..4 {
+                            talk.answer("a", 0, &format!("{} ", sentences[(first + at) % sentences.len()]));
+                        }
+                        talk.answer_done("a", 0);
+                    }
+                    let mut next = [0.0; SPOKEN_FRAME];
+                    talk.play(&mut next);
+                    let from = played.len();
+                    played.extend(next);
+                    let heard: Vec<f32> =
+                        (from..played.len()).map(|at| (noise.next() + echo(&played, at)).clamp(-1.0, 1.0)).collect();
+                    echoes.played(&next);
+                    let clean = echoes.clean(&heard);
+                    let speech = detector.hear(&clean).unwrap();
+                    talk.frame(&Frame { sound: &clean, speech });
+                    let mut over = false;
+                    for one in talk.take() {
+                        match one {
+                            Do::Speak { line, text, .. } => {
+                                let which = sentences.iter().position(|known| *known == text).unwrap();
+                                talk.sound(line, &sounds[which]);
+                                talk.spoken(line, Ok(()));
+                            }
+                            Do::Tell(Tell::State { state: State::Hearing }) => {
+                                stopped.push((sentences[first], lead, frame));
+                                over = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if over || (frame > lead && talk.is_silent()) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(stopped.is_empty(), "{} of 36 took their own voice for the user's: {stopped:?}", stopped.len());
+}
+
 #[test]
 fn talking_over_the_answer_stops_it_at_once() {
     let words = person("Stop, please run only the first test.", "en");
@@ -530,4 +652,27 @@ fn a_held_key_opens_the_microphone_and_nothing_else_does() {
     has(&text, &["first test"]);
     assert!(!text.contains("agent"), "{text}");
     assert!(!talking.wait(4.0).iter().any(|tell| matches!(tell, Tell::Turn { .. })));
+}
+
+#[test]
+fn without_a_microphone_it_stops_and_says_so() {
+    let mut talking = talking("{}");
+    talking.answer("a", ANSWER);
+    talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::Speaking });
+    let microphone = {
+        let mut room = talking.room.inside.lock().unwrap();
+        room.unplugged = true;
+        room.microphone.clone().unwrap()
+    };
+    microphone.lock().unwrap()(Sound::Failed("The microphone is gone".into()));
+    for again in [false, true] {
+        if again {
+            talking.ask(Ask::Listen { to: "2 here".into() });
+        }
+        let told = talking.wait(2.0);
+        let is_problem = |tell: &Tell| matches!(tell, Tell::Problem { text } if text.contains("microphone"));
+        assert_eq!(told.iter().filter(|tell| is_problem(tell)).count(), 1, "{told:?}");
+        assert_eq!(told.last(), Some(&Tell::State { state: State::Off }), "{told:?}");
+        assert_eq!(talking.room.open(), (false, false));
+    }
 }

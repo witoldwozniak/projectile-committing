@@ -38,6 +38,8 @@ flowchart LR
   tested against. The program ends when its input ends.
 - **`spoken.rs`** makes sentences of an answer while it is being written. Code, tables and lists of more than five entries
   stay on the screen.
+- **`aloud.rs`** turns signs into words, from **`symbols.json`**. What has no sure meaning is named, such as "slash". Nothing
+  is left out in silence, because the user acts on what they hear.
 - **`policy.json`** has all times and thresholds, **`voices.json`** the voices with their files, checksums and licenses,
   **`phrases.json`** what the program says in its own words, and **`polish.json`** the English words that Polish voices
   need spelled their way.
@@ -56,6 +58,16 @@ otherwise, listens only on this computer behind a key that is made anew each tim
 
 VoxCPM2 makes up a new voice for each sentence. So it first says a sentence in a voice that is only described, and then
 speaks like that recording of its own. No voice is copied from a person.
+
+## When the microphone is open
+
+- With "Just talk" it is open from "Listen" to "Stop". With a key it is open only while the key is held.
+- It closes and stays closed when the screen is locked, when the microphone is unplugged, and after one turn of 5 minutes.
+  Listening goes on only when the user asks for it.
+- Only a real microphone counts. The sound of the speaker, which PipeWire offers when there is no other, doesn't.
+- What was said belongs to the thread that was open when it began, and comes back with that thread's name.
+- For the first 1.5 seconds that it speaks after the microphone opened, talking doesn't interrupt it. The canceller has to
+  learn the room first, or the voice would stop itself. "Quiet" and the key work at any time.
 
 ## Files
 
@@ -121,12 +133,43 @@ microphone. They run in real time, one after the other. With `VOICE_HEX` naming 
 writes down what was said and what was played, and the tests compare that with what should have been. `VOICE_OUT` names a
 folder for the recordings.
 
-To talk to the program without the window, run it and type what the window would say:
+## Try it without the window
 
-```sh
-cargo run -p voice --release
-{"ask":"install","what":"listening","licenses":["MIT","BSD-2-Clause"]}
-{"ask":"install","what":"phonon","licenses":["Apache-2.0"]}
-{"ask":"listen"}
-{"ask":"answer","id":"a","text":"Hello. I can hear you. "}
-```
+Until voice is in a thread, you can talk to the program in a terminal. You need a microphone, a speaker or headphones, and
+the packages from "What it needs". The program answers in lines that begin with `{"tell":`. Nothing you say leaves the
+computer, and no agent hears it.
+
+1. **Open Hex** and choose a model in it that knows your language, such as Parakeet v3. Wait until Hex shows it as
+   downloaded. Leave Hex open.
+2. **Start the program** in the folder of this repository. The first time, building it takes some minutes. It is ready when
+   a long line with `"tell":"setup"` comes.
+
+   ```sh
+   cargo run -p voice --release
+   ```
+
+3. **Download what it needs,** 90 MB in all. Paste the first line and press Enter. While it downloads, lines with
+   `"tell":"installing"` count up. It is done when another long line with `"tell":"setup"` comes. Only then paste the second
+   one, and wait for the same. The names in it are the licenses that you agree to. The next time you can skip this step.
+
+   ```json
+   {"ask":"install","what":"listening","licenses":["MIT","BSD-2-Clause"]}
+   {"ask":"install","what":"phonon","licenses":["Apache-2.0"]}
+   ```
+
+4. **Talk.** Paste the first line and wait for `{"tell":"state","state":"listening"}`. Say a sentence and stop. A moment
+   later comes `{"tell":"turn","to":"1 test","text":"…"}` with what you said. Then paste the other two lines: it reads an
+   answer to you. Talk over it after a few seconds. It stops, and the next turn also says under `heard` how far you listened.
+
+   ```json
+   {"ask":"listen","to":"1 test"}
+   {"ask":"answer","answer":"a","part":0,"text":"All of the tests pass now. The first one was too slow, because it waited for the disk each time. I have changed it so that it keeps the file in memory. That makes the whole run about twice as fast. "}
+   {"ask":"answer_done","answer":"a","part":0}
+   ```
+
+   To hear an answer again, write another letter than `a` in both lines.
+5. **Stop.** `{"ask":"stop"}` closes the microphone, and Ctrl+D ends the program. Locking the screen closes the microphone too.
+
+When something is wrong, a line with `"tell":"problem"` says what, such as that Hex isn't running or that there is no
+microphone. When a download fails, paste its line again: what is there already stays. For Polish, download the voice with
+`{"ask":"install","what":"supertonic-f","licenses":["OpenRAIL-M"]}` (400 MB) and write the answer in Polish.

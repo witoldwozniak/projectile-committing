@@ -35,6 +35,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/conversation", "Listening, hearing, thinking and speaking", (760.0, 330.0), all, four),
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
+        Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
         Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
         Scene::new(
             "voice/settings",
@@ -137,6 +138,13 @@ fn interrupted(look: Look) -> Window {
 fn holding(look: Look) -> Window {
     let mut s = on(look);
     s.part.state.setup.as_mut().expect("it was told").choices.hold = true;
+    s
+}
+
+fn paused(look: Look) -> Window {
+    let mut s = on(look);
+    tell(&mut s, Tell::TooLong);
+    tell(&mut s, Tell::State { state: Now::Paused });
     s
 }
 
@@ -464,6 +472,7 @@ mod tests {
             session: new.into(),
             message: "m".into(),
             text: "First.".into(),
+            files: Vec::new(),
             why: types::agents::Refusal::Failed("no".into()),
         };
         crate::hear(&mut s, &failed, &mut Tx::default());
