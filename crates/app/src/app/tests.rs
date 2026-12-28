@@ -1,10 +1,12 @@
+use std::time::Duration;
+
+use ::approvals::TOO_SOON;
 use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
 };
 use rune::TextEdit;
 use serde_json::json;
-use session_view::dock::DockHost;
 
 use types::ModelChoice;
 use types::agents::When;
@@ -82,15 +84,24 @@ fn arrive(app: &mut App, sessions: Vec<SessionInfo>) {
 
 // Requests
 
+/// The click on "Allow once" for `request`.
+fn answer(app: &mut App, request: &str) {
+    let here = app.here().to_owned();
+    ::approvals::give(app, &here, request, types::Answer::Once, &mut Tx::default());
+}
+
 #[test]
 fn a_click_right_after_an_approval_appeared_is_ignored() {
     let mut app = app();
     event(&mut app, "permission.asked", approval(ROOT));
     app.poll(0.0, &mut Tx::default());
-    app.dock_reply_permission("per_ses_root", "once");
+    answer(&mut app, "per_ses_root");
+    assert!(!app.store.answering("per_ses_root"), "it isn't on the display yet");
+    app.approvals.state.shown_for(TOO_SOON - Duration::from_millis(1));
+    answer(&mut app, "per_ses_root");
     assert!(!app.store.answering("per_ses_root"));
-    app.approvals.state.grow_old();
-    app.dock_reply_permission("per_ses_root", "once");
+    app.approvals.state.shown_for(TOO_SOON);
+    answer(&mut app, "per_ses_root");
     assert!(app.store.answering("per_ses_root"));
 }
 
@@ -100,7 +111,7 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
     knows(&mut app, session("ses_other", None, "/work", 1));
     event(&mut app, "permission.asked", approval("ses_other"));
     app.open("ses_other", &mut Tx::default());
-    app.dock_reply_permission("per_ses_other", "once");
+    answer(&mut app, "per_ses_other");
     assert!(!app.store.answering("per_ses_other"));
 }
 
@@ -122,7 +133,7 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !app.dock_pending(session).is_empty();
+    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
     assert_eq!(app.state("ses_thread"), State::Waits);
@@ -1120,7 +1131,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(app.dock_pending(app.here()).len(), 1);
+    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]

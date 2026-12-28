@@ -494,6 +494,9 @@ pub mod tests {
                     refused(file, std::fs::read(format!("{home}/.fonts/{file}")).map(drop));
                 }
                 // As XDG_DATA_HOME says, this is one of the folders for fonts. It leads to all of the home folder.
+                let config = format!("{home}/config/fontconfig");
+                refused("a key where fonts are set up", std::fs::read(format!("{config}/key")).map(drop));
+                assert_eq!(std::fs::read(format!("{config}/deep/b.otf")).expect("but a font"), b"font");
                 refused("a file of the home folder", std::fs::read(format!("{home}/data/fonts/secret")).map(drop));
                 refused("no font behind a link", std::fs::read(format!("{home}/.fonts/folder/key")).map(drop));
                 refused("no font beside one", std::fs::read(format!("{home}/dotfiles/key")).map(drop));
@@ -610,6 +613,8 @@ pub mod tests {
         std::os::unix::fs::symlink("../dotfiles/key.gz", home.join(".fonts/backup.gz")).unwrap();
         std::fs::create_dir(home.join("data")).unwrap();
         std::os::unix::fs::symlink(&home, home.join("data/fonts")).unwrap();
+        std::fs::create_dir(home.join("config")).unwrap();
+        std::os::unix::fs::symlink("../dotfiles/fonts", home.join("config/fontconfig")).unwrap();
         std::os::unix::fs::symlink(home.join("dotfiles/fonts"), home.join(".fonts/folder")).unwrap();
         std::os::unix::fs::symlink(".", home.join("dotfiles/fonts/deep/around")).unwrap();
         let secret = home.join("secret");
@@ -619,6 +624,7 @@ pub mod tests {
             .env(BECOMES, "probe")
             .env("HOME", &home)
             .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_CONFIG_HOME", home.join("config"))
             .env("SECRET", &secret)
             .env("WINDOW", std::process::id().to_string());
         let probed = probe.output().unwrap();

@@ -11,7 +11,7 @@
         "lib_patch": "528f44c3fb0a"
       },
       "command_count": 0,
-      "uptime_s": 0.014,
+      "uptime_s": 0.017,
       "current_snapshot": null,
       "dirty": false,
       "filepath": "",
@@ -23,8 +23,8 @@
         "reason": "config gpu=auto: no usable GPU device",
         "worker_pid": null
       },
-      "idle_seconds": 0.013,
-      "pid": 31211,
+      "idle_seconds": 0.016,
+      "pid": 20484,
       "registered_commands": 55,
       "session_id": "session",
       "snapshots": [],
@@ -256,11 +256,11 @@
       "result": 3,
       "summary": {
         "calls": 2,
-        "elapsed_ms": 9.871,
+        "elapsed_ms": 12.485,
         "errors": 0,
         "gpu_wait_ms": 0.0,
         "logs": 0,
-        "prep_ms": 0.821
+        "prep_ms": 0.818
       },
       "truncated": false
     }
@@ -294,11 +294,11 @@
         "lib_patch": "528f44c3fb0a"
       },
       "command_count": 6,
-      "uptime_s": 0.139,
+      "uptime_s": 0.163,
       "current_snapshot": null,
       "dirty": false,
       "file": {
-        "mtime": 1798491883.484948,
+        "mtime": 1798492894.437008,
         "size": 438095
       },
       "filepath": "/folder/a.blend",
@@ -310,12 +310,70 @@
         "reason": "config gpu=auto: no usable GPU device",
         "worker_pid": null
       },
-      "idle_seconds": 0.005,
-      "pid": 31211,
+      "idle_seconds": 0.009,
+      "pid": 20484,
       "registered_commands": 55,
       "session_id": "session",
       "snapshots": [],
       "snapshots_count": 0
+    }
+  },
+  {
+    "what": "as it is at this moment",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Cube' is visible in renders but has no material, so it renders with the default material",
+            "object": "Cube",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 10.118,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.024
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "turns that aren't said otherwise",
+    "call": "script.run",
+    "answer": {
+      "result": [],
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.174,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.343
+      },
+      "truncated": false
     }
   },
   {
@@ -462,14 +520,30 @@
         ],
         "warnings": 0
       },
-      "result": null,
+      "result": {
+        "location": [
+          7,
+          0,
+          1
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
       "summary": {
         "calls": 0,
-        "elapsed_ms": 7.762,
+        "elapsed_ms": 10.046,
         "errors": 0,
         "gpu_wait_ms": 0.0,
         "logs": 0,
-        "prep_ms": 0.814
+        "prep_ms": 1.522
       },
       "truncated": false
     }
@@ -480,29 +554,13 @@
     "answer": {
       "error": {
         "code": "SCRIPT_ERROR",
-        "details": {
-          "column": 20,
-          "file": "<program>",
-          "kind": "ExecutionFailure",
-          "line": 3,
-          "stack": [
-            "at <program>:3:20"
-          ],
-          "summary": {
-            "calls": 0,
-            "elapsed_ms": 4.767,
-            "errors": 0,
-            "gpu_wait_ms": 0.0,
-            "logs": 0,
-            "prep_ms": 0.763
-          }
-        },
+        "details": null,
         "fix_hint": "Fix the program at the reported line and column; details carry its logs and calls.",
-        "message": "<program>:3:20: Error: This object is not there any more.",
+        "message": "<program>: Error: This object is not there any more.",
         "retryable": false
       },
       "id": "cli",
-      "ms": 4.827,
+      "ms": 7.614,
       "ok": false
     }
   },
@@ -605,6 +663,155 @@
     }
   },
   {
+    "what": "one is turned otherwise",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 1,
+          "changed_names": [
+            "Plinth"
+          ],
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Plinth' is visible in renders but has no material, so it renders with the default material",
+            "object": "Plinth",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.237,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.928
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "its turn",
+    "call": "script.run",
+    "answer": {
+      "result": [
+        [
+          "Plinth",
+          [
+            1.5707963267948963,
+            0,
+            0
+          ]
+        ]
+      ],
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 8.822,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 1.212
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "one is held",
+    "call": "script.run",
+    "answer": {
+      "changed": {
+        "materials": {
+          "added": 0,
+          "changed": 0,
+          "removed": 0
+        },
+        "objects": {
+          "added": 0,
+          "changed": 1,
+          "changed_names": [
+            "Plinth"
+          ],
+          "removed": 0
+        }
+      },
+      "problems": {
+        "errors": 0,
+        "info": 1,
+        "more": "scene.validate lists all of them",
+        "top": [
+          {
+            "code": "no_material",
+            "message": "Object 'Plinth' is visible in renders but has no material, so it renders with the default material",
+            "object": "Plinth",
+            "severity": "info"
+          }
+        ],
+        "warnings": 0
+      },
+      "result": null,
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 9.72,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.843
+      },
+      "truncated": false
+    }
+  },
+  {
+    "what": "a change to that",
+    "call": "script.run",
+    "answer": {
+      "error": {
+        "code": "SCRIPT_ERROR",
+        "details": null,
+        "fix_hint": "The scene was rolled back to before the run.",
+        "message": "<program>: Error: Something else in this build, such as an animation or a driver, says where this object is, so it wasn't changed. Ask the agent to change it.",
+        "retryable": false
+      },
+      "id": "cli",
+      "ms": 15.099,
+      "ok": false
+    }
+  },
+  {
+    "what": "an answer that is long",
+    "call": "script.run",
+    "answer": {
+      "result": null,
+      "result_bytes": 40002,
+      "result_file": "/a/file",
+      "summary": {
+        "calls": 0,
+        "elapsed_ms": 5.43,
+        "errors": 0,
+        "gpu_wait_ms": 0.0,
+        "logs": 0,
+        "prep_ms": 0.779
+      },
+      "truncated": false
+    }
+  },
+  {
     "what": "a quick picture without a graphics card",
     "call": "render.frame",
     "answer": {
@@ -615,7 +822,7 @@
         "retryable": false
       },
       "id": "cli",
-      "ms": 1.296,
+      "ms": 1.436,
       "ok": false
     }
   },
@@ -627,7 +834,7 @@
       "camera": null,
       "camera_source": "view",
       "device": "CPU",
-      "elapsed_ms": 160.94,
+      "elapsed_ms": 211.05,
       "engine": "CYCLES",
       "file_format": "PNG",
       "first_render_in_session": true,
@@ -635,7 +842,7 @@
       "height": 64,
       "path": "/folder/a.png",
       "preset": "scene",
-      "render_ms": 92.48,
+      "render_ms": 131.15,
       "samples": 1,
       "stats": {
         "clipped_pct": 0.0,
@@ -662,7 +869,7 @@
         "retryable": true
       },
       "id": "cli",
-      "ms": 1.338,
+      "ms": 1.694,
       "ok": false
     }
   },
@@ -672,7 +879,7 @@
     "answer": {
       "bye": true,
       "exited": true,
-      "pid": 31211,
+      "pid": 20484,
       "session_id": "session"
     }
   }

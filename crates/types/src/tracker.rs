@@ -428,7 +428,8 @@ pub enum Change {
         /// From [`new_id`] for a new one.
         id: String,
         content: Content,
-        /// The [`Record::revision`] that the change was made from, 0 for a new record. The tracker refuses it when the
+        /// The [`Record::revision`] that the change was made from, 0 for a new record, and [`Records::removed`] for one
+        /// that is made again. The tracker refuses it when the
         /// record has changed since, so that nobody's change is lost.
         revision: u64,
     },
@@ -463,7 +464,12 @@ pub enum Update {
     Offline(String),
     /// New or changed.
     Record(Box<Record>),
-    Removed(String),
+    /// `revision` is the number of the removal ([`Records::removed`]). It also comes just before a change is refused
+    /// because the record was removed.
+    Removed {
+        id: String,
+        revision: u64,
+    },
     /// The change was made. A [`Update::Record`] or [`Update::Removed`] says how it turned out.
     Done(Ticket),
     Refused {
@@ -478,6 +484,8 @@ pub struct Records {
     /// Why nothing arrives right now.
     pub offline: Option<String>,
     all: BTreeMap<String, Record>,
+    /// The number of each removal it heard of.
+    removed: BTreeMap<String, u64>,
 }
 
 impl Records {
@@ -485,17 +493,23 @@ impl Records {
         match update {
             Update::All(records) => {
                 self.offline = None;
+                // The numbers may be those of an older file now, and then they don't count.
+                self.removed.clear();
                 self.all = records.into_iter().map(|record| (record.id.clone(), record)).collect();
             }
             Update::Offline(why) => self.offline = Some(why),
             Update::Record(record) => {
                 // An answer can be older than a change that came before it.
-                if self.all.get(&record.id).is_none_or(|known| known.revision <= record.revision) {
+                if self.revision(&record.id).is_none_or(|known| known <= record.revision) {
+                    self.removed.remove(&record.id);
                     self.all.insert(record.id.clone(), *record);
                 }
             }
-            Update::Removed(id) => {
-                self.all.remove(&id);
+            Update::Removed { id, revision } => {
+                if self.revision(&id).is_none_or(|known| known <= revision) {
+                    self.all.remove(&id);
+                    self.removed.insert(id, revision);
+                }
             }
             Update::Done(_) | Update::Refused { .. } => {}
         }
@@ -503,6 +517,18 @@ impl Records {
 
     pub fn get(&self, id: &str) -> Option<&Record> {
         self.all.get(id)
+    }
+
+    /// The number of the last change of `id` it heard of, also when that was its removal.
+    fn revision(&self, id: &str) -> Option<u64> {
+        self.all.get(id).map(|record| record.revision).or_else(|| self.removed(id))
+    }
+
+    /// The number of the removal of `id`, when it is gone and that was heard of since the last [`Update::All`]. A
+    /// [`Change::Save`] with it as the revision makes the record again. When a removal wasn't heard of, the change is
+    /// refused, and the number is here after that.
+    pub fn removed(&self, id: &str) -> Option<u64> {
+        self.removed.get(id).copied()
     }
 
     /// In the order they were made.
@@ -577,6 +603,10 @@ pub struct Problem {
     /// The record as it is, for [`ProblemKind::Conflict`]. It is `null` when it was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Record>,
+    /// The number of the removal, for [`ProblemKind::Conflict`] about a record that was removed. An older tracker
+    /// doesn't say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -664,7 +694,7 @@ mod tests {
         assert_eq!(records.edited("ses_1", "msg_1"), Some(Some("two")));
         records.apply(edit("edit_c", 3, None));
         assert_eq!(records.edited("ses_1", "msg_1"), Some(None), "it was deleted");
-        records.apply(Update::Removed("edit_c".into()));
+        records.apply(Update::Removed { id: "edit_c".into(), revision: 4 });
         assert_eq!(records.edited("ses_1", "msg_1"), Some(Some("two")));
     }
 
@@ -674,6 +704,25 @@ mod tests {
         records.apply(edit("edit_a", 5, Some("new")));
         records.apply(edit("edit_a", 4, Some("old")));
         assert_eq!(records.edited("ses_1", "msg_1"), Some(Some("new")));
+    }
+
+    #[test]
+    fn a_removal_leaves_its_number_until_the_record_is_made_again() {
+        let removed = |revision| Update::Removed { id: "edit_a".into(), revision };
+        let mut records = Records::default();
+        records.apply(edit("edit_a", 5, Some("one")));
+        records.apply(removed(4));
+        assert!(records.get("edit_a").is_some() && records.removed("edit_a").is_none(), "that one was before");
+        records.apply(removed(6));
+        records.apply(edit("edit_a", 5, Some("one")));
+        assert!(records.get("edit_a").is_none(), "an older answer doesn't bring it back");
+        assert_eq!(records.removed("edit_a"), Some(6));
+        records.apply(edit("edit_a", 7, Some("two")));
+        records.apply(removed(6));
+        assert!(records.get("edit_a").is_some() && records.removed("edit_a").is_none());
+        records.apply(removed(8));
+        records.apply(Update::All(Vec::new()));
+        assert_eq!(records.removed("edit_a"), None, "the numbers can be others now");
     }
 
     #[test]

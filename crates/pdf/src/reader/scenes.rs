@@ -51,7 +51,7 @@ pub fn draw(s: &Window, _: &mut Cx<Window>) -> El {
 
 /// `bytes`, opened and drawn. The scenes don't poll, so nothing may be left to do.
 fn opened(bytes: Vec<u8>) -> Pdf {
-    let mut pdf = Pdf::new("ses_first", KEY, std::sync::Arc::new(|| {}));
+    let mut pdf = Pdf::new("ses_first", KEY, Copies::default().keeper(), std::sync::Arc::new(|| {}));
     pdf.read(Ok(bytes));
     pdf.settle(inside(false), SCALE);
     pdf

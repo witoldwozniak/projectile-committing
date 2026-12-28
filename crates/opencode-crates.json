@@ -5,8 +5,7 @@
   { "crate": "display", "uses": "browser-pane", "stays": "Behind a wrapper" },
   { "crate": "display", "uses": "terminal", "stays": "Behind a wrapper" },
   { "crate": "text-box", "uses": "hex-client", "stays": "Behind a wrapper" },
-  { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box", "Approvals and questions"] },
+  { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box"] },
   { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] },
-  { "crate": "projectile-committing", "uses": "opencode-i18n", "until": ["Approvals and questions"] },
-  { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] }
+  { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Display"] }
 ]
