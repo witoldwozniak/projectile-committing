@@ -29,6 +29,8 @@ pub struct Asks {
     starting: HashMap<Ticket, String>,
     /// The folders whose catalogs came since the server was away. `None`: it never was.
     read_again: Option<HashSet<String>>,
+    /// When something will have been waited for long enough.
+    next: Option<Time>,
     /// The folders of the projects whose record can't be made, because somebody removed it.
     removed: BTreeSet<String>,
 }
@@ -105,7 +107,8 @@ fn came<H: ProjectsHost>(s: &mut H, record: &Record) {
 }
 
 /// Redraws when a report or the start of a task was waited for long enough.
-pub fn poll<H: ProjectsHost>(s: &H, tx: &mut Tx) {
+/// Returns whether that was now.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let waits = s.projects().asks.reports.values().filter(|asked| asked.problem.is_none());
     let reports = waits.map(|asked| asked.at + WAITS);
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
@@ -114,10 +117,13 @@ pub fn poll<H: ProjectsHost>(s: &H, tx: &mut Tx) {
         }
         _ => None,
     });
-    let left = reports.chain(tasks).map(|until| until - s.now()).filter(|left| *left > 0).min();
-    if let Some(left) = left {
-        tx.wake_after(std::time::Duration::from_millis(left as u64 + 1));
+    let now = s.now();
+    let next = reports.chain(tasks).filter(|until| *until > now).min();
+    if let Some(next) = next {
+        tx.wake_after(std::time::Duration::from_millis((next - now) as u64 + 1));
     }
+    let before = std::mem::replace(&mut s.projects_mut().asks.next, next);
+    before.is_some_and(|before| before <= now)
 }
 
 /// The record of the project in the folder `home` was removed, so the window can't make it.

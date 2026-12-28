@@ -773,19 +773,53 @@ fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
     }
 }
 
+/// Whoever asked is gone, so nobody would hear the answer.
+#[test]
+fn questions_go_when_the_program_that_delivers_does() {
+    use std::io::Write as _;
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let there = std::os::unix::net::UnixListener::bind(folder.join(delivery::windows::SOCKET)).unwrap();
+    let mut app = app();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(
+        folder.clone(),
+        Duration::from_secs(60),
+        std::sync::Arc::new(move || _ = woke.send(())),
+    );
+    let until = |app: &mut App, questions: usize| {
+        while ::projects::questions(app) != questions {
+            wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
+            app.poll(0.0, &mut Tx::default());
+        }
+    };
+    let (mut window, _) = there.accept().unwrap();
+    let note = json!({"note": {"key": "talk", "kind": "question", "title": "Too many", "text": "", "opens": "home",
+        "choices": [{"id": "stop", "label": "Stop"}]}});
+    writeln!(window, "{note}").unwrap();
+    until(&mut app, 1);
+    window.shutdown(std::net::Shutdown::Both).unwrap();
+    until(&mut app, 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    app.projects.delivery.has(&["Not connected.", "The tracker isn't there yet."]);
+    let gone = "Not connected to http://server: http status: 401";
+    app.projects.delivery.has(&[gone, "The tracker isn't there yet.", "There are no sounds."]);
     let all = app.trouble();
-    assert!(all.len() == 2 && all.iter().all(|one| one.starts_with("Reactions and replies may not reach the agents.")));
-    app.store.offline = Some("Not connected.".into());
+    let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
+    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false], "{all:?}");
+    assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.projects.delivery.has(&[gone, "The tracker isn't there yet."]);
+    app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
     app.poll(0.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = ["Not connected.", "The work tracker stopped. Tasks"];
+    let begins = [gone, "The work tracker stopped. Tasks"];
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
@@ -932,6 +966,29 @@ fn every_project_gets_its_record_in_the_tracker_once() {
         let saved = types::tracker::Record { revision, ..record(id, named(name, "/a")) };
         told.borrow_mut().news.push(Update::Record(Box::new(saved)));
         polls(&mut app);
+    }
+}
+
+/// The tracker is often quicker than the list of conversations, and says nothing more after that.
+#[test]
+fn a_coordinator_that_is_heard_of_late_can_be_asked_for_a_report() {
+    use types::tracker::{Author, Content, Project, ProjectState, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let is = Project { name: "Second".into(), directory: "/second".into(), state: ProjectState::Active };
+    told.borrow_mut().news.push(Update::All(vec![sample("project_second", Author::User, 1, Content::Project(is))]));
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    let coordinator = parse_session(&json!({
+        "id": "ses_second", "title": "second", "agent": "coordinator", "projectID": "global",
+        "location": {"directory": "/second"}, "time": {"created": 1, "updated": 1},
+    }));
+    arrive(&mut app, vec![coordinator]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/second").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        app.poll(0.0, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

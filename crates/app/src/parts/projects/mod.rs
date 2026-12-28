@@ -42,7 +42,7 @@ pub struct Part {
     records: records::Records,
     /// The projects whose catalogs were asked for since the server was reached.
     catalogs: HashSet<String>,
-    /// The tracker or the server said something, so a catalog may be missing.
+    /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
 }
 
@@ -137,8 +137,10 @@ fn id_of(what: &What) -> String {
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     if matches!(update, Update::Connected) {
         s.projects.catalogs.clear();
-        s.projects.look_for_tasks = true;
     }
+    // Which projects have a coordinator is known only once their conversations are.
+    let known = matches!(update, Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Connected);
+    s.projects.look_for_tasks |= known;
     ::projects::hear(s, update, tx);
 }
 
@@ -170,7 +172,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         ask_for_a_report(s, wanted);
     }
     let changed = delivery::poll(s, tx);
-    changed | ::projects::poll(s, tx)
+    let ours = ::projects::poll(s, tx);
+    // Such as a task that nobody took in time, which can be started again.
+    s.projects.look_for_tasks |= ours;
+    changed | ours
 }
 
 /// Runs the command that lets the Coordinator write a report, after what it does now.

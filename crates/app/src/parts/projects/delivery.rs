@@ -264,6 +264,22 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     }
 }
 
+/// What a problem of that program is about.
+enum About {
+    /// It can't reach what it needs to pass something on to an agent.
+    Letters,
+    /// Anything else, such as the sounds. What it couldn't pass on says so itself.
+    Itself,
+}
+
+impl About {
+    /// It tells its problems as sentences only. These two begin like that, in the adapter and in `crates/delivery`.
+    fn of(problem: &str) -> About {
+        let lost = ["Not connected to ", "The tracker "].iter().any(|start| problem.starts_with(start));
+        if lost { About::Letters } else { About::Itself }
+    }
+}
+
 /// What is wrong with what is done with messages. What the window says about itself isn't said again.
 pub fn trouble(s: &App) -> Vec<String> {
     let link = &s.projects.delivery;
@@ -279,8 +295,12 @@ pub fn trouble(s: &App) -> Vec<String> {
             || s.store.records.offline.is_some() && problem.starts_with("The tracker ")
     };
     let problems = link.problems.iter().filter(|problem| !same(problem));
-    let words = |problem| {
-        format!("Reactions and replies may not reach the agents. The program that delivers them says: {problem}")
+    let words = |problem: &String| {
+        let about = match About::of(problem) {
+            About::Letters => "Reactions and replies may not reach the agents. ",
+            About::Itself => "",
+        };
+        format!("{about}The program that delivers to agents says: {problem}")
     };
     away.into_iter().chain(problems.map(words)).collect()
 }

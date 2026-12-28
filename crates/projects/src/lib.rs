@@ -329,7 +329,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
     changed |= settings::poll(s, tx);
-    asks::poll(s, tx);
+    changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
     settled::poll(s);

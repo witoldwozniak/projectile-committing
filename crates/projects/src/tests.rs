@@ -1643,6 +1643,33 @@ fn a_question_and_a_task_are_there_for_a_moment_before_a_click_counts() {
     assert_eq!(chosen_in_notes(&mut drawn.state).len(), 1);
 }
 
+/// An agent may change what a task gives while the user moves to its button.
+#[test]
+fn a_click_does_not_count_right_after_a_task_changed_or_a_request_came() {
+    let task = |s: &Window| s.store.records.get("task_next_0").unwrap().clone();
+    let changes: [fn(&mut Window, tracker::Record); 2] = [
+        |s, task| {
+            let task = tracker::Record { revision: task.revision + 1, ..task };
+            s.hear_tracker(tracker::Update::Record(Box::new(task)));
+        },
+        |s, _| {
+            let request = types::Request { id: "per_new".into(), ..s.store.requests()[0].clone() };
+            s.hear(Update::Asked(request));
+        },
+    ];
+    for change in changes {
+        let mut drawn = drawn_in(waiting_task(|_| {}, vec![]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.update(|s, _| change(s, task(s)));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "start-task_next_0");
+        assert!(drawn.state.done.is_empty(), "nobody has read it yet");
+        settle(&mut drawn);
+        click(&mut drawn, "start-task_next_0");
+        assert!(matches!(&drawn.state.done[..], [Done::Saved(_)]));
+    }
+}
+
 #[test]
 fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
     let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
@@ -1676,7 +1703,11 @@ fn a_task_that_nobody_took_can_be_started_again() {
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
     assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("is being started"));
-    drawn.update(|s, _| s.now += 1);
+    // Nobody touches the window, so it has to say itself that there is something new to draw.
+    drawn.update(|s, tx| {
+        s.now += 1;
+        assert!(poll(s, tx) && !poll(s, tx), "once");
+    });
     settle(&mut drawn);
     assert!(words(&mut drawn).contains("nobody started it"));
     click(&mut drawn, "start-task_next_0");
