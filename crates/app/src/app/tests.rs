@@ -368,6 +368,36 @@ fn new_conversations_whose_message_was_not_sent_are_listed() {
 }
 
 #[test]
+fn a_message_of_another_session_is_opened_and_scrolled_to() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    let said = |at: i64| {
+        let (id, text) = (format!("msg_{at:03}"), format!("Lamp {at} is lit."));
+        types::Message::User(types::UserMessage { id, created: Some(at), text, files: Vec::new() })
+    };
+    let messages = (0..100).map(said).collect();
+    app.store.apply(Update::Messages { session: "ses_other".into(), messages, older: false });
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let place = |message: &str| {
+        Place::Message(types::tracker::MessageRef { session: "ses_other".into(), message: message.into() })
+    };
+    drawn.update(|app, tx| {
+        app.go(place("msg_020"), tx);
+        app.poll(1.0, tx);
+    });
+    (0..90).for_each(|_| {
+        drawn.frame(1.0 / 60.0);
+    });
+    assert_eq!(drawn.state.here(), "ses_other");
+    let shown = |drawn: &rune::Runtime<App>, key: &str| {
+        drawn.presented(key).is_some_and(|([_, y, _, h], _)| y > 0.0 && y + h < 900.0)
+    };
+    assert!(shown(&drawn, "message-msg_020"), "{:?}", drawn.presented("message-msg_020"));
+    assert!(!shown(&drawn, "message-msg_099"), "a session by itself opens at its end");
+}
+
+#[test]
 fn messages_that_could_not_be_read_again_are_said_to_be_missing() {
     let (mut app, asked) = asking();
     exists(&mut app);

@@ -601,8 +601,10 @@ impl Host for App {
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
             // OpenCode's message view can't be told to scroll to one.
-            Place::Session(session) | Place::Message(types::tracker::MessageRef { session, .. }) => {
-                self.open(&session, tx)
+            Place::Session(session) => self.open(&session, tx),
+            Place::Message(message) => {
+                self.open(&message.session, tx);
+                ::conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
             // "Projects, channels and home" makes these pages.
