@@ -15,7 +15,8 @@ changed, and shows what somebody else did.
 bun install
 bun run build                                       # after every change here
 cargo build -p editors --example open               # the program that the tests run
-CHROMIUM=/path/to/chrome bun run check
+bun node_modules/playwright-core/cli.js install chromium   # or set CHROMIUM to the path of one
+bun run check
 cargo run -p editors --example open -- ~/some/folder board.excalidraw   # says the address to open in any browser
 ```
 

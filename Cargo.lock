@@ -273,6 +273,7 @@ dependencies = [
  "conversation",
  "display",
  "duel",
+ "editors",
  "host",
  "look",
  "phone",
