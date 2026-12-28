@@ -161,9 +161,9 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .items_center()
         .fill(look.side)
         .child(scrolled)
-        .child(row().shrink_by(0.0).px(space::XS).child(plus))
+        .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
-        .children(over.map(|over| row().shrink_by(0.0).pr(space::XS).child(over)));
+        .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
     let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| sheet(s, session));
     let content = match front {

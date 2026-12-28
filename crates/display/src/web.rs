@@ -1,13 +1,15 @@
 //! Web pages, in OpenCode's browser pane: a Chromium that runs as a program of its own and hands its picture and its input
 //! over (`crates/display/README.md` says where it comes from). This is the only file that knows it.
 //!
-//! Three kinds of pages, and none can reach what another has:
+//! Four kinds of pages, and none can reach what another has:
 //!
 //! - **The user's** have the sign-ins that the user made here, and keep them.
 //! - **The agents'** each run in a private profile that is gone with the tab. They never see the user's.
 //! - **A page of the project**, which an agent wrote, runs alone: it gets no sign-ins, no file but itself, and no network
 //!   but for one way that the engine leaves open (`crates/display/README.md`, "The browser").
 //!   Everything it asks for comes to [`answer`], and only the page itself is handed out.
+//! - **A page of another part of this app**, such as an editor, has a profile of its own that ends with it. Its address
+//!   holds a secret, so it isn't said, stored or sent anywhere.
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,6 +54,8 @@ enum Page {
     Tab(String, String),
     /// A file, wherever it is shown.
     File(Id),
+    /// One that another part serves on this computer, by its address.
+    Own(String),
 }
 
 struct Open {
@@ -151,6 +155,12 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    let on_screen = |file: &Id| {
+        seen.iter()
+            .any(|seen| matches!(&seen.item, Item::File { path, .. } if (&seen.directory, path) == (&file.0, &file.1)))
+    };
+    let own = s.own_pages().into_iter().filter(|own| on_screen(&own.file));
+    visible.extend(own.map(|own| (Page::Own(own.address.clone()), Some((own.address, Profile::Agents)))));
     if visible.is_empty() && s.display().web.pages.is_empty() {
         return false;
     }
@@ -165,7 +175,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     // A page of the project whose file changed opens anew: the engine doesn't ask for one again that it has.
     let changed_files = s.display().web.pages.iter().filter(|(page, open)| match page {
         Page::File(id) => s.display().files.page(id).is_some_and(|(_, version)| version != open.version),
-        Page::Tab(..) => false,
+        Page::Tab(..) | Page::Own(_) => false,
     });
     for page in changed_files.map(|(page, _)| page.clone()).collect::<Vec<_>>() {
         let web = &mut s.display_mut().web;
@@ -199,7 +209,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         let page = web.pages.iter().find(|(_, open)| open.id == request.tab_id).map(|(page, _)| page);
         let text = page.and_then(|page| match page {
             Page::File(id) => files.page(id).map(|(text, _)| text),
-            Page::Tab(..) => None,
+            Page::Tab(..) | Page::Own(_) => None,
         });
         answer(host, &request, text);
     }
@@ -223,6 +233,8 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         host
     });
     let id = match (page, address) {
+        // The user drives it, so it isn't held back like one that an agent opened.
+        (Page::Own(address), _) => host.open_tab_with_context(address, Vec::new(), ContextKind::Private, false, false),
         (_, Some((address, profile))) => {
             host.open_tab_with_context(address, Vec::new(), context(*profile), false, *profile == Profile::Agents)
         }
@@ -235,7 +247,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
     };
     let version = match page {
         Page::File(id) => files.page(id).map_or(0, |(_, version)| version),
-        Page::Tab(..) => 0,
+        Page::Tab(..) | Page::Own(_) => 0,
     };
     web.pages.insert(page.clone(), Open { id, address: TextEdit::default(), typing: false, version });
 }
@@ -243,7 +255,10 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
 /// The pages whose tab was closed. A display that isn't here, or a session that isn't open, says nothing about its own.
 fn gone<H: DisplayHost>(s: &H) -> Vec<Page> {
     let state = s.display();
+    let own: HashSet<String> = s.own_pages().into_iter().map(|own| own.address).collect();
     let there = |page: &&Page| match page {
+        // It may have something to finish after its tab was closed, and the part that serves it knows when it has.
+        Page::Own(address) => own.contains(address),
         Page::Tab(session, tab) => {
             state.canvases.get(session).is_none_or(|canvas| canvas.tabs().any(|one| one.id == *tab))
         }
@@ -342,23 +357,41 @@ fn asks<H: DisplayHost>(s: &mut H) {
 
 /// Opens what a page opened: another page in the same profile as a tab, mail in the user's program.
 fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
-    let web = &mut s.display_mut().web;
-    let host = web.host.as_mut().expect("a page is open");
+    let host = s.display_mut().web.host_mut();
     let popups: Vec<_> = host.drain_popup_opens().collect();
     let apps: Vec<_> = host.drain_app_links().collect();
     for popup in popups {
+        let web = &s.display().web;
         let opener = web.pages.iter().find(|(_, open)| open.id == popup.opener_tab_id).map(|(page, _)| page.clone());
         let context = web.host.as_ref().and_then(|host| host.tab(popup.opener_tab_id)).map(|tab| &tab.context);
         let profile = inherits(context);
-        let Some(Page::Tab(session, _)) = opener else { continue };
-        crate::put_there(s, &session, Item::Web { address: popup.url, profile }, host::Beside::Tab, true);
-        return;
+        match opener {
+            Some(Page::Tab(session, _)) => {
+                let item = Item::Web { address: popup.url, profile };
+                crate::put_there(s, &session, item, host::Beside::Tab, true);
+            }
+            Some(Page::Own(address)) => own_link(s, &address, &popup.url, tx),
+            Some(Page::File(_)) | None => {}
+        }
     }
     for (_, link) in apps {
         if link.starts_with("mailto:") {
             s.open_outside(&link, tx);
         }
     }
+}
+
+/// Follows a link that the user clicked in a page of this app, which is at `address`. It goes where their links go.
+pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut Tx) {
+    let Some(session) = s.here() else { return };
+    let server = |address: &str| address.split('/').take(3).map(str::to_lowercase).collect::<Vec<_>>();
+    let leads = crate::leads(link, None, "");
+    // An address of this app has a secret in it, which isn't for another profile or browser.
+    if !matches!(leads, crate::Leads::Web(_) | crate::Leads::Mail(_)) || server(link) == server(address) {
+        s.say("A link was left alone, because it leads neither to the web nor to mail.".to_owned());
+        return;
+    }
+    s.follow(&session, link, None, false, tx);
 }
 
 /// The address fields follow their pages.
@@ -474,6 +507,15 @@ fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
     Some(line.child(words))
 }
 
+/// A page that another part of the app serves on this computer, drawn in its view of a file. It is one of
+/// [`DisplayHost::own_pages`]. `title` names it for a screen reader and when it doesn't load.
+pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
+    let page = Page::Own(address.to_owned());
+    let area = col().w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
+    let said = s.display().web.tab(&page).and_then(|tab| dialog(s, tab));
+    col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
+}
+
 /// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.
 fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let look: &Look = s.look();
@@ -516,6 +558,8 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         return frame::note(look, "The browser doesn't open this page", why);
     }
     if let Some(why) = tab.and_then(|tab| tab.load_error.as_ref()) {
+        // The reason may name the address.
+        let why = if matches!(page, Page::Own(_)) { "Close the tab and open it again." } else { why };
         return frame::note(look, "The page didn't load", why);
     }
     match host.status() {

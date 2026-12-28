@@ -45,6 +45,7 @@ pub use shared::{Next, QUIET, Shared};
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web::ime;
+pub use web::own_page;
 
 /// How long to wait before asking again for a display that didn't load.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
@@ -70,6 +71,9 @@ pub struct State {
     terminals: term::Terminals,
     /// When to ask again for a display that didn't load.
     again: Option<Instant>,
+    /// What another part would serve.
+    #[cfg(test)]
+    own: Vec<OwnPage>,
     /// The addresses of the user's own pages.
     mine: Pages,
     /// The open tabs that were scrolled to, and in how much room.
@@ -145,6 +149,12 @@ pub trait DisplayHost: Host {
         unreachable!("no part draws {}", file.file.1)
     }
 
+    /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
+    /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
+    fn own_pages(&self) -> Vec<OwnPage> {
+        Vec::new()
+    }
+
     /// Buttons of other parts for what "+" opens in `session`, such as a new document.
     fn more(&self, _session: &str) -> Vec<El> {
         Vec::new()
@@ -152,6 +162,32 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+}
+
+/// A page that another part serves, for [`own_page`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct OwnPage {
+    /// It holds a secret, so this has no `Debug`.
+    pub address: String,
+    /// The file that it shows, as [`Drawn::file`].
+    pub file: Id,
+}
+
+/// The files on each display that was loaded once, by its session, also in the dialog. `None`: it isn't loaded now, such as
+/// after a lost connection, so nobody knows. That isn't a closed tab.
+pub fn shown<H: DisplayHost>(s: &H) -> Vec<(String, Option<Vec<Id>>)> {
+    let state = s.display();
+    let file = |session: &str, item: &Item| match item {
+        Item::File { path, .. } => Some((s.directory(session)?, path.clone())),
+        _ => None,
+    };
+    let displays = state.canvases.all().map(|(session, canvas)| {
+        let over = state.over.iter().filter(|(over, _)| over == session).map(|(_, item)| item);
+        let items = canvas.tabs().map(|tab| &tab.item).chain(over);
+        let files = state.canvases.is_current(session).then(|| items.filter_map(|item| file(session, item)).collect());
+        (session.clone(), files)
+    });
+    displays.collect()
 }
 
 /// Something that is on screen now.

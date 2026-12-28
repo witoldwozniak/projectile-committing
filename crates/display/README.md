@@ -36,6 +36,16 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
+An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
+
+- `own_pages()` lists every address that lives, with the file it belongs to. A page opens when its file is first on screen.
+  When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
+  up to the part that serves it.
+- Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
+- A link in it that opens with `window.open` goes where the user's links go. Only the web and mail are followed.
+- `display::shown(s)` says which files are on which display, and `None` for a display that isn't loaded. So a lost
+  connection isn't taken for a closed tab.
+
 ## The user and an agent in one file
 
 This is for the text and code that the display edits itself. All of it is in `Shared`, which knows neither window nor

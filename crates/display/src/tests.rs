@@ -367,6 +367,36 @@ fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
 }
 
 #[test]
+fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
+    let mut stage = split(Look::dark());
+    let files = |paths: &[&str]| vec![(ROOT.to_owned(), Some(paths.iter().map(|path| id(path)).collect::<Vec<_>>()))];
+    assert_eq!(shown(&stage), files(&["docs/guide.md", "docs/rooms.csv", "src/lamp.rs"]));
+    show(&mut stage, ROOT, a("docs/map.svg"), Beside::Over, &mut Tx::default());
+    assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
+    forget(&mut stage, ROOT);
+    assert_eq!(shown(&stage), []);
+}
+
+#[test]
+fn a_link_in_a_page_of_this_app_goes_where_the_users_links_go() {
+    let own = "http://127.0.0.1:4000/secret/board";
+    let follows = |link: &str| {
+        let mut stage = guide(Look::dark());
+        stage.done.clear();
+        web::own_link(&mut stage, own, link, &mut Tx::default());
+        stage.done
+    };
+    for link in ["https://example.org/a", "mailto:keeper@example.org"] {
+        assert_eq!(follows(link), [Done::Followed(link.to_owned(), false)]);
+    }
+    for link in ["file:///etc/passwd", "vscode://file/x", "docs/a.md", own, "HTTP://127.0.0.1:4000/secret/other"] {
+        assert!(matches!(&follows(link)[..], [Done::Said(words)] if !words.contains("secret")), "{link}");
+    }
+}
+
+#[test]
 fn a_file_with_hidden_characters_says_so() {
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     arrives(&mut stage, "src/lamp.rs", "let a = 1;\nlet b = \"\u{202e}\";\n".as_bytes(), "2");
@@ -511,6 +541,14 @@ mod browser {
         const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
         t.oninput = t.onfocus = say; onresize = say; say()</script>";
 
+    /// Sends its last words when its tab closes, and goes on working for a while.
+    const OWN: &str = "<!doctype html><title>new</title><p>Board<script>\
+        const had = document.cookie.includes('board') ? 'had' : 'fresh'; document.cookie = 'board=1; max-age=60';\
+        const say = (words) => { document.title = had + '|' + words }; say(document.visibilityState);\
+        document.onvisibilitychange = async () => { say(document.visibilityState);\
+        if (document.visibilityState === 'hidden') { await fetch('/last-words'); \
+        setTimeout(() => fetch('/still-there'), 1000) } }</script>";
+
     /// Goes to other apps, and is still there.
     const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
         setTimeout(() => { location.href = 'mailto:keeper@example.org' }, 200);\
@@ -588,6 +626,7 @@ mod browser {
                 let page = match &*path {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
+                    "own/secret" => OWN,
                     _ => PAGE,
                 };
                 if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
@@ -674,6 +713,39 @@ mod browser {
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
         let mut agents = web(address, Profile::Agents);
         until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
+
+        // A page of another part of the app lives on when its tab closes, until that part says so.
+        for time in ["the first", "another, which gets none of the first one's cookies"] {
+            let mut stage = one(Look::dark(), a("a.tide"));
+            let file = Attachment { data: Some(kind::base64(b"low")), ..Attachment::default() };
+            stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+            stage.part.own = vec![OwnPage { address: format!("{address}own/secret"), file: id("a.tide") }];
+            let mut own = drawn(stage, LONE);
+            until(&mut own, time, |title| title == "fresh|visible", |_| ());
+            while served.got.try_recv().is_ok() {}
+            own.update(|s, _| {
+                let sides = json!([{"open": "9", "tabs": [{"id": "9", "item": changes(), "by": "user", "shown": 2}]}]);
+                let canvas = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+                s.part.canvases.changed(ROOT, &canvas).unwrap();
+            });
+            let mut heard = Vec::new();
+            until(&mut own, "it works on while hidden", |title| title == "fresh|hidden", |_| ());
+            let start = Instant::now();
+            while heard != ["last-words", "still-there"] {
+                assert!(start.elapsed() < Duration::from_secs(20), "{heard:?}");
+                own.update(|s, tx| {
+                    poll(s, tx);
+                });
+                own.frame(1.0 / 60.0);
+                heard.extend(served.got.try_iter());
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            own.update(|s, tx| {
+                s.part.own.clear();
+                poll(s, tx);
+            });
+            assert_eq!(own.state.part.web.says().0, "", "the browser has no page any more");
+        }
 
         // A page that wants to open another app stays where it is, and that is said.
         let mut leaves = web(&format!("{address}leaves"), Profile::Agents);
