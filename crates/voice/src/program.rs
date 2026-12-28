@@ -112,6 +112,8 @@ struct Program<'a> {
     speaker: Option<Box<dyn Speaker>>,
     listens: bool,
     installing: Vec<String>,
+    /// The voice of the last sample, which stays loaded beside those that are needed.
+    sampled: Option<Entry>,
 }
 
 enum Hear {
@@ -161,6 +163,7 @@ impl Program<'_> {
             speaker: None,
             listens: false,
             installing: Vec::new(),
+            sampled: None,
         })
     }
 
@@ -204,6 +207,9 @@ impl Program<'_> {
                     self.problem(why);
                 }
                 self.setup();
+                if self.listens {
+                    self.load_voices();
+                }
             }
             Event::Device(..) | Event::End => {}
         }
@@ -297,6 +303,7 @@ impl Program<'_> {
         self.speaker = None;
         self.opened += 1;
         self.listens = false;
+        self.sampled = None;
     }
 
     fn device(&mut self, sound: Sound) -> Result<(), String> {
@@ -398,15 +405,16 @@ impl Program<'_> {
         Ok(voice)
     }
 
+    /// Loads the voices that are needed now, and closes the others.
     fn load_voices(&mut self) {
-        let languages: Vec<String> =
-            self.catalog.starts_with.keys().chain(self.kept.choices.voices.keys()).cloned().collect();
-        let mut keep: Vec<Entry> = Vec::new();
-        for language in languages {
-            if let Ok(voice) = self.voice_for(&language)
-                && keep.iter().all(|known| known.id != voice.id)
-            {
-                keep.push(voice.clone());
+        let mut keep: Vec<Entry> = self.sampled.iter().cloned().collect();
+        if self.listens {
+            for language in self.catalog.starts_with.keys().chain(self.kept.choices.voices.keys()) {
+                if let Ok(voice) = self.voice_for(language)
+                    && keep.iter().all(|known| known.id != voice.id)
+                {
+                    keep.push(voice.clone());
+                }
             }
         }
         self.keep_loaded(keep);
@@ -434,9 +442,6 @@ impl Program<'_> {
         }
         self.kept.choices = choices;
         self.keep()?;
-        if self.listens {
-            self.load_voices();
-        }
         self.talk.choose(self.kept.choices.clone());
         Ok(())
     }
@@ -451,21 +456,10 @@ impl Program<'_> {
             self.open(false)?;
         }
         let language = voice.language.clone();
-        self.keep_also(voice);
+        self.sampled = Some(voice);
+        self.load_voices();
         self.talk.sample(id.to_owned(), language, text);
         Ok(())
-    }
-
-    /// Loads one more, for a sample.
-    fn keep_also(&mut self, voice: Entry) {
-        let mut keep: Vec<Entry> = Vec::new();
-        if self.listens {
-            keep.extend(["en", "pl"].iter().filter_map(|language| self.voice_for(language).ok().cloned()));
-        }
-        if keep.iter().all(|known| known.id != voice.id) {
-            keep.push(voice);
-        }
-        self.keep_loaded(keep);
     }
 
     fn install(&mut self, what: String, licenses: &[String]) -> Result<(), String> {
@@ -524,6 +518,10 @@ impl Program<'_> {
     /// Saves what has changed, and tells the window.
     fn keep(&mut self) -> Result<(), String> {
         self.setup();
+        if self.listens {
+            // Another one may speak a language now.
+            self.load_voices();
+        }
         self.kept.write(&self.places.choices)
     }
 

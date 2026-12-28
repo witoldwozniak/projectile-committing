@@ -421,3 +421,21 @@ fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
         std::fs::write(PathBuf::from(folder).join("changed.wav"), sound).unwrap();
     }
 }
+
+#[test]
+fn hearing_a_sample_in_between_takes_no_voice_away() {
+    let mut talking = talking("{}");
+    talking.ask(Ask::Sample { voice: "supertonic-m".into() });
+    talking.until("the sample", 20.0, |tell| *tell == Tell::State { state: State::Speaking });
+    // It was measured now, which is also when the voices are looked at again.
+    let is_measured = |tell: &Tell| matches!(tell, Tell::Setup { voices, .. } if voices.iter().any(|voice| voice.id == "supertonic-m" && voice.measured.is_some()));
+    talking.until("how fast it is", 20.0, is_measured);
+    talking.until("the end of the sample", 20.0, |tell| *tell == Tell::State { state: State::Listening });
+    for (id, text) in [("a", "Testy już przechodzą. "), ("b", "The tests pass now. ")] {
+        // A problem fails the test.
+        talking.answer(id, text);
+        talking.ask(Ask::AnswerDone { id: id.into() });
+        talking.until("the answer", 20.0, |tell| *tell == Tell::State { state: State::Speaking });
+        talking.until("its end", 20.0, |tell| *tell == Tell::State { state: State::Listening });
+    }
+}
