@@ -36,6 +36,10 @@ pub fn opens<H: ProjectsHost>(on: El, of: Of, from: String, side: Side) -> El {
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mut Tx) {
+    // One that works or waits has nothing to put away, so its menu would be empty.
+    if matches!(&of, Of::Channel(session) if !rests(s, session)) {
+        return;
+    }
     let name = match &of {
         Of::Folder(id) => folder_name(s, *id),
         _ => String::new(),
