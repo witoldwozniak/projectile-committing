@@ -92,7 +92,7 @@ pub fn first_words(
     quiet: f32,
 ) -> Result<Option<Vec<f32>>, String> {
     let before = sound.len().saturating_sub(known * HEARD_FRAME) / HEARD_FRAME;
-    for (at, frame) in sound.chunks_exact(HEARD_FRAME).take(before).enumerate() {
+    for (at, frame) in sound.as_chunks::<HEARD_FRAME>().0.iter().take(before).enumerate() {
         if detector.hear(frame)?.is_some_and(|speech| speech >= quiet) {
             return Ok(Some(sound[at.saturating_sub(known) * HEARD_FRAME..].to_vec()));
         }
