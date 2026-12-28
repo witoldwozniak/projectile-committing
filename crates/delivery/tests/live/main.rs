@@ -14,11 +14,12 @@ use std::process::{Child, Command as Program, Stdio};
 use std::time::{Duration, Instant};
 
 use delivery::http::{self, Call};
+use delivery::letters;
 use delivery::windows::{Connection, Said, Told};
-use delivery::{letters, tracker};
 use opencode::testing::live::Live;
 use proxy::Moment;
 use serde_json::{Value, json};
+use tracker::http as proven;
 use types::agents::{Place, Start};
 use types::tracker::{
     Access, Address, Content, Edit, Forward, MessageRef, Post, Reaction, Record, Reply, Save, new_id,
@@ -101,7 +102,7 @@ impl Team {
     }
 
     fn access(&self) -> Option<Access> {
-        tracker::access(&self.data()).unwrap()
+        delivery::tracker::access(&self.data()).unwrap()
     }
 
     /// Starts a conversation with a message of the given id.
@@ -124,7 +125,7 @@ impl Team {
 
     fn ask(&self, path: &str) -> Value {
         let silence = PATIENCE;
-        let call = Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, proof: None, body: None, silence };
+        let call = Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, body: None, silence };
         let answer = http::send(&call).unwrap();
         let (status, text) = (answer.status, answer.text().unwrap());
         assert_eq!(status, 200, "{path}: {text}");
@@ -155,17 +156,9 @@ impl Team {
     /// Calls the tracker as the window does. `None` while it isn't there.
     fn track(&self, method: &str, path: &str, body: Option<&str>) -> Option<Value> {
         let access = self.access()?;
-        let sign_in = format!("Bearer {}", access.tokens.window);
-        let call = Call {
-            method,
-            base: &access.url,
-            path,
-            sign_in: &sign_in,
-            proof: Some(&access.proof),
-            body,
-            silence: PATIENCE,
-        };
-        let answer = http::send(&call).ok().filter(|answer| answer.status == 200)?;
+        let (line, _) = proven::open(&access).ok()?;
+        let answer = line.call(&access.tokens.window, method, path, body.unwrap_or("")).ok();
+        let answer = answer.filter(|answer| answer.status == 200)?;
         serde_json::from_str(&answer.text().ok()?).ok()
     }
 
@@ -402,18 +395,8 @@ fn agents_that_only_start_each_other_are_held_until_the_user_writes_there() {
         let meta = json!({ "ai.opencode/sessionID": from });
         let params = json!({ "name": "save", "arguments": { "kind": "post", "fields": fields }, "_meta": meta });
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }).to_string();
-        let sign_in = format!("Bearer {}", access.tokens.agents);
-        let (method, path, body) = ("POST", "/mcp", Some(&*body));
-        let call = Call {
-            method,
-            base: &access.url,
-            path,
-            sign_in: &sign_in,
-            proof: Some(&access.proof),
-            body,
-            silence: PATIENCE,
-        };
-        let text = http::send(&call).unwrap().text().unwrap();
+        let (line, _) = proven::open(&access).unwrap();
+        let text = line.call(&access.tokens.agents, "POST", "/mcp", &body).unwrap().text().unwrap();
         assert!(!text.contains("isError\":true"), "{text}");
     };
     for _ in 0..11 {
@@ -568,10 +551,9 @@ fn an_impostor_that_asks_the_real_tracker_gets_no_sign_in() {
         }
         String::from_utf8(heard).unwrap()
     });
-    let sign_in = format!("Bearer {}", access.tokens.window);
-    let (path, proof, silence) = ("/v1/records", Some(&*access.proof), PATIENCE);
-    let call = Call { method: "GET", base: &address, path, sign_in: &sign_in, proof, body: None, silence };
-    assert!(matches!(http::send(&call), Err(http::Broken::Stranger(_))));
+    let stranger = Access { url: address, ..access.clone() };
+    let open = proven::open(&stranger).map(|(_, health)| health);
+    assert!(matches!(open, Err(proven::Broken::Stranger { older: false })), "{open:?}");
     let heard = heard.join().unwrap();
     assert!(heard.starts_with("GET /v1/health?challenge=") && !heard.contains(&access.tokens.window), "{heard}");
 }

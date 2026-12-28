@@ -10,15 +10,12 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+use tracker::http;
 use types::tracker::{Access, Content, FORMAT, KINDS, Record, Save};
-
-use crate::http::{self, Broken, Call};
 
 /// The file in the data folder that says where the tracker is.
 pub const ACCESS: &str = "tracker.json";
 
-/// The tracker sends a comment every 15 seconds.
-const SILENCE: Duration = Duration::from_secs(30);
 /// How long to wait before looking for the tracker again.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -125,19 +122,17 @@ pub fn connect(folder: PathBuf, tell: impl Fn(News) + Clone + Send + 'static) ->
 
 fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallible, String> {
     let access = found(folder)?;
-    let broken = |problem: Broken| format!("The tracker isn't there: {}", problem.words());
-    let sign_in = format!("Bearer {}", access.tokens.delivery);
     let get = |path: &str| {
-        let call = Call {
-            method: "GET",
-            base: &access.url,
-            path,
-            sign_in: &sign_in,
-            proof: Some(&access.proof),
-            body: None,
-            silence: SILENCE,
-        };
-        let answer = http::send(&call).map_err(broken)?;
+        let (line, health) = http::open(&access).map_err(|broken| broken.to_string())?;
+        let health: Health = serde_json::from_str(&health)
+            .map_err(|problem| format!("The tracker's version of the format can't be read: {problem}"))?;
+        if health.format != FORMAT {
+            let theirs = health.format;
+            return Err(format!(
+                "The tracker speaks version {theirs} of the format, and this program version {FORMAT}."
+            ));
+        }
+        let answer = line.call(&access.tokens.delivery, "GET", path, "").map_err(|broken| broken.to_string())?;
         match answer.status {
             200 => Ok(answer),
             status => {
@@ -146,31 +141,25 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
             }
         }
     };
-    let text = get("/v1/health")?.text().map_err(broken)?;
-    let health: Health =
-        serde_json::from_str(&text).map_err(|problem| format!("What answers there isn't the tracker: {problem}"))?;
-    if health.format != FORMAT {
-        let theirs = health.format;
-        return Err(format!("The tracker speaks version {theirs} of the format, and this program version {FORMAT}."));
-    }
-    let text = get("/v1/records")?.text().map_err(broken)?;
+    let text = get("/v1/records")?.text().map_err(|problem| format!("The tracker went away: {problem}"))?;
     let list: List =
         serde_json::from_str(&text).map_err(|problem| format!("The tracker's list can't be read: {problem}"))?;
     let records = list.records.into_iter().filter_map(|record| read(record, tell)).collect();
     tell(News::All { history: list.history, revision: list.revision, records });
 
-    let mut changes = get(&format!("/v1/changes?after={}", list.revision))?.body;
-    loop {
-        let event = http::event(&mut changes).map_err(|problem| format!("The tracker went away: {problem}"))?;
-        let event = event.ok_or("The tracker went away.")?;
+    for line in get(&format!("/v1/changes?after={}", list.revision))?.lines() {
+        let line = line.map_err(|problem| format!("The tracker went away: {problem}"))?;
+        // Each change is one line. The others are its number, its name and comments.
+        let Some(change) = line.strip_prefix("data: ") else { continue };
         let changed: Changed =
-            serde_json::from_str(&event).map_err(|problem| format!("A change can't be read: {problem}"))?;
+            serde_json::from_str(change).map_err(|problem| format!("A change can't be read: {problem}"))?;
         let removed = changed.record.is_none();
         let record = changed.record.and_then(|record| read(record, tell)).map(Box::new);
         if removed || record.is_some() {
             tell(News::Changed { revision: changed.revision, id: changed.id, record });
         }
     }
+    Err("The tracker went away.".into())
 }
 
 /// One record that can't be read doesn't hide the others. A kind that is newer than this program is none of its business.
@@ -201,18 +190,9 @@ fn save_all(folder: &Path, to_save: &Receiver<(String, Save)>, tell: &impl Fn(Ne
 fn put(folder: &Path, id: &str, save: &Save) -> Result<(), (String, bool)> {
     let access = found(folder).map_err(|why| (why, true))?;
     let body = serde_json::to_string(save).expect("a record is JSON");
-    let path = format!("/v1/records/{id}");
-    let sign_in = format!("Bearer {}", access.tokens.delivery);
-    let call = Call {
-        method: "PUT",
-        base: &access.url,
-        path: &path,
-        sign_in: &sign_in,
-        proof: Some(&access.proof),
-        body: Some(&body),
-        silence: SILENCE,
-    };
-    let answer = http::send(&call).map_err(|problem| (problem.words().to_owned(), true))?;
+    let (line, _) = http::open(&access).map_err(|broken| (broken.to_string(), true))?;
+    let answer = line.call(&access.tokens.delivery, "PUT", &format!("/v1/records/{id}"), &body);
+    let answer = answer.map_err(|broken| (broken.to_string(), true))?;
     match answer.status {
         200 => Ok(()),
         // `failed` or `unsure`: not saved, or not known to be safe on the disk.
@@ -223,8 +203,9 @@ fn put(folder: &Path, id: &str, save: &Save) -> Result<(), (String, bool)> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc;
+    use std::time::Instant;
 
     use types::tracker::{Author, Reminder};
 
@@ -239,16 +220,20 @@ mod tests {
     /// Answers as the examples in `format/tracker/` do. The list also has a record of a kind that nobody knows yet, and
     /// one that is broken. A change
     /// needs the right body. `asked` gets each call: its first line, its sign-in and its body.
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     /// Answers a challenge as the tracker with the secret from `access.json` does.
-    fn prove(reader: &mut impl std::io::BufRead, stream: &mut std::net::TcpStream) {
+    fn prove(reader: &mut impl std::io::BufRead, stream: &mut TcpStream, format: u32) {
         let head: Vec<String> = reader.lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
         let challenge = head[0].strip_prefix("GET /v1/health?challenge=").expect("a challenge first");
         let challenge = challenge.strip_suffix(" HTTP/1.1").unwrap();
         assert!(!head.iter().any(|line| line.starts_with("authorization")), "{head:?}");
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"proof-of-the-tracker");
         let port = stream.local_addr().unwrap().port();
-        let proof = http::hex(ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes()).as_ref());
-        let health = format!("{{\"proof\": \"{proof}\"}}");
+        let proof = hex(ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes()).as_ref());
+        let health = format!("{{\"format\": {format}, \"proof\": \"{proof}\"}}");
         write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{health}", health.len()).unwrap();
     }
 
@@ -256,7 +241,7 @@ mod tests {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            prove(&mut reader, &mut stream);
+            prove(&mut reader, &mut stream, FORMAT);
             let mut lines = Vec::new();
             loop {
                 let mut line = String::new();
@@ -272,7 +257,6 @@ mod tests {
             let call = lines[0].trim_end_matches(" HTTP/1.1").to_owned();
             asked.send((call.clone(), header("authorization: "), String::from_utf8(body).unwrap())).unwrap();
             let (status, answer) = match &*call {
-                "GET /v1/health" => (200, example("health.json")["response"]["body"].to_string()),
                 "GET /v1/records" => {
                     let mut list = example("list.json")["response"]["body"].take();
                     let mut unknown = list["records"][0].clone();
@@ -293,6 +277,61 @@ mod tests {
         }
     }
 
+    type Stranger = Box<dyn FnOnce(&mut TcpStream) + Send>;
+
+    /// Whoever took the tracker's address after a crash hears a challenge, and nothing else.
+    fn meet(answer: impl FnOnce(&mut TcpStream) + Send + 'static) -> (String, String, Duration) {
+        let folder = nowhere();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut access = example("access.json")["file"].take();
+        access["url"] = format!("http://{}", listener.local_addr().unwrap()).into();
+        crate::files::write(&folder.join(ACCESS), &access).unwrap();
+        let stranger = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            answer(&mut stream);
+            let mut heard = Vec::new();
+            // It ends when the other side hangs up, maybe not politely.
+            stream.read_to_end(&mut heard).ok();
+            String::from_utf8(heard).unwrap()
+        });
+        let start = Instant::now();
+        let on = types::tracker::MessageRef { session: "ses_1".into(), message: "msg_1".into() };
+        let content = Content::Reminder(Reminder { on, at: 1, note: "private words".into(), done: true });
+        let (why, again) = put(&folder, "reminder_1", &Save { revision: 7, content }).unwrap_err();
+        assert!(again, "the tracker may come back");
+        let took = start.elapsed();
+        fs::remove_dir_all(folder).unwrap();
+        (stranger.join().unwrap(), why, took)
+    }
+
+    #[test]
+    fn a_stranger_gets_no_token_and_can_neither_fill_the_memory_nor_keep_the_program_waiting() {
+        let say = |answer: &str| {
+            let answer = answer.to_owned();
+            Box::new(move |stream: &mut TcpStream| drop(stream.write_all(answer.as_bytes())))
+        };
+        let wrong = format!("HTTP/1.1 200 OK\r\ncontent-length: 76\r\n\r\n{{\"proof\": \"{}\"}}", "0".repeat(64));
+        let strangers: [Stranger; 6] = [
+            say("HTTP/1.1 200 OK\r\ncontent-length: 99999999\r\n\r\n{}"),
+            say("HTTP/1.1 200 OK\r\n\r\n{}"),
+            say(&wrong),
+            say("HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n"),
+            // A head that never ends.
+            Box::new(|stream| while stream.write_all(&[b'x'; 4096]).is_ok() {}),
+            // A byte now and then: each comes in time, and all of them don't.
+            Box::new(|stream| {
+                while stream.write_all(b"x").is_ok() {
+                    thread::sleep(Duration::from_millis(200));
+                }
+            }),
+        ];
+        for (at, stranger) in strangers.into_iter().enumerate() {
+            let (heard, why, took) = meet(stranger);
+            assert!(!["token", "PUT", "private", "proof-of"].iter().any(|word| heard.contains(word)), "{at}: {heard}");
+            assert!(!why.is_empty() && took < Duration::from_secs(15), "{at}: {why} after {took:?}");
+        }
+    }
+
     #[test]
     fn a_tracker_with_another_format_is_said_and_left_alone() {
         let folder = nowhere();
@@ -304,10 +343,8 @@ mod tests {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
-                prove(&mut reader, &mut stream);
-                // Unread, the call would break the connection.
-                reader.lines().take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty())).count();
-                write!(stream, "HTTP/1.1 200 OK\r\n\r\n{{\"format\": 2}}").unwrap();
+                prove(&mut reader, &mut stream, 2);
+                assert_eq!(reader.read(&mut [0]).unwrap(), 0, "it isn't asked for anything");
             }
         });
         let Err(why) = listen(&folder, &|news| panic!("{news:?}"));
@@ -344,7 +381,6 @@ mod tests {
         assert!(matches!(next(), News::Changed { id, record: None, .. } if id == "reaction_2"));
         assert!(matches!(next(), News::Offline(_)), "the end is said");
         let bearer = "Bearer delivery-token".to_owned();
-        assert_eq!(asked.recv().unwrap().0, "GET /v1/health");
         assert_eq!(asked.recv().unwrap(), ("GET /v1/records".into(), bearer.clone(), String::new()));
         let changes = format!("GET /v1/changes?after={revision}");
         assert_eq!(asked.recv().unwrap(), (changes, bearer.clone(), String::new()));

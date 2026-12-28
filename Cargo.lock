@@ -156,6 +156,7 @@ dependencies = [
  "rune-dbus",
  "serde",
  "serde_json",
+ "tracker",
  "types",
 ]
 

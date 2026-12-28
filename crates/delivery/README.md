@@ -24,9 +24,9 @@ What goes wrong is written to standard error and said to every open window.
 | `letters.rs` | What an agent is told, and the id of it |
 | `notices.rs` | Which setting lets through what, in which way, and with which sound |
 | `memory.rs` | What has to survive a kill |
-| `files.rs`, `http.rs` | Files that are whole at any moment, and HTTP on this computer |
+| `files.rs` | Files that are whole at any moment |
 | `tracker.rs`, `keeper.rs` | The connection to the tracker, and the tracker's own life |
-| `harness.rs`, `tell.rs` | OpenCode through the adapter. `tell.rs` goes when the adapter carries out `Command::Tell` |
+| `harness.rs`, `tell.rs`, `http.rs` | OpenCode through the adapter. The last two go when the adapter carries out `Command::Tell` |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
 | `windows.rs` | The socket for windows, and `Connection` for their end of it |
 | `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages and the rules |
@@ -73,7 +73,7 @@ all: when it isn't installed, or when another program has taken its address. A s
 ends with a message.
 
 After a crash somebody else can sit at that address. So every connection of this program begins with a challenge that only the
-tracker can answer, and the call with the token follows on the same one. A `tracker.json` from before that gets the secret it
+tracker can answer, and the call with the token follows on the same one (`tracker::http`, which the window uses too). A `tracker.json` from before that gets the secret it
 needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
 
 ## What an agent reads

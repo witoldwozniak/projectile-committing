@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use types::tracker::{Access, Tokens};
 
-use crate::http::hex;
 use crate::{files, tracker};
 
 /// How often it looks whether the tracker still runs.
@@ -195,7 +194,7 @@ fn new_access() -> Result<Access, String> {
 fn token() -> Result<String, String> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|problem| format!("The system has no random numbers: {problem}"))?;
-    Ok(hex(&random))
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 #[cfg(test)]
