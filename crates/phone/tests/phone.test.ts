@@ -37,13 +37,14 @@ test("a phone is paired, sees what waits and answers it", async () => {
 
 test("an answer is followed while it is written, and the agent is stopped", async () => {
 	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
 	await touch(page, "tab", /Projects/)
-	const session = await world.say("slow")
-	await until("its channel", () => page.locator("[data-rune-a11y]").getByRole("button", { name: /works/ }).count())
-	await touch(page, "button", /works/)
-	const length = async () => (await words(page)).length
-	const first = await until("the beginning", async () => ((await words(page)).includes("standin") || (await length()) > 200) && (await length()))
-	await until("more of it", async () => (await length()) > first + 40)
+	await touch(page, "button", /Lamps/)
+	await says(page, "it works")
+	await world.tell(session, "slow")
+	const lines = async () => (await words(page)).split("One more line").length
+	const first = await until("the beginning", async () => (await lines()) > 1 && (await lines()))
+	await until("more of it", async () => (await lines()) > first + 1)
 	await touch(page, "button", "Stop")
 	const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
 	await until("the end of the work", async () => !(await works()).includes(session))

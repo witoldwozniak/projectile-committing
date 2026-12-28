@@ -1,0 +1,79 @@
+# The app on the phone
+
+The app runs in the phone's browser and stands on its home screen. `projectile-committing-phone` runs on the computer: it
+serves the page, pairs phones, passes their requests on to OpenCode and the tracker, and sends notifications. The page is
+`crates/phone`, which draws the same views as the window.
+
+## Set it up
+
+You need what the window needs (README.md in the main folder), and [bun](https://bun.sh) to build the page.
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/tools   # the version in Cargo.lock
+bun crates/phone/build.ts                                                       # the page, into target/phone
+cargo build --release -p phone-server
+target/release/projectile-committing-phone serve --address https://computer.example.ts.net/
+```
+
+It listens on `127.0.0.1:4180`, so the phone needs a way there. Both are encrypted, and `--address` names what the phone
+opens:
+
+- **Your private network.** With Tailscale, `tailscale serve --bg 4180` gives the port an HTTPS address that only your own
+  devices reach.
+- **A server of your own** that signs you in first. The computer opens a tunnel to it, such as
+  `ssh -R 127.0.0.1:4180:127.0.0.1:4180 server`, and the server passes a path or a name on to that port. It may leave the path
+  in the requests or take it out. It must not hold back answers until they are complete, because replies stream. Give the
+  app a name of its own if other apps on that server aren't yours: pages under the same name can act for each other.
+
+Then pair the phone, once:
+
+1. On an iPhone, open the address in Safari, touch Share and "Add to Home Screen", and open the app from there. The app on the
+   home screen has cookies of its own, and only it can get notifications.
+2. Run `projectile-committing-phone pair` on the computer, and enter the code on the phone.
+
+`projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once.
+
+## What keeps others out
+
+Behind this door are agents that run commands on the computer. What a server in front says about who is signed in is never
+looked at, so a mistake there isn't enough to get in.
+
+| Against | What is done |
+|---|---|
+| Somebody without a paired phone | Everything but the page's own files needs a cookie with 256 random bits. Only its SHA-256 is kept, and compared in constant time |
+| Guessing a code | It has 40 random bits, works once, ends after five minutes or five wrong tries, and there is only one at a time |
+| A lost phone | `remove` counts from the next request on, and ends the streams that are open |
+| Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
+| A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
+| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Keys are taken out of the lists of providers and settings |
+| Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
+
+A paired phone can answer approvals and write to agents, so whoever holds it unlocked can do that too. What the phone last
+knew stays in its browser for the time without a connection, and goes when it is removed and next opened.
+
+## Files
+
+All are in `~/.local/share/projectile-committing`, for the user only:
+
+| File | What it holds |
+|---|---|
+| `phones.json` | The paired phones, the fingerprints of their cookies and where their notifications go |
+| `phone-push-key.json` | The key that signs notifications. With a new one, each phone has to be opened once to get them again |
+| `phone-told.json` | What each phone was told, so nothing is told twice |
+| `phone.sock` | How the commands reach the program that runs |
+
+## Notifications
+
+`src/notes.rs` says what is told: what waits for four seconds without being dealt with, and as the window's settings say, what
+failed or finished. A phone can't take one back that was answered elsewhere, so the app closes it when it is opened.
+
+## Work on it
+
+```sh
+cargo test -p phone -p phone-server
+cd crates/phone && bun install && bunx playwright install chromium && bun run check   # needs `bun install` in team/ too
+bun crates/phone/build.ts --quick                                                     # larger, and much faster
+```
+
+`crates/phone/tests/world.ts` starts all that the phone needs: a real OpenCode server, the stand-in model, a stand-in for the
+user's own server and one for the push service.
