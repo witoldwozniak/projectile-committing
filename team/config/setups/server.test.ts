@@ -249,7 +249,7 @@ test("an agent can't change the setup", async () => {
 		return (await server.outcome(session)).output
 	}
 	for (const path of [".local/share/projectile-committing", ".local/share", "."]) expect([path, await search("grep", { pattern: "token", path: join(server.home, path) })]).toEqual([path, expect.stringContaining("which only the user changes")])
-	expect(await search("glob", { pattern: "*", path: join(server.home, ".local/share/projectile-committing") })).toContain("which only the user changes")
+	expect(await search("glob", { pattern: "*", path: join(server.home, ".local/share/projectile-committing/proton-pass") })).toContain("which only the user changes")
 	expect(await search("grep", { pattern: "guarded" })).toContain("README.md")
 	// A file in the project is no setup.
 	writeFileSync(join(project, "setups.json"), JSON.stringify({ general: { tools: { gh: "freely" } } }))

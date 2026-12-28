@@ -103,6 +103,8 @@ test("everything else is left alone", () => {
 		"git commit -m 'Keep ~/.config/*/setups.json safe'",
 		"echo '**'",
 		"cp -r src /tmp/x",
+		"ls ~/.local/share/projectile-committing/project",
+		"cd ~/.local/share/projectile-committing/project && touch built && rm -rf target",
 		"tar czf x.tgz .",
 	])
 		expect([command, named(command)]).toEqual([command, undefined])
@@ -113,6 +115,8 @@ test("a file tool can't reach it either, and a search can't through a folder abo
 	expect(isKept("../../.local/share", project(), false, kept)).toBe(false)
 	expect(isKept("../../.local/share", project(), true, kept)).toBe(true)
 	expect(isKept(".", project(), true, kept)).toBe(false)
+	// The team works on its own project there.
+	expect(isKept("src/a.ts", join(home, ".local/share/projectile-committing/project"), true, kept)).toBe(false)
 })
 
 test("changing the settings is seen, reading them isn't one", () => {

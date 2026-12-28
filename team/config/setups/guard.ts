@@ -72,8 +72,9 @@ export class Kept extends Paths {
 		const home = env.HOME ?? homedir()
 		const folders = (set: string | undefined, usual: string) => [...new Set([...(set && isAbsolute(set) ? [set] : []), join(home, usual)])]
 		const config = folders(env.XDG_CONFIG_HOME, ".config")
+		// The team's own project is in the data folder too, so only the sign-ins there are kept.
 		// `direnv` loads what its settings trust, and what stands in its own folder, without asking.
-		super([...config.flatMap((folder) => [join(folder, "projectile-committing"), join(folder, "direnv")]), join(home, ".local/share/projectile-committing"), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))], home)
+		super([...config.flatMap((folder) => [join(folder, "projectile-committing"), join(folder, "direnv")]), ...["tracker.json", "proton-pass"].map((name) => join(home, ".local/share/projectile-committing", name)), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))], home)
 	}
 }
 
