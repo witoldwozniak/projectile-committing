@@ -41,6 +41,10 @@
     {
       "kind": "chat",
       "session": "ses_first_room"
+    },
+    {
+      "kind": "duel",
+      "duel": "duel_1"
     }
   ]
 }

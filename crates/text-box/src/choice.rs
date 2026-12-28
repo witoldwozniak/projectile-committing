@@ -106,6 +106,9 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
             (None, Some(holds)) => tokens(holds),
             (None, None) => String::new(),
         };
+        let duels = if small.is_some() { None } else { s.duels(&choice) };
+        let says = [Some(says), duels].into_iter().flatten().filter(|words| !words.is_empty());
+        let says = says.collect::<Vec<_>>().join(" · ");
         let key = format!("{group}:{}/{}", model.provider, model.id);
         Row {
             warns: small.is_some(),

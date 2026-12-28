@@ -1,6 +1,6 @@
 //! The start screen: what waits for the user, a card for each project, and what the tracker knows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{corner, motion, size, space, text};
@@ -188,8 +188,15 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     };
     let mut found: Vec<_> = Vec::new();
     work::did("records");
+    let duels = s.store().records.iter().filter_map(|record| match &record.content {
+        Content::Duel(duel) if duel.choice.is_none() => Some(duel),
+        _ => None,
+    });
+    let attempts: HashSet<&str> = duels.flat_map(|duel| &duel.attempts).map(String::as_str).collect();
     for record in s.store().records.iter() {
         if let Content::Task(task) = &record.content
+            // They stand under "Duels".
+            && !attempts.contains(&*record.id)
             && let Some((order, words, color)) = place(task.state)
         {
             found.push((order, task.position, record, &**task, words, color));

@@ -9,6 +9,8 @@ export type Item =
 	| { kind: "web"; address: string; profile?: "user" }
 	| { kind: "terminal"; name: string }
 	| { kind: "chat"; session: string }
+	/** Only the user opens it. */
+	| { kind: "duel"; duel: string }
 
 export type Who = "agent" | "user"
 
@@ -140,6 +142,8 @@ function name(item: Item): string {
 			return `the terminal ${JSON.stringify(item.name)}`
 		case "chat":
 			return `the chat of ${item.session}`
+		case "duel":
+			return "a duel that the user judges"
 	}
 }
 

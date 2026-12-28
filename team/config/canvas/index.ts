@@ -144,6 +144,9 @@ const plugin: Plugin.Plugin = {
 				case "chat":
 					if (!(await exists(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
 					return { kind: "chat", session: item.session }
+				case "duel":
+					if (!/^duel_\w+$/.test(item.duel)) throw new Refusal(`${JSON.stringify(item.duel)} is no duel.`)
+					return { kind: "duel", duel: item.duel }
 				case "changes":
 				case "terminal":
 					return item

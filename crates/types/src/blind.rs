@@ -65,6 +65,14 @@ pub struct Blind {
     later: Vec<Command>,
 }
 
+/// What a task is in a duel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The one that was given to several.
+    Given,
+    Attempt,
+}
+
 /// An answer that has to be changed.
 enum Asked {
     /// The use of an attempt alone.
@@ -326,21 +334,35 @@ impl Blind {
         said
     }
 
-    /// Says who works, as far as that may be known: all that aren't seen to need the user, until every one is through.
+    /// Says who works, as far as that may be known: all that aren't seen to need the user, as long as one really does.
     fn turn(&mut self) -> Vec<Update> {
         let mut said = Vec::new();
         let hidden = self.sessions.keys().filter(|id| is_attempt(id) && self.hides(id));
         let mut hidden: Vec<String> = hidden.cloned().collect();
         hidden.sort_unstable();
-        for session in hidden {
+        let runs = |session: &String| self.works.iter().any(|id| self.attempt(id).as_ref() == Some(session));
+        let of = |session: String| {
             let task = self.tasks.values().find(
                 |record| matches!(&record.content, Content::Task(task) if task.session.as_deref() == Some(&*session)),
             );
             let works = match task.map(|record| self.record(record.clone()).content) {
-                Some(Content::Task(task)) => task.state == TaskState::Working,
-                // The tracker can't be heard, so nobody knows whether the others are through.
-                _ => true,
+                Some(Content::Task(found)) if found.state == TaskState::Working => {
+                    let id = &task.expect("found above").id;
+                    let all = self.duel_of(id).map(|(_, duel, _)| duel.attempts.iter()).into_iter().flatten();
+                    let sessions = all.filter_map(|id| match &self.tasks.get(id)?.content {
+                        Content::Task(task) => task.session.clone(),
+                        _ => None,
+                    });
+                    sessions.collect::<Vec<_>>().iter().any(runs)
+                }
+                Some(_) => false,
+                // The tracker can't be heard, so nobody knows who belongs together.
+                None => self.works.iter().any(|id| self.hides(id)),
             };
+            (session, works)
+        };
+        let now: Vec<(String, bool)> = hidden.into_iter().map(of).collect();
+        for (session, works) in now {
             if self.said.insert(session.clone(), works) != Some(works) {
                 said.push(Update::Works { session, works });
             }
@@ -375,6 +397,16 @@ impl Blind {
         let decided = self.duels().any(|(_, duel)| duel.choice.is_some() && has(duel));
         // An agent can write any session into the task of an older duel.
         !decided || self.duels().any(|(record, duel)| is_open(record, duel) && has(duel))
+    }
+
+    /// What the task is in a duel that isn't decided, also in one that is only suggested.
+    pub fn role(&self, task: &str) -> Option<Role> {
+        let mut open = self.duels().filter(|(_, duel)| duel.choice.is_none());
+        open.find_map(|(_, duel)| match () {
+            () if duel.task == task => Some(Role::Given),
+            () if duel.attempts.iter().any(|id| id == task) => Some(Role::Attempt),
+            () => None,
+        })
     }
 
     /// Whether the attempt stands still because its provider refuses to go on. Which limit it is could tell the model.

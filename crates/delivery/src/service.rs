@@ -6,12 +6,13 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use types::Author as By;
+use types::blind::Role;
 use types::tracker::{
     Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
     Update as Written,
 };
 use types::{
-    Agents, BankedReset, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
+    Agents, BankedReset, Blind, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
     StepState, Store, Ticket, Time, Update, UsedUp, Versions, Waits,
 };
 
@@ -144,6 +145,8 @@ pub struct Service {
     settings: Settings,
     store: Store,
     records: Records,
+    /// Hides whose the attempts of a duel are, before anything else hears of them.
+    blind: Blind,
     /// The file with the rules that hold, and what it says. `None`: that isn't known yet.
     rules: (PathBuf, Option<Vec<Rule>>),
     /// When to write them again, because that didn't work.
@@ -224,6 +227,7 @@ impl Service {
             settings,
             store: Store::default(),
             records: Records::default(),
+            blind: Blind::default(),
             tracked: false,
             out_of_reach: None,
             connected: false,
@@ -268,7 +272,7 @@ impl Service {
         match heard {
             Heard::Agents => {
                 for update in self.outside.agents.poll() {
-                    self.take(update, now);
+                    self.blind.hear(update).into_iter().for_each(|update| self.take(update, now));
                 }
             }
             Heard::Tracker(news) => self.hear_tracker(news, now),
@@ -459,7 +463,7 @@ impl Service {
                 self.out_of_reach = None;
                 self.tracked = true;
                 self.problem("record", self.unreadable.values().next().cloned());
-                self.records.apply(Written::All(records.clone()));
+                self.take_in(Written::All(records.clone()), now);
                 // What is gone was removed while nobody listened.
                 let there: HashSet<&str> = records.iter().map(|record| &*record.id).collect();
                 let waiting = self.memory.now.waiting.iter().map(|waiting| waiting.record.id.clone());
@@ -495,11 +499,11 @@ impl Service {
                 }
                 match record {
                     Some(record) => {
-                        self.records.apply(Written::Record(record.clone()));
+                        self.take_in(Written::Record(record.clone()), now);
                         self.take_record(*record, now);
                     }
                     None => {
-                        self.records.apply(Written::Removed { id: id.clone(), revision });
+                        self.take_in(Written::Removed { id: id.clone(), revision }, now);
                         self.forget(&id);
                         self.known().reminders.remove(&id);
                     }
@@ -534,6 +538,13 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// Takes in what the tracker has, as far as it may be told.
+    fn take_in(&mut self, update: Written, now: Time) {
+        let (told, said) = self.blind.hear_tracker(update);
+        told.into_iter().for_each(|update| self.records.apply(update));
+        said.into_iter().for_each(|update| self.take(update, now));
     }
 
     /// Takes in a record that is new or changed, unless it was taken in before.
@@ -1463,7 +1474,12 @@ impl Service {
     }
 
     fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
+        let role = event.task.as_ref().and_then(|task| self.blind.role(task));
         let kind = match event.what {
+            // A duel that is suggested or waits for the choice, and a question of an attempt.
+            Happened::Asked if role.is_some() => Kind::Question,
+            // They come all at once, and the duel says it for them.
+            Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
             Happened::Finished => Kind::Finished,
             Happened::Failed => Kind::Failure,
@@ -1484,6 +1500,7 @@ impl Service {
         let what = match kind {
             Kind::Merge => "Merged",
             Kind::Finished => "Finished",
+            Kind::Question => "Waits for you",
             _ => "Failed",
         };
         let opens = match (&event.leads_to, &session) {
@@ -1491,6 +1508,8 @@ impl Service {
             (Some(LeadsTo::Session(session)), _) | (_, Some(session)) => Opens::Session(session.clone()),
             _ => Opens::Home,
         };
+        // The duel stands there, and an attempt's own conversation shows nothing yet.
+        let (opens, session) = if role.is_some() { (Opens::Home, None) } else { (opens, session) };
         if kind == Kind::Failure && session.as_ref().is_some_and(|session| self.failed_before(session, now)) {
             return;
         }

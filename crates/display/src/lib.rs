@@ -134,6 +134,12 @@ pub trait DisplayHost: Host {
         rune::col().key(format!("chat-{session}")).w_full().h_full().child(frame::note(self.look(), &words, ""))
     }
 
+    /// The results of a duel side by side. Another part draws them.
+    fn duel(&self, duel: &str) -> El {
+        let note = frame::note(self.look(), "This window can't show duels.", "");
+        rune::col().key(format!("duel-{duel}")).w_full().h_full().child(note)
+    }
+
     /// Opens an address of the web or of mail in the user's own programs.
     fn open_outside(&mut self, address: &str, tx: &mut Tx) {
         if let Err(why) = tx.open_url(address) {
@@ -583,7 +589,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } => {}
         }
     }
     reveal(s, &seen, tx);

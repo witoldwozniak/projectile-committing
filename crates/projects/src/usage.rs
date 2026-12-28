@@ -522,6 +522,11 @@ fn amount<H: ProjectsHost>(s: &H, key: String, name: &str, told: Told, inset: f3
         .child(bits::body(look, money).nowrap())
 }
 
+/// Without a provider it is no model, but the use of a duel that runs ([`types::blind::RUNS`]).
+fn named(model: &types::ModelChoice) -> String {
+    if model.provider.is_empty() { model.id.clone() } else { format!("{}/{}", model.provider, model.id) }
+}
+
 fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
     let look = s.look();
     let list = match s.projects().usage.told.get(name) {
@@ -550,12 +555,7 @@ fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
             .items_center()
             .gap(space::M)
             .px(space::S)
-            .child(
-                bits::body(look, format!("{}/{}", spent.model.provider, spent.model.id))
-                    .truncate()
-                    .w(190.0)
-                    .shrink_by(0.0),
-            )
+            .child(bits::body(look, named(&spent.model)).truncate().w(190.0).shrink_by(0.0))
             .child(row().grow(1.0).items_center().child(bar))
             .child(bits::note(look, format!("{} tokens", short(total.tokens))).nowrap().help(parts))
             .child(bits::body(look, total.money()).nowrap())

@@ -168,6 +168,8 @@ pub struct Places {
     pub timeline: Option<El>,
     /// What the projects last reported, the user's bookmarks and reminders.
     pub reports: Option<El>,
+    /// Duels that run or wait for the choice, and which model wins how often.
+    pub duels: Option<El>,
     pub bookmarks: Option<El>,
     pub reminders: Option<El>,
 }
@@ -177,6 +179,7 @@ impl Places {
     pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
         let all = [
             ("overview", "Overview", self.overview),
+            ("duels", "Duels", self.duels),
             ("timeline", "What happened", self.timeline),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
