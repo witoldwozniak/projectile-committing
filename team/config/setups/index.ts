@@ -7,6 +7,7 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
+import { denied, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { isKept, names, WHY } from "./guard.ts"
 import { judge, reaches } from "./judge.ts"
@@ -104,10 +105,26 @@ const plugin: Plugin.Plugin = {
 			// A command may have written a secret to a file, which another tool then reads.
 			if (event.status === "completed" && secrets.values.length > 0) event.result = without(event.result, secrets.values)
 		})
-		await ctx.permission.hook("evaluate", (event) => {
+		/** The rules of the agent that acts, with those of the settings and without the session's. */
+		const rulesOf = async (sessionID: string, agent: string | undefined): Promise<readonly Rule[]> => {
+			const id = agent ?? ((await ctx.session.get({ sessionID } as Parameters<typeof ctx.session.get>[0])) as { agent?: string }).agent
+			const agents = listed(await ctx.agent.list()) as { id: string; permissions: Rule[] }[]
+			// The first one is the one that OpenCode takes when none is named.
+			const found = id === undefined ? agents[0] : agents.find((one) => one.id === id)
+			if (!Array.isArray(found?.permissions)) throw new Error(`the agent ${id ?? "of this thread"} isn't known`)
+			return found.permissions
+		}
+		await ctx.permission.hook("evaluate", async (event) => {
 			const refuse = (why: string) => {
 				event.effect = "deny"
 				event.message = why
+			}
+			try {
+				const opaque = event.action === "shell" && typeof event.metadata?.reason === "string"
+				const why = denied(await rulesOf(event.sessionID, event.agent), { action: event.action, resources: event.resources, opaque })
+				if (why) return refuse(why)
+			} catch (problem) {
+				return refuse(`What the settings and the agent's rules deny can't be read, so nothing is allowed: ${problem instanceof Error ? problem.message : problem}`)
 			}
 			if (event.action === "edit" || event.action === "external_directory" || event.action === "read") {
 				if (event.resources.some((path) => isKept(path.replace(/^local:/, ""), directory))) refuse(WHY)

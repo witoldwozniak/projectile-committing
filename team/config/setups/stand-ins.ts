@@ -51,7 +51,8 @@ export class Server {
 		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => this.#track((await request.json()) as any, request.headers) })
 	}
 
-	static async start() {
+	/** `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true }: { settings?: object; plugin?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -74,15 +75,16 @@ export class Server {
 					},
 				},
 				mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } },
-				plugins: [{ package: import.meta.dir }],
+				...(plugin && { plugins: [{ package: import.meta.dir }] }),
+				...settings,
 			}),
 		)
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }))
-		await server.#serve()
+		await server.#serve(plugin)
 		return server
 	}
 
-	async #serve() {
+	async #serve(ours: boolean) {
 		const port = 20_000 + Math.floor(Math.random() * 20_000)
 		this.#url = `http://127.0.0.1:${port}`
 		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
@@ -103,6 +105,7 @@ export class Server {
 		})
 		await until("the server", async () => {
 			const plugins = await this.call("GET", "plugin").catch(() => undefined)
+			if (!ours) return plugins?.status === 200
 			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
 			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
 			return plugin?.state.status === "active"
