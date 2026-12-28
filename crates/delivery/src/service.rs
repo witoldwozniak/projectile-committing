@@ -667,7 +667,9 @@ impl Service {
         let mut unknown = false;
         for session in sessions {
             let looked = self.asked_for_user.get(session).is_some_and(|at| held.is_some() || now - at < policy::LOOKED);
-            if looked || self.store.session(session).is_none() {
+            // What is written to a thread comes from the agent that started it, and looks like the user's words.
+            let thread = self.store.family.parent(session).is_some();
+            if looked || thread || self.store.session(session).is_none() {
                 continue;
             }
             unknown = true;
@@ -743,12 +745,22 @@ impl Service {
         eprintln!("{} Their next letters wait for the user.", notice.text);
         let held = Held { since: self.wall, stopped: false, notice: notice.clone() };
         self.known().held.insert(name.to_owned(), held);
-        self.notify(notice, now);
+        let way = self.notify(notice.clone(), now);
+        // Whatever the settings say, every window has the question with its buttons, because the agents wait for the answer.
+        let has_it = |window: &Window| way == Some(Way::Window) && window.focused;
+        let others = self.windows.iter().filter(|(_, window)| !has_it(window)).map(|(who, _)| *who);
+        for who in others.collect::<Vec<_>>() {
+            self.outside.windows.tell(who, &Told::Note(notice.clone()));
+        }
     }
 
     fn let_go(&mut self, name: &str) {
         let Some(held) = self.known().held.remove(name) else { return };
-        self.take_back(|notice| notice.key == held.notice.key);
+        // It is in the windows also when it wasn't shown as a notification.
+        let key = held.notice.key;
+        self.known().shown.remove(&key);
+        self.outside.desktop.close(&key);
+        self.tell_windows(&Told::NoteGone(key));
     }
 
     /// The user answered a notice that offered choices.
