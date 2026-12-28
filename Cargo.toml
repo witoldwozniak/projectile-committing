@@ -17,6 +17,7 @@ conversation = { path = "crates/conversation" }
 display = { path = "crates/display" }
 host = { path = "crates/host" }
 look = { path = "crates/look" }
+pointing = { path = "crates/pointing" }
 opencode = { path = "crates/opencode" }
 projects = { path = "crates/projects" }
 text-box = { path = "crates/text-box" }
