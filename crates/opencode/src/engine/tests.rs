@@ -595,6 +595,65 @@ fn it_is_told_how_a_request_ended() {
     assert_eq!(ended(&code.poll(), "a"), Some(Ended::Unknown));
 }
 
+/// The next message makes a step back final. The server cuts the conversation there, and names the message only later.
+#[test]
+fn a_message_after_a_step_back_stays_when_the_hidden_ones_go() {
+    let texts = |window: &Window| {
+        let talk = window.0.talk(ROOT).unwrap();
+        let text = |message: &Message| match message {
+            Message::User(message) => message.text.clone(),
+            Message::Reply(reply) => reply.text(),
+            other => panic!("{other:?}"),
+        };
+        talk.messages.iter().map(text).collect::<Vec<_>>()
+    };
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: id.to_owned().into() };
+    let page = |code: &mut Opencode, asked, ids: &[&str]| {
+        let messages = page_of(ids.iter().map(|id| user(id)).collect(), None);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
+    };
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    page(&mut code, 1, &["msg_1", "msg_2", "msg_3"]);
+    code.reload(ROOT, false);
+    let early = code.talks[ROOT].asked();
+    code.send(Command::Rewind { session: ROOT.into(), to: "msg_2".into(), files: false, overwrite: false });
+    // The person writes before the word about the step back is there.
+    let prompt = Prompt { id: code.message_id(), text: "Instead".into(), ..Prompt::default() };
+    let id = prompt.id.clone();
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    event(&mut code, "session.revert.staged", json!({"revert": {"messageID": "msg_2"}}));
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    event(&mut code, "session.revert.committed", json!({"to": "msg_2"}));
+    window.hear(&mut code);
+    assert_eq!(texts(&window), ["msg_1", "Instead"]);
+    // What was asked for before that still has them.
+    page(&mut code, early, &["msg_1", "msg_2", "msg_3"]);
+    window.hear(&mut code);
+    assert_eq!(texts(&window), ["msg_1", "Instead"]);
+
+    // Another window goes back, and the message goes too: the server has named it, so it's no new one.
+    code.reload(ROOT, false);
+    let asked = code.talks[ROOT].asked();
+    page(&mut code, asked, &["msg_1", &id]);
+    event(&mut code, "session.revert.committed", json!({"to": "msg_1"}));
+    window.hear(&mut code);
+    assert!(texts(&window).is_empty(), "{:?}", texts(&window));
+}
+
+/// Nobody had to read the messages between a message and the step back to it.
+#[test]
+fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    let id = say(&mut code, "Hello");
+    let prompt = Prompt { id: code.message_id(), text: "And".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    code.send(Command::Rewind { session: ROOT.into(), to: id.clone(), files: false, overwrite: false });
+    event(&mut code, "session.revert.committed", json!({"to": id}));
+    assert!(window.hear(&mut code).talk(ROOT).unwrap().messages.is_empty());
+}
+
 #[test]
 fn a_message_that_waits_can_not_bring_another_model_and_comes_back() {
     let (mut code, asked) = asking();

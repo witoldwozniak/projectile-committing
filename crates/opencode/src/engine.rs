@@ -427,6 +427,9 @@ impl Opencode {
             Command::Answer { request, answer } => self.answer(ticket, &request, answer),
             Command::Fork { session, before } => self.call(Some(ticket), What::Fork { session, before }),
             Command::Rewind { session, to, files, overwrite } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.goes_back();
+                }
                 self.call(Some(ticket), What::Rewind { session, to, files, overwrite });
             }
             Command::UndoRewind { session, overwrite } => {
