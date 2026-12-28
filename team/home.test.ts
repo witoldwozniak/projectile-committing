@@ -90,7 +90,11 @@ const canvas = (method: string, folder: string, input: object) =>
 async function converse(folder: string) {
 	const { id } = (await call("POST", "session", { location: { directory: folder } })).data
 	await call("POST", `session/${id}/prompt`, { text: `Is the lamp in ${folder} lit?` })
-	await until("the reply", async () => (await call("GET", `session/${id}`)).data.time.idle !== undefined)
+	// The title comes from a call of its own to the model, and can arrive after the reply.
+	await until("the reply and the title", async () => {
+		const { time, title } = (await call("GET", `session/${id}`)).data
+		return time.idle !== undefined && title !== undefined
+	})
 	await until("the canvas", () => canvas("show", folder, { session: id, file: "guide.md" }).then(() => true, () => false))
 	return id as string
 }
