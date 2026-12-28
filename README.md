@@ -14,6 +14,10 @@ What it does today:
   send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
+  While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
+  the second time stands under "Waits for you" beside what it gives.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
@@ -47,6 +51,10 @@ What it does today:
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+- **Notes.** While the program that [delivers to agents](crates/delivery/README.md) runs, small notes in the window say
+  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
+  waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
+  reactions, replies and the like reach no agent.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in

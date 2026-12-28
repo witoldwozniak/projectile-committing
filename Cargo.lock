@@ -2031,6 +2031,7 @@ version = "0.1.0"
 dependencies = [
  "approvals",
  "conversation",
+ "delivery",
  "display",
  "host",
  "look",
@@ -2041,6 +2042,7 @@ dependencies = [
  "pdf",
  "pointing",
  "projects",
+ "ring",
  "rune",
  "rune-kit-core",
  "rune-knobs",
