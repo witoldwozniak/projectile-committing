@@ -52,6 +52,7 @@ Bun.serve({
 	async fetch(request) {
 		const { pathname, searchParams } = new URL(request.url)
 		const token = request.headers.get("authorization")?.replace("Bearer ", "")
+		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1 })
 		if (pathname === "/mcp") {
 			if (token !== tokens.agents) return new Response("no", { status: 401 })
 			const call: any = await request.json()

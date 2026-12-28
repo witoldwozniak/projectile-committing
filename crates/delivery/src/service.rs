@@ -326,7 +326,7 @@ impl Service {
                 self.known().seen = self.memory.now.seen.max(revision);
             }
             tracker::News::Offline(why) => self.problem("tracker", Some(why)),
-            tracker::News::Unreadable(why) => self.log(why),
+            tracker::News::Unreadable(why) => self.problem("record", Some(why)),
             // The change itself comes too.
             tracker::News::Saved(_) => {}
             // It is tried again when the tracker says something new of it, or after a break.

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use types::tracker::{Access, Content, Record, Save};
+use types::tracker::{Access, Content, FORMAT, KINDS, Record, Save};
 
 use crate::http::{self, Broken, Call};
 
@@ -42,13 +42,18 @@ pub enum News {
         record: Option<Box<Record>>,
     },
     Offline(String),
-    /// A record that this program can't read, such as one of a kind that is newer than it.
+    /// A record of a kind that this program knows, and that it can't read.
     Unreadable(String),
     Saved(String),
     NotSaved {
         id: String,
         why: String,
     },
+}
+
+#[derive(Deserialize)]
+struct Health {
+    format: u32,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +127,13 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
             }
         }
     };
+    let text = get("/v1/health")?.text().map_err(broken)?;
+    let health: Health =
+        serde_json::from_str(&text).map_err(|problem| format!("What answers there isn't the tracker: {problem}"))?;
+    if health.format != FORMAT {
+        let theirs = health.format;
+        return Err(format!("The tracker speaks version {theirs} of the format, and this program version {FORMAT}."));
+    }
     let text = get("/v1/records")?.text().map_err(broken)?;
     let list: List =
         serde_json::from_str(&text).map_err(|problem| format!("The tracker's list can't be read: {problem}"))?;
@@ -142,8 +154,11 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
     }
 }
 
-/// One record that can't be read doesn't hide the others.
+/// One record that can't be read doesn't hide the others. A kind that is newer than this program is none of its business.
 fn read(record: Value, tell: &impl Fn(News)) -> Option<Record> {
+    if !record["kind"].as_str().is_some_and(|kind| KINDS.contains(&kind)) {
+        return None;
+    }
     let id = record["id"].as_str().unwrap_or("without an id").to_owned();
     match serde_json::from_value(record) {
         Ok(record) => Some(record),
@@ -193,7 +208,8 @@ mod tests {
         serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
     }
 
-    /// Answers as the examples in `format/tracker/` do. The list has a record of a kind that nobody knows yet, and a change
+    /// Answers as the examples in `format/tracker/` do. The list also has a record of a kind that nobody knows yet, and
+    /// one that is broken. A change
     /// needs the right body. `asked` gets each call: its first line, its sign-in and its body.
     fn stand_in(listener: TcpListener, asked: mpsc::Sender<(String, String, String)>) {
         for stream in listener.incoming() {
@@ -214,11 +230,14 @@ mod tests {
             let call = lines[0].trim_end_matches(" HTTP/1.1").to_owned();
             asked.send((call.clone(), header("authorization: "), String::from_utf8(body).unwrap())).unwrap();
             let (status, answer) = match &*call {
+                "GET /v1/health" => (200, example("health.json")["response"]["body"].to_string()),
                 "GET /v1/records" => {
                     let mut list = example("list.json")["response"]["body"].take();
                     let mut unknown = list["records"][0].clone();
                     (unknown["id"], unknown["kind"]) = ("dance_1".into(), "dance".into());
-                    list["records"].as_array_mut().unwrap().insert(1, unknown);
+                    let mut broken = list["records"][0].clone();
+                    (broken["id"], broken["fields"]) = ("project_9".into(), Value::Null);
+                    list["records"].as_array_mut().unwrap().splice(1..1, [unknown, broken]);
                     (200, list.to_string())
                 }
                 call if call.starts_with("GET /v1/changes") => {
@@ -229,6 +248,29 @@ mod tests {
             };
             write!(stream, "HTTP/1.1 {status} X\r\n\r\n{answer}").unwrap();
         }
+    }
+
+    #[test]
+    fn a_tracker_with_another_format_is_said_and_left_alone() {
+        let folder = nowhere();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut access = example("access.json")["file"].take();
+        access["url"] = format!("http://{}", listener.local_addr().unwrap()).into();
+        crate::files::write(&folder.join(ACCESS), &access).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                // Unread, it would break the connection.
+                BufReader::new(&stream)
+                    .lines()
+                    .take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty()))
+                    .count();
+                write!(stream, "HTTP/1.1 200 OK\r\n\r\n{{\"format\": 2}}").unwrap();
+            }
+        });
+        let Err(why) = listen(&folder, &|news| panic!("{news:?}"));
+        assert!(why.contains("version 2"), "{why}");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -250,7 +292,7 @@ mod tests {
         while matches!(news, News::Offline(_)) {
             news = next();
         }
-        assert!(matches!(&news, News::Unreadable(why) if why.contains("dance_1")), "{news:?}");
+        assert!(matches!(&news, News::Unreadable(why) if why.contains("project_9")), "{news:?}");
         let list = example("list.json")["response"]["body"].take();
         let revision = list["revision"].as_u64().unwrap();
         let News::All { revision: at, records } = next() else { panic!("not the list") };
@@ -260,6 +302,7 @@ mod tests {
         assert!(matches!(next(), News::Changed { id, record: None, .. } if id == "reaction_2"));
         assert!(matches!(next(), News::Offline(_)), "the end is said");
         let bearer = "Bearer delivery-token".to_owned();
+        assert_eq!(asked.recv().unwrap().0, "GET /v1/health");
         assert_eq!(asked.recv().unwrap(), ("GET /v1/records".into(), bearer.clone(), String::new()));
         let changes = format!("GET /v1/changes?after={revision}");
         assert_eq!(asked.recv().unwrap(), (changes, bearer.clone(), String::new()));
