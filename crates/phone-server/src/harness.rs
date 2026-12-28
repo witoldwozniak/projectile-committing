@@ -4,11 +4,12 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opencode::Opencode;
-use types::{Agents as _, Settings, Store, Time, Update};
+use types::tracker::Tracker as _;
+use types::{Agents as _, Command, Plan, Settings, Store, Ticket, Time, Update};
 
 use crate::files;
 use crate::notes::{Due, Notes};
@@ -33,7 +34,31 @@ pub struct Upstream {
 pub struct Harness {
     upstream: RwLock<Upstream>,
     folders: RwLock<HashSet<String>>,
+    limits: Mutex<Read>,
+    /// Rings when the limits were read.
+    read: Condvar,
 }
+
+/// The limits of the user's subscriptions. Programs on this computer tell them, so a phone can't ask by itself.
+#[derive(Clone, Default)]
+pub struct Limits {
+    pub plans: Vec<Plan>,
+    /// Why some may be missing.
+    pub problem: Option<String>,
+}
+
+#[derive(Default)]
+struct Read {
+    limits: Limits,
+    at: Option<Instant>,
+    /// A phone wants to know them.
+    wanted: bool,
+}
+
+/// The limits that were read this long ago are good enough. Reading them starts programs.
+const FRESH: Duration = Duration::from_secs(60);
+/// How long a phone waits for them.
+const READING: Duration = Duration::from_secs(45);
 
 pub fn now() -> Time {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -95,17 +120,52 @@ impl Harness {
         self.folders.read().expect("nobody panics while holding it").contains(folder)
     }
 
+    /// `folder` was made just now.
+    pub fn learn(&self, folder: String) {
+        self.folders.write().expect("nobody panics while holding it").insert(folder);
+    }
+
+    /// The limits, read anew when they are old. Waits for them.
+    pub fn limits(&self) -> Limits {
+        let old = |read: &mut Read| read.at.is_none_or(|at| at.elapsed() > FRESH);
+        let mut read = self.limits.lock().expect("nobody panics while holding it");
+        if old(&mut read) {
+            read.wanted = true;
+            let waited = self.read.wait_timeout_while(read, READING, |read| old(read));
+            read = waited.expect("nobody panics while holding it").0;
+            if old(&mut read) {
+                let problem = Some("The computer didn't read the limits in time.".to_owned());
+                return Limits { problem, ..read.limits.clone() };
+            }
+        }
+        read.limits.clone()
+    }
+
     /// Connects, and listens in a thread of its own from then on.
     pub fn start(
         phones: Arc<Mutex<Phones>>,
         sender: Arc<Sender>,
         notes: Notes,
         chosen: Chosen,
+        records: ::tracker::Connection,
     ) -> Result<Arc<Harness>, String> {
         let (upstream, opencode) = find()?;
-        let harness = Arc::new(Harness { upstream: RwLock::new(upstream), folders: RwLock::default() });
-        let mut listener =
-            Listener { harness: harness.clone(), store: Store::default(), phones, sender, notes, chosen };
+        let harness = Arc::new(Harness {
+            upstream: RwLock::new(upstream),
+            folders: RwLock::default(),
+            limits: Mutex::default(),
+            read: Condvar::new(),
+        });
+        let mut listener = Listener {
+            harness: harness.clone(),
+            store: Store::default(),
+            records,
+            asked: None,
+            phones,
+            sender,
+            notes,
+            chosen,
+        };
         std::thread::Builder::new()
             .name("listener".into())
             .spawn(move || listener.listen(opencode))
@@ -117,6 +177,9 @@ impl Harness {
 struct Listener {
     harness: Arc<Harness>,
     store: Store,
+    records: ::tracker::Connection,
+    /// The command that reads the limits, while it is on its way.
+    asked: Option<Ticket>,
     phones: Arc<Mutex<Phones>>,
     sender: Arc<Sender>,
     notes: Notes,
@@ -132,6 +195,8 @@ fn connect(opencode: &mut Opencode) -> Receiver<()> {
 
 impl Listener {
     fn listen(&mut self, mut opencode: Opencode) {
+        // A reminder is due by the clock, so nobody has to wake this thread for the records.
+        self.records.connect(Arc::new(|| {}));
         let mut rings = connect(&mut opencode);
         let mut looked = Instant::now();
         loop {
@@ -139,6 +204,13 @@ impl Listener {
             rings.recv_timeout(TICK).ok();
             while rings.try_recv().is_ok() {}
             self.hear(opencode.poll());
+            for update in self.records.poll() {
+                self.store.records.apply(update);
+            }
+            let wants = std::mem::take(&mut self.limits().wanted);
+            if wants && self.asked.is_none() {
+                self.asked = Some(opencode.send(Command::Limits));
+            }
             if self.store.offline.is_some() && looked.elapsed() >= LOOK {
                 looked = Instant::now();
                 // It may have come back with another port or password. While it isn't there, the adapter tries on.
@@ -147,7 +219,10 @@ impl Listener {
                 {
                     eprintln!("OpenCode is at {} now.", upstream.host);
                     *self.harness.upstream.write().expect("nobody panics while holding it") = upstream;
+                    let records = std::mem::take(&mut self.store.records);
                     (self.store, opencode) = (Store::default(), found);
+                    self.store.records = records;
+                    self.asked = None;
                     rings = connect(&mut opencode);
                 }
             }
@@ -166,7 +241,33 @@ impl Listener {
             _ => Vec::new(),
         });
         self.harness.folders.write().expect("nobody panics while holding it").extend(folders);
-        updates.into_iter().for_each(|update| self.store.apply(update));
+        let mut read = false;
+        for update in updates {
+            read |= self.limits_in(&update);
+            self.store.apply(update);
+        }
+        if read {
+            self.asked = None;
+            self.limits().at = Some(Instant::now());
+            self.harness.read.notify_all();
+        }
+    }
+
+    fn limits(&self) -> MutexGuard<'_, Read> {
+        self.harness.limits.lock().expect("nobody panics while holding it")
+    }
+
+    /// Keeps the limits that a phone waits for. What couldn't be read is told after them, in the same go. Returns whether
+    /// `update` was about them.
+    fn limits_in(&mut self, update: &Update) -> bool {
+        match update {
+            Update::Limits(plans) => self.limits().limits = Limits { plans: plans.clone(), problem: None },
+            Update::Refused { ticket, why } if self.asked == Some(*ticket) => {
+                self.limits().limits.problem = Some(why.words().to_owned());
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn tell(&mut self) -> Result<(), String> {

@@ -99,10 +99,11 @@ fn serve(options: Options) -> Result<(), String> {
     let listener = runtime.block_on(server::listen(options.listen))?;
     // Before anything is told, because two programs would tell it twice.
     control::listen(&folder, phones.clone(), first.clone())?;
-    let harness =
-        Harness::start(phones.clone(), sender.clone(), notes::Notes::read(&folder)?, Chosen::read(&settings)?)?;
-    println!("The phone opens {first}");
     let tracker = folder.join("tracker.json");
+    let records = ::tracker::Connection::new(tracker.clone());
+    let (notes, chosen) = (notes::Notes::read(&folder)?, Chosen::read(&settings)?);
+    let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records)?;
+    println!("The phone opens {first}");
     let server = server::Server { addresses, page, phones, harness, sender, tracker, settings };
     runtime.block_on(Arc::new(server).run(listener));
     Ok(())

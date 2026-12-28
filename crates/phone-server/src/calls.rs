@@ -1,7 +1,7 @@
 //! Which calls of a paired phone are passed on. Everything that isn't listed is refused: OpenCode also has calls that open
 //! a terminal, run a command, write files, change its settings and hand out its sign-ins, and the phone needs none of them.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What a call needs beyond being on the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,20 +10,29 @@ pub enum Care {
     /// The answer is a list that can have keys to the providers in it. Only what the phone reads goes out.
     Settings,
     Providers,
+    Integrations,
+    /// It has to name a folder. Without one OpenCode takes the folder that it was started in.
+    InFolder,
     /// It makes a session, in a folder that its body names.
     MakesSession,
+    /// It makes a worktree of the checkout that its body names, and answers with the new folder.
+    MakesWorktree,
 }
 
-/// The calls of OpenCode. `*` stands for one id.
+/// The calls of OpenCode. `*` stands for one id, and `**` at the end for a path in the folder that the call names.
 const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/event", Care::None),
     ("GET", "/api/project", Care::None),
     ("GET", "/api/location", Care::None),
+    ("GET", "/api/info", Care::None),
     // What can be picked.
     ("GET", "/api/agent", Care::None),
     ("GET", "/api/model", Care::None),
     ("GET", "/api/config", Care::Settings),
     ("GET", "/api/provider", Care::Providers),
+    ("GET", "/api/integration", Care::Integrations),
+    ("GET", "/api/command", Care::None),
+    ("GET", "/api/skill", Care::None),
     // Conversations and threads.
     ("GET", "/api/session", Care::None),
     ("POST", "/api/session", Care::MakesSession),
@@ -35,6 +44,30 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/*/model", Care::None),
     ("POST", "/api/session/*/interrupt", Care::None),
     ("POST", "/api/session/*/view", Care::None),
+    ("POST", "/api/experimental/session/*/wait", Care::None),
+    ("GET", "/api/experimental/session/*/context/usage", Care::None),
+    // What a message can do: wait in the queue, run a command of the user's, be told to an agent, go back, make a copy.
+    ("GET", "/api/session/*/inbox", Care::None),
+    ("PATCH", "/api/session/*/inbox/*", Care::None),
+    ("DELETE", "/api/session/*/inbox/*", Care::None),
+    ("POST", "/api/session/*/command", Care::None),
+    ("POST", "/api/session/*/synthetic", Care::None),
+    ("POST", "/api/session/*/revert/stage", Care::None),
+    ("POST", "/api/session/*/revert/commit", Care::None),
+    ("DELETE", "/api/session/*/revert", Care::None),
+    ("POST", "/api/session/*/fork", Care::None),
+    ("POST", "/api/session/*/compact", Care::None),
+    // Its name, whether it is put away, what it may do without asking, and what the app notes on it.
+    ("PATCH", "/api/session/*", Care::None),
+    ("POST", "/api/worktree", Care::MakesWorktree),
+    // What the display shows: files and changes. They are only read.
+    ("GET", "/api/fs/read/**", Care::InFolder),
+    ("GET", "/api/fs/list", Care::InFolder),
+    ("GET", "/api/fs/find", Care::InFolder),
+    ("POST", "/api/experimental/fs/watch", Care::InFolder),
+    ("GET", "/api/vcs/diff", Care::InFolder),
+    // Usage.
+    ("GET", "/api/experimental/session/stats", Care::None),
     // What waits for the user.
     ("GET", "/api/form", Care::None),
     ("GET", "/api/session/*/form", Care::None),
@@ -71,10 +104,19 @@ fn fits(pattern: &str, path: &str) -> bool {
         match (wanted.next(), parts.next()) {
             (None, None) => return true,
             (Some("*"), Some(part)) if plain(part) => {}
+            (Some("**"), Some(first)) => return std::iter::once(first).chain(parts).all(is_name),
             (Some(wanted), Some(part)) if wanted == part && wanted != "*" => {}
             _ => return false,
         }
     }
+}
+
+/// Whether `part` names a file or a folder in the one before it, and nothing above it.
+fn is_name(part: &str) -> bool {
+    // A `+` is one in a path.
+    decoded(&part.replace('+', "%2B")).is_some_and(|name| {
+        !["", ".", ".."].contains(&&*name) && !name.contains(['/', '\\']) && !name.contains(char::is_control)
+    })
 }
 
 /// Whether OpenCode gets this call.
@@ -95,12 +137,18 @@ pub fn folders(query: &str) -> Option<Vec<String>> {
         let (key, value) = (decoded(key)?, decoded(value)?);
         match key.as_str() {
             "location[directory]" | "directory" => found.push(value),
+            "path" if !value.is_empty() && !value.trim_end_matches('/').split('/').all(is_plain_name) => return None,
             // Any other way to name a place is one that nobody checks.
             _ if key.starts_with("location") => return None,
             _ => {}
         }
     }
     Some(found)
+}
+
+/// Like [`is_name`], for a path that was decoded already.
+fn is_plain_name(part: &str) -> bool {
+    !["", ".", ".."].contains(&part) && !part.contains('\\') && !part.contains(char::is_control)
 }
 
 fn decoded(text: &str) -> Option<String> {
@@ -129,17 +177,46 @@ pub fn folder_of_new(body: &[u8]) -> Option<String> {
     body["location"]["directory"].as_str().map(str::to_owned)
 }
 
+/// The checkout that a new worktree would be made from.
+pub fn folder_of_worktree(body: &[u8]) -> Option<String> {
+    let body: Value = serde_json::from_slice(body).ok()?;
+    // Whatever else names a folder would have to be checked too.
+    let known = ["projectID", "from", "branch"];
+    body.as_object()?.keys().all(|key| known.contains(&&**key)).then_some(())?;
+    body["from"].as_str().map(str::to_owned)
+}
+
+/// The folder in the answer about a new worktree.
+pub fn made_worktree(answer: &[u8]) -> Option<String> {
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    answer.get("data").unwrap_or(&answer)["directory"].as_str().map(str::to_owned)
+}
+
 /// The answer to a call that needs [`Care`], with only what the phone reads.
 pub fn reduced(care: Care, answer: &[u8]) -> Option<Vec<u8>> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
     let rows = answer.get("data").unwrap_or(&answer).as_array()?;
     let kept: Vec<Value> = match care {
+        // The adapter gives a session what the settings deny. Without those rules it would allow more than the settings do.
         Care::Settings => {
-            rows.iter().map(|row| serde_json::json!({ "info": { "model": row["info"]["model"] } })).collect()
+            let of = |info: &Value| match info.get("permissions") {
+                Some(rules) => json!({ "model": info["model"], "permissions": rules }),
+                None => json!({ "model": info["model"] }),
+            };
+            rows.iter().map(|row| json!({ "info": of(&row["info"]) })).collect()
         }
-        Care::Providers => rows.iter().map(|row| serde_json::json!({ "id": row["id"], "name": row["name"] })).collect(),
-        Care::None | Care::MakesSession => return None,
+        Care::Providers => rows.iter().map(|row| json!({ "id": row["id"], "name": row["name"] })).collect(),
+        Care::Integrations => {
+            let of = |row: &Value| -> Vec<Value> {
+                let all = row["connections"].as_array().into_iter().flatten();
+                all.map(|connection| json!({ "method": connection["method"] })).collect()
+            };
+            rows.iter().map(|row| json!({ "id": row["id"], "name": row["name"], "connections": of(row) })).collect()
+        }
+        Care::None | Care::InFolder | Care::MakesSession | Care::MakesWorktree => return None,
     };
+    // In the shape that it came in.
+    let kept = if answer.get("data").is_some() { json!({ "data": kept }) } else { Value::from(kept) };
     Some(serde_json::to_vec(&kept).expect("all keys are text"))
 }
 
@@ -157,6 +234,7 @@ mod tests {
         ] {
             assert_eq!(opencode(method, path), Some(Care::None), "{method} {path}");
         }
+        assert_eq!(opencode("GET", "/api/fs/read/docs/%C5%BC%C3%B3%C5%82w%20a+b.md"), Some(Care::InFolder));
         assert_eq!(opencode("POST", "/api/session"), Some(Care::MakesSession));
         assert!(tracker("PUT", "/v1/records/reaction_1"));
     }
@@ -180,6 +258,12 @@ mod tests {
             ("GET", "/api/session/%2e%2e"),
             ("GET", "/api/session/ses_1%2fshell"),
             ("GET", "/api/session/a\\b"),
+            ("GET", "/api/fs/read/../../etc/passwd"),
+            ("GET", "/api/fs/read/a/%2e%2e/%2e%2e/b"),
+            ("GET", "/api/fs/read/a%2f..%2fb"),
+            ("GET", "/api/fs/read/a%5c..%5cb"),
+            ("GET", "/api/fs/read//etc/passwd"),
+            ("GET", "/api/fs/read/"),
             ("GET", "/api/session/*/shell"),
             ("GET", "/api/session//message"),
             ("GET", ""),
@@ -197,20 +281,33 @@ mod tests {
         assert_eq!(folders("location%5Bdirectory%5D=%2Fwork%2F%C5%BC%C3%B3%C5%82w&limit=5"), one("/work/żółw"));
         assert_eq!(folders("location[directory]=/a+b"), one("/a b"));
         assert_eq!(folders("directory=/a&directory=/b").map(|found| found.len()), Some(2));
-        assert_eq!(folders("limit=80&order=desc"), Some(Vec::new()));
-        for odd in ["location=%7B%7D", "location[workspace]=x", "a=%zz", "a=%+1", "a=%f", "directory=%ff"] {
+        assert_eq!(folders("limit=80&order=desc&path=docs%2Fa+b&path="), Some(Vec::new()));
+        for odd in [
+            "location=%7B%7D",
+            "location[workspace]=x",
+            "a=%zz",
+            "a=%+1",
+            "a=%f",
+            "directory=%ff",
+            "path=../x",
+            "path=%2Fetc",
+            "path=a%2F..%2Fb",
+        ] {
             assert_eq!(folders(odd), None, "{odd}");
         }
     }
 
     #[test]
     fn no_key_leaves_with_the_settings() {
-        let config = br#"[{"info":{"model":"p/m","providers":{"p":{"settings":{"apiKey":"hidden"}}}}}]"#;
+        let config = br#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}],"providers":{"p":{"settings":{"apiKey":"hidden"}}}}}]"#;
         let sent = String::from_utf8(reduced(Care::Settings, config).unwrap()).unwrap();
-        assert_eq!(sent, r#"[{"info":{"model":"p/m"}}]"#);
+        assert_eq!(sent, r#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}]}}]"#);
         let providers = br#"{"data":[{"id":"p","name":"P","headers":{"authorization":"hidden"}}]}"#;
         let sent = String::from_utf8(reduced(Care::Providers, providers).unwrap()).unwrap();
-        assert_eq!(sent, r#"[{"id":"p","name":"P"}]"#);
+        assert_eq!(sent, r#"{"data":[{"id":"p","name":"P"}]}"#);
+        let integrations = br#"{"data":[{"id":"p","name":"P","connections":[{"method":"key","label":"hidden"}]}]}"#;
+        let sent = String::from_utf8(reduced(Care::Integrations, integrations).unwrap()).unwrap();
+        assert_eq!(sent, r#"{"data":[{"id":"p","name":"P","connections":[{"method":"key"}]}]}"#);
         assert_eq!(reduced(Care::Settings, b"<html>"), None);
     }
 }

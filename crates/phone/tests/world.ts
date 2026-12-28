@@ -56,6 +56,59 @@ class PushService {
 	stop = () => this.server.stop(true)
 }
 
+/** Keeps records as `format/README.md` says, in memory. The real tracker is a program in another language, which needs a
+ * compiler of its own. */
+class Tracker {
+	readonly records = new Map<string, any>()
+	private revision = 0
+	private readonly listeners = new Set<(id: string) => void>()
+	private readonly server = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: (request) => this.answer(request) })
+	readonly url = `http://127.0.0.1:${this.server.port}`
+	stop = () => this.server.stop(true)
+
+	/** Makes a record, as another program does. */
+	save(id: string, kind: string, fields: unknown, by: unknown = "user") {
+		const mark = { by, at: Date.now() }
+		const record = { id, kind, fields, revision: ++this.revision, made: this.records.get(id)?.made ?? mark, changed: mark }
+		this.records.set(id, record)
+		for (const tell of this.listeners) tell(id)
+		return record
+	}
+
+	private async answer(request: Request): Promise<Response> {
+		const { pathname } = new URL(request.url)
+		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1 })
+		if (request.headers.get("authorization") !== "Bearer window-token" || request.headers.has("origin")) return Response.json({ error: "signed_out", message: "No" }, { status: 401 })
+		if (pathname === "/v1/changes") {
+			let end = () => {}
+			const stream = new ReadableStream<Uint8Array>({
+				start: (controller) => {
+					const send = (text: string) => controller.enqueue(new TextEncoder().encode(text))
+					send(": here\n\n")
+					const tell = (id: string) => send(`id: ${this.revision}\ndata: ${JSON.stringify({ revision: this.revision, id, record: this.records.get(id) ?? null })}\n\n`)
+					this.listeners.add(tell)
+					end = () => this.listeners.delete(tell)
+				},
+				cancel: () => end(),
+			})
+			request.signal.addEventListener("abort", () => end())
+			return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+		}
+		const id = pathname.slice("/v1/records/".length)
+		if (!id) return Response.json({ revision: this.revision, records: [...this.records.values()] })
+		if (request.method === "PUT") {
+			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
+			const known = this.records.get(id)
+			if ((known?.revision ?? 0) !== revision) return Response.json({ error: "conflict", message: "It has changed since.", record: known ?? null }, { status: 409 })
+			return Response.json(this.save(id, kind, fields))
+		}
+		this.records.delete(id)
+		this.revision++
+		for (const tell of this.listeners) tell(id)
+		return new Response(null, { status: 204 })
+	}
+}
+
 /** The user's own server: it says that the user is signed in, and serves the program under a path of its own. */
 class Front {
 	private server?: ReturnType<typeof Bun.serve>
@@ -63,12 +116,13 @@ class Front {
 		readonly port: number,
 		private readonly to: number,
 		/** Whether the program gets the path as the phone sent it. */
-		private readonly keepsPath: boolean,
+		public keepsPath: boolean,
 	) {
 		this.start()
 	}
 	start() {
-		const { to, keepsPath } = this
+		const { to } = this
+		const keepsPath = () => this.keepsPath
 		this.server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: this.port,
@@ -79,7 +133,7 @@ class Front {
 				const headers = new Headers(request.headers)
 				for (const name of ["remote-user", "x-forwarded-user", "x-forwarded-email", "tailscale-user-login"]) headers.set(name, "owner")
 				headers.set("authorization", "Bearer signed-in")
-				const path = keepsPath ? pathname : pathname.slice("/committing".length)
+				const path = keepsPath() ? pathname : pathname.slice("/committing".length)
 				const init = { method: request.method, headers, body: request.body, redirect: "manual", decompress: false, signal: request.signal } as const
 				return fetch(`http://127.0.0.1:${to}${path}${search}`, init)
 			},
@@ -90,6 +144,7 @@ class Front {
 
 export class World {
 	readonly push = new PushService()
+	readonly tracker = new Tracker()
 	readonly home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-phone-")))
 	readonly project = join(this.home, "lighthouse")
 	readonly model: StandIn
@@ -103,7 +158,7 @@ export class World {
 		this.model = standIn(script)
 	}
 
-	static async start(script: Script, { keepsPath = false } = {}): Promise<World> {
+	static async start(script: Script): Promise<World> {
 		const world = new World(script)
 		try {
 			mkdirSync(world.project)
@@ -115,9 +170,10 @@ export class World {
 			writeFileSync(join(settings, "opencode.json"), JSON.stringify(world.config()))
 			;[world.opencodePort, world.port] = [await freePort(), await freePort()]
 			await world.startOpencode()
-			world.front = new Front(await freePort(), world.port, keepsPath)
+			world.front = new Front(await freePort(), world.port, false)
 			await world.serve()
-			world.browser = await chromium.launch()
+			// The whole browser and not only its shell, which shows no notifications.
+			world.browser = await chromium.launch({ channel: "chromium" })
 			return world
 		} catch (problem) {
 			await world.stop()
@@ -208,6 +264,13 @@ export class World {
 		return fetch(`http://127.0.0.1:${this.opencodePort}${path}`, { method, headers, body: JSON.stringify(body) })
 	}
 
+	/** Lets the program find the tracker, which knows the project. */
+	track() {
+		const access = { url: this.tracker.url, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }
+		writeFileSync(join(this.home, ".local/share/projectile-committing/tracker.json"), JSON.stringify(access))
+		this.tracker.save("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
+	}
+
 	/** Starts a conversation on the computer. Returns its id. */
 	async say(text: string) {
 		const made = (await (await this.opencode("POST", "/api/session", { location: { directory: this.project } })).json()) as { data: { id: string } }
@@ -219,6 +282,7 @@ export class World {
 	/** A phone's browser of its own, with nothing kept in it. */
 	async phone(options = {}): Promise<{ context: BrowserContext; page: Page }> {
 		const context = await this.browser.newContext({ ...PHONE, ...options })
+		context.setDefaultTimeout(15_000)
 		const page = await context.newPage()
 		page.on("pageerror", (problem) => console.error("In the page:", problem.message))
 		page.on("console", (said) => said.type() === "error" && console.error("In the page:", said.text()))
@@ -248,6 +312,7 @@ export class World {
 		this.front?.stop()
 		await Promise.all([...this.running.keys()].map((name) => this.end(name)))
 		this.push.stop()
+		this.tracker.stop()
 		await this.model.stop()
 		rmSync(this.home, { recursive: true, force: true })
 	}

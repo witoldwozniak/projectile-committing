@@ -2,17 +2,25 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import type { Page } from "playwright"
 import { World, touch, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
 let world: World
 beforeAll(async () => {
-	world = await World.start({ rules: [], otherwise: "words", title: "Lamps" })
+	const questions = [{ header: "Color", question: "Which color?", options: [{ label: "Blue", description: "Like the sea" }, { label: "Red", description: "Like fire" }] }]
+	const rules = [
+		{ said: "Ask me", turns: [{ tools: [{ name: "question", input: { questions } }] }, { text: "Then it is painted." }] },
+		{ said: "Zażółć", turns: [{ text: "Gęślą jaźń." }] },
+	]
+	world = await World.start({ rules, otherwise: "words", title: "Lamps" })
+	world.track()
 })
 afterAll(() => world?.stop())
 
 const says = (page: Parameters<typeof words>[0], text: string, patience?: number) => until(`“${text}”`, async () => (await words(page)).includes(text), patience)
+const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
 const requests = async (session: string) => ((await (await world.opencode("GET", `/api/session/${session}/permission`)).json()) as { data: { id: string }[] }).data
 
 test("a phone is paired, sees what waits and answers it", async () => {
@@ -27,26 +35,86 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await code.fill(world.code())
 	await page.getByRole("button", { name: "Pair" }).tap()
 	await world.opened(page)
-	await says(page, "Asks to use shell")
-	await touch(page, "button", /Asks to use shell/)
+	await says(page, "Home, 1 wait for you")
+	await touch(page, "button", /made-by-agent/)
+	await says(page, "wants to use")
+	// What was touched before the card stood still isn't meant for it.
+	await Bun.sleep(600)
 	await touch(page, "button", "Allow once")
 	await until("the answer at OpenCode", async () => (await requests(session)).length === 0)
 	await says(page, "The tool answered")
 	await context.close()
 })
 
+/** Opens the conversation `session`, as a notification does. */
+async function open(page: Page, session: string) {
+	await page.evaluate((id) => (location.hash = `#session/${id}`), session)
+	await page.locator("[data-rune-a11y]").getByRole("textbox", { name: /Message #/ }).first().waitFor({ state: "attached" })
+}
+
+async function write(page: Page, text: string) {
+	await touch(page, "textbox", /Message #/)
+	await until("the keyboard", () => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"))
+	await page.keyboard.insertText(text)
+}
+
+test("a message is written with letters outside English, and a question is answered", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await write(page, "Zażółć lampę")
+	await touch(page, "button", /^Send/)
+	await says(page, "Gęślą jaźń.")
+	expect(world.model.calls.at(-1)!.messages.at(-1)!.text).toContain("Zażółć lampę")
+
+	await world.tell(session, "Ask me")
+	await says(page, "asks a question")
+	await Bun.sleep(600)
+	await touch(page, "radio", /Blue/)
+	await touch(page, "button", "Send answer")
+	await says(page, "Then it is painted.")
+	expect(world.model.calls.at(-1)!.messages.at(-1)!.text).toContain("Blue")
+	await context.close()
+})
+
+test("a message gets a reaction, and a task is started and stopped", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	await touch(page, "button", /Hello from the stand-in/)
+	await touch(page, "button", "Give a thumbs up")
+	const kept = (kind: string) => [...world.tracker.records.values()].filter((record) => record.kind === kind)
+	const reaction = await until("the reaction", () => kept("reaction")[0])
+	expect([reaction.fields.emoji, reaction.fields.on.session]).toEqual(["👍", session])
+
+	await write(page, "/task Light the lamp")
+	await touch(page, "option", /Add the task/)
+	const task = await until("the task", () => kept("task")[0])
+	expect([task.fields.goal, task.fields.project]).toEqual(["Light the lamp", "project_lighthouse"])
+	await touch(page, "tab", /Home/)
+	await says(page, "Light the lamp, next")
+
+	// The Coordinator gives it to a Worker.
+	const worker = await world.say("slow")
+	world.tracker.save(task.id, "task", { ...task.fields, state: "working", session: worker }, { agent: session })
+	await says(page, "Light the lamp, works")
+	await touch(page, "button", "Light the lamp, works")
+	await touch(page, "button", "Stop")
+	await until("the end of the work", async () => !(await works()).includes(worker))
+	await context.close()
+})
+
 test("an answer is followed while it is written, and the agent is stopped", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("Hello")
-	await touch(page, "tab", /Projects/)
-	await touch(page, "button", /Lamps/)
+	await open(page, session)
 	await says(page, "it works")
 	await world.tell(session, "slow")
 	const lines = async () => (await words(page)).split("One more line").length
 	const first = await until("the beginning", async () => ((await lines()) > 1 ? await lines() : undefined))
 	await until("more of it", async () => (await lines()) > first + 1)
-	await touch(page, "button", "Stop")
-	const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
+	await touch(page, "button", /^Stop/)
 	await until("the end of the work", async () => !(await works()).includes(session))
 	await context.close()
 })
@@ -58,6 +126,29 @@ test("what was answered on the computer goes away on the phone", async () => {
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
 	await until("nothing to wait", async () => !(await words(page)).includes("wait for you\n") && !(await words(page)).includes("1 wait for you"))
+	await context.close()
+})
+
+test("a notification leads to what waits, and goes once that was answered elsewhere", async () => {
+	const { page, context } = await world.paired()
+	await context.grantPermissions(["notifications"], { origin: new URL(world.url).origin })
+	const session = await world.say("run")
+	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
+	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
+	const browser = await context.newCDPSession(page)
+	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))
+	await browser.send("ServiceWorker.enable")
+	const about = `request/${request!.id}`
+	const data = JSON.stringify({ about, title: "lighthouse: waits for you", text: "Asks to use shell", opens: about })
+	await browser.send("ServiceWorker.deliverPushMessage", { origin: new URL(world.url).origin, registrationId: await worker, data })
+	const notes = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((note) => note.title))
+	await until("the notification", async () => (await notes()).includes("lighthouse: waits for you"))
+
+	// What the worker tells the page when it is touched.
+	await page.evaluate((opens) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { opens } })), about)
+	await says(page, "wants to use")
+	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
+	await until("the notification to go", async () => (await notes()).length === 0)
 	await context.close()
 })
 

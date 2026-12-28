@@ -49,7 +49,12 @@ pub(crate) fn recorded() -> Recorded {
 }
 
 fn app(tab: Tab, scale: f32) -> App {
-    let mut app = App::new(Box::new(recorded()), Settings::default(), Box::new(Memory::default()));
+    let mut app = App::new(
+        Box::new(recorded()),
+        Box::new(tracker::Nowhere::default()),
+        Settings::default(),
+        Box::new(Memory::default()),
+    );
     app.enlarge(scale);
     let mut tx = Tx::default();
     app.poll(0.0, &mut tx);
@@ -131,13 +136,23 @@ mod tests {
     fn what_waits_leads_to_where_it_is_answered() {
         let recorded = recorded();
         let asked = recorded.asked.clone();
-        let mut app = App::new(Box::new(recorded), Settings::default(), Box::new(Memory::default()));
+        let mut app = App::new(
+            Box::new(recorded),
+            Box::new(tracker::Nowhere::default()),
+            Settings::default(),
+            Box::new(Memory::default()),
+        );
         app.poll(0.0, &mut Tx::default());
         let mut drawn = drawn(app, USUAL);
         host::click(&mut drawn, &format!("waits-{}", recordings::approval().id));
         assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        // A touch right after the card came wasn't meant for it.
         host::click(&mut drawn, "once-per_waits");
         let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
+        assert!(!asked.borrow().contains(&answer), "it was answered before it could be read");
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        drawn.state.poll(1.0, &mut Tx::default());
+        host::click(&mut drawn, "once-per_waits");
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }
 
@@ -170,7 +185,10 @@ mod tests {
     fn hears(told: Vec<Update>, keeper: Memory) -> (App, std::rc::Rc<std::cell::RefCell<Vec<Command>>>) {
         let recorded = Recorded { says: told.into(), ..Recorded::default() };
         let asked = recorded.asked.clone();
-        (App::new(Box::new(recorded), Settings::default(), Box::new(keeper)), asked)
+        (
+            App::new(Box::new(recorded), Box::new(tracker::Nowhere::default()), Settings::default(), Box::new(keeper)),
+            asked,
+        )
     }
 
     #[test]

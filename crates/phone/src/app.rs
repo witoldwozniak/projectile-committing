@@ -88,6 +88,8 @@ pub struct App {
     ahead: Option<(Place, Option<f64>)>,
     /// The harness was asked for the messages of these.
     asked: HashSet<String>,
+    /// And, since it last connected, for what can be picked in these folders.
+    catalogs: HashSet<String>,
     pub(crate) problem: Option<String>,
     pub(crate) visible: bool,
     /// How much larger than usual everything is drawn, for people who set large text on their phone.
@@ -114,13 +116,13 @@ fn look(settings: &Settings) -> Look {
 }
 
 impl App {
-    pub fn new(agents: Box<dyn Agents>, settings: Settings, keeper: Box<dyn Keeper>) -> App {
+    pub fn new(agents: Box<dyn Agents>, tracker: Box<dyn Tracker>, settings: Settings, keeper: Box<dyn Keeper>) -> App {
         let known = keeper.read(KNOWN).and_then(|text| Known::read(&text));
         let last = known.as_ref().map(|known| known.at);
         let parts = keeper.read(PARTS).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         App {
             agents,
-            tracker: Box::new(::tracker::Nowhere::default()),
+            tracker,
             keeper,
             heard: Store::default(),
             before: known.map(Known::store),
@@ -141,6 +143,7 @@ impl App {
             shown: None,
             ahead: None,
             asked: HashSet::new(),
+            catalogs: HashSet::new(),
             problem: None,
             visible: true,
             scale: 1.0,
@@ -160,6 +163,7 @@ impl App {
     pub fn connect(&mut self, waker: Waker) {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
+        self.projects.attach(waker.clone());
         self.waker = Some(waker);
     }
 
@@ -204,7 +208,9 @@ impl App {
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
         for update in &news {
-            self.hear(update);
+            if !projects::shows_itself(self, update) {
+                self.hear(update);
+            }
             conversation::hear(self, update, tx);
             text_box::hear(self, update, tx);
             approvals::hear(self, update, tx);
@@ -240,7 +246,13 @@ impl App {
 
     fn hear(&mut self, update: &Update) {
         match update {
-            Update::Connected => self.connected = true,
+            Update::Connected => {
+                self.connected = true;
+                self.catalogs.clear();
+                if let Some(open) = self.open.clone() {
+                    self.offer(self.directory(&open));
+                }
+            }
             Update::Problem(problem) => self.say(problem.clone()),
             Update::Refused { why, .. } => self.say(why.words().to_owned()),
             Update::Projects(_) => self.heard.arrange(&[]),
@@ -274,11 +286,19 @@ impl App {
         }
     }
 
+    /// Asks which models and agents can be picked in `directory`.
+    fn offer(&mut self, directory: String) {
+        if self.connected && self.catalogs.insert(directory.clone()) {
+            self.send(Command::Catalog { directory });
+        }
+    }
+
     /// Goes where a notification or the page's address led, once the harness has told of it.
     fn arrive(&mut self, tx: &mut Tx) -> bool {
         let Some((place, since)) = self.ahead.clone() else { return false };
         let here = match &place {
             Place::Session(session) => self.store().session(session).is_some(),
+            Place::Message(message) => self.store().session(&message.session).is_some(),
             Place::Request(request) => self.store().request(request).is_some(),
             _ => true,
         };
@@ -356,13 +376,13 @@ impl App {
 
     fn bring(&mut self, session: String, directory: String, tx: &mut Tx) {
         if self.text_box.draft(&session).is_none() {
-            self.text_box.insert(Draft::new(session.clone(), directory));
+            self.text_box.insert(Draft::new(session.clone(), directory.clone()));
         }
+        self.offer(directory);
         self.project = self.store().home(&session).map(str::to_owned).or(self.project.take());
         self.open = Some(session.clone());
         self.ask_for(&session);
         self.turn_to(Tab::Chat, tx);
-        tx.scroll_to_bottom_instant(format!("chat-{session}"));
     }
 
     fn open_session(&mut self, session: &str, tx: &mut Tx) {
@@ -431,10 +451,6 @@ impl App {
         &self.heard.trouble
     }
 
-    pub(crate) fn state(&self, session: &str) -> State {
-        self.store().state(session, self.draft(session).as_ref())
-    }
-
     /// Tells the harness that the user has the latest reply of the open conversation on screen.
     fn mark_viewed(&mut self) {
         let Some(open) = self.open.clone().filter(|_| self.visible && self.tab == Tab::Chat) else { return };
@@ -483,7 +499,7 @@ impl Host for App {
         match (self.tab, &self.open, project) {
             (Tab::Chat, Some(session), _) => Place::Session(session.clone()),
             (Tab::Projects, _, Some(project)) => Place::Project(project.clone()),
-            _ => Place::Home,
+            _ => projects::page(self),
         }
     }
     fn clock(&self) -> f64 {
@@ -519,16 +535,22 @@ impl Host for App {
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
         match place {
-            Place::Home => self.turn_to(Tab::Home, tx),
+            Place::Home | Place::Usage | Place::Settings => {
+                projects::turn_to(self, place);
+                self.turn_to(Tab::Home, tx);
+            }
             Place::Project(home) => {
                 self.project = Some(home);
                 self.turn_to(Tab::Projects, tx);
             }
             Place::New(home) => self.open_new(home, tx),
             Place::Session(session) => self.open_session(&session, tx),
-            Place::Message(tracker::MessageRef { session, .. }) => self.open_session(&session, tx),
+            Place::Message(message) => {
+                self.open_session(&message.session, tx);
+                conversation::seek(self, &message);
+            }
             Place::Request(request) => self.open_request(&request, tx),
-            Place::Usage | Place::Settings | Place::Setup(_) => self.say("This page isn't there yet.".into()),
+            Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
         }
     }
     fn show(&mut self, item: Item, _: Beside, tx: &mut Tx) {
@@ -579,6 +601,12 @@ impl text_box::TextBoxHost for App {
     fn text_box_mut(&mut self) -> &mut text_box::State {
         &mut self.text_box
     }
+    fn waker(&self) -> Waker {
+        self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}))
+    }
+    fn sent(&mut self, _: &str, _: &str, _: &mut Tx) {
+        self.problem = None;
+    }
 }
 
 impl approvals::ApprovalsHost for App {
@@ -596,6 +624,30 @@ impl projects::ProjectsHost for App {
     }
     fn projects_mut(&mut self) -> &mut projects::State {
         &mut self.projects
+    }
+    fn focused(&self) -> bool {
+        self.visible
+    }
+    fn written_in(&self, home: &str) -> Vec<&str> {
+        let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();
+        let here = |draft: &&Draft| self.store().projects.around(&draft.directory) == home;
+        let mut found: Vec<&str> =
+            self.text_box.drafts().filter(new).filter(here).map(|draft| &*draft.session).collect();
+        // A later one's id comes first in the alphabet.
+        found.sort_unstable();
+        found
+    }
+    fn folder(&self, session: &str) -> Option<&str> {
+        self.text_box.draft(session).map(|draft| &*draft.directory)
+    }
+    fn state(&self, session: &str) -> State {
+        self.store().state(session, self.draft(session).as_ref())
+    }
+    fn whole_state(&self, root: &str) -> State {
+        self.store().whole_state(root, self.draft(root).as_ref())
+    }
+    fn write_here(&mut self, _: &mut Tx) {
+        // The keyboard comes up when the user touches the text box, and not by itself.
     }
 }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use types::Notifications;
+use types::tracker::Content;
 use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
@@ -49,7 +50,7 @@ fn short(text: &str, most: usize) -> String {
 }
 
 /// All there is to tell right now. `since`: what happened before doesn't count, because no phone listened yet.
-pub fn wanted(store: &Store, settings: &Settings, since: Time) -> Vec<Note> {
+pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec<Note> {
     if settings.notifications == Notifications::Off {
         return Vec::new();
     }
@@ -94,7 +95,22 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time) -> Vec<Note> {
         let about = format!("{title}/{}/{idle}", session.id);
         loud(&home).then(|| note(about, home, title.into(), session.title.clone(), format!("session/{}", session.id)))
     });
-    requests.chain(limits).chain(ended).collect()
+
+    // The user asked for these, so a muted project doesn't keep them back. The program that delivers marks one as done
+    // when it told the user on the computer, which says nothing about the phone.
+    let reminders = store.records.iter().filter_map(|record| match &record.content {
+        Content::Reminder(reminder) if (since..=now).contains(&reminder.at) => Some((record, reminder)),
+        _ => None,
+    });
+    let reminders = reminders.map(|(record, reminder)| {
+        let session = &reminder.on.session;
+        let title = store.session(session).map_or("Reminder", |session| &session.title);
+        let about = format!("reminder/{}/{}", record.id, reminder.at);
+        let text = if reminder.note.is_empty() { "You wanted to be reminded of a message." } else { &reminder.note };
+        let opens = format!("message/{session}/{}", reminder.on.message);
+        note(about, store.home(session), title.to_owned(), text.to_owned(), opens)
+    });
+    requests.chain(limits).chain(ended).chain(reminders).collect()
 }
 
 /// What each phone was told, kept for the next start.
@@ -146,7 +162,7 @@ impl Notes {
             self.sent.since = Some(now);
             self.save()?;
         }
-        let wanted = wanted(store, settings, self.sent.since.expect("set above"));
+        let wanted = wanted(store, settings, self.sent.since.expect("set above"), now);
         let all = phones.iter().flat_map(|phone| wanted.iter().map(move |note| (phone, note)));
         let new: Vec<(&String, &Note)> =
             all.filter(|(phone, note)| !self.told.contains(&((*phone).clone(), note.about.clone()))).collect();
@@ -273,7 +289,7 @@ mod tests {
         store.apply(ended("old", 1, Outcome::Failed));
         let mut settings = Settings::default();
         let told = |settings: &Settings| -> Vec<String> {
-            let mut told: Vec<String> = wanted(&store, settings, 2).into_iter().map(|note| note.about).collect();
+            let mut told: Vec<String> = wanted(&store, settings, 2, 9).into_iter().map(|note| note.about).collect();
             told.sort();
             told
         };
@@ -286,6 +302,24 @@ mod tests {
         settings.muted.clear();
         settings.notifications = Notifications::Off;
         assert!(told(&settings).is_empty());
+    }
+
+    #[test]
+    fn a_reminder_is_told_when_it_is_due_unless_all_is_off() {
+        use types::tracker::{self, Author, Mark, MessageRef, Record, Reminder};
+        let mark = Mark { by: Author::User, at: 1 };
+        let on = MessageRef { session: "ses_a".into(), message: "msg_b".into() };
+        let content = Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done: true });
+        let record = Record { id: "reminder_1".into(), revision: 1, made: mark.clone(), changed: mark, content };
+        let mut store = Store::default();
+        store.records.apply(tracker::Update::Record(Box::new(record)));
+        let mut settings = Settings::default();
+        assert!(wanted(&store, &settings, 2, 49).is_empty());
+        let told = wanted(&store, &settings, 2, 50);
+        assert_eq!((&*told[0].text, &*told[0].opens), ("Look at the lamp", "message/ses_a/msg_b"));
+        assert!(wanted(&store, &settings, 51, 60).is_empty(), "it was due before the phone listened");
+        settings.notifications = Notifications::Off;
+        assert!(wanted(&store, &settings, 2, 50).is_empty());
     }
 
     #[test]

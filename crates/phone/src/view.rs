@@ -1,9 +1,9 @@
 //! How the phone is laid out: one column at a time, with tabs at the bottom. The columns are those of the window.
 
-use host::{Host as _, Place};
+use host::Host as _;
 use look::{motion, size, space, text};
-use projects::Places;
-use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row};
+use projects::{Places, ProjectsHost as _};
+use rune::{Cx, El, Icon, Tx, col, el, icon, row};
 use rune_theme_opencode::icons;
 use types::{Command, State};
 
@@ -24,7 +24,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Tab::Projects => projects_and_channels(s),
         Tab::Chat => chat(s),
     };
-    col()
+    let window = col()
         .key("phone")
         .w_full()
         .h_full()
@@ -35,7 +35,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(notes(s))
         .child(page.grow(1.0).min_h(0.0).w_full())
         .child(look::line_across(look))
-        .child(tabs(s).pb(bottom))
+        .child(tabs(s).pb(bottom));
+    projects::with_layers(s, window)
 }
 
 /// What is wrong, one line each. Only what doesn't mend by itself can be closed.
@@ -50,7 +51,8 @@ fn notes(s: &App) -> Vec<El> {
             .min_h(32.0)
             .shrink_by(0.0)
             .items_center()
-            .pl(space::L)
+            .px(space::L)
+            .py(space::XS)
             .fill(look.raised)
             .transition(motion::arrive())
             .child(words)
@@ -109,30 +111,17 @@ fn tabs(s: &App) -> El {
         .child(tab(Tab::Chat, "tab-chat", "Chat", &icons::SPEECH_BUBBLE, None, "Chat".to_owned()))
 }
 
-/// What waits for the user, and below it what the parts put there.
+/// What waits for the user, and below it what the parts put there. Usage and the settings open in its place.
 fn home(s: &App) -> El {
-    col()
-        .key("scroll-home")
-        .fill(s.look.chat)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(projects::home(s, Places::default()))
+    projects::view_page(s, Places::default()).fill(s.look.chat)
 }
 
 /// The strip of projects, and beside it the channels of one.
 fn projects_and_channels(s: &App) -> El {
     let look = &s.look;
     let channels = match projects::open(s) {
-        Some(home) => {
-            let new = look::button(look, "new-conversation", "New conversation")
-                .on_press(move |s: &mut App, tx: &mut Tx| s.go(Place::New(home.clone()), tx));
-            let list = col().key("scroll-channels").w_full().grow(1.0).min_h(0.0);
-            col()
-                .w_full()
-                .h_full()
-                .child(list.scroll(ScrollSpec { stick_bottom: false }).child(projects::channels(s).w_full()))
-                .child(col().w_full().shrink_by(0.0).padding(space::S).child(new.w_full()))
-        }
-        None => empty(s, "Pick a project on the left."),
+        Some(_) => projects::channels(s).w_full(),
+        None => empty(s, "There are no projects yet."),
     };
     row()
         .fill(look.side)
@@ -167,11 +156,7 @@ fn chat(s: &App) -> El {
     let foot = match approvals::view(s, session, &directory) {
         Some(request) => request,
         None if s.writes(session) => text_box::view(s, session),
-        None => {
-            let words = "A thread takes its work from the conversation that started it.";
-            let words = rune::text(words).font(text::SMALL).color(look.muted);
-            row().w_full().shrink_by(0.0).padding(space::L).child(words)
-        }
+        None => projects::thread_foot(s, session),
     };
     col()
         .key("chat")
@@ -179,16 +164,8 @@ fn chat(s: &App) -> El {
         .fill(look.chat)
         .child(heading(s, session))
         .child(look::line_across(look))
-        .child(
-            col()
-                .key(format!("chat-{session}"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .child(conversation::view(s, session)),
-        )
-        .child(foot.shrink_by(0.0))
+        .child(conversation::view(s, session))
+        .child(foot)
 }
 
 /// Which conversation it is, and the button that stops it.

@@ -6,11 +6,14 @@
 //! - `view.rs` lays it out.
 //! - `link.rs` has the addresses of the places in the app, which a notification opens.
 //! - `known.rs` keeps what the phone last knew, for when there is no connection.
+//! - `records.rs` is the connection to the tracker, which goes through the program on the computer.
 //! - `web.rs` is all that needs a browser.
 
 mod app;
 mod known;
 mod link;
+#[cfg(any(target_arch = "wasm32", test))]
+mod records;
 mod scenes;
 mod view;
 #[cfg(target_arch = "wasm32")]

@@ -2,13 +2,16 @@
 //! it.
 
 use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode::Opencode;
 use rune::{AppHandle, AppSpec, CpuFirst, Tx};
-use types::Settings;
-use wasm_bindgen::prelude::wasm_bindgen;
+use serde::Deserialize;
+use types::{Agents, Command, Plan, Refusal, Settings, Ticket, Update, Waker};
+use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 
 use crate::app::{App, Keeper};
+use crate::records::{Fetcher, Heard, Records};
 use crate::view::view;
 
 #[wasm_bindgen(inline_js = r#"
@@ -19,6 +22,52 @@ export function keep(key, text) { if (globalThis.phoneRemoved) return true; try 
 export function shows(address) { if (location.hash !== address) history.replaceState(null, '', address); }
 export function waits(ids) { window.dispatchEvent(new CustomEvent('waits', { detail: JSON.parse(ids) })); }
 export function address() { return location.hash; }
+// Lists the tracker's records and then hears each change, again after every break. `tell(what, status, text)`.
+export async function listen(tell) {
+  let lost = false;
+  for (;;) {
+    try {
+      const list = await fetch('v1/records', { cache: 'no-store' });
+      const text = await list.text();
+      if (list.status === 401) { window.opencodeAuthRejected?.(); return; }
+      if (list.ok || !lost) tell('list', list.status, text);
+      lost = !list.ok;
+      if (list.ok) {
+        const stop = new AbortController();
+        // The tracker says something every 15 seconds.
+        let quiet = setTimeout(() => stop.abort(), 30000);
+        const changes = await fetch(`v1/changes?after=${JSON.parse(text).revision}`, { cache: 'no-store', signal: stop.signal });
+        if (!changes.ok) throw new Error(changes.status);
+        const reader = changes.body.pipeThrough(new TextDecoderStream()).getReader();
+        for (let rest = ''; ;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          clearTimeout(quiet); quiet = setTimeout(() => stop.abort(), 30000);
+          const lines = (rest + value).split('\n');
+          rest = lines.pop();
+          for (const line of lines) if (line.startsWith('data: ')) tell('changed', 200, line.slice(6));
+        }
+        clearTimeout(quiet);
+      }
+    } catch { if (!lost) tell('lost', 0, ''); lost = true; }
+    await new Promise(again => setTimeout(again, document.hidden ? 60000 : lost ? 10000 : 1000));
+  }
+}
+export async function limits(tell) {
+  try {
+    const answer = await fetch('phone/limits', { cache: 'no-store' });
+    tell(answer.ok ? await answer.text() : '');
+  } catch { tell(''); }
+}
+let before = Promise.resolve();
+export function change(ticket, method, id, body, tell) {
+  before = before.then(async () => {
+    try {
+      const answer = await fetch(`v1/records/${id}`, { method, body: body || undefined, headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000) });
+      tell(ticket, answer.status, await answer.text());
+    } catch { tell(ticket, 0, ''); }
+  });
+}
 export function base() { return new URL('.', location.href).href; }
 "#)]
 extern "C" {
@@ -28,6 +77,9 @@ extern "C" {
     fn waits(ids: &str);
     fn address() -> String;
     fn base() -> String;
+    fn listen(tell: &Closure<dyn FnMut(String, u16, String)>);
+    fn limits(tell: JsValue);
+    fn change(ticket: f64, method: &str, id: &str, body: &str, tell: &Closure<dyn FnMut(f64, u16, String)>);
 }
 
 struct Browser;
@@ -38,6 +90,92 @@ impl Keeper for Browser {
     }
     fn write(&mut self, name: &str, text: &str) -> Result<(), String> {
         keep(name, text).then_some(()).ok_or_else(|| "The phone has no room to keep this.".to_owned())
+    }
+}
+
+/// OpenCode, but for the limits of subscriptions: only programs on the computer know them, so its server is asked.
+struct Harness {
+    opencode: Opencode,
+    /// Tickets for the limits, away from those of `opencode`.
+    tickets: u64,
+    waker: Option<Waker>,
+    answers: (Sender<Update>, Receiver<Update>),
+}
+
+#[derive(Deserialize)]
+struct Limits {
+    plans: Vec<Plan>,
+    problem: Option<String>,
+}
+
+impl Agents for Harness {
+    fn connect(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        self.opencode.connect(waker);
+    }
+
+    fn send(&mut self, command: Command) -> Ticket {
+        let (Command::Limits, Some(waker)) = (&command, self.waker.clone()) else { return self.opencode.send(command) };
+        self.tickets += 1;
+        let ticket = Ticket(self.tickets);
+        let answers = self.answers.0.clone();
+        let tell = Closure::once_into_js(move |text: String| {
+            let read: Option<Limits> = serde_json::from_str(&text).ok();
+            let missing = "The limits can't be read on the computer.".to_owned();
+            let problem = read.as_ref().map_or(Some(missing), |read| read.problem.clone());
+            let all = read.map(|read| Update::Limits(read.plans));
+            let refused = problem.map(|why| Update::Refused { ticket, why: Refusal::Failed(why) });
+            all.into_iter().chain(refused).for_each(|update| answers.send(update).unwrap_or(()));
+            waker();
+        });
+        limits(tell);
+        ticket
+    }
+
+    fn poll(&mut self) -> Vec<Update> {
+        self.opencode.poll().into_iter().chain(self.answers.1.try_iter()).collect()
+    }
+
+    fn session_id(&self) -> String {
+        self.opencode.session_id()
+    }
+
+    fn message_id(&self) -> String {
+        self.opencode.message_id()
+    }
+}
+
+/// The browser's `fetch`, for the tracker.
+#[derive(Default)]
+struct Fetch {
+    answers: Option<Closure<dyn FnMut(f64, u16, String)>>,
+    /// They live as long as the page.
+    changes: Option<Closure<dyn FnMut(String, u16, String)>>,
+}
+
+impl Fetcher for Fetch {
+    fn listen(&mut self, heard: Sender<Heard>, waker: Waker) {
+        // The app holds the other end, and never goes before the page does.
+        let (answers, wakes) = (heard.clone(), waker.clone());
+        self.answers = Some(Closure::new(move |ticket: f64, status, text| {
+            answers.send(Heard::Answer(Ticket(ticket as u64), status, text)).unwrap_or(());
+            wakes();
+        }));
+        let told = Closure::new(move |what: String, status, text| {
+            let news = match &*what {
+                "list" => Heard::List(status, text),
+                "changed" => Heard::Changed(text),
+                _ => Heard::Lost,
+            };
+            heard.send(news).unwrap_or(());
+            waker();
+        });
+        listen(self.changes.insert(told));
+    }
+
+    fn change(&mut self, ticket: Ticket, method: &'static str, id: &str, body: String) {
+        let answers = self.answers.as_ref().expect("the app listens before it changes anything");
+        change(ticket.0 as f64, method, id, &body, answers);
     }
 }
 
@@ -63,7 +201,11 @@ pub fn start(settings: &str, scale: f32) -> Result<(), String> {
     // looking for it.
     let mut server = opencode::find_server()?;
     server.base = base().trim_end_matches('/').to_owned();
-    let mut app = App::new(Box::new(Opencode::new(server)), settings, Box::new(Browser));
+    let tracker = Records::new(Fetch::default());
+    // Tickets that JavaScript can't hold exactly are never reached from here.
+    let (tickets, answers) = (1 << 40, channel());
+    let harness = Harness { opencode: Opencode::new(server), tickets, waker: None, answers };
+    let mut app = App::new(Box::new(harness), Box::new(tracker), settings, Box::new(Browser));
     app.enlarge(scale);
     app.follow_address(&address());
     let spec = AppSpec {

@@ -86,6 +86,16 @@ test("the cookie stays with our own page", async () => {
 	expect(String(through.headers["set-cookie"])).toContain("Path=/committing/;")
 })
 
+test("the server in front may keep its path in the requests or take it out", async () => {
+	const { cookie } = await paired()
+	for (const keeps of [true, false]) {
+		world.front.keepsPath = keeps
+		expect((await send(world.url, "GET", "/committing/")).text).toContain("Projectile Committing")
+		expect((await send(world.url, "GET", "/committing/api/project", { cookie })).status).toBe(200)
+		expect((await send(world.url, "GET", "/committing/api/pty", { cookie })).status).toBe(403)
+	}
+})
+
 test("another website can't use the phone's cookie", async () => {
 	const { cookie } = await paired()
 	const ask = (headers: Record<string, string>, method = "GET", path = "/api/project") => send(world.direct, method, path, { cookie, ...headers }, method === "GET" ? undefined : "{}")
@@ -147,7 +157,13 @@ test("only what the phone needs is passed on", async () => {
 	expect((await ask("POST", "/api/session", {})).status).toBe(403)
 
 	const config = await ask("GET", `/api/config?location%5Bdirectory%5D=${inside}`)
-	expect(JSON.parse(config.text)[0]).toEqual({ info: { model: { providerID: "standin", model: "standin" } } })
+	expect(JSON.parse(config.text)[0]).toEqual({
+		info: {
+			model: { providerID: "standin", model: "standin" },
+			// Without them the adapter would give a session more rights than the settings do.
+			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
+		},
+	})
 	expect(config.text).not.toContain("a-key-that-stays-here")
 	const provider = await ask("GET", `/api/provider?location%5Bdirectory%5D=${inside}`)
 	expect(provider.text).toContain("Stand-in")

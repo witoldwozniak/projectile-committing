@@ -42,8 +42,9 @@ const COOKIE_SECONDS: u32 = 400 * 24 * 60 * 60;
 const CONNECTIONS: usize = 256;
 /// How long a phone can take to say what it wants.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// How long OpenCode or the tracker can take before the answer begins.
-const UPSTREAM: Duration = Duration::from_secs(120);
+/// How long OpenCode or the tracker can take before the answer begins. OpenCode sets up a new worktree first, which it
+/// gives ten minutes.
+const UPSTREAM: Duration = Duration::from_secs(600);
 /// The most that a call to us, and one that goes on, can hold.
 const SMALL: usize = 16 << 10;
 const LARGE: usize = 20 << 20;
@@ -261,6 +262,11 @@ impl Server {
                 let settings: Option<types::Settings> = kept_settings(&self.settings)?;
                 Ok(said(&serde_json::to_value(settings.unwrap_or_default()).expect("all keys are text")))
             }
+            ("GET", "/phone/limits") => {
+                let harness = self.harness.clone();
+                let limits = tokio::task::spawn_blocking(move || harness.limits()).await.expect("it doesn't panic");
+                Ok(said(&json!({ "plans": limits.plans, "problem": limits.problem })))
+            }
             ("PUT", "/phone/push") => {
                 let push: Subscription = small(request.into_body()).await?;
                 if !self.sender.takes(&push) {
@@ -343,8 +349,11 @@ impl Server {
             ("The tracker", host, Some(auth))
         } else {
             let mut folders = calls::folders(&query).ok_or_else(refused)?;
-            if care == Some(Care::MakesSession) {
-                folders.push(calls::folder_of_new(&body).ok_or_else(refused)?);
+            match care {
+                Some(Care::MakesSession) => folders.push(calls::folder_of_new(&body).ok_or_else(refused)?),
+                Some(Care::MakesWorktree) => folders.push(calls::folder_of_worktree(&body).ok_or_else(refused)?),
+                Some(Care::InFolder) if folders.is_empty() => return Err(refused()),
+                _ => {}
             }
             if !folders.iter().all(|folder| self.harness.knows(folder)) {
                 return Err(no(StatusCode::FORBIDDEN, "OpenCode has no project in this folder."));
@@ -383,11 +392,17 @@ impl Server {
         if status.is_redirection() || status.is_informational() {
             return Err(gone(format!("it answered {status}")));
         }
-        if let Some(care @ (Care::Settings | Care::Providers)) = care
+        if let Some(care @ (Care::Settings | Care::Providers | Care::Integrations | Care::MakesWorktree)) = care
             && status.is_success()
         {
             let list = Limited::new(answered.into_body(), LARGE).collect().await;
             let list = list.map_err(|problem| gone(problem.to_string()))?.to_bytes();
+            if care == Care::MakesWorktree {
+                // The session that comes next is made in there.
+                let made = calls::made_worktree(&list).ok_or_else(|| gone("its answer names no folder".into()))?;
+                self.harness.learn(made);
+                return Ok(data(status, "application/json", Content::Whole(Full::new(list))));
+            }
             let reduced = calls::reduced(care, &list).ok_or_else(|| gone("its answer isn't a list".into()))?;
             return Ok(data(status, "application/json", Content::Whole(Full::new(reduced.into()))));
         }
