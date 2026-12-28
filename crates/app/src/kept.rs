@@ -577,8 +577,12 @@ pub mod tests {
     #[test]
     fn many_windows_at_once_lose_nothing() {
         let folder = nowhere();
+        // All of them know of nothing at first. One that starts later would have read what another wrote, and take it
+        // out again by keeping only its own.
+        let all_read = std::sync::Barrier::new(4);
         let write = |window: u32| {
             let mut kept = Kept::read(folder.clone()).unwrap();
+            all_read.wait();
             let drafts = |last: u32| (0..=last).map(|at| (format!("ses_{window}_{at}"), json!(at))).collect();
             (0..20).for_each(|last| kept.keep("text-box", Value::Object(drafts(last))).unwrap());
         };
