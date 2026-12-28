@@ -425,7 +425,7 @@ impl Service {
         });
         let parts = self.problems.iter().map(|(part, words)| (about(part), words.clone()));
         let asked = asked.map(|words| (About::Held, words.clone()));
-        let letters = lost.cloned().chain(unclear).chain(unlisted).map(|words| (About::Agents, words));
+        let letters = lost.cloned().chain(unclear).chain(unlisted).map(|words| (About::Letters, words));
         parts.chain(asked).chain(letters).map(|(about, words)| Problem { about, words }).collect()
     }
 
@@ -1902,7 +1902,7 @@ fn in_both_ways(problems: Vec<Problem>) -> [Told; 2] {
 fn about(part: &str) -> About {
     match part {
         "harness" => About::Agents,
-        TRACKER | "tracker" | "record" => About::Tracker,
+        TRACKER | "tracker" => About::Tracker,
         "desktop" => About::Notifications,
         "sounds" => About::Sounds,
         "awake" => About::Sleep,

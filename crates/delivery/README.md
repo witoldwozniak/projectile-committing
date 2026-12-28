@@ -137,7 +137,7 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - Every ten seconds comes the line `"alive"`, from the same place that decides everything. After 30 seconds without any line
   `Connection` takes the program for hanging and ends, as when the program is gone. Nobody who uses it sees that line.
 - `problems` has a sentence for each thing that is wrong, and `wrong` right after it the same with what it is `about`:
-  `agents`, `tracker`, `held`, `notifications`, `sounds`, `sleep` or `other`. A window that knows `wrong` leaves out `problems`.
+  `agents`, `tracker`, `letters`, `held`, `notifications`, `sounds`, `sleep` or `other`. A window that knows `wrong` leaves out `problems`.
 - `rests` says that nothing that can wait should be looked for. `versions` and `limits` are what was found last.
 - The program for voice says `talks` while the user or an agent talks. When its connection ends, nobody does.
 

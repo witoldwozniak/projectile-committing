@@ -72,10 +72,12 @@ pub struct Problem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum About {
-    /// OpenCode can't be reached, or a letter didn't get through or waits.
+    /// OpenCode can't be reached, so nothing gets to an agent.
     Agents,
-    /// The tracker doesn't run or can't be reached, or one of its records can't be read.
+    /// The tracker doesn't run or can't be reached, so nothing that is done with a message is heard of.
     Tracker,
+    /// Single letters that were lost, wait, or have no clear answer. The words say which.
+    Letters,
     /// Agents that started each other too often wait for the user. The note with the same words has the buttons.
     Held,
     /// The desktop's notifications.

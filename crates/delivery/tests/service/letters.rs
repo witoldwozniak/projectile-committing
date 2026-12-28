@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use delivery::tracker::News;
-use delivery::windows::Told;
+use delivery::windows::{About, Problem, Told};
 use serde_json::json;
 use types::tracker::{
     Address, Author, Content, Edit, Forward, Post, Project, ProjectState, Reaction, Record, Reply, RuleState,
@@ -326,6 +326,8 @@ fn a_letter_that_is_given_up_is_said_whatever_the_settings_are() {
         let did = world.done();
         let words = "A reaction didn't reach the agent of \"Title of ses_a\": it can't";
         assert!(did.contains(&Did::Told(1, Told::Problems(vec![words.into()]))), "{did:?}");
+        let wrong = Problem { about: About::Letters, words: words.into() };
+        assert!(did.contains(&Did::Told(1, Told::Wrong(vec![wrong]))), "{did:?}");
         let events = |did: &[Did]| -> Vec<(String, String)> {
             let saved = did.iter().filter_map(|did| match did {
                 Did::Saved(id, Content::Event(event)) => Some((id.clone(), event.text.clone())),

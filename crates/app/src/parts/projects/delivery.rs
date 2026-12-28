@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use delivery::notices::{Kind, Notice, Opens};
-use delivery::windows::{Connection, Said, Told};
+use delivery::windows::{About, Connection, Problem, Said, Told};
 use host::{Host as _, Place};
 use look::Mark;
 use projects::{Choice, Note};
@@ -55,7 +55,7 @@ pub struct Link {
     /// It told what it had found before this window came. What it tells of versions after that is new.
     told_versions: bool,
     /// What is wrong with that program, in its own words.
-    problems: Vec<String>,
+    problems: Vec<Problem>,
     /// Nothing is heard of it, and why.
     away: Option<String>,
 }
@@ -72,8 +72,8 @@ impl Link {
     }
 
     #[cfg(test)]
-    pub fn has(&mut self, problems: &[&str]) {
-        self.problems = problems.iter().map(|&problem| problem.into()).collect();
+    pub fn has(&mut self, problems: &[(About, &str)]) {
+        self.problems = problems.iter().map(|&(about, words)| Problem { about, words: words.into() }).collect();
     }
 
     fn say(&self, said: Said) {
@@ -256,27 +256,13 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
         }
         // The window reads them itself, more often, and says from when they are.
         News::Told(Told::Limits(_)) => {}
-        News::Told(Told::Problems(problems)) => {
+        // The same without what each is about.
+        News::Told(Told::Problems(_)) => {}
+        News::Told(Told::Wrong(problems)) => {
             // What it said before the versions was what it had found before.
             s.projects.delivery.told_versions = true;
             s.projects.delivery.problems = problems;
         }
-    }
-}
-
-/// What a problem of that program is about.
-enum About {
-    /// It can't reach what it needs to pass something on to an agent.
-    Letters,
-    /// Anything else, such as the sounds. What it couldn't pass on says so itself.
-    Itself,
-}
-
-impl About {
-    /// It tells its problems as sentences only. These two begin like that, in the adapter and in `crates/delivery`.
-    fn of(problem: &str) -> About {
-        let lost = ["Not connected to ", "The tracker "].iter().any(|start| problem.starts_with(start));
-        if lost { About::Letters } else { About::Itself }
     }
 }
 
@@ -290,17 +276,17 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
              the program that delivers it {why}."
         )
     });
-    // Its words about the tracker all begin like that.
-    let same = |problem: &&String| {
-        s.store.offline.as_ref() == Some(problem) || no_tracker && problem.starts_with("The tracker ")
+    let same = |problem: &&Problem| {
+        s.store.offline.as_ref() == Some(&problem.words) || no_tracker && problem.about == About::Tracker
     };
     let problems = link.problems.iter().filter(|problem| !same(problem));
-    let words = |problem: &String| {
-        let about = match About::of(problem) {
-            About::Letters => "Reactions and replies may not reach the agents. ",
-            About::Itself => "",
+    let words = |problem: &Problem| {
+        // What it couldn't pass on says so itself.
+        let about = match problem.about {
+            About::Agents | About::Tracker => "Reactions and replies may not reach the agents. ",
+            _ => "",
         };
-        format!("{about}The program that delivers to agents says: {problem}")
+        format!("{about}The program that delivers to agents says: {}", problem.words)
     };
     away.into_iter().chain(problems.map(words)).collect()
 }
