@@ -1561,7 +1561,7 @@ fn the_whole_of_a_large_change_can_be_read_while_it_waits() {
     assert_eq!(refused(&mut live, "other.md"), "This request doesn't change other.md.");
     live.carry_out(Command::Answer { request: request.clone(), answer: types::Answer::Reject });
     live.until("the end of the request", |live| live.store.requests().is_empty());
-    assert!(refused(&mut live, "README.md").contains("doesn't wait"));
+    assert!(refused(&mut live, "README.md").contains("isn't waiting any more"));
 }
 
 /// The `patch` tool, which OpenCode gives to some models only, lists a file once for each part of its patch.

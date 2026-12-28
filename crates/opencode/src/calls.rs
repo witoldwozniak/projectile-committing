@@ -1312,7 +1312,7 @@ mod tests {
             (200, true, &one, Ok("@@ -0,0 +1 @@\n+a\n")),
             (200, true, &both, Ok("@@ -0,0 +1 @@\n+a\n@@ -9,0 +9 @@\n+evil\n")),
             (200, true, &unsaid, Err("doesn't say what would change")),
-            (200, false, &one, Err("doesn't wait")),
+            (200, false, &one, Err("isn't waiting any more, or isn't known here")),
             (500, true, &one, Err("")),
         ] {
             let row = json!([{"id": "p", "metadata": {"files": files}}]);

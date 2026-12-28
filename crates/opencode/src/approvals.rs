@@ -1,6 +1,7 @@
 //! What an approval is really about. OpenCode's client hands on only a part of it: a command without the folder it runs in
 //! and what stands around it, a file without its change. The rest is read here, before the window hears of the approval.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::async_task::sleep_async;
@@ -25,7 +26,7 @@ const TRY_LATER: Duration = Duration::from_secs(2);
 const SHOWN: usize = 200_000;
 
 /// Said when a change can't be read.
-pub const GONE: &str = "This request doesn't wait for an answer here, so its change can't be read.";
+pub const GONE: &str = "This request isn't waiting any more, or isn't known here, so its change can't be read.";
 
 /// What OpenCode's client leaves out.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -161,8 +162,17 @@ fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
 /// Shortens what `step` would change in files where that is too large. Returns the files. Only what goes into files: what is
 /// to be run stands there whole, however long it is.
 fn cut(step: &mut Step) -> Vec<String> {
-    let long = step.changes.iter_mut().filter_map(|change| Some((&change.path, change.patch.as_mut()?)));
-    let mut files: Vec<String> = long.filter_map(|(path, patch)| shorten(patch).then(|| path.clone())).collect();
+    let mut files: Vec<String> = Vec::new();
+    // A file can stand there several times, once for each part of a patch.
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for change in &mut step.changes {
+        let Some(patch) = &mut change.patch else { continue };
+        let left = left.entry(&change.path).or_insert(SHOWN);
+        if shorten(patch, *left) && !files.contains(&change.path) {
+            files.push(change.path.clone());
+        }
+        *left -= patch.len();
+    }
     // The agent's words hold the new text once more.
     if EDITS.contains(&step.tool.as_str()) && shorten_all(&mut step.input) && files.is_empty() {
         files.extend(step.changes.iter().map(|change| change.path.clone()));
@@ -176,19 +186,19 @@ fn cut(step: &mut Step) -> Vec<String> {
 /// Shortens every text in `value` that is too large. Returns whether there was any.
 fn shorten_all(value: &mut Value) -> bool {
     match value {
-        Value::String(text) => shorten(text),
+        Value::String(text) => shorten(text, SHOWN),
         Value::Array(all) => all.iter_mut().fold(false, |any, value| shorten_all(value) | any),
         Value::Object(all) => all.values_mut().fold(false, |any, value| shorten_all(value) | any),
         _ => false,
     }
 }
 
-/// Cuts `text` at the end of a line when it is too large. Returns whether it was.
-fn shorten(text: &mut String) -> bool {
-    if text.len() <= SHOWN {
+/// Cuts `text` at the end of a line when it has more than `most` bytes. Returns whether it had.
+fn shorten(text: &mut String, most: usize) -> bool {
+    if text.len() <= most {
         return false;
     }
-    let end = text.floor_char_boundary(SHOWN);
+    let end = text.floor_char_boundary(most);
     text.truncate(text[..end].rfind('\n').map_or(end, |line| line + 1));
     true
 }
@@ -259,6 +269,14 @@ mod tests {
         let mut both = Step { changes: vec![change("sub/new.md", large.clone())], ..write };
         both.input = input;
         assert_eq!(cut(&mut both), ["sub/new.md"], "once");
+        // A patch can change one file in several parts, which count together.
+        let half = "+żółw\n".repeat(SHOWN / 12);
+        let parts = ["a", "b", "a", "a"].map(|path| change(path, half.clone()));
+        let mut patch = Step { changes: parts.into(), ..Step::default() };
+        assert_eq!(cut(&mut patch), ["a"], "once");
+        let sizes: Vec<usize> = patch.changes.iter().map(|change| change.patch.as_ref().unwrap().len()).collect();
+        assert_eq!((sizes[0], sizes[1]), (half.len(), half.len()));
+        assert!(sizes[0] + sizes[2] + sizes[3] <= SHOWN && sizes[2] > 0, "{sizes:?}");
         let run = json!({"command": large});
         let mut shell = Step { tool: "shell".into(), input: run.clone(), ..Step::default() };
         assert_eq!((cut(&mut shell).len(), shell.input), (0, run));
