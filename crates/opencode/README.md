@@ -95,8 +95,11 @@ What to know about the rest:
   a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its own agent. The
   adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be faster: **a
   first call can slip through, and with no window open an agent that may only read can write for its whole run.** While
-  no window is open, nothing brings the rules of any session up to date either. The plugin closes all of that. While a
-  session has full access on a server without the plugin, `Trouble` says so.
+  no window is open, nothing brings the rules of any session up to date either. **A session that an agent makes with
+  OpenCode's own tool `opencode.session.create` isn't held to its agent's denials, even with a window open:** it gets the
+  rules of who made it, but no mode, so the adapter leaves it alone and the window shows none. The plugin should close all
+  of that; for a session made this way nobody has tried it yet.
+  While a session has full access on a server without the plugin, `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
   adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
   that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,
