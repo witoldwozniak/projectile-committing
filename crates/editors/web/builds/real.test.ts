@@ -26,6 +26,8 @@ test("a new build is made, changed by both, and opens again as it was", async ()
     await it.page.keyboard.press("Tab")
   }
   await until(() => String(it.json()[0].location) === "0.123456,2,3", "all three are on disk")
+  await it.page.click("[data-do=undo]")
+  await until(() => String(it.json()[0].location) === "0.123456,2,1", "the last one is taken back")
   // The agent saves it with its own Baku.
   it.write(it.text().replace("Sun", "Moon"))
   await it.page.locator("li", { hasText: "Moon" }).waitFor()

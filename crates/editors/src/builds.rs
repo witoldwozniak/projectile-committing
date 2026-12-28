@@ -68,12 +68,23 @@ impl Answers for Build {
     }
 }
 
+/// The version of Baku that was shown to run nothing that a build carries: see "Baku" in README.md. Another one may.
+const CHECKED: &str = "0.7.5";
 /// A picture without a graphics card takes seconds. Beyond this, something hangs.
 const LONGEST: Duration = Duration::from_secs(120);
 /// The most points on one side of a picture.
 const LARGEST: u32 = 2048;
 /// How finely a picture without a graphics card is drawn.
 const SAMPLES: &str = "8";
+
+/// How many versions are kept to go back to, and how large all of them may be together.
+const MOST_VERSIONS: usize = 10;
+const LARGEST_VERSIONS: u64 = 1 << 30;
+/// The numbers that say how an object stands, as the page has them and as Baku does.
+const PLACED: [&str; 3] = ["location", "rotation", "scale"];
+const PLACED_THERE: [&str; 3] = ["location", "rotation_euler", "scale"];
+/// Why something is tried again, and refused when that doesn't help.
+const OTHER: &str = "Baku has another scene open than this build, so nothing was changed.";
 
 /// What a new build holds.
 const FIRST: &str = "bpy.ops.mesh.primitive_cube_add({size: 2, location: [0, 0, 1]});
@@ -129,6 +140,20 @@ pub struct Change {
     pub remove: bool,
 }
 
+impl Change {
+    /// Whether `now` stands where `was` did, but for what this changes.
+    fn is_done(&self, was: &Value, now: &Value) -> bool {
+        let asked = [self.location, self.rotation, self.scale];
+        PLACED.iter().zip(asked).all(|(part, asked)| {
+            let mut wanted = was[part].clone();
+            for (axis, number) in asked.into_iter().flatten().enumerate() {
+                number.into_iter().for_each(|number| wanted[axis] = json!(number));
+            }
+            same(&wanted, &now[part])
+        })
+    }
+}
+
 /// What the page can ask for.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case")]
@@ -146,6 +171,10 @@ pub enum Ask {
         change: Change,
         stamp: String,
     },
+    /// Takes the user's last change back.
+    Undo {
+        stamp: String,
+    },
 }
 
 /// A build that is shown.
@@ -157,14 +186,46 @@ pub struct Build {
     stamp: Option<String>,
     /// Baku has no graphics card.
     slow: bool,
-    /// The objects as they were last seen.
+    /// Baku's version, and whether the user has heard that it isn't the one that was checked.
+    version: String,
+    warned: bool,
+    /// The objects as they were last seen, and the stamp of the file that has them.
     known: Vec<Value>,
+    known_at: String,
     touched: Vec<Touched>,
     /// The file as the user last left it.
     mine: Option<Folder>,
+    /// The file as it was before each of the user's last changes.
+    versions: Vec<Version>,
+}
+
+struct Version {
+    folder: Folder,
+    size: u64,
+    touched: Vec<Touched>,
+    /// Its stamp, and that of the file that the change made of it.
+    from: String,
+    led_to: String,
+}
+
+/// Whether both are lists of the same numbers. Baku keeps them with fewer digits than it is given.
+fn same(a: &Value, b: &Value) -> bool {
+    let numbers = |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>();
+    let (a, b) = (numbers(a), numbers(b));
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(1.0))
+}
+
+fn is_same_thing(a: &Value, b: &Value) -> bool {
+    a["name"] == b["name"] && a["type"] == b["type"]
+}
+
+/// Whether both have the same objects, wherever those stand: an object can follow another one.
+fn same_things(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().all(|one| b.iter().any(|other| is_same_thing(one, other)))
 }
 
 /// An object that the user changed: what it was before the first change, and is since the last. `None`: it was removed.
+#[derive(Clone)]
 struct Touched {
     before: Value,
     after: Option<Value>,
@@ -179,15 +240,7 @@ impl Touched {
         let Some(one) = named(after) else {
             return after["name"] != self.before["name"] && named(&self.before).is_some();
         };
-        // Baku keeps numbers with fewer digits than it is given.
-        let same = |a: &Value, b: &Value| {
-            let numbers =
-                |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>();
-            let (a, b) = (numbers(a), numbers(b));
-            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(1.0))
-        };
-        let mut parts = ["location", "rotation", "scale"].into_iter();
-        parts.any(|part| !same(&self.before[part], &after[part]) && same(&self.before[part], &one[part]))
+        PLACED.iter().any(|part| !same(&self.before[part], &after[part]) && same(&self.before[part], &one[part]))
     }
 }
 
@@ -205,9 +258,13 @@ impl Build {
             path,
             stamp: None,
             slow: false,
+            version: String::new(),
+            warned: false,
             known: Vec::new(),
+            known_at: String::new(),
             touched: Vec::new(),
             mine: None,
+            versions: Vec::new(),
         }
     }
 
@@ -218,7 +275,10 @@ impl Build {
         }
         self.run("session.reset", &[])?;
         self.run("script.run", &["--code", FIRST])?;
-        self.save(None)
+        replace(&self.path, None, |beside| {
+            self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).map(drop)
+        })
+        .map(drop)
     }
 
     /// Answers the page. A picture can take seconds, so it is not for the thread that draws.
@@ -227,7 +287,11 @@ impl Build {
         let first = self.try_answer(ask);
         if first.as_ref().is_err_and(|(lost, _)| *lost) {
             self.stamp = None;
-            return self.try_answer(ask).map_err(|(_, why)| why);
+            return self.try_answer(ask).map_err(|(lost, why)| match ask {
+                // It didn't help, so what the user did would be gone with the page.
+                Ask::Change { change, .. } if lost => format!("{why} {}", self.keep_words(change)),
+                _ => why,
+            });
         }
         first.map_err(|(_, why)| why)
     }
@@ -235,59 +299,154 @@ impl Build {
     fn try_answer(&mut self, ask: &Ask) -> Result<Value, (bool, String)> {
         let fresh = |why: String| (false, why);
         let now = stamp(&self.path).map_err(fresh)?;
-        if let Ask::Change { stamp, .. } = ask
+        if let Ask::Change { stamp, .. } | Ask::Undo { stamp } = ask
             && *stamp != now
         {
             return Err(fresh(
                 "Somebody else saved this build meanwhile. Look at it as it is now, and try again.".into(),
             ));
         }
+        if let Ask::Undo { .. } = ask {
+            self.undo(&now).map_err(fresh)?;
+            return self.try_answer(&Ask::Open);
+        }
         if self.stamp.as_ref() != Some(&now) {
             // What the file carries never runs: no scripts, and no drivers in Python.
             self.run("session.open", &["--path", &self.path.to_string_lossy(), "--run_scripts", "false"])
                 .map_err(fresh)?;
+            let about = self.still_open().map_err(|why| (true, why))?;
+            self.version = about["build"]["version"].as_str().unwrap_or("in an unknown version").to_owned();
+            let objects = self.objects()?;
+            if self.known_at != now {
+                (self.known, self.known_at) = (objects, now.clone());
+            } else if !same_things(&objects, &self.known) {
+                // The same file has the same objects as the last time.
+                return Err((true, OTHER.into()));
+            }
             self.stamp = Some(now.clone());
         }
         match ask {
             Ask::Open => {
-                let mut answer = self.objects(&now)?;
-                self.known = answer["objects"].as_array().cloned().unwrap_or_default();
-                if let Some(words) = self.rescue() {
-                    answer["lost"] = json!(words);
+                let objects = self.objects()?;
+                if !same_things(&objects, &self.known) {
+                    return Err((true, OTHER.into()));
+                }
+                self.known = objects;
+                let mut answer = self.shown(&now);
+                let said: Vec<_> = self.rescue().into_iter().chain(self.warn()).collect();
+                if !said.is_empty() {
+                    answer["say"] = json!(said.join(" "));
                 }
                 Ok(answer)
             }
             Ask::Picture { view, light, width, height } => self.picture(view, *light, (*width, *height), &now),
-            Ask::Change { change: asked, .. } => {
-                let change = serde_json::to_string(asked).expect("a change can be written");
-                // JSON is JavaScript too, so no text of the user can become a part of the program.
-                let ran = self.run("script.run", &["--code", &format!("const change = {change};\n{CHANGE}")]);
-                if let Err(why) = ran.and_then(|_| self.save(Some(&now))) {
+            Ask::Change { change, .. } => match self.change(change, &now) {
+                Ok(new) => Ok(self.shown(&new)),
+                Err(why) => {
+                    // Nothing was written. A session that ended meanwhile can be opened again for another try.
+                    let lost = why == OTHER || self.still_open().is_err();
                     // The session may have what the file hasn't, so the file is opened anew.
                     self.stamp = None;
-                    return Err(fresh(why));
+                    Err((lost, why))
                 }
-                let now = self.stamp.clone().expect("it was just saved");
-                match self.objects(&now) {
-                    Ok(answer) => {
-                        self.remember(asked, &answer);
-                        Ok(answer)
-                    }
-                    // It is saved. Doing it again would be refused.
-                    Err((true, _)) => {
-                        self.stamp = None;
-                        self.try_answer(&Ask::Open)
-                    }
-                    Err(why) => Err(why),
-                }
-            }
+            },
+            Ask::Undo { .. } => unreachable!("it was done above"),
         }
     }
 
-    /// The user's `change` was saved, and led to `answer`.
-    fn remember(&mut self, change: &Change, answer: &Value) {
+    /// What the page gets about the file with the stamp `stamp`, whose objects are known.
+    fn shown(&self, stamp: &str) -> Value {
+        let undo = self.versions.last().is_some_and(|version| version.led_to == stamp);
+        json!({ "objects": self.known, "stamp": stamp, "undo": undo })
+    }
+
+    /// Changes the file with the stamp `now`, and returns its new one. When this fails, the file is as it was.
+    ///
+    /// The session has to have this file and no other scene, which is looked at in two ways: what it says is open, and
+    /// whether the objects are those that were read from the file.
+    fn change(&mut self, change: &Change, now: &str) -> Result<String, String> {
+        let before = self.objects().map_err(|(_, why)| why)?;
+        let one = |all: &[Value]| all.iter().find(|one| one["name"] == *change.object).cloned();
+        let at_its_place = match (one(&before), one(&self.known)) {
+            (Some(now), Some(known)) => PLACED.iter().all(|part| same(&now[part], &known[part])),
+            (now, known) => now.is_none() && known.is_none(),
+        };
+        if !same_things(&before, &self.known) || !at_its_place {
+            return Err(OTHER.into());
+        }
+        // JSON is JavaScript too, so no text of the user can become a part of the program.
+        let words = serde_json::to_string(change).expect("a change can be written");
+        self.run("script.run", &["--code", &format!("const change = {words};\n{CHANGE}")])?;
+        let version = self.version(now)?;
+        let others: Vec<_> = before.iter().filter(|one| one["name"] != *change.object).cloned().collect();
+        let mut after = Vec::new();
+        let new = replace(&self.path, Some(now), |beside| {
+            self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"])?;
+            after = self.objects().map_err(|(_, why)| why)?;
+            // Everything else is still there, nothing came, and what was changed is as it was asked for.
+            let mut rest = after.clone();
+            let all_there = others.iter().all(|other| {
+                let at = rest.iter().position(|one| is_same_thing(one, other));
+                at.map(|at| rest.remove(at)).is_some()
+            });
+            let as_asked = match (&rest[..], one(&before)) {
+                ([], _) => change.remove,
+                ([now], Some(was)) => !change.remove && change.is_done(&was, now),
+                _ => false,
+            };
+            if all_there && as_asked { Ok(()) } else { Err(OTHER.into()) }
+        })?;
+        (self.stamp, self.known_at) = (Some(new.clone()), new.clone());
+        self.versions.push(Version { led_to: new.clone(), ..version });
+        self.forget_versions();
+        self.remember(change, after);
+        Ok(new)
+    }
+
+    /// The file with the stamp `now`, kept for [`Self::undo`].
+    fn version(&self, now: &str) -> Result<Version, String> {
+        let odd = |why: String| format!("The build as it is now couldn't be kept, so nothing was changed: {why}");
+        let folder = Folder::new().map_err(odd)?;
+        let size = std::fs::copy(&self.path, folder.0.join("before")).map_err(|error| odd(error.to_string()))?;
+        if stamp(&self.path)? != now {
+            return Err("Somebody else changed this file meanwhile, so your change was left out.".to_owned());
+        }
+        Ok(Version { folder, size, touched: self.touched.clone(), from: now.to_owned(), led_to: String::new() })
+    }
+
+    /// Lets go of the oldest when there are many or large ones. The last one always stays.
+    fn forget_versions(&mut self) {
+        let size = |all: &[Version]| all.iter().map(|one| one.size).sum::<u64>();
+        while self.versions.len() > 1
+            && (self.versions.len() > MOST_VERSIONS || size(&self.versions) > LARGEST_VERSIONS)
+        {
+            self.versions.remove(0);
+        }
+    }
+
+    /// Puts the file back as it was before the user's last change, unless somebody saved it since.
+    fn undo(&mut self, now: &str) -> Result<(), String> {
+        let last = self.versions.last().filter(|version| version.led_to == now);
+        let last = last.ok_or("There is nothing of yours to undo in this build as it is now.")?;
+        let new = replace(&self.path, Some(now), |beside| {
+            std::fs::copy(last.folder.0.join("before"), beside).map(drop).map_err(|error| error.to_string())
+        })?;
+        let last = self.versions.pop().expect("it was there");
+        (self.touched, self.stamp) = (last.touched, None);
+        self.mine = self.copied();
+        // The one before that may have led to the file which is there again. If somebody saved it between the two, going
+        // back further would take that away.
+        match self.versions.last_mut().filter(|earlier| earlier.led_to == last.from) {
+            Some(earlier) => earlier.led_to = new,
+            None => self.versions.clear(),
+        }
+        Ok(())
+    }
+
+    /// The user's `change` was saved, and led to `objects`.
+    fn remember(&mut self, change: &Change, objects: Vec<Value>) {
         let before = self.known.iter().find(|one| one["name"] == *change.object).cloned();
-        self.known = answer["objects"].as_array().cloned().unwrap_or_default();
+        self.known = objects;
         let name = change.name.as_ref().unwrap_or(&change.object);
         let after = self.known.iter().find(|one| one["name"] == **name).cloned();
         let again =
@@ -297,8 +456,12 @@ impl Build {
             (None, Some(before)) => self.touched.push(Touched { before, after }),
             (None, None) => {}
         }
-        // Without a copy there is nothing to rescue, and the change itself is saved.
-        self.mine = Folder::new().ok().filter(|folder| std::fs::copy(&self.path, folder.0.join("mine")).is_ok());
+        self.mine = self.copied();
+    }
+
+    /// The file as it is now. Without a copy there is nothing to rescue, and the change itself is saved.
+    fn copied(&self) -> Option<Folder> {
+        Folder::new().ok().filter(|folder| std::fs::copy(&self.path, folder.0.join("mine")).is_ok())
     }
 
     /// Keeps the user's build beside the file when somebody saved one without their changes. Returns what to say.
@@ -309,46 +472,76 @@ impl Build {
         }
         self.touched.clear();
         let mine = self.mine.take()?;
-        let name = self.path.file_stem()?.to_string_lossy().into_owned();
-        for number in 1.. {
-            let number = if number == 1 { String::new() } else { format!(" {number}") };
-            let kept = self.path.with_file_name(format!("{name} (yours{number}).blend"));
-            if kept.exists() {
-                continue;
-            }
-            let written = replace(&kept, None, |beside| {
-                std::fs::copy(mine.0.join("mine"), beside).map(drop).map_err(|error| error.to_string())
-            });
-            let gone = "Somebody saved this build over your changes, probably from an older version.";
-            return Some(match written {
-                Ok(_) => format!("{gone} Your version is kept as {}.", kept.file_name()?.to_string_lossy()),
-                Err(why) => format!("{gone} Your version couldn't be kept: {why}"),
-            });
-        }
-        unreachable!("there is always another number")
+        let written = self.beside("yours", "blend", |beside| std::fs::copy(mine.0.join("mine"), beside).map(drop));
+        let gone = "Somebody saved this build over your changes, probably from an older version.";
+        Some(match written {
+            Ok(name) => format!("{gone} Your version is kept as {name}."),
+            Err(why) => format!("{gone} Your version couldn't be kept: {why}"),
+        })
     }
 
-    fn objects(&self, stamp: &str) -> Result<Value, (bool, String)> {
-        // A session that was lost starts again without anything in it, and so with another file.
-        let about = self.run("session.info", &[]).map_err(|why| (true, why))?;
-        if about["path"].as_str().is_some_and(|open| Path::new(open) != self.path) {
-            return Err((true, "Baku was started again.".into()));
+    /// Keeps a change that couldn't be made as words beside the file. Returns what to say.
+    fn keep_words(&self, change: &Change) -> String {
+        let words = serde_json::to_string_pretty(change).expect("a change can be written");
+        let words =
+            format!("This change to {} couldn't be saved. Angles are in radians.\n{words}\n", self.path.display());
+        match self.beside("your change", "txt", |beside| std::fs::write(beside, words)) {
+            Ok(name) => format!("What you wanted to change is kept in {name}."),
+            Err(why) => format!("What you wanted to change couldn't be kept either: {why}"),
         }
+    }
+
+    /// Makes a file beside the build, such as "chair (yours).blend", and returns its name.
+    fn beside(
+        &self,
+        what: &str,
+        ending: &str,
+        write: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<String, String> {
+        let name = self.path.file_stem().ok_or("This file has no name.")?.to_string_lossy();
+        let mut names = (1..).map(|number| match number {
+            1 => format!("{name} ({what}).{ending}"),
+            _ => format!("{name} ({what} {number}).{ending}"),
+        });
+        let free = names.find(|name| !self.path.with_file_name(name).exists()).expect("there is always another number");
+        replace(&self.path.with_file_name(&free), None, |beside| write(beside).map_err(|error| error.to_string()))?;
+        Ok(free)
+    }
+
+    /// What to say about another Baku than the one that was checked. Said once while the build is open.
+    fn warn(&mut self) -> Option<String> {
+        if self.version == CHECKED || std::mem::replace(&mut self.warned, true) {
+            return None;
+        }
+        Some(format!(
+            "This is Baku {}. That it runs nothing hidden in a build was checked only with {CHECKED}, so open only builds \
+             that you trust.",
+            self.version
+        ))
+    }
+
+    /// The objects that the session has, as the page gets them.
+    fn objects(&self) -> Result<Vec<Value>, (bool, String)> {
         let all =
             self.run("scene.inspect", &["--detail", "true", "--include_bounds", "true"]).map_err(|why| (true, why))?;
+        self.still_open().map_err(|why| (true, why))?;
         let objects =
             all["objects"].as_array().ok_or((false, "Baku didn't say which objects there are.".to_owned()))?;
-        let objects: Vec<_> = objects
-            .iter()
-            .map(|one| {
-                json!({
-                    "name": one["name"], "type": one["type"], "location": one["location"],
-                    "rotation": one["rotation_euler"], "scale": one["scale"],
-                    "bounds": one["world_bbox"], "hidden": one["hide_render"],
-                })
-            })
-            .collect();
-        Ok(json!({ "objects": objects, "stamp": stamp }))
+        let objects = objects.iter().map(|one| {
+            // Whoever compares them has to be able to rely on it.
+            if !one["name"].is_string()
+                || !one["type"].is_string()
+                || PLACED_THERE.iter().any(|part| !one[part].is_array())
+            {
+                return Err((false, "Baku said something odd about the objects.".to_owned()));
+            }
+            Ok(json!({
+                "name": one["name"], "type": one["type"], "location": one["location"],
+                "rotation": one["rotation_euler"], "scale": one["scale"],
+                "bounds": one["world_bbox"], "hidden": one["hide_render"],
+            }))
+        });
+        objects.collect()
     }
 
     fn picture(&mut self, view: &View, light: Light, size: (u32, u32), stamp: &str) -> Result<Value, (bool, String)> {
@@ -370,21 +563,33 @@ impl Build {
         if self.slow {
             self.run("render.frame", &[&same[..], &slow].concat()).map_err(|why| (true, why))?;
         }
+        self.still_open().map_err(|why| (true, why))?;
         let bytes = std::fs::read(&picture).map_err(|error| (false, format!("Baku made no picture: {error}")))?;
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(json!({ "picture": format!("data:image/png;base64,{data}"), "slow": self.slow, "stamp": stamp }))
     }
 
-    /// Writes what the session has in place of the file, which still has to be the one with the stamp `from`.
-    fn save(&mut self, from: Option<&str>) -> Result<(), String> {
-        let new = replace(&self.path, from, |beside| {
-            self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).map(drop)
-        })?;
-        self.stamp = from.map(|_| new);
-        Ok(())
+    /// Fails when the session doesn't have the file. Sessions end by themselves, and the next call starts one with a scene of
+    /// Baku's own, which must never be taken for the user's build. So this is asked after something was done, and before
+    /// that is shown or saved.
+    fn still_open(&self) -> Result<Value, String> {
+        let about = self.run("session.info", &[])?;
+        match about["filepath"].as_str() {
+            Some(open) if open == self.path.to_string_lossy() => Ok(about),
+            _ => Err("Baku was started again.".into()),
+        }
     }
 
     fn run(&self, command: &str, arguments: &[&str]) -> Result<Value, String> {
+        let said = self.said(command, arguments)?;
+        match said["error"]["message"].as_str() {
+            Some(why) => Err(why.rsplit("Error: ").next().unwrap_or(why).trim().to_owned()),
+            None => Ok(said),
+        }
+    }
+
+    /// What Baku answers, whether it did it or not.
+    fn said(&self, command: &str, arguments: &[&str]) -> Result<Value, String> {
         let mut child = Command::new(&self.program)
             .args(["--session", &self.session, command])
             .args(arguments)
@@ -411,12 +616,7 @@ impl Build {
         }
         let (out, errors) = (out.end(), errors.end());
         let said = if out.trim().is_empty() { errors } else { out };
-        let said: Value =
-            serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))?;
-        match said["error"]["message"].as_str() {
-            Some(why) => Err(why.rsplit("Error: ").next().unwrap_or(why).to_owned()),
-            None => Ok(said),
-        }
+        serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))
     }
 }
 

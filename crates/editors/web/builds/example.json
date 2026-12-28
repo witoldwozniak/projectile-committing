@@ -11,11 +11,12 @@
                 "bounds": { "min": [-1, -1, 0], "max": [1, 1, 2] }, "hidden": false
               },
               {
-                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
                 "bounds": null, "hidden": false
               }
             ],
-            "stamp": "1"
+            "stamp": "1",
+            "undo": false
           }
         }
       ],
@@ -34,11 +35,12 @@
                 "bounds": { "min": [-1, -1, 0], "max": [1, 1, 2] }, "hidden": false
               },
               {
-                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
                 "bounds": null, "hidden": false
               }
             ],
-            "stamp": "2"
+            "stamp": "2",
+            "undo": true
           }
         }
       ],
@@ -57,11 +59,12 @@
                 "bounds": { "min": [-1, -1, 2.5], "max": [1, 1, 4.5] }, "hidden": false
               },
               {
-                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
                 "bounds": null, "hidden": false
               }
             ],
-            "stamp": "3"
+            "stamp": "3",
+            "undo": true
           }
         }
       ]
