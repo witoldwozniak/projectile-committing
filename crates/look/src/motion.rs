@@ -9,6 +9,11 @@
 
 use rune::{Beat, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
 
+// What the user clicks has to be what they saw.
+
+/// A click this soon after something appeared or moved was meant for what stood there before it.
+pub const TOO_SOON: std::time::Duration = std::time::Duration::from_millis(500);
+
 // What the user touches gives way. It happens all the time, so it is short and quiet.
 
 /// How far something shrinks while it is pressed, for `El::press_scale`.
