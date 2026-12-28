@@ -26,6 +26,11 @@ test("a tool that is missing, old or signed out is shown as such", async () => {
 	expect(by.protonvpn.signed_in).toBe(false)
 	// Proton Drive has no command that tells.
 	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, old: false })
+	// The shape is that of the example, which the window's tests read.
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
+	const answer = await server.look(join(server.home, "shown"))
+	expect(Object.keys(answer).sort()).toEqual(Object.keys(example).sort())
+	expect(Object.keys(answer.tools[0].installed).sort()).toEqual(Object.keys(example.tools[0].installed).sort())
 	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, old: false })
 }, LIMIT)
 
@@ -202,6 +207,8 @@ test("a recipe of the justfile and a command that is set run from the slash comm
 	await server.look(project)
 	const list = async () => (await server.call("GET", `command?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data as { name: string; description: string }[]
 	await until("the commands", async () => (await list()).some(({ name }) => name === "light"))
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
+	expect(Object.keys((await server.look(project)).commands[0]).sort()).toEqual(Object.keys(example.commands[0]).sort())
 	const mine = (await list()).filter(({ name }) => ["light", "test", "fail", "_hidden", "secret"].includes(name))
 	expect(mine.map(({ name, description }) => [name, description]).sort()).toEqual([["fail", "Mine"], ["light", "Lights all lamps"], ["test", "Runs the tests ([only…])"]])
 	server.answers.push({ said: "The user ran", turns: [{ text: "I see." }], again: true })

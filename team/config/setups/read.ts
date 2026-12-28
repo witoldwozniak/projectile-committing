@@ -28,7 +28,7 @@ export interface Script {
 
 const DEPTH = 12
 /** Words in front of a command that aren't the command. */
-const RESERVED = new Set(["!", "{", "}", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "time", "coproc", "((", "[["])
+const RESERVED = new Set(["!", "{", "}", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "time", "coproc"])
 const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v" }
 
 export function read(source: string, depth = 0): Script {
@@ -44,6 +44,8 @@ export function read(source: string, depth = 0): Script {
 	let word: Word | undefined
 	/** What the next word is, when it isn't a word of the command. */
 	let next: "target" | "input" | "delimiter" | undefined
+	/** How many `(` are open. */
+	let open = 0
 	const waiting: { delimiter: string; of: Simple }[] = []
 	let at = 0
 
@@ -75,9 +77,9 @@ export function read(source: string, depth = 0): Script {
 		simple = empty()
 	}
 	/** The text up to the bracket that closes the one before `at`, and moves behind it. */
-	const upTo = (open: string, close: string) => {
+	const upTo = (open: string, close: string, more = 0) => {
 		const from = at
-		let level = 1
+		let level = 1 + more
 		for (; at < source.length; at++) {
 			const char = source[at]!
 			if (char === "\\") at++
@@ -189,12 +191,29 @@ export function read(source: string, depth = 0): Script {
 			const sign = /^(&>>?|<<<|<<-?|<>|[<>]&|>\||>>|[<>])/.exec(source.slice(at, at + 3))![0]
 			at += sign.length
 			next = sign === "<<<" ? "input" : sign.startsWith("<<") ? "delimiter" : "target"
+		} else if (char === "(" && !word && source[at + 1] === "(") {
+			// Arithmetic, or one subshell in another. A name that isn't known is a number in the first.
+			at++
+			const inside = read(upTo("(", ")", 1), depth + 1)
+			script.commands.push(...inside.commands.filter(({ words }) => words[0]?.fixed))
+		} else if (char === "(" && word?.text.endsWith("=")) {
+			// A list for a variable. Only what is run to make it matters.
+			at++
+			for (const nested of upTo("(", ")").matchAll(/\$\((.*?)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
+			add("\0", false)
 		} else if (";&|()".includes(char)) {
-			endCommand()
+			// In `case`, what stands before a `)` that nothing opened is a pattern.
+			if (char === ")" && open === 0) {
+				word = undefined
+				simple = empty()
+			} else endCommand()
+			open = Math.max(0, open + (char === "(" ? 1 : char === ")" ? -1 : 0))
 			at++
 		} else {
 			// What the shell replaces by names of files or by several words, and a `~`, which matters to nobody here.
-			add(char, !"*?[".includes(char) && !(char === "{" && /^\{[^\s}]*(,|\.\.)/.test(source.slice(at, at + 200))))
+			// `[ -e file ]` is a command, and not the beginning of such a name.
+			const test = char === "[" && (word ? word.fixed && word.text === "[" && /^\[\s/.test(source.slice(at, at + 2)) : /^\[\[?\s/.test(source.slice(at, at + 3)))
+			add(char, (test || !"*?[".includes(char)) && !(char === "{" && /^\{[^\s}]*(,|\.\.)/.test(source.slice(at, at + 200))))
 			at++
 		}
 	}

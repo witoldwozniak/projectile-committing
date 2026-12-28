@@ -189,8 +189,18 @@ const plugin: Plugin.Plugin = {
 		/** OpenCode adds the servers and skills of its settings after the plugins, so these come in with the first question
 		 * or message, when all are there. */
 		let switched: Promise<unknown> | undefined
-		const switching = () => (switched ??= Promise.all([ctx.mcp.transform(switchServers), ctx.skill.transform(switchSkills)]))
+		const switching = () =>
+			(switched ??= Promise.all([ctx.mcp.transform(switchServers), ctx.skill.transform(switchSkills)]).then(async () => {
+				// OpenCode goes through them a moment later.
+				for (let tries = 0; !through && tries < 100; tries++) await Bun.sleep(20)
+			}))
+		let through = false
+		/** The servers of OpenCode's settings, and whether they are on there. */
+		const servers = new Map<string, boolean>()
 		const switchServers: Parameters<typeof ctx.mcp.transform>[0] = (editor) => {
+			through = true
+			servers.clear()
+			for (const [name, { disabled }] of editor.list()) servers.set(name, !disabled)
 			for (const [name, on] of Object.entries(switches("servers"))) editor.update(name, (server) => void (server.disabled = !on))
 		}
 		const switchSkills: Parameters<typeof ctx.skill.transform>[0] = (editor) => {
@@ -297,7 +307,6 @@ const plugin: Plugin.Plugin = {
 					const env = { ...process.env, ...ownPass(), ...all.variables }
 					for (const name of SERVER_ONLY) delete (env as Env)[name]
 					const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, secrets.values)))
-					const servers = (listed(await ctx.mcp.list()) as { name: string; status: { status: string } }[]).map(({ name, status }) => ({ name, on: all.servers[name] ?? status.status !== "disabled" }))
 					// One that is off isn't in OpenCode's list any more, so its name is its id.
 					const skills = new Map(Object.keys(all.skills).map((id) => [id, id]))
 					for (const { id, name } of listed(await ctx.skill.list()) as { id: string; name: string }[]) skills.set(id, name)
@@ -306,7 +315,7 @@ const plugin: Plugin.Plugin = {
 						tools,
 						envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }) } : null,
 						commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
-						servers,
+						servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 						skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
 						problems,
 					} as any

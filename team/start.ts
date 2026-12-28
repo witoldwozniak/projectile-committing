@@ -15,7 +15,7 @@ const TOKEN = "pass://Agents/command-center-github/token"
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
 /** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
  * have the program's old one. */
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas"]
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups"]
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
 const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]

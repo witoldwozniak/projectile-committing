@@ -64,7 +64,7 @@ export interface Verdict {
 }
 
 /** Programs whose words are only words: they never run them. */
-const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis apropos which whereis type cat ls ll head tail wc less more test [ mkdir touch".split(" "))
+const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis apropos which whereis type cat ls ll head tail wc less more test [ [[ case for select mkdir touch".split(" "))
 /** Programs that take a word as a command to read. */
 const SHELLS = new Set("sh bash zsh dash ksh mksh ash fish busybox eval source . su runuser ssh watch parallel script env flock trap nu pwsh".split(" "))
 /** Known tools that start other programs. */

@@ -1,0 +1,141 @@
+use host::{Host, Place, Scene, Stage};
+use look::Look;
+use rune::{Cx, El, Tx, col};
+use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, Record, Rule, RuleState};
+use types::{Reach, Setups, recordings};
+
+use crate::{Block, Found, State, ToolsHost, note, view};
+
+const LIGHTHOUSE: &str = "/work/lighthouse";
+const SIZE: (f32, f32) = (1100.0, 2300.0);
+
+/// What the pages asked of the window beyond [`host::Done`].
+#[derive(Default)]
+pub(crate) struct Tools {
+    state: State,
+    setups: Setups,
+    pub(crate) ran: Vec<String>,
+    pub(crate) wrote: Vec<(String, Block, String)>,
+}
+
+pub(crate) type Window = Stage<Tools>;
+
+impl ToolsHost for Window {
+    fn tools(&self) -> &State {
+        &self.part.state
+    }
+    fn tools_mut(&mut self) -> &mut State {
+        &mut self.part.state
+    }
+    fn setups(&self) -> &Setups {
+        &self.part.setups
+    }
+    fn change_setups(&mut self, setups: Setups) {
+        self.part.setups = setups;
+    }
+    fn terminal(&mut self, command: &str, _: &mut Tx) {
+        self.part.ran.push(command.to_owned());
+    }
+    fn write(&mut self, home: &str, block: Block, text: String) {
+        self.part.wrote.push((home.to_owned(), block, text));
+    }
+    fn anywhere(&self) -> Option<String> {
+        Some(LIGHTHOUSE.to_owned())
+    }
+}
+
+pub(crate) fn scenes() -> Vec<Scene> {
+    vec![
+        Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
+        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2560.0), stage, project),
+        Scene::new(
+            "tools/signed-out",
+            "A sign-in that is missing, a tool that is too old and a secret that can't be read",
+            (1100.0, 700.0),
+            troubled,
+            project,
+        ),
+        Scene::new(
+            "tools/suggestion",
+            "An agent suggests a rule below the message that corrected it",
+            (760.0, 160.0),
+            stage,
+            suggestion,
+        ),
+    ]
+}
+
+/// The example of the format.
+pub(crate) fn found() -> Found {
+    let example = include_str!("../../../format/setups/look.json");
+    let example: serde_json::Value = serde_json::from_str(example).expect("it is JSON");
+    Found::read(&example["response"]["output"]).expect("it is what the plugin answers")
+}
+
+fn rule(id: &str, project: Option<&str>, text: &str, state: RuleState) -> Record {
+    let mark = |by| Mark { by, at: 1_798_468_558_000 };
+    Record {
+        id: id.to_owned(),
+        revision: 1,
+        made: mark(Author::Agent(recordings::LIGHTHOUSE_COORDINATOR.into())),
+        changed: mark(Author::User),
+        content: Content::Rule(Rule {
+            project: project.map(str::to_owned),
+            text: text.to_owned(),
+            state,
+            from: message(),
+        }),
+    }
+}
+
+fn message() -> MessageRef {
+    MessageRef { session: recordings::LIGHTHOUSE_COORDINATOR.into(), message: "msg_guide".into() }
+}
+
+pub(crate) fn stage(look: Look) -> Window {
+    let place = Place::Session(recordings::LIGHTHOUSE_COORDINATOR.into());
+    let mut stage = Stage::new(Tools::default(), look, &recordings::lighthouse(), place);
+    let example = include_str!("../../../format/setups.json");
+    stage.part.setups = serde_json::from_str(example).expect("a test of the format reads it");
+    stage.part.setups.general.tools.insert("podman".into(), Reach::AlwaysAsk);
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found()));
+    let project = Record {
+        content: Content::Project(Project {
+            name: "Lighthouse".into(),
+            directory: LIGHTHOUSE.into(),
+            state: ProjectState::Active,
+        }),
+        ..rule("project_1", None, "", RuleState::On)
+    };
+    let records = vec![
+        project,
+        rule("rule_rooms", Some("project_1"), "Name every lamp after its room.", RuleState::On),
+        rule("rule_short", None, "Write short commit messages in the present tense.", RuleState::On),
+        rule("rule_dusk", Some("project_1"), "Ask before you change when the lamps light up.", RuleState::Off),
+        rule("rule_new", Some("project_1"), "Read docs/rooms.md before you write about a room.", RuleState::Suggested),
+        rule("rule_other", Some("project_2"), "Only for the garden.", RuleState::On),
+    ];
+    stage.hear_tracker(types::tracker::Update::All(records));
+    stage
+}
+
+fn troubled(look: Look) -> Window {
+    let mut stage = stage(look);
+    let mut found = found();
+    found.problems =
+        vec!["The secret for MAP_TOKEN can't be read from pass://agents/maps/token. It says: no such item".into()];
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+    stage
+}
+
+pub(crate) fn general(s: &Window, _: &mut Cx<Window>) -> El {
+    view(s, None)
+}
+
+pub(crate) fn project(s: &Window, _: &mut Cx<Window>) -> El {
+    view(s, Some(LIGHTHOUSE))
+}
+
+pub(crate) fn suggestion(s: &Window, _: &mut Cx<Window>) -> El {
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(note(s, &message()))
+}

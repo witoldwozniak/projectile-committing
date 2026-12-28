@@ -1,0 +1,132 @@
+{
+  "about": "The page asks what the agents of a project find on this computer. Each tool is asked itself. What it doesn't tell is null.",
+  "request": {
+    "method": "look",
+    "input": {}
+  },
+  "response": {
+    "output": {
+      "home": "/work/lighthouse",
+      "tools": [
+        {
+          "name": "git",
+          "installed": {
+            "version": "2.52.0",
+            "signed_in": null,
+            "old": false
+          }
+        },
+        {
+          "name": "just",
+          "installed": {
+            "version": "1.48.0",
+            "signed_in": null,
+            "old": false
+          }
+        },
+        {
+          "name": "direnv",
+          "installed": {
+            "version": "2.37.0",
+            "signed_in": null,
+            "old": false
+          }
+        },
+        {
+          "name": "chezmoi",
+          "installed": null
+        },
+        {
+          "name": "gh",
+          "installed": {
+            "version": "2.80.0",
+            "signed_in": false,
+            "old": false
+          }
+        },
+        {
+          "name": "cf",
+          "installed": {
+            "version": "0.9.0",
+            "signed_in": true,
+            "old": true
+          }
+        },
+        {
+          "name": "pass-cli",
+          "installed": {
+            "version": "2.1.0",
+            "signed_in": true,
+            "old": false
+          }
+        },
+        {
+          "name": "proton-drive",
+          "installed": {
+            "version": "1.0.2",
+            "signed_in": null,
+            "old": false
+          }
+        },
+        {
+          "name": "protonvpn",
+          "installed": {
+            "version": "1.0.0",
+            "signed_in": true,
+            "old": false
+          }
+        },
+        {
+          "name": "podman",
+          "installed": {
+            "version": null,
+            "signed_in": null,
+            "old": false
+          }
+        }
+      ],
+      "envrc": {
+        "state": "blocked",
+        "file": "/work/lighthouse/.envrc"
+      },
+      "commands": [
+        {
+          "name": "light",
+          "about": "Lights all lamps",
+          "run": "just light",
+          "from": "setup"
+        },
+        {
+          "name": "test",
+          "about": "Runs the tests ([only…])",
+          "run": "just test",
+          "from": "justfile"
+        },
+        {
+          "name": "chart",
+          "about": "Draws the chart of the coast",
+          "run": "just chart",
+          "from": "justfile"
+        }
+      ],
+      "servers": [
+        {
+          "name": "browser",
+          "on": true
+        },
+        {
+          "name": "weather",
+          "on": false
+        }
+      ],
+      "skills": [
+        {
+          "id": "drawing",
+          "name": "Drawing",
+          "on": true
+        }
+      ],
+      "problems": []
+    }
+  }
+}

@@ -1,10 +1,290 @@
-//! The pages about what agents have to work with, and the rules out of corrections. The types are in `types::setup` and
-//! `types::tracker::Rule`. This crate belongs to the "Tools and project setups" part of
-//! docs/plan.md, which fills it.
+//! What agents have to work with: the page of the general setup and of each project's own, and the rules out of the
+//! user's corrections. The types are in `types::setup` and `types::tracker::Rule`. What holds agents to the setup is the
+//! plugin for OpenCode in `team/config/setups/`. This crate belongs to the "Tools and project setups" part of
+//! docs/plan.md.
 
-use host::Scene;
+mod found;
+mod known;
+mod page;
+mod rules;
+mod scenes;
+mod secretish;
+mod write;
 
-/// Empty until the part begins.
+use std::collections::BTreeMap;
+
+use host::{Host, Scene};
+use rune::{KeyEvent, TextEdit, Tx};
+use types::{Setup, Setups, Update, tracker};
+
+pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
+pub use known::{Known, reach, start};
+pub use page::view;
+pub use rules::{note, suggested};
+pub use write::{Block, put, rules as rules_text, setup as setup_text};
+
 pub fn scenes() -> Vec<Scene> {
-    Vec::new()
+    scenes::scenes()
+}
+
+/// What the page itself keeps.
+#[derive(Default)]
+pub struct State {
+    /// What the plugin found, by the folder that was asked about. The page for all projects asks about the folder of
+    /// [`ToolsHost::anywhere`].
+    found: BTreeMap<String, Result<Found, String>>,
+    fields: Fields,
+    /// Why what was typed isn't taken, below the fields that it is about.
+    wrong: Option<(&'static str, String)>,
+    /// The rule whose words are being changed.
+    rewriting: Option<(String, TextEdit)>,
+}
+
+/// What is typed for a new line, by the name of its field.
+#[derive(Default)]
+struct Fields(BTreeMap<&'static str, TextEdit>);
+
+impl Fields {
+    fn text(&self, name: &str) -> &str {
+        self.0.get(name).map_or("", |edit| edit.text.trim())
+    }
+    fn edit(&self, name: &str) -> TextEdit {
+        self.0.get(name).cloned().unwrap_or_else(|| TextEdit::new(""))
+    }
+    fn edit_mut(&mut self, name: &'static str) -> &mut TextEdit {
+        self.0.entry(name).or_insert_with(|| TextEdit::new(""))
+    }
+    fn clear(&mut self, names: &[&str]) {
+        self.0.retain(|name, _| !names.contains(name));
+    }
+}
+
+impl State {
+    /// Takes in what the plugin answered about a folder.
+    pub fn found(&mut self, directory: String, found: Result<Found, String>) {
+        self.found.insert(directory, found);
+    }
+
+    /// What is known about a folder. `None`: nobody asked, or the answer isn't there yet.
+    pub fn about(&self, directory: &str) -> Option<&Result<Found, String>> {
+        self.found.get(directory)
+    }
+}
+
+/// The window, as this part sees it.
+pub trait ToolsHost: Host {
+    fn tools(&self) -> &State;
+    fn tools_mut(&mut self) -> &mut State;
+
+    /// The setups as they are stored.
+    fn setups(&self) -> &Setups;
+
+    /// Replaces them, and stores them.
+    fn change_setups(&mut self, setups: Setups);
+
+    /// Opens a terminal on the display and runs `command` in it, for the user to sign in.
+    fn terminal(&mut self, command: &str, tx: &mut Tx);
+
+    /// Puts a block into the `AGENTS.md` of the project in the folder `home` ([`put`]).
+    fn write(&mut self, home: &str, block: Block, text: String);
+
+    /// A folder to look at the tools from when the page is for all projects.
+    fn anywhere(&self) -> Option<String>;
+}
+
+/// Changes the general setup, or that of the project in the folder `home`. Lines that a project has no more leave it.
+fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut Setup)) {
+    let mut setups = s.setups().clone();
+    match home {
+        None => change(&mut setups.general),
+        Some(home) => {
+            let own = setups.projects.entry(home.to_owned()).or_default();
+            change(own);
+            if *own == Setup::default() {
+                setups.projects.remove(home);
+            }
+        }
+    }
+    s.change_setups(setups);
+}
+
+/// Takes in what the store doesn't keep, such as the answer to a command of this part.
+pub fn hear<H: ToolsHost>(_: &mut H, _: &Update, _: &mut Tx) {}
+
+/// Takes in what the tracker says about a change of this part. New records are in the store already.
+pub fn hear_tracker<H: ToolsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
+
+/// Runs before each frame. Returns whether something changed that is drawn.
+pub fn poll<H: ToolsHost>(_: &mut H, _: &mut Tx) -> bool {
+    false
+}
+
+/// A key that nothing with the focus took. Returns whether it did something.
+pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenes::{Window, general, project, stage, suggestion};
+    use host::{Done, Place, click, draw, words};
+    use look::Look;
+    use rune::Runtime;
+    use types::Reach;
+    use types::tracker::{Change, Content, RuleState};
+
+    const HOME: &str = "/work/lighthouse";
+    const SIZE: (f32, f32) = (1100.0, 3000.0);
+
+    fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
+        draw(stage(Look::dark()), SIZE, view)
+    }
+
+    fn write(drawn: &mut Runtime<Window>, field: &'static str, text: &str) {
+        *drawn.state.tools_mut().fields.edit_mut(field) = TextEdit::new(text);
+        drawn.frame(0.0);
+    }
+
+    fn own(drawn: &Runtime<Window>) -> Setup {
+        drawn.state.setups().projects.get(HOME).cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_projects_level_is_its_own_until_it_is_put_back() {
+        let mut drawn = page(project);
+        let general = drawn.state.setups().general.clone();
+        click(&mut drawn, "reach-gh-never");
+        assert_eq!(own(&drawn).tools["gh"], Reach::Never);
+        assert_eq!(drawn.state.setups().general, general);
+        click(&mut drawn, "back-tool-gh");
+        assert!(!own(&drawn).tools.contains_key("gh"));
+        assert_eq!(reach(&drawn.state.setups().of(HOME), "gh"), Reach::LookOnly);
+    }
+
+    #[test]
+    fn the_general_page_changes_all_projects() {
+        let mut drawn = page(general);
+        click(&mut drawn, "reach-cf-ask");
+        assert_eq!(drawn.state.setups().of("/elsewhere").tools["cf"], Reach::AlwaysAsk);
+        write(&mut drawn, "tool", "docker");
+        click(&mut drawn, "add-tool");
+        assert_eq!(drawn.state.setups().general.tools["docker"], Reach::AlwaysAsk);
+        write(&mut drawn, "tool", "rm -rf");
+        click(&mut drawn, "add-tool");
+        assert!(words(&mut drawn).contains("A command's name has letters"));
+    }
+
+    #[test]
+    fn a_missing_sign_in_opens_a_terminal_with_the_command() {
+        let mut drawn = page(project);
+        let said = words(&mut drawn);
+        for wanted in ["signed out", "not installed", "too old, needs 1.0.0", "sign-in unknown"] {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        click(&mut drawn, "sign-in-gh");
+        assert_eq!(drawn.state.part.ran, ["gh auth login"]);
+        click(&mut drawn, "envrc-allow");
+        assert!(drawn.state.part.ran[1].contains("[ \"$answer\" = y ] && direnv allow '/work/lighthouse'"));
+    }
+
+    #[test]
+    fn a_secret_itself_is_neither_stored_nor_left_on_the_screen() {
+        let mut drawn = page(project);
+        let before = drawn.state.setups().clone();
+        write(&mut drawn, "secret-name", "LAMP_KEY");
+        write(&mut drawn, "secret-place", "hunter2");
+        click(&mut drawn, "add-secret");
+        assert_eq!(*drawn.state.setups(), before);
+        let said = words(&mut drawn);
+        assert!(said.contains("a secret has to be a reference") && !said.contains("hunter2"), "{said}");
+        write(&mut drawn, "secret-place", "pass://agents/lamp/key");
+        click(&mut drawn, "add-secret");
+        assert_eq!(own(&drawn).secrets["LAMP_KEY"].reference(), "pass://agents/lamp/key");
+    }
+
+    #[test]
+    fn a_variable_that_looks_like_a_secret_is_warned_about() {
+        let mut drawn = page(project);
+        assert!(!words(&mut drawn).contains("This looks like a secret"));
+        write(&mut drawn, "variable-name", "LAMP_PASSWORD");
+        write(&mut drawn, "variable-value", "hunter2");
+        click(&mut drawn, "add-variable");
+        assert!(words(&mut drawn).contains("This looks like a secret"));
+    }
+
+    #[test]
+    fn a_project_does_without_a_general_line_and_gets_it_back() {
+        let mut drawn = page(project);
+        click(&mut drawn, "without-secret-MAP_TOKEN");
+        assert!(drawn.state.setups().of(HOME).secrets.is_empty());
+        assert_eq!(drawn.state.setups().general.secrets.len(), 1);
+        click(&mut drawn, "back-variable-MAP_TOKEN");
+        assert_eq!(drawn.state.setups().of(HOME).secrets.len(), 1);
+        click(&mut drawn, "back-command-sweep");
+        assert!(drawn.state.setups().of(HOME).commands.contains_key("sweep"));
+    }
+
+    #[test]
+    fn worktree_commands_and_switches_are_changed_and_put_back() {
+        let mut drawn = page(project);
+        write(&mut drawn, "made", "just setup");
+        click(&mut drawn, "add-made");
+        assert_eq!(own(&drawn).worktree_made, Some(vec!["bun install".into(), "just setup".into()]));
+        click(&mut drawn, "made-remove-0");
+        assert_eq!(own(&drawn).worktree_made, Some(vec!["just setup".into()]));
+        click(&mut drawn, "back-made");
+        assert_eq!(own(&drawn).worktree_made, None);
+        click(&mut drawn, "switch-server-weather");
+        assert!(own(&drawn).servers["weather"]);
+        click(&mut drawn, "back-server-weather");
+        assert!(!own(&drawn).servers.contains_key("weather"));
+    }
+
+    fn saved(drawn: &Runtime<Window>) -> (String, types::tracker::Rule) {
+        match drawn.state.done.last() {
+            Some(Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 })) => {
+                (id.clone(), rule.clone())
+            }
+            other => panic!("no rule was saved: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_suggestion_is_accepted_for_one_project_or_all_with_other_words_or_waved_away() {
+        let mut drawn = page(suggestion);
+        click(&mut drawn, "accept-here-rule_new");
+        let (id, rule) = saved(&drawn);
+        assert_eq!((id.as_str(), rule.state, rule.project.as_deref()), ("rule_new", RuleState::On, Some("project_1")));
+        click(&mut drawn, "rewrite-rule_new");
+        drawn.state.tools_mut().rewriting.as_mut().unwrap().1 = TextEdit::new("Read the plan first.");
+        drawn.frame(0.0);
+        click(&mut drawn, "accept-all-rule_new");
+        let (_, rule) = saved(&drawn);
+        assert_eq!((rule.text.as_str(), rule.state, rule.project), ("Read the plan first.", RuleState::On, None));
+        click(&mut drawn, "wave-away-rule_new");
+        assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into() })));
+    }
+
+    #[test]
+    fn the_list_switches_leads_back_and_is_written_into_the_project() {
+        let mut drawn = page(project);
+        let said = words(&mut drawn);
+        assert!(said.contains("Write short commit messages") && !said.contains("Only for the garden."), "{said}");
+        click(&mut drawn, "switch-rule_rooms");
+        assert_eq!(saved(&drawn).1.state, RuleState::Off);
+        click(&mut drawn, "source-rule_rooms");
+        assert!(matches!(drawn.state.done.last(), Some(Done::Went(Place::Message(_)))));
+        click(&mut drawn, "write-rules");
+        click(&mut drawn, "write-setup");
+        let wrote = &drawn.state.part.wrote;
+        // Only what holds, and only what is this project's own.
+        assert_eq!(
+            (wrote[0].1, wrote[0].2.as_str()),
+            (Block::Rules, "## Rules\n\n- Name every lamp after its room.\n")
+        );
+        assert!(wrote[1].2.contains("bun install") && !wrote[1].2.contains("pass://"));
+        let mut general = page(general);
+        assert!(!words(&mut general).contains("Name every lamp"));
+    }
 }

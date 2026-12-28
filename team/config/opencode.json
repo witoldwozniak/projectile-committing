@@ -17,7 +17,8 @@
 				"rounds": 3
 			}
 		},
-		{ "package": "./canvas", "options": { "panes": 6 } }
+		{ "package": "./canvas", "options": { "panes": 6 } },
+		{ "package": "./setups" }
 	],
 	"permissions": [
 		{ "action": "review_pull", "resource": "*", "effect": "deny" },

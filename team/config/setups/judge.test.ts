@@ -62,6 +62,15 @@ const AROUND = [
 	"ls && gh pr merge 7",
 	"ls & gh pr merge 7",
 	"(gh pr merge 7)",
+	"( (gh pr merge 7) )",
+	"((gh pr merge 7); ls)",
+	"(( 1 )); gh pr merge 7",
+	"a=($(gh pr merge 7))",
+	"a=(1 2); gh pr merge 7",
+	"case x in x) gh pr merge 7;; esac",
+	"case x in (x) gh pr merge 7;; esac",
+	"[[ -n $(gh pr merge 7) ]]",
+	"for x in $(gh pr merge 7); do ls; done",
 	"{ gh pr merge 7; }",
 	"if true; then gh pr merge 7; fi",
 	"for n in 7; do gh pr merge $n; done",
@@ -211,6 +220,41 @@ test("a tool that is free still asks for what can't be taken back", () => {
 
 test("a tool that isn't known has the level the user gave it, and no list of what looks", () => {
 	expect(LEVELS.map((reach) => effect("lamp list", { lamp: reach }))).toEqual([undefined, "ask", "ask", "deny"])
+})
+
+test("everyday shell isn't asked about", () => {
+	for (const command of [
+		'until [ -e "$HOME/built" ]; do sleep 0.1; done; touch "$HOME/finished"',
+		'[ -e "$X" ] && echo yes',
+		"[[ $A == b* ]] || exit 1",
+		"for f in *.md; do wc -l \"$f\"; done",
+		"while read -r line; do echo \"$line\"; done < notes.md",
+		"X=$(git rev-parse HEAD); echo $X",
+		"A=1 B=$C make test",
+		"case $1 in a|b) ls;; *) pwd;; esac",
+		"i=0; (( $i + 1 > 0 )) && (( $j ))",
+		"dirs=($A $B); ls",
+		"case $1 in $A) ls;; esac",
+		"i=0; ((i++)); echo $((i + 1))",
+		"files=(a b c); echo ${files[@]}",
+		"cat a.txt | sort | uniq -c | sort -rn | head -5",
+		"cargo test 2>&1 | tail -20",
+		"find . -name '*.rs' | xargs grep -n foo",
+		"sed -n '1,20p' src/main.rs",
+		"rm -rf target/{debug,release}",
+		"mkdir -p a && cd a && touch b",
+		"python3 - <<'EOF'\nprint('hello')\nEOF",
+		"bash scripts/build.sh --release",
+		"bash -c 'cargo fmt && cargo test'",
+		"bash -n scripts/build.sh",
+		"test -f x || curl -fsS https://example.com -o x",
+		"echo done # just a word",
+		"f() { ls; }; f",
+		"sleep 5 & wait",
+		"if ! command -v bun >/dev/null; then echo missing; fi",
+		"awk '{print $1}' a.txt",
+	])
+		expect([command, effect(command, { cf: "never", gh: "look_only", chezmoi: "always_ask" })]).toEqual([command, undefined])
 })
 
 /** Any text is read to its end and never stops the judge, whatever stands in it. */

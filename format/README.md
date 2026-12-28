@@ -9,6 +9,7 @@ the tracker's own. To change the format, change the example first, then both sid
 |---|---|---|
 | Window and OpenCode | OpenCode's own HTTP calls and events, behind our own types | `crates/types/src/agents.rs` |
 | Window and the display's plugin | Calls that OpenCode passes on to the plugin | [The display](#the-display) |
+| Window and the plugin for project setups | The same | [The settings](#the-settings) |
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
@@ -173,3 +174,8 @@ differ, and they win over the general ones. What it does without is in `without_
 anything else. `crates/types/src/setup.rs` explains the fields.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
+
+What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
+window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
+(`setups/look.json`). `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is
+refused with its reason. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.

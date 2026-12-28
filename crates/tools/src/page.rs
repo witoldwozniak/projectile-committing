@@ -1,0 +1,782 @@
+//! The page: a section for each kind of line, dense rows, and at the end what the limits can't do.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use look::{Look, Mark, corner, size, space, text};
+use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
+use rune_kit::{Switch, TextInput};
+use types::{ProjectCommand, Reach, Secret, Setup};
+
+use crate::found::{EnvrcState, Found, Source, Trouble};
+use crate::write::{self, Block};
+use crate::{State, ToolsHost, change, known, rules, secretish};
+
+const WIDTH: f32 = 960.0;
+const REACHES: [(Reach, &str, &str); 4] = [
+    (Reach::Freely, "freely", "Freely"),
+    (Reach::LookOnly, "look", "Look only"),
+    (Reach::AlwaysAsk, "ask", "Always ask"),
+    (Reach::Never, "never", "Not at all"),
+];
+
+/// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
+const LIMITS: &[&str] = &[
+    "These limits stop accidents. They are not a wall. The app reads the text of a command before it runs and looks for the tools above, also behind `sudo`, `sh -c`, a full path, a pipe or a second line.",
+    "It doesn't look into scripts, recipes and other programs that start a tool by themselves. Only a tool that is set to \"Not at all\" is also kept from those, as long as they call it by its name.",
+    "An agent that hides what it does on purpose gets around all of this, for example with a copy of the program under another name.",
+    "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
+    "Secrets are hidden in what a command prints. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
+];
+
+/// The page for all projects, or for the project in the folder `home`.
+pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
+    let look = s.look();
+    let page = Page { s, look, home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) };
+    let sections = [
+        page.troubles(),
+        Some(page.tools()),
+        Some(page.variables()),
+        Some(page.secrets()),
+        Some(page.commands()),
+        Some(page.worktrees()),
+        page.switches(),
+        Some(rules::section_of(s, home)),
+        Some(page.share()),
+        Some(page.limits()),
+    ];
+    let inside =
+        col().w_full().max_w(WIDTH).px(space::XL).pb(space::XL).gap(space::XL).children(sections.into_iter().flatten());
+    col()
+        .key("setup-page")
+        .role("main")
+        .w_full()
+        .h_full()
+        .fill(look.chat)
+        .child(page.heading())
+        .child(look::line_across(look))
+        .child(
+            col()
+                .key("setup-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .child(inside.pt(space::L)),
+        )
+}
+
+fn setup_of<H: ToolsHost>(s: &H, home: Option<&str>) -> Setup {
+    home.map_or_else(|| s.setups().general.clone(), |home| s.setups().of(home))
+}
+
+fn found_of<'a, H: ToolsHost>(s: &'a H, home: Option<&str>) -> Option<&'a Result<Found, String>> {
+    let folder = home.map(str::to_owned).or_else(|| s.anywhere())?;
+    s.tools().about(&folder)
+}
+
+struct Page<'a, H> {
+    s: &'a H,
+    look: &'a Look,
+    home: Option<String>,
+    /// What holds here, the general lines with the project's own.
+    setup: Setup,
+    found: Option<&'a Result<Found, String>>,
+}
+
+/// Where a line of a project comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum From {
+    /// The page is for all projects, so nothing needs to be said.
+    Here,
+    General,
+    Own,
+}
+
+impl<H: ToolsHost> Page<'_, H> {
+    fn own(&self) -> Option<&Setup> {
+        self.home.as_ref().and_then(|home| self.s.setups().projects.get(home))
+    }
+
+    fn from(&self, own: impl Fn(&Setup) -> bool) -> From {
+        match (&self.home, self.own()) {
+            (None, _) => From::Here,
+            (Some(_), Some(setup)) if own(setup) => From::Own,
+            (Some(_), _) => From::General,
+        }
+    }
+
+    fn found(&self) -> Option<&Found> {
+        self.found.and_then(|found| found.as_ref().ok())
+    }
+
+    fn heading(&self) -> El {
+        let look = self.look;
+        let title = match &self.home {
+            None => "What agents have to work with, in all projects".to_owned(),
+            Some(home) => format!("What agents have to work with in {}", self.s.store().projects.name(home)),
+        };
+        let mut line = row().w_full().h(size::HEADING).shrink_by(0.0).items_center().gap(space::S).px(space::XL);
+        if let Some(home) = &self.home {
+            line = line.child(look::project(look, self.s.store().projects.name(home), 22.0));
+        }
+        line.child(rune::text(title).role("heading").font(text::HEADING).color(look.text).truncate())
+    }
+
+    /// What keeps the setup from working now.
+    fn troubles(&self) -> Option<El> {
+        let look = self.look;
+        let said: Vec<String> = match self.found {
+            Some(Ok(found)) => found.problems.clone(),
+            Some(Err(problem)) => vec![problem.clone()],
+            None => Vec::new(),
+        };
+        if said.is_empty() {
+            return None;
+        }
+        let lines = said.into_iter().map(|problem| words(problem, text::BODY, look.text).wrap_anywhere());
+        let bar = el().w(3.0).h_full().shrink_by(0.0).fill(look.failed);
+        let inside = col().grow(1.0).min_w(0.0).gap(space::XS).padding(space::M).children(lines);
+        Some(
+            row()
+                .key("setup-problems")
+                .role("alert")
+                .w_full()
+                .fill(look.raised)
+                .radius(corner::ROW)
+                .child(bar)
+                .child(inside),
+        )
+    }
+
+    fn tools(&self) -> El {
+        let rows = known::names(&self.setup).into_iter().map(|name| self.tool(&name));
+        let add = self.add("tool", &[("tool", "Another command, such as docker", 1.0)], |s, home| {
+            let name = s.tools().fields.text("tool").to_owned();
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c)) {
+                return Err("A command's name has letters, digits, dots and dashes.".into());
+            }
+            change(s, home, |setup| {
+                setup.tools.entry(name).or_insert(Reach::AlwaysAsk);
+            });
+            Ok(())
+        });
+        let about = "How far agents may go with each. \"Look only\" runs what only looks and asks for the rest. A tool that you add starts with \"Always ask\".";
+        self.section("Command-line tools", about, rows.collect(), Some(add))
+    }
+
+    fn tool(&self, name: &str) -> El {
+        let look = self.look;
+        let known = known::of(name);
+        let reach = known::reach(&self.setup, name);
+        let trouble = self.found().and_then(|found| found.trouble(name));
+        let tool = self.found().and_then(|found| found.tool(name));
+        let installed = tool.as_ref().and_then(|tool| tool.installed.as_ref());
+        let mut state = row().items_center().gap(space::S).shrink_by(0.0);
+        if let Some(version) = installed.and_then(|it| it.version.as_ref()) {
+            state = state.child(words(version.clone(), text::SMALL, look.muted));
+        }
+        state = match &trouble {
+            Some(Trouble::Missing) => state.child(look::mark(look, Mark::Quiet, "not installed")),
+            Some(Trouble::Old(oldest)) => {
+                state.child(look::mark(look, Mark::Waits, &format!("too old, needs {oldest}")))
+            }
+            Some(Trouble::SignedOut) => state.child(look::mark(look, Mark::Failed, "signed out")),
+            None => match installed.map(|it| it.signed_in) {
+                Some(Some(true)) => state.child(look::mark(look, Mark::Done, "signed in")),
+                // Only where there is a sign-in to know of.
+                Some(None) if known.is_some_and(|known| known.sign_in.is_some()) => {
+                    state.child(look::mark(look, Mark::Quiet, "sign-in unknown"))
+                }
+                _ => state,
+            },
+        };
+        if let (Some(Trouble::SignedOut), Some(command)) = (&trouble, known.and_then(|known| known.sign_in.clone())) {
+            let says = format!("Opens a terminal with `{command}`");
+            let button = small_button(look, &format!("sign-in-{name}"), "Sign in").help(says);
+            state = state.child(button.on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)));
+        }
+        let from = self.from(|own| own.tools.contains_key(name));
+        let about = known.map_or("Added by you", |known| known.about.as_str());
+        let first = row()
+            .w_full()
+            .items_center()
+            .gap(space::S)
+            .child(words(name.to_owned(), text::CODE, look.text).nowrap())
+            .child(words(about.to_owned(), text::SMALL, look.muted).truncate().shrink())
+            .child(state)
+            .child(spacer())
+            .children(self.origin(from, &format!("tool-{name}"), {
+                let name = name.to_owned();
+                move |setup: &mut Setup| {
+                    setup.tools.remove(&name);
+                }
+            }))
+            .child(self.reaches(name, reach));
+        let more = match (reach, known) {
+            (Reach::LookOnly, Some(known)) => Some(format!("Looks: {}", known.looks())),
+            (Reach::LookOnly, None) => {
+                Some("The app doesn't know which of its commands only look, so it asks for each.".into())
+            }
+            (Reach::Freely, Some(known)) => {
+                known.always_says.as_ref().map(|says| format!("Always asks: {}", says.replace('`', "")))
+            }
+            _ => None,
+        };
+        let more = more.map(|more| words(more, text::SMALL, look.muted).w_full().wrap());
+        self.line(&format!("tool-{name}")).child(col().w_full().gap(space::XS).child(first).children(more))
+    }
+
+    /// The four levels beside each other.
+    fn reaches(&self, name: &str, now: Reach) -> El {
+        let look = self.look;
+        let cells = REACHES.map(|(reach, key, label)| {
+            let (home, tool) = (self.home.clone(), name.to_owned());
+            let on = reach == now;
+            let cell = row()
+                .key(format!("reach-{name}-{key}"))
+                .role("radio")
+                .label(format!("{name}: {label}"))
+                .a11y_selected(on)
+                .focusable(true)
+                .focus_ring(2.0, 0.0, look.accent)
+                .h(24.0)
+                .px(space::S)
+                .center()
+                .radius(corner::ROW)
+                .hover(look.selected)
+                .child(words(label.to_owned(), text::SMALL, if on { look.on_fill } else { look.muted }).nowrap());
+            let cell = if on { cell.fill(look.accent) } else { cell };
+            cell.on_press(move |s: &mut H, _: &mut Tx| {
+                change(s, home.as_deref(), |setup| {
+                    setup.tools.insert(tool.clone(), reach);
+                });
+            })
+        });
+        row()
+            .key(format!("reaches-{name}"))
+            .role("radiogroup")
+            .label(format!("How far agents may go with {name}"))
+            .shrink_by(0.0)
+            .padding(2.0)
+            .gap(2.0)
+            .radius(corner::ROW)
+            .fill(look.sunken)
+            .children(cells)
+    }
+
+    fn variables(&self) -> El {
+        let look = self.look;
+        let mut rows: Vec<El> = self.envrc().into_iter().collect();
+        for (name, value) in &self.setup.variables {
+            let from = self.from(|own| own.variables.contains_key(name));
+            let warning = secretish::variable(name, value).then(|| {
+                let says = "This looks like a secret, and it is stored where everybody at this computer can read it. Put it into Proton Pass and set its place under \"Secrets\".";
+                words(says.into(), text::SMALL, look.waits).w_full().wrap()
+            });
+            let line = self.pair(&format!("variable-{name}"), name, value, from, true);
+            rows.push(col().key(format!("variable-{name}-all")).w_full().child(line).children(warning));
+        }
+        rows.extend(self.left_out(
+            |general| general.variables.keys().chain(general.secrets.keys()).cloned().collect(),
+            |own| &own.without_variables,
+            "variable",
+        ));
+        let add = self.add(
+            "variable",
+            &[("variable-name", "NAME", 0.6), ("variable-value", "Value, not for secrets", 1.0)],
+            |s, home| {
+                let fields = &s.tools().fields;
+                let (name, value) = (named(fields.text("variable-name"))?, fields.text("variable-value").to_owned());
+                change(s, home, |setup| {
+                    setup.secrets.remove(&name);
+                    setup.without_variables.remove(&name);
+                    setup.variables.insert(name, value);
+                });
+                Ok(())
+            },
+        );
+        let about = "Every command of an agent has them. They are stored and shown as they are, so they aren't for passwords and keys: those go under \"Secrets\".";
+        self.section("Variables", about, rows, Some(add))
+    }
+
+    fn envrc(&self) -> Option<El> {
+        let look = self.look;
+        self.home.as_ref()?;
+        let envrc = self.found()?.envrc.as_ref()?;
+        let file = envrc.file.clone().unwrap_or_default();
+        let (mark, says) = match envrc.state {
+            EnvrcState::None => return None,
+            EnvrcState::Loaded => (Mark::Done, "Allowed. Its variables are in every command."),
+            EnvrcState::Blocked => (
+                Mark::Waits,
+                "Not allowed yet, so its variables are missing. Read it, then allow it. The app never does that by itself.",
+            ),
+            EnvrcState::Missing => (Mark::Failed, "`direnv` isn't installed, so its variables are missing."),
+        };
+        let line = self
+            .line("envrc")
+            .child(words(file.rsplit('/').next().unwrap_or_default().to_owned(), text::CODE, look.text).nowrap())
+            .child(look::mark(look, mark, says))
+            .child(spacer());
+        Some(if envrc.state == EnvrcState::Blocked {
+            let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
+            let command = format!(
+                "cat {0}/.envrc; printf 'Allow this file? [y/N] '; read answer; [ \"$answer\" = y ] && direnv allow {0}",
+                quoted(folder)
+            );
+            line.child(
+                small_button(look, "envrc-allow", "Read and allow")
+                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)),
+            )
+        } else {
+            line
+        })
+    }
+
+    fn secrets(&self) -> El {
+        let mut rows: Vec<El> = Vec::new();
+        for (name, secret) in &self.setup.secrets {
+            let from = self.from(|own| own.secrets.contains_key(name));
+            rows.push(self.pair(&format!("secret-{name}"), name, secret.reference(), from, true));
+        }
+        let add = self.add(
+            "secret",
+            &[("secret-name", "NAME", 0.6), ("secret-place", "pass://vault/item/field", 1.0)],
+            |s, home| {
+                let fields = &s.tools().fields;
+                let (name, place) = (named(fields.text("secret-name"))?, fields.text("secret-place").to_owned());
+                let secret = match Secret::try_from(place) {
+                    Ok(secret) => secret,
+                    Err(problem) => {
+                        // It may be the secret itself, so it doesn't stay on the screen.
+                        s.tools_mut().fields.clear(&["secret-place"]);
+                        return Err(format!("Nothing was stored: {problem}."));
+                    }
+                };
+                change(s, home, |setup| {
+                    setup.variables.remove(&name);
+                    setup.without_variables.remove(&name);
+                    setup.secrets.insert(name, secret);
+                });
+                Ok(())
+            },
+        );
+        let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, made with `pass-cli agent create`, which opens only the vaults you pick.";
+        self.section("Secrets", about, rows, Some(add))
+    }
+
+    fn commands(&self) -> El {
+        let look = self.look;
+        let mut rows: Vec<El> = Vec::new();
+        for (name, command) in &self.setup.commands {
+            let from = self.from(|own| own.commands.contains_key(name));
+            let line = self.pair(&format!("command-{name}"), &format!("/{name}"), &command.run, from, true);
+            let warning = secretish::text(&command.run).then(|| {
+                words("This looks like it holds a secret. Commands are stored as they are. Use a variable under \"Secrets\".".into(), text::SMALL, look.waits).w_full().wrap()
+            });
+            let about = words(command.about.clone(), text::SMALL, look.muted).w_full().wrap();
+            rows.push(col().key(format!("command-{name}-all")).w_full().child(line).child(about).children(warning));
+        }
+        rows.extend(self.left_out(
+            |general| general.commands.keys().cloned().collect(),
+            |own| &own.without_commands,
+            "command",
+        ));
+        let recipes = self.found().filter(|_| self.home.is_some()).into_iter().flat_map(|found| &found.commands);
+        for recipe in recipes
+            .filter(|command| command.from == Source::Justfile && !self.setup.commands.contains_key(&command.name))
+        {
+            let line = self
+                .line(&format!("recipe-{}", recipe.name))
+                .child(words(format!("/{}", recipe.name), text::CODE, look.text).nowrap())
+                .child(words(recipe.about.clone(), text::SMALL, look.muted).truncate().shrink())
+                .child(spacer())
+                .child(look::badge(look, "justfile"));
+            rows.push(line);
+        }
+        let fields = [
+            ("command-name", "name", 0.4),
+            ("command-run", "What it runs, such as just light", 1.0),
+            ("command-about", "What it does", 0.8),
+        ];
+        let add = self.add("command", &fields, |s, home| {
+            let fields = &s.tools().fields;
+            let name = fields.text("command-name").trim_start_matches('/').to_owned();
+            let (run, about) = (fields.text("command-run").to_owned(), fields.text("command-about").to_owned());
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || "_-:".contains(c)) {
+                return Err("The name stands behind the slash, so it has only letters, digits and dashes.".into());
+            }
+            if run.is_empty() {
+                return Err("What should it run?".into());
+            }
+            let about = if about.is_empty() { format!("Runs {run}") } else { about };
+            change(s, home, |setup| {
+                setup.without_commands.remove(&name);
+                setup.commands.insert(name, ProjectCommand { about, run });
+            });
+            Ok(())
+        });
+        let about = "They stand among the slash commands, and agents are told of them. Recipes of a `justfile` are there by themselves.";
+        self.section("Own commands", about, rows, Some(add))
+    }
+
+    fn worktrees(&self) -> El {
+        let look = self.look;
+        let list = |key: &'static str,
+                    title: &str,
+                    now: &Option<Vec<String>>,
+                    of: fn(&mut Setup) -> &mut Option<Vec<String>>,
+                    own: bool| {
+            let from = self.from(|_| own);
+            let lines = now.iter().flatten().enumerate().map(|(index, command)| {
+                let (home, commands) = (self.home.clone(), now.clone().unwrap_or_default());
+                let take = icon(look, &format!("{key}-remove-{index}"), "Take it out", "×").on_press(
+                    move |s: &mut H, _: &mut Tx| {
+                        let mut left = commands.clone();
+                        left.remove(index);
+                        change(s, home.as_deref(), |setup| *of(setup) = Some(left));
+                    },
+                );
+                let warning =
+                    secretish::text(command).then(|| look::mark(look, Mark::Waits, "looks like it holds a secret"));
+                self.line(&format!("{key}-{index}"))
+                    .child(words(command.clone(), text::CODE, look.text).truncate().shrink())
+                    .children(warning)
+                    .child(spacer())
+                    .child(take)
+            });
+            let origin = self.origin(from, key, move |setup| *of(setup) = None);
+            let top = row()
+                .w_full()
+                .items_center()
+                .gap(space::S)
+                .pt(space::S)
+                .child(words(title.to_owned(), text::NAME, look.text))
+                .child(spacer())
+                .children(origin);
+            let none = now.as_ref().is_none_or(Vec::is_empty).then(|| words("Nothing".into(), text::SMALL, look.muted));
+            let commands = now.clone().unwrap_or_default();
+            let add = self.add(
+                key,
+                if key == "made" {
+                    &[("made", "Such as bun install", 1.0)]
+                } else {
+                    &[("removed", "Such as just clean", 1.0)]
+                },
+                move |s, home| {
+                    let command = s.tools().fields.text(key).to_owned();
+                    if command.is_empty() {
+                        return Err("What should it run?".into());
+                    }
+                    let all = commands.iter().cloned().chain([command]).collect();
+                    change(s, home, |setup| *of(setup) = Some(all));
+                    Ok(())
+                },
+            );
+            col()
+                .key(format!("worktree-{key}"))
+                .w_full()
+                .gap(space::XS)
+                .child(top)
+                .children(none)
+                .children(lines)
+                .child(add)
+        };
+        let own = self.own();
+        let rows = vec![
+            list(
+                "made",
+                "When one is made",
+                &self.setup.worktree_made,
+                |setup| &mut setup.worktree_made,
+                own.is_some_and(|own| own.worktree_made.is_some()),
+            ),
+            list(
+                "removed",
+                "Before one is removed",
+                &self.setup.worktree_removed,
+                |setup| &mut setup.worktree_removed,
+                own.is_some_and(|own| own.worktree_removed.is_some()),
+            ),
+        ];
+        let about =
+            "Commands run one after the other. When one fails, the worktree isn't used, and you see what it said.";
+        self.section("New worktrees", about, rows, None)
+    }
+
+    /// MCP servers and skills. There is nothing to show before the plugin says which there are.
+    fn switches(&self) -> Option<El> {
+        let found = self.found()?;
+        let servers = found.servers.iter().map(|server| {
+            self.switch(
+                "server",
+                &server.name,
+                &server.name,
+                "MCP server",
+                server.on,
+                |setup| &mut setup.servers,
+                |setup| &setup.servers,
+            )
+        });
+        let skills = found.skills.iter().map(|skill| {
+            self.switch(
+                "skill",
+                &skill.id,
+                &skill.name,
+                "Skill",
+                skill.on,
+                |setup| &mut setup.skills,
+                |setup| &setup.skills,
+            )
+        });
+        let rows: Vec<El> = servers.chain(skills).collect();
+        (!rows.is_empty())
+            .then(|| self.section("MCP servers and skills", "What agents get of those that OpenCode has.", rows, None))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "servers and skills differ in each of them")]
+    fn switch(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        what: &str,
+        found: bool,
+        of: fn(&mut Setup) -> &mut BTreeMap<String, bool>,
+        set: fn(&Setup) -> &BTreeMap<String, bool>,
+    ) -> El {
+        let look = self.look;
+        // What was just switched counts before the plugin has looked again.
+        let on = set(&self.setup).get(id).copied().unwrap_or(found);
+        let from = self.from(|own| set(own).contains_key(id));
+        let (home, key, line) = (self.home.clone(), format!("{kind}-{id}"), id.to_owned());
+        let back = line.clone();
+        let toggle = Switch::new(on).key(format!("switch-{key}")).label(name.to_owned()).hide_label().on_toggle(
+            move |s: &mut H| {
+                change(s, home.as_deref(), |setup| {
+                    of(setup).insert(line.clone(), !on);
+                });
+            },
+        );
+        self.line(&key)
+            .child(words(name.to_owned(), text::BODY, look.text).truncate().shrink())
+            .child(words(what.to_owned(), text::SMALL, look.muted).nowrap())
+            .child(spacer())
+            .children(self.origin(from, &key, move |setup| {
+                of(setup).remove(&back);
+            }))
+            .child(toggle.build(&look.kit()))
+    }
+
+    /// The button that writes what is nobody's secret into the project.
+    fn share(&self) -> El {
+        let look = self.look;
+        let Some(home) = self.home.clone() else { return el() };
+        let setup = self.setup.clone();
+        let button =
+            look::button(look, "write-setup", "Write into AGENTS.md").on_press(move |s: &mut H, _: &mut Tx| {
+                s.write(&home, Block::Setup, write::setup(&setup));
+            });
+        let about = "Writes the commands and what a new worktree needs into the project, for others who work there. No variables, no secrets and no limits.";
+        self.section("For others", about, vec![row().child(button)], None)
+    }
+
+    fn limits(&self) -> El {
+        let look = self.look;
+        let lines =
+            LIMITS.iter().map(|limit| words((*limit).replace('`', ""), text::SMALL, look.muted).w_full().wrap());
+        self.section("What these limits can't do", "", lines.collect(), None)
+    }
+
+    fn section(&self, title: &str, about: &str, rows: Vec<El>, add: Option<El>) -> El {
+        section(self.look, title, about, rows, add)
+    }
+
+    fn line(&self, key: &str) -> El {
+        line(self.look, key)
+    }
+
+    /// A name with what belongs to it, and what can be done with the line.
+    fn pair(&self, key: &str, name: &str, value: &str, from: From, removable: bool) -> El {
+        let look = self.look;
+        let line = self
+            .line(key)
+            .child(words(name.to_owned(), text::CODE, look.text).nowrap())
+            .child(words(value.to_owned(), text::CODE, look.muted).truncate().shrink())
+            .child(spacer());
+        let name = name.trim_start_matches('/').to_owned();
+        let kind = key.split('-').next().unwrap_or_default().to_owned();
+        let home = self.home.clone();
+        match from {
+            From::Own => line.children(self.origin(from, key, move |setup| take_out(setup, &kind, &name))),
+            From::Here if removable => line.child(icon(look, &format!("remove-{key}"), "Take it out", "×").on_press(
+                move |s: &mut H, _: &mut Tx| {
+                    change(s, None, |setup| take_out(setup, &kind, &name));
+                },
+            )),
+            From::General => line.child(words("general".into(), text::SMALL, look.muted)).child(
+                icon(look, &format!("without-{key}"), "This project does without it", "×").on_press(
+                    move |s: &mut H, _: &mut Tx| {
+                        change(s, home.as_deref(), |setup| {
+                            let without = if kind == "command" {
+                                &mut setup.without_commands
+                            } else {
+                                &mut setup.without_variables
+                            };
+                            without.insert(name.clone());
+                        });
+                    },
+                ),
+            ),
+            From::Here => line,
+        }
+    }
+
+    /// The general lines that this project does without, to bring them back.
+    fn left_out(
+        &self,
+        general: fn(&Setup) -> Vec<String>,
+        without: fn(&Setup) -> &BTreeSet<String>,
+        kind: &'static str,
+    ) -> Vec<El> {
+        let look = self.look;
+        let there = general(&self.s.setups().general);
+        let out = self.own().map(without).into_iter().flatten().filter(|name| there.contains(name));
+        let rows = out.map(|name| {
+            let (home, line) = (self.home.clone(), name.clone());
+            let back = small_button(look, &format!("back-{kind}-{name}"), "Bring back").on_press(
+                move |s: &mut H, _: &mut Tx| {
+                    change(s, home.as_deref(), |setup| {
+                        let without =
+                            if kind == "command" { &mut setup.without_commands } else { &mut setup.without_variables };
+                        without.remove(&line);
+                    });
+                },
+            );
+            self.line(&format!("without-line-{kind}-{name}"))
+                .child(words(name.clone(), text::CODE, look.muted).nowrap())
+                .child(words("This project does without the general one".into(), text::SMALL, look.muted))
+                .child(spacer())
+                .child(back)
+        });
+        rows.collect()
+    }
+
+    /// Says that a line is the project's own, with the way back to the general one.
+    fn origin(&self, from: From, key: &str, back: impl Fn(&mut Setup) + 'static) -> Vec<El> {
+        let look = self.look;
+        match from {
+            From::Here => Vec::new(),
+            From::General => vec![words("general".into(), text::SMALL, look.muted).nowrap()],
+            From::Own => {
+                let home = self.home.clone();
+                let button = icon(look, &format!("back-{key}"), "Back to the general one", "↺")
+                    .on_press(move |s: &mut H, _: &mut Tx| change(s, home.as_deref(), &back));
+                vec![look::badge(look, "own"), button]
+            }
+        }
+    }
+
+    /// Fields for a new line, and what is wrong with what was typed.
+    fn add(
+        &self,
+        key: &'static str,
+        fields: &[(&'static str, &str, f32)],
+        take: impl Fn(&mut H, Option<&str>) -> Result<(), String> + 'static,
+    ) -> El {
+        let look = self.look;
+        let kit = look.kit();
+        let names: Vec<&'static str> = fields.iter().map(|(name, ..)| *name).collect();
+        let home = self.home.clone();
+        let act = std::rc::Rc::new(move |s: &mut H| {
+            let done = take(s, home.as_deref());
+            let state = s.tools_mut();
+            state.wrong = done.err().map(|problem| (key, problem));
+            if state.wrong.is_none() {
+                state.fields.clear(&names);
+            }
+        });
+        let state: &State = self.s.tools();
+        let inputs = fields.iter().map(|&(name, hint, grow)| {
+            let act = act.clone();
+            let input = TextInput::new(&state.fields.edit(name))
+                .label(hint.to_owned())
+                .placeholder(hint.to_owned())
+                .width(None)
+                .on_edit(move |s: &mut H| s.tools_mut().fields.edit_mut(name))
+                .on_submit(move |s: &mut H, _: &mut Tx| act(s))
+                .build(&kit)
+                .key(format!("field-{name}"));
+            el().grow(grow).flex_basis(0.0).min_w(0.0).child(input)
+        });
+        let press = act.clone();
+        let button = look::button(look, &format!("add-{key}"), "Add").on_press(move |s: &mut H, _: &mut Tx| press(s));
+        let wrong = state.wrong.as_ref().filter(|(about, _)| *about == key);
+        let wrong =
+            wrong.map(|(_, problem)| words(problem.clone(), text::SMALL, look.failed).role("alert").w_full().wrap());
+        let line = row().w_full().items_center().gap(space::S).pt(space::S).children(inputs).child(button);
+        col().w_full().gap(space::XS).child(line).children(wrong)
+    }
+}
+
+fn take_out(setup: &mut Setup, kind: &str, name: &str) {
+    match kind {
+        "variable" => drop(setup.variables.remove(name)),
+        "secret" => drop(setup.secrets.remove(name)),
+        "command" => drop(setup.commands.remove(name)),
+        other => unreachable!("no line of the kind {other} is taken out"),
+    }
+}
+
+/// The name of a variable, as a shell takes it.
+fn named(name: &str) -> Result<String, String> {
+    let fits = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if fits {
+        Ok(name.to_owned())
+    } else {
+        Err("A variable's name has letters, digits and `_`, and doesn't begin with a digit.".into())
+    }
+}
+
+/// A word of a shell command that means only itself.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+pub(crate) fn section(look: &Look, title: &str, about: &str, rows: Vec<El>, add: Option<El>) -> El {
+    let title = words(title.to_owned(), text::NAME, look.text).role("heading");
+    let about = (!about.is_empty()).then(|| words(about.replace('`', ""), text::SMALL, look.muted).w_full().wrap());
+    let head = col().w_full().gap(2.0).pb(space::S).child(title).children(about);
+    let rows = rows.into_iter().flat_map(|row| [look::line_across(look), col().w_full().py(6.0).child(row)]);
+    col().w_full().child(head).children(rows).children(add)
+}
+
+pub(crate) fn line(_: &Look, key: &str) -> El {
+    row().key(format!("line-{key}")).w_full().min_h(26.0).items_center().gap(space::S)
+}
+
+pub(crate) fn words(words: String, style: rune::TextStyle, color: rune::Color) -> El {
+    rune::text(words).font(style).color(color)
+}
+
+pub(crate) fn small_button(look: &Look, key: &str, says: &str) -> El {
+    look::button(look, key, says).h(24.0).px(space::S)
+}
+
+/// A button with a sign on it.
+pub(crate) fn icon(look: &Look, key: &str, says: &str, sign: &str) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(says.to_owned())
+        .help(says.to_owned())
+        .focusable(true)
+        .focus_ring(2.0, 0.0, look.accent)
+        .size(24.0, 24.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(corner::ROW)
+        .hover(look.selected)
+        .child(words(sign.to_owned(), text::BODY, look.muted))
+}
