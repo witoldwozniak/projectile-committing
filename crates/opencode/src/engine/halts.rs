@@ -104,9 +104,19 @@ impl Opencode {
                 self.call(None, What::Keep { session: session.to_owned(), note, stop: false });
             }
         }
+        if details.permissions.is_some() {
+            self.guards.unheard.remove(session);
+        }
         if self.halts.details.get(session) != Some(&details) {
+            let under = details.under.clone();
             self.halts.details.insert(session.to_owned(), details);
+            self.find_place(session);
             self.tell_session(session);
+            // It may be an old one that is on no list.
+            if let Some(under) = under.filter(|under| self.sessions.get(under).is_none() && self.link.is_some()) {
+                self.refresh(&under);
+            }
+            self.sort_out(None);
         }
     }
 
@@ -157,6 +167,9 @@ impl Opencode {
         for row in rows {
             let info = theirs::parse_session(row);
             let id = info.id.to_string();
+            if permissions::looks_inherited(row).is_some() {
+                self.guards.unheard.insert(id.clone());
+            }
             self.learn_details(&id, Details::of(row), look);
             let recent = info.idle.get().is_some_and(|idle| idle > now() - LIMITS_LAST);
             if info.outcome == theirs::SessionOutcome::Failed && recent && !self.halts.used_up.contains_key(&id) {
@@ -192,7 +205,7 @@ impl Opencode {
     }
 
     /// When the run of `info` began that never ended, though the server doesn't work on it.
-    fn left_at(&self, info: &SessionInfo) -> Option<Time> {
+    pub(super) fn left_at(&self, info: &SessionInfo) -> Option<Time> {
         let busy = info.busy.get().filter(|_| !self.runs.on(&info.id) && !info.is_archived())?;
         info.idle.get().is_none_or(|idle| idle < busy).then_some(busy)
     }
@@ -270,6 +283,11 @@ impl Opencode {
                 self.failed_with(session, StepError::parse(&data["error"]).as_ref(), now());
             }
             "session.step.started" => {
+                // By now its first message is there, which names who made it.
+                if self.guards.unheard.contains(session) && !self.guards.flying.contains(session) {
+                    self.look_at_rules(session.to_owned(), Begun::Unheard);
+                    self.guards.unheard.remove(session);
+                }
                 let provider = data["model"]["providerID"].as_str().unwrap_or_default();
                 self.halts.providers.insert(session.to_owned(), provider.to_owned());
             }

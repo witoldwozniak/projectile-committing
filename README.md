@@ -108,8 +108,9 @@ plugin's folder in the server's `opencode.json`:
   is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
-- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
-  still open to it (WebRTC through a relay), so don't type a secret into such a page.
+- A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
+  button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
+  type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.

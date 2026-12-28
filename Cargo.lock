@@ -376,6 +376,7 @@ name = "display"
 version = "0.1.0"
 dependencies = [
  "browser-pane",
+ "getrandom 0.4.3",
  "host",
  "look",
  "rune",
@@ -430,6 +431,7 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "types",

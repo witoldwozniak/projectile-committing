@@ -52,7 +52,7 @@ link to one elsewhere. A PDF keeps only links to the web and mail, so that it do
 
 [Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs`
 calls its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`, and one of them compares its answers with
-those of the real Baku in `src/builds/recorded.json`. Two more tests need the real one, and `src/builds/tests.rs` says
+those of the real Baku in `src/builds/recorded.json`. Three more tests need the real one, and `src/builds/tests.rs` says
 how to run them. `PROJECTILE_BAKU` names another program than `ba`. Each build that is shown has a session of its own in
 Baku, apart from those of the agents, so what an agent hasn't saved isn't shown.
 
@@ -66,11 +66,20 @@ and files that are broken on purpose.
 A library that a build links is read from wherever its path leads, also outside the project.
 
 Baku ends a session by itself after a while, and the next call starts one with a scene of Baku's own. That must never be
-shown as the user's build or saved over it. So before a file is replaced, `Build::change` looks at two things that don't
-depend on each other: whether the session says that it has this file, and whether its objects are those that were read
-from the file. If not, the file is opened again and the change made once more. If that doesn't help, nothing is written,
-and the change is kept as words beside the file, such as `chair (your change).txt`. The last 10 versions, up to 1 GB,
-are kept while the build is open, and "Undo" puts them back one by one, until somebody else has saved the file.
+shown as the user's build or saved over it. So before a file is replaced, `Build::change` looks at things that don't
+depend on each other: whether the session says that it has this file, whether its objects are those that were read from
+the file, and whether the changed one stood where it was read and stands in the end where the script left it. If not,
+the file is opened again and the change made once more. If that doesn't help, nothing is written, and the change is kept
+as words beside the file, such as `chair (your change).txt`.
+
+An object that an animation or a driver holds can't be changed, and the user is told so. A turn is shown and changed as
+angles around X, Y and Z, whichever way the object itself says it. After the user turned it, it says it that way too.
+When Baku ever lists fewer objects than there are, the build can only be looked at. It listed all of 6,000.
+
+The last 10 versions, up to 1 GB, are kept while the build is open, and "Undo" puts them back one by one, until somebody
+else has saved the file. They are in the app's cache folder on the disk (`src/builds/versions.rs`), such as
+`~/.cache/projectile-committing/builds`. What a crash leaves there goes when a build is changed the next time. When a
+version doesn't fit, nothing is changed.
 
 An agent that saves a build it opened earlier writes over what the user changed since, and Baku says nothing. While the
 build is open here, this is noticed: when something that the user changed is again exactly what it was before, their
