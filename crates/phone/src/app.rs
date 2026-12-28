@@ -1,7 +1,9 @@
 //! What is open on the phone, and what goes between the harness and the parts. It is much like `crates/app/src/app.rs`,
 //! with one session at a time and a connection that comes and goes.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use host::{Beside, Host, Insert, Place};
@@ -22,16 +24,16 @@ pub trait Keeper {
     fn write(&mut self, name: &str, text: &str) -> Result<(), String>;
 }
 
-/// Forgets everything with the app, for scenes and tests.
-#[derive(Default)]
-pub struct Memory(BTreeMap<String, String>);
+/// Forgets everything with the app, for scenes and tests. A clone is what another tab of the same browser has.
+#[derive(Clone, Default)]
+pub struct Memory(Rc<RefCell<BTreeMap<String, String>>>);
 
 impl Keeper for Memory {
     fn read(&self, name: &str) -> Option<String> {
-        self.0.get(name).cloned()
+        self.0.borrow().get(name).cloned()
     }
     fn write(&mut self, name: &str, text: &str) -> Result<(), String> {
-        self.0.insert(name.to_owned(), text.to_owned());
+        self.0.borrow_mut().insert(name.to_owned(), text.to_owned());
         Ok(())
     }
 }
@@ -477,6 +479,13 @@ impl App {
     }
 
     /// Refuses `command` without asking anybody.
+    /// Takes in what another tab of the same browser kept since.
+    fn read_parts(&mut self) {
+        if let Some(parts) = self.keeper.read(PARTS).and_then(|text| serde_json::from_str(&text).ok()) {
+            self.parts = parts;
+        }
+    }
+
     fn refuse(&mut self, command: Command, why: Refusal) -> Ticket {
         self.refused -= 1;
         let ticket = Ticket(self.refused);
@@ -554,6 +563,7 @@ impl Host for App {
         self.say("The settings are changed on the computer.".into());
     }
     fn keep(&mut self, part: &str, what: Value) {
+        self.read_parts();
         self.parts.insert(part.to_owned(), what);
         let text = serde_json::to_string(&self.parts).expect("all keys are text");
         if let Err(problem) = self.keeper.write(PARTS, &text) {
@@ -675,6 +685,10 @@ impl projects::ProjectsHost for App {
     }
     fn whole_state(&self, root: &str) -> State {
         self.store().whole_state(root, self.draft(root).as_ref())
+    }
+    fn again(&mut self) -> Option<Value> {
+        self.read_parts();
+        self.parts.get(projects::PART).cloned()
     }
     fn write_here(&mut self, _: &mut Tx) {
         // The keyboard comes up when the user touches the text box, and not by itself.

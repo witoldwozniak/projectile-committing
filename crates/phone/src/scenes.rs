@@ -97,6 +97,7 @@ fn in_look_of(mut app: App, look: Look) -> App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use projects::ProjectsHost as _;
     use rune::A11yAuditOptions;
 
     fn drawn(app: App, size: (f32, f32)) -> rune::Runtime<App> {
@@ -247,5 +248,18 @@ mod tests {
         }
         let gone_out = |command: &Command| matches!(command, Command::Write { .. } | Command::StartTerminal { .. });
         assert!(!asked.borrow().iter().any(gone_out), "{:?}", asked.borrow());
+    }
+
+    #[test]
+    fn two_tabs_of_the_browser_keep_both_their_changes() {
+        let keeper = Memory::default();
+        let (mut one, _) = hears(Vec::new(), keeper.clone());
+        let (mut other, _) = hears(Vec::new(), keeper.clone());
+        one.keep("text-box", "a draft".into());
+        other.keep(projects::PART, "an order".into());
+        assert_eq!(one.again(), Some("an order".into()));
+        let (next, _) = hears(Vec::new(), keeper);
+        assert_eq!(next.kept("text-box"), Some(&"a draft".into()));
+        assert_eq!(next.kept(projects::PART), Some(&"an order".into()));
     }
 }
