@@ -106,6 +106,7 @@ fn rule(id: &str, project: Option<&str>, text: &str, state: RuleState) -> Record
     Record {
         id: id.to_owned(),
         revision: 1,
+        changed_from: None,
         made: mark(Author::Agent(recordings::LIGHTHOUSE_COORDINATOR.into())),
         changed: mark(Author::User),
         content: Content::Rule(Rule {
