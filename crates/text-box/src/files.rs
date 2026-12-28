@@ -45,7 +45,8 @@ fn refuses<H: TextBoxHost>(s: &H, session: &str, name: &str, size: Option<u64>) 
     if s.text_box().draft(session).is_some_and(|draft| draft.changing.is_some()) {
         return Some(format!("{name} can't be added to a message that waits already. Send it with the next one."));
     }
-    size.filter(|size| *size > MOST).map(|_| format!("{name} is larger than 20 MB, which is the most a message can hold."))
+    size.filter(|size| *size > MOST)
+        .map(|_| format!("{name} is larger than 20 MB, which is the most a message can hold."))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,13 +61,7 @@ fn start(file: FileHandle, session: String, read: Arc<Mutex<Vec<Read>>>, wake: W
     rune_core::web_promise::spawn_boxed(Box::pin(work));
 }
 
-fn finish(
-    file: &FileHandle,
-    bytes: std::io::Result<Vec<u8>>,
-    session: String,
-    read: &Mutex<Vec<Read>>,
-    wake: &Waker,
-) {
+fn finish(file: &FileHandle, bytes: std::io::Result<Vec<u8>>, session: String, read: &Mutex<Vec<Read>>, wake: &Waker) {
     let name = file.name().to_owned();
     let done = match bytes {
         Ok(bytes) if bytes.len() as u64 > MOST => Err(format!("{name} is larger than 20 MB.")),
@@ -168,7 +163,8 @@ mod tests {
     /// The examples of RFC 4648.
     #[test]
     fn base64_is_the_usual_one() {
-        let all = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("foobar", "Zm9vYmFy")];
+        let all =
+            [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("foobar", "Zm9vYmFy")];
         for (bytes, wanted) in all {
             assert_eq!(base64(bytes.as_bytes()), wanted);
         }

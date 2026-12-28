@@ -181,7 +181,11 @@ fn word_rows<H: TextBoxHost>(s: &H, session: &str, own: Own, words: &str) -> Vec
         Own::Open => {
             let found = commands::openable(s, session, words);
             if found.is_empty() {
-                return vec![Row::note("say", "Nothing has this name", "/open terminal, a file, a thread or a web address")];
+                return vec![Row::note(
+                    "say",
+                    "Nothing has this name",
+                    "/open terminal, a file, a thread or a web address",
+                )];
             }
             let row = |(name, says, item): (String, &str, Item)| Row::new(name.clone(), name, says, Does::Show(item));
             found.into_iter().map(row).collect()
@@ -233,12 +237,12 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned())))).collect()
+            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned()))))
+                .collect()
         }
         Kind::RewindFiles(to) => {
-            let row = |key: &str, title: &str, says: &str, files| {
-                Row::new(key, title, says, Does::Rewind(to.clone(), files))
-            };
+            let row =
+                |key: &str, title: &str, says: &str, files| Row::new(key, title, says, Does::Rewind(to.clone(), files));
             vec![
                 row("messages", "Only the messages", "The files stay as they are now", false),
                 row("files", "The messages and the files", "The files go back to what they were then", true),
@@ -493,9 +497,7 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
     }
     if let Some(does) = &row.does {
         let (does, session) = (does.clone(), session.to_owned());
-        line = line
-            .hover(look.hover)
-            .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &session, does.clone(), tx));
+        line = line.hover(look.hover).on_press(move |s: &mut H, tx: &mut Tx| pick(s, &session, does.clone(), tx));
     }
     if let (Some(favorite), Some(Does::Model(model))) = (row.star, &row.does) {
         let says = if favorite { "Take off the favorites" } else { "Add to the favorites" };

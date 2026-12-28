@@ -635,24 +635,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-pickers"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-i18n",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-knobs",
- "rune-theme-opencode",
- "rustc-hash",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "opencode-runtime"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
@@ -790,7 +772,6 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
- "opencode-pickers",
  "opencode-ui",
  "project-icon",
  "projects",

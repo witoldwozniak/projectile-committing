@@ -265,7 +265,8 @@ mod tests {
     /// Whatever is typed, Rune gets ranges that it can cut the text at, in order and apart.
     #[test]
     fn every_range_fits_the_text() {
-        let pieces = ["*", "**", "_", "`", "~~", "[", "](", ")", "ż", "👍", " ", "\n", "\\", "# ", "> ", "- ", "```", "a"];
+        let pieces =
+            ["*", "**", "_", "`", "~~", "[", "](", ")", "ż", "👍", " ", "\n", "\\", "# ", "> ", "- ", "```", "a"];
         // The numbers only have to differ, and be the same each time.
         let mut seed = 7_u64;
         for _ in 0..20_000 {

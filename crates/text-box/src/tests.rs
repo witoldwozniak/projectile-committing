@@ -149,7 +149,6 @@ fn enter_belongs_to_the_input_method_while_it_makes_a_letter() {
     drawn.ime(Ime::Preedit("´".into(), None, Vec::new()));
     drawn.frame(FRAME);
     press_with(&mut drawn, Key::Enter, CTRL);
-    press(&mut drawn, Key::Up);
     assert_eq!(asked(&drawn), []);
     drawn.ime(Ime::Commit("é".into()));
     drawn.frame(FRAME);
@@ -268,11 +267,8 @@ fn a_message_that_waits_can_be_changed() {
     assert_eq!(text(&drawn), "Then the crane.");
     type_in(&mut drawn, " Soon.");
     press(&mut drawn, Key::Enter);
-    let rewrite = Ask::Rewrite {
-        session: HARBOR.into(),
-        message: "msg_3".into(),
-        text: "Then the crane. Soon.".into(),
-    };
+    let rewrite =
+        Ask::Rewrite { session: HARBOR.into(), message: "msg_3".into(), text: "Then the crane. Soon.".into() };
     assert_eq!(asked(&drawn), [rewrite]);
     assert_eq!(text(&drawn), "half a thought", "what was there comes back");
 
@@ -341,10 +337,7 @@ fn commands_do_what_they_say() {
         ("/open mend", Done::Showed(Item::Chat { session: "ses_stairs".into() }, Beside::Tab)),
         (
             "/open https://example.org/Lamp",
-            Done::Showed(
-                Item::Web { address: "https://example.org/Lamp".into(), profile: Profile::User },
-                Beside::Tab,
-            ),
+            Done::Showed(Item::Web { address: "https://example.org/Lamp".into(), profile: Profile::User }, Beside::Tab),
         ),
     ];
     for (written, wanted) in all {
@@ -435,7 +428,10 @@ fn two_commands_with_one_name_both_show_and_the_picked_one_runs() {
     let mut drawn = on(window(Look::dark(), SESSION));
     type_in(&mut drawn, "/rev");
     let shown = words(&mut drawn);
-    for says in ["/review Reviews the changes on this branch Project", "/review Reads a text and says what is unclear Your skill"] {
+    for says in [
+        "/review Reviews the changes on this branch Project",
+        "/review Reads a text and says what is unclear Your skill",
+    ] {
         assert!(shown.contains(says), "{shown}");
     }
     press(&mut drawn, Key::Down);

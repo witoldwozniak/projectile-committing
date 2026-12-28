@@ -350,7 +350,13 @@ fn small_button(look: &Look, key: &str, words: &str) -> El {
 
 fn glyph_button(look: &Look, key: &str, says: &str, glyph: &'static Icon, color: Color) -> El {
     let glyph = icon(glyph, 16.0).color(color);
-    pressable(look, key).size(28.0, 28.0).shrink_by(0.0).center().label(says.to_owned()).help(says.to_owned()).child(glyph)
+    pressable(look, key)
+        .size(28.0, 28.0)
+        .shrink_by(0.0)
+        .center()
+        .label(says.to_owned())
+        .help(says.to_owned())
+        .child(glyph)
 }
 
 fn pressable(look: &Look, key: &str) -> El {
@@ -394,12 +400,13 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     };
     let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
     let here = session.to_owned();
-    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
+    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color).on_press(
+        move |s: &mut H, tx: &mut Tx| {
             dictation::toggle(s, &here);
             // Enter and Escape end it.
             focus(&here, tx);
-        })
+        },
+    )
 }
 
 /// Sends when there is something to send. Otherwise it stops the agent while that works.

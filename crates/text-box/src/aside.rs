@@ -5,9 +5,9 @@ use rune::Tx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::TextBoxHost;
 use crate::menu::{self, Does, Kind, Row, first_line};
 use crate::written::{Written, join};
-use crate::TextBoxHost;
 
 /// The name that this crate keeps things under.
 const PART: &str = "text-box";

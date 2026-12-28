@@ -105,7 +105,8 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         rows.append(&mut found);
     };
     let starred = catalog.models.iter().filter(fits).filter(|model| favorite(model));
-    let starred = starred.map(|model| Row { tag: model.provider_name.clone(), checked: false, ..row(model, "favorite") });
+    let starred =
+        starred.map(|model| Row { tag: model.provider_name.clone(), checked: false, ..row(model, "favorite") });
     group("Favorites".into(), starred.collect());
     let mut providers: Vec<&str> = Vec::new();
     for model in &catalog.models {
