@@ -143,17 +143,15 @@ What other parts fill or connect later:
   "Delivery to agents", which decides which notes come.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
-- `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
+- `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
   `Place::Setup` says that its page isn't there yet.
 - `Command::GoOnAfterRestart` is sent with each change of `Settings::go_on`, and once at the start when that is off. The
   adapter still refuses it.
 
-Two things that are known. The first is left to a part:
+One thing that is known:
 
-- One record of a kind that the window doesn't know makes a whole list unreadable (`tracker::List`). "Tracker" decides how
-  a newer tracker and an older window get along.
 - While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
   changed holds only until the window closes. The window says so each time, and never overwrites the file.
 

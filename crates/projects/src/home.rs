@@ -315,10 +315,10 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
     work::did("records");
     for record in s.store().records.iter() {
         let Content::Bookmark(mark) = &record.content else { continue };
-        let id = record.id.clone();
+        let (id, revision) = (record.id.clone(), record.revision);
         let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE).on_press(
             move |s: &mut H, _: &mut Tx| {
-                s.save(Change::Remove { id: id.clone() });
+                s.save(Change::Remove { id: id.clone(), revision });
             },
         );
         rows.insert(0, marked(s, &edits, &record.id, &mark.on, &mark.note, None, remove));
