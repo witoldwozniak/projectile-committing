@@ -169,7 +169,7 @@ impl World {
         let session = self.here();
         let tx = &mut Tx::default();
         let aside: Vec<String> = keep::aside(&self.s).unwrap().values().flat_map(all_of).collect();
-        let choice = self.dice.upto(34);
+        let choice = self.dice.upto(38);
         let draft = self.s.part.draft(&session).unwrap();
         let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
         self.log.push(format!("{choice} in {session}, listens: {listens}, changes: {changing:?}"));
@@ -200,8 +200,12 @@ impl World {
                     if listens {
                         let spoken = std::mem::take(&mut self.spoken);
                         self.thrown(spoken);
-                    } else if changing.is_some() {
-                        let words = all_of(&self.draft().written());
+                    } else if let Some(id) = &changing {
+                        let mut words = all_of(&self.draft().written());
+                        // What a kept message was before stays.
+                        let later = self.draft().later().iter().find(|later| later.id == *id);
+                        let before = later.map(|later| all_of(&later.written)).unwrap_or_default();
+                        words.retain(|word| !before.contains(word));
                         self.thrown(words);
                     }
                     self.key(Key::Escape, Mods::NONE);
@@ -310,6 +314,31 @@ impl World {
             31 => self.delete(),
             32 => self.give_back(),
             33 => self.turns_up(),
+            34 => {
+                // Another model, so that the next one can't go into the work that goes on.
+                let model = ["wide", "large"][self.dice.upto(2)];
+                let model = types::ModelChoice { provider: "garden".into(), id: model.into(), effort: None };
+                self.draft().pick.model = Some(model);
+            }
+            35 => self.turn(),
+            36 => {
+                let later: Vec<String> = self.draft().later().iter().map(|later| later.id.clone()).collect();
+                if !later.is_empty() {
+                    let id = later[self.dice.upto(later.len())].clone();
+                    match self.dice.upto(3) {
+                        0 => submit::start_change(&mut self.s, &session, &id, tx),
+                        1 => self.draft().move_later(&id, true),
+                        _ => self.draft().take_back_later(&id),
+                    }
+                }
+            }
+            37 => {
+                // The answer to a question, whatever it was about.
+                let now = self.dice.upto(2) == 0;
+                if self.s.part.question.take().is_some() {
+                    submit::steer(&mut self.s, &session, now, tx);
+                }
+            }
             _ => {}
         }
         // Whoever opens a list picks something or closes it.
@@ -362,6 +391,18 @@ impl World {
             waiting.remove(0);
         }
         self.hear(Update::Queue { session: HARBOR.into(), waiting });
+    }
+
+    /// The agent of the harbor ends its turn or begins one.
+    fn turn(&mut self) {
+        let works = !self.s.store.works(HARBOR);
+        if !works {
+            let outcome = [types::Outcome::Succeeded, types::Outcome::Stopped][self.dice.upto(2)];
+            let runs = self.s.store.session(HARBOR).unwrap().clone();
+            self.hear(Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+            self.hear(Update::Session(Box::new(types::Session { outcome: Some(outcome), ..runs })));
+        }
+        self.hear(Update::Works { session: HARBOR.into(), works });
     }
 
     /// Notes what goes out.

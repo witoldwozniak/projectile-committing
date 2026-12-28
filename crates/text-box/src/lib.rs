@@ -587,7 +587,12 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             (true, When::Queued) => ("The arrow", "Queue"),
             (true, When::Now) => ("The arrow", "Steer"),
         };
-        (format!("{first} {enter}. {second} {ctrl}."), false)
+        if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
+            let keeps = if submit::when(s, &draft.session, false) == When::Queued { first } else { second };
+            (format!("What you picked counts from the next turn. {keeps} keeps the message until then."), false)
+        } else {
+            (format!("{first} {enter}. {second} {ctrl}."), false)
+        }
     } else {
         return None;
     };
@@ -776,7 +781,7 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | tick(s, tx)
+    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

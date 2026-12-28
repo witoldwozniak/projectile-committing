@@ -3,10 +3,10 @@
 
 use rune::{FileDialogOptions, Key, KeyEvent, Tx};
 use types::agents::{Place, Start, When};
-use types::{Command as Ask, Prompt};
+use types::{Command as Ask, Outcome, Prompt};
 
 use crate::commands::{self, Own, What};
-use crate::draft::{Picked, Stands};
+use crate::draft::{Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
 use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
@@ -82,16 +82,87 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             if s.text_box().reading.of(session) > 0 {
                 return s.say("A file is still being read. Send the message in a moment.".into());
             }
-            let draft = s.text_box_mut().draft_mut(session).expect("checked above");
             if draft.box_is_empty() {
                 return;
             }
-            // It is in `message` now.
-            draft.take();
-            draft.notice = None;
-            draft.edit.focused = true;
-            send_written(s, session, message, when(s, session, other), tx);
+            let (pick, when) = (choice::to_send(s, session), when(s, session, other));
+            // What the agent does now goes on with what it began with.
+            if when == When::Now && waits_for_the_end(s, session, &pick) {
+                return menu::ask(s, session, Kind::Steer);
+            }
+            empty(s, session);
+            send_with(s, session, message, pick, when, tx);
         }
+    }
+}
+
+/// Empties the text box of `session`, whose message somebody else holds now.
+fn empty<H: TextBoxHost>(s: &mut H, session: &str) {
+    let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
+    draft.take();
+    draft.notice = None;
+    draft.edit.focused = true;
+}
+
+/// Whether the agent works on `session` with something else than `pick`. It can only be changed between two turns.
+pub(crate) fn waits_for_the_end<H: TextBoxHost>(s: &H, session: &str, pick: &Picked) -> bool {
+    s.store().works(session) && s.store().session(session).is_some_and(|runs| pick.changes(runs))
+}
+
+/// The answer to [`Kind::Steer`]: the message goes into the work that goes on, as the agent works now, or waits until that
+/// is done. The choice stays for what comes after it.
+pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mut Tx) {
+    let written = s.text_box().draft(session).expect("it asked").written();
+    // It may have been changed since it was asked.
+    let Means::Message(message) = means(s, session, &written) else { return };
+    if message.is_empty() || !ready(s, session) {
+        return;
+    }
+    let pick = choice::to_send(s, session);
+    empty(s, session);
+    if now {
+        post(s, session, message, Picked::default(), When::Now, tx);
+    } else {
+        s.text_box_mut().draft_mut(session).expect("it asked").send_later(message, pick);
+    }
+}
+
+/// Sends the next message that was kept, if the agent of its conversation is done. Runs before each frame.
+pub(crate) fn send_what_waited<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let next = s.text_box().drafts().filter(|draft| !draft.sending() && is_done(s, &draft.session));
+    let next = next.filter_map(|draft| Some((draft.session.clone(), draft.later().first()?.id.clone())));
+    let next = next.filter(|(session, id)| s.text_box().draft(session).and_then(Draft::changing) != Some(id));
+    let next: Vec<_> = next.collect();
+    next.iter().for_each(|(session, id)| send_later_now(s, session, id, tx));
+    !next.is_empty()
+}
+
+/// Whether the last turn ended well, and nothing is left for the agent to read. After a stop, an error or a limit the
+/// person says when it goes on.
+fn is_done<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    let store = s.store();
+    let well = |runs: &types::Session| runs.outcome == Some(Outcome::Succeeded) && runs.halted.is_none();
+    store.offline.is_none()
+        && !store.works(session)
+        && store.talk(session).is_some_and(|talk| talk.waiting.is_empty())
+        && store.session(session).is_some_and(well)
+}
+
+fn send_later_now<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut Tx) {
+    let draft = s.text_box_mut().draft_mut(session).expect("it keeps the message");
+    if let Some(later) = draft.take_later(id) {
+        post(s, session, later.written, later.pick, When::Now, tx);
+    }
+}
+
+/// "Go on" above the queue: the harness goes on with its own, and otherwise the next one that is kept here goes out.
+pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    let halted = s.store().session(session).is_some_and(|runs| runs.halted.is_some());
+    let waits = s.store().talk(session).is_some_and(|talk| !talk.waiting.is_empty());
+    let next = s.text_box().draft(session).and_then(|draft| Some(draft.later().first()?.id.clone()));
+    match next.filter(|_| !halted && !waits) {
+        Some(id) => send_later_now(s, session, &id, tx),
+        None => _ = s.send(Ask::GoOn { session: session.to_owned(), model: None, at: None }),
     }
 }
 
@@ -125,13 +196,19 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
     send_with(s, session, message, pick, when(s, session, false), tx);
 }
 
-/// Sends `message`, which nobody else holds any more.
-fn send_written<H: TextBoxHost>(s: &mut H, session: &str, message: Written, when: When, tx: &mut Tx) {
-    let pick = choice::to_send(s, session);
-    send_with(s, session, message, pick, when, tx);
+/// Sends `message`, which nobody else holds any more, or keeps it until it can go out with `pick`. One that is queued
+/// behind a kept one waits with it, so that the order stays.
+fn send_with<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
+    let waits = waits_for_the_end(s, session, &pick);
+    let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
+    if waits || when == When::Queued && !draft.later().is_empty() {
+        draft.send_later(message, pick);
+    } else {
+        post(s, session, message, pick, when, tx);
+    }
 }
 
-fn send_with<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
+fn post<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
@@ -170,12 +247,16 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: 
 /// Puts the message `id`, which waits in the queue, into the text box to change it. What was there comes back after.
 pub(crate) fn start_change<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut Tx) {
     let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
-    let Some(message) = waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == id) else {
-        return;
+    let theirs = waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == id);
+    let later = s.text_box().draft(session).map_or(&[][..], |draft| draft.later());
+    let ours = later.iter().find(|later| later.id == id);
+    let was = match (theirs, ours) {
+        (Some(message), _) => Written::plain(&message.text),
+        (None, Some(later)) => Written { files: Vec::new(), ..later.written.clone() },
+        (None, None) => return,
     };
-    let text = message.text.clone();
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
-    if let Err(why) = draft.start_change(id, &text) {
+    if let Err(why) = draft.start_change(id, was) {
         s.say(why.into());
     }
     focus(session, tx);
@@ -188,6 +269,7 @@ fn change<H: TextBoxHost>(s: &mut H, session: &str) {
         return s.say("An empty message can't wait. Take it back instead.".into());
     }
     let Some((message, Some(written))) = draft.end_change() else { return };
+    let Err(written) = draft.change_later(&message, written) else { return };
     let text = written.words().1;
     let ticket = s.send(Ask::Rewrite { session: session.to_owned(), message, text });
     s.text_box_mut().asked.insert(ticket, Asked::Rewrite { session: session.to_owned(), written });
@@ -254,7 +336,8 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
         Key::Down if plain && end => recall(s, session, true),
         Key::Up if ev.mods.alt && !ev.mods.cmd && !ev.mods.shift && start => {
             let waiting = s.store().talk(session).and_then(|talk| talk.waiting.last());
-            let Some(id) = waiting.map(|waiting| waiting.message.id.clone()) else { return false };
+            let later = draft.later().last().map(|later| later.id.clone());
+            let Some(id) = later.or_else(|| Some(waiting?.message.id.clone())) else { return false };
             start_change(s, session, &id, tx);
             true
         }

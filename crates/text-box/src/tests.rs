@@ -9,8 +9,8 @@ use types::agents::{PermissionMode, Place as Folder, Waiting, When};
 use types::recordings::LIGHTHOUSE_COORDINATOR as SESSION;
 use types::tracker::{self, Author, Change, Content, Mark, Project, ProjectState, Record};
 use types::{
-    Command as Ask, Context, Item, Message, ModelChoice, Profile, Prompt, Refusal, Session, Settings, Ticket, Update,
-    UserMessage,
+    Command as Ask, Context, Item, Message, ModelChoice, Outcome, Profile, Prompt, Refusal, Session, Settings, Ticket,
+    Update, UserMessage,
 };
 
 use crate::dictation::Heard;
@@ -667,6 +667,213 @@ fn a_message_that_waits_can_be_changed() {
     hear(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("no".into()) });
     assert_eq!(text(&drawn), "half a thought");
     assert_eq!(beside(&drawn), ["Then the crane. Soon."], "a change that failed isn't lost");
+}
+
+/// The turn of the harbor ends like this. `empty`: the agent has read all that waited.
+fn turn_ends(drawn: &mut Drawn, outcome: Outcome, empty: bool) {
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    if empty {
+        hear(drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    }
+    hear(drawn, Update::Session(Box::new(Session { outcome: Some(outcome), ..known })));
+    hear(drawn, Update::Works { session: HARBOR.into(), works: false });
+    poll(drawn);
+}
+
+fn works(drawn: &mut Drawn) {
+    hear(drawn, Update::Works { session: HARBOR.into(), works: true });
+    poll(drawn);
+}
+
+/// Writes `text` for the agent of the harbor, which works, and queues it with what is picked.
+fn queues(drawn: &mut Drawn, written: &str) {
+    type_in(drawn, written);
+    press_with(drawn, Key::Enter, CTRL);
+}
+
+/// The ids and the texts of those that are kept here.
+fn kept_here(drawn: &Drawn) -> Vec<(String, String)> {
+    draft(drawn).later().iter().map(|later| (later.id.clone(), later.written.text.clone())).collect()
+}
+
+fn texts(drawn: &Drawn) -> Vec<String> {
+    kept_here(drawn).into_iter().map(|(_, text)| text).collect()
+}
+
+fn on_harbor_with(model: ModelChoice) -> Drawn {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    poll(&mut drawn);
+    change(&mut drawn, |draft| draft.pick.model = Some(model));
+    drawn
+}
+
+/// The harness would change the model in the middle of the work that goes on.
+#[test]
+fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
+    let wide = model("garden", "wide");
+    let mut drawn = on_harbor_with(wide.clone());
+    queues(&mut drawn, "one");
+    change(&mut drawn, |draft| draft.pick = Picked::default());
+    // One without another choice waits behind it.
+    queues(&mut drawn, "two");
+    assert_eq!((asked(&drawn).len(), texts(&drawn)), (0, vec!["one".to_owned(), "two".to_owned()]));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("4 messages wait"), "{shown}");
+    assert!(shown.contains("Goes out when this is done, with Wide"), "{shown}");
+    assert!(!draft(&drawn).unsent(), "nothing is wrong with it");
+    // The agent still has to read others.
+    turn_ends(&mut drawn, Outcome::Succeeded, false);
+    assert_eq!(asked(&drawn).len(), 0);
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    let (prompt, when) = sent(&drawn);
+    assert_eq!((&*prompt.text, prompt.model, when), ("one", Some(wide), When::Now));
+    // The next one waits for the turn of this one, also until the harness says that it begins.
+    poll(&mut drawn);
+    assert_eq!(asked(&drawn).len(), 1);
+    works(&mut drawn);
+    let id = sent(&drawn).0.id;
+    hear(&mut drawn, Update::Sent { session: HARBOR.into(), message: id });
+    poll(&mut drawn);
+    assert_eq!((asked(&drawn).len(), texts(&drawn)), (1, vec!["two".to_owned()]));
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    let prompt = sent(&drawn).0;
+    assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", None, 0));
+}
+
+/// Whoever stopped the agent doesn't want it to start again.
+#[test]
+fn after_a_stop_an_error_or_a_limit_it_waits_until_the_person_goes_on() {
+    use types::{Halt, Halted};
+    let limit = Session {
+        outcome: Some(Outcome::Succeeded),
+        halted: Some(Halted { why: Halt::Restart, until: None }),
+        ..Session::default()
+    };
+    let ends = |outcome| Session { outcome, ..Session::default() };
+    for (end, by_us) in
+        [(ends(Some(Outcome::Stopped)), true), (ends(Some(Outcome::Failed)), true), (ends(None), true), (limit, false)]
+    {
+        let mut drawn = on_harbor_with(model("garden", "wide"));
+        queues(&mut drawn, "one");
+        let known = drawn.state.store.session(HARBOR).unwrap().clone();
+        hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+        let runs = Session { outcome: end.outcome, halted: end.halted, ..known };
+        hear(&mut drawn, Update::Session(Box::new(runs)));
+        hear(&mut drawn, Update::Works { session: HARBOR.into(), works: false });
+        for _ in 0..5 {
+            wait(&mut drawn, 1.0);
+        }
+        assert_eq!((asked(&drawn), texts(&drawn)), (vec![], vec!["one".to_owned()]));
+        assert!(words(&mut drawn).contains("The queue waits until you go on"));
+        click(&mut drawn, "go-on-ses_harbor");
+        let went = matches!(asked(&drawn).last(), Some(Ask::Send { .. }));
+        assert_eq!((went, texts(&drawn).is_empty()), (by_us, by_us), "{:?}", asked(&drawn));
+    }
+    // Without a connection nobody knows.
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    hear(&mut drawn, Update::Offline("gone".into()));
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    assert_eq!(asked(&drawn).len(), 0);
+}
+
+#[test]
+fn a_message_that_is_kept_can_be_changed_moved_and_taken_back() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    change(&mut drawn, |draft| draft.attach(picture().into()));
+    queues(&mut drawn, "one");
+    queues(&mut drawn, "two");
+    let [(one, _), (two, _)] = &kept_here(&drawn)[..] else { panic!("two were queued") };
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, &format!("up-ses_harbor-{two}"));
+    assert_eq!(texts(&drawn), ["two", "one"]);
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, "text-box-ses_harbor/prompt");
+    type_in(&mut drawn, "half a thought");
+    click(&mut drawn, &format!("change-ses_harbor-{one}"));
+    type_in(&mut drawn, " more");
+    let shown = words(&mut drawn);
+    assert!(shown.contains("In the text box"), "{shown}");
+    // The queue of the harness has nothing to say about it.
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    assert_eq!(text(&drawn), "one more");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(
+        (texts(&drawn), text(&drawn).as_str()),
+        (vec!["two".to_owned(), "one more".to_owned()], "half a thought")
+    );
+    assert_eq!((draft(&drawn).later()[1].written.files.len(), asked(&drawn).len()), (1, 0));
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, &format!("back-ses_harbor-{one}"));
+    assert_eq!((texts(&drawn), beside(&drawn)), (vec!["two".to_owned()], vec!["one more".to_owned()]));
+}
+
+/// The turn ends while the person changes it.
+#[test]
+fn a_message_that_is_being_changed_does_not_go_out() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    queues(&mut drawn, "two");
+    let id = kept_here(&drawn)[0].0.clone();
+    settle(&mut drawn);
+    click(&mut drawn, &format!("change-ses_harbor-{id}"));
+    type_in(&mut drawn, " more");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    assert_eq!((asked(&drawn).len(), texts(&drawn).len()), (0, 2), "nor the one behind it");
+    press(&mut drawn, Key::Enter);
+    poll(&mut drawn);
+    assert_eq!(sent(&drawn).0.text, "one more");
+}
+
+/// A choice for later never holds for the work that goes on.
+#[test]
+fn more_rights_hold_only_from_the_next_turn_on() {
+    for (row, now) in [("now", true), ("later", false)] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
+        type_in(&mut drawn, "Go on");
+        assert!(words(&mut drawn).contains("What you picked counts from the next turn."));
+        press(&mut drawn, Key::Enter);
+        assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "Go on"));
+        let shown = words(&mut drawn);
+        assert!(shown.contains("Then with full access"), "{shown}");
+        settle(&mut drawn);
+        click(&mut drawn, &format!("pick-ses_harbor-{row}"));
+        assert_eq!(text(&drawn), "");
+        if now {
+            let (prompt, when) = sent(&drawn);
+            assert_eq!((prompt.permissions, prompt.model, when), (None, None, When::Now));
+            // It is still what comes next.
+            assert_eq!(draft(&drawn).pick.permissions, Some(PermissionMode::FullAccess));
+        } else {
+            assert_eq!(asked(&drawn).len(), 0);
+            turn_ends(&mut drawn, Outcome::Succeeded, true);
+            assert_eq!(sent(&drawn).0.permissions, Some(PermissionMode::FullAccess));
+        }
+    }
+}
+
+/// Nobody is there to see it go out.
+#[test]
+fn a_message_that_was_kept_does_not_go_out_in_the_next_window() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    queues(&mut drawn, "one");
+    crate::save(&mut drawn.state);
+    let mut next = window(Look::dark(), HARBOR);
+    next.kept = drawn.state.kept.clone();
+    next.part.keeping.window = "next".into();
+    next.part.keeping.is_open = |_| false;
+    let mut next = draw(next, SIZE, crate::scenes::draw);
+    poll(&mut next);
+    turn_ends(&mut next, Outcome::Succeeded, true);
+    wait(&mut next, 5.0);
+    assert_eq!((asked(&next).len(), beside(&next)), (0, vec!["one".to_owned()]));
+    let shown = words(&mut next);
+    assert!(shown.contains("the window closed before that") && shown.contains("Goes out with Wide"), "{shown}");
 }
 
 #[test]
@@ -1770,6 +1977,11 @@ fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_mess
     click(&mut drawn, "permissions-ses_harbor");
     pick(&mut drawn, "full access");
     click(&mut drawn, "send-ses_harbor");
+    // Not in the middle of the work, and the person says what else.
+    assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "Go on"));
+    settle(&mut drawn);
+    click(&mut drawn, "pick-ses_harbor-later");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
     let prompt = sent(&drawn).0;
     let wide = ModelChoice { effort: Some("low".into()), ..model("garden", "wide") };
     assert_eq!((prompt.model.clone(), prompt.permissions), (Some(wide), Some(PermissionMode::FullAccess)));

@@ -37,6 +37,17 @@ pub(crate) fn words<H: TextBoxHost>(s: &H, session: &str, pick: &Picked) -> Stri
     agent.into_iter().chain(model).chain(mode).collect::<Vec<_>>().join(", ")
 }
 
+/// What the next message of `session` changes about it.
+pub(crate) fn changed<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    let pick = to_send(s, session);
+    let runs = s.store().session(session);
+    Picked {
+        agent: pick.agent.filter(|agent| runs.is_none_or(|runs| runs.agent.as_ref() != Some(agent))),
+        model: pick.model.filter(|model| runs.is_none_or(|runs| runs.model.as_ref() != Some(model))),
+        permissions: pick.permissions.filter(|mode| runs.is_none_or(|runs| runs.permissions != Some(*mode))),
+    }
+}
+
 /// What has to go out with the next message. A new conversation starts with what the user set for the project or the app,
 /// and what neither names is left to the harness.
 pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
