@@ -100,7 +100,9 @@ impl TimelineHost for App {
         })
     }
     fn model_name(&self, model: &ModelRef) -> String {
-        self.text_box.pickers.model_name(model)
+        let choice = types::ModelChoice { provider: model.provider.clone(), id: model.id.clone(), effort: None };
+        let catalog = self.store.catalog(&self.writing().directory).and_then(|catalog| catalog.as_ref().ok());
+        catalog.and_then(|catalog| catalog.model(&choice)).map_or_else(|| choice.id.clone(), |model| model.name.clone())
     }
     /// A file of the project shows on the canvas.
     fn open_link(&mut self, url: &str, tx: &mut Tx) {

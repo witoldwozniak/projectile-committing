@@ -6,14 +6,13 @@ use std::collections::{HashMap, HashSet};
 use host::{Beside, Host, Insert, Place};
 use look::Look;
 use opencode::Opencode;
-use rune::{KeyEvent, TextEdit, Tx, Waker};
+use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
 use session_view::ViewState;
 use text_box::Draft;
 use tracker::Nowhere;
-use types::agents::{Place as Folder, Start, When};
 use types::tracker::Tracker;
-use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, State, Store, Ticket, Time, Update};
+use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
@@ -152,8 +151,7 @@ impl App {
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let talks = self.page == Page::Talk;
         let taken = talks
-            && (text_box_part::picker_key(self, ev, tx)
-                || approvals::key(self, ev, tx)
+            && (approvals::key(self, ev, tx)
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
@@ -309,7 +307,13 @@ impl App {
     /// Makes room for a new conversation. Returns the id it will have.
     fn start_draft(&mut self, directory: String) -> String {
         let id = self.agents.session_id();
-        self.text_box.state.insert(Draft::new(id.clone(), directory.clone()));
+        self.start(Draft::new(id, directory))
+    }
+
+    /// The same, with something in it.
+    fn start(&mut self, draft: Draft) -> String {
+        let (id, directory) = (draft.session.clone(), draft.directory.clone());
+        self.text_box.state.insert(draft);
         self.ask(Command::Open { session: id.clone(), directory });
         id
     }
@@ -360,7 +364,7 @@ impl App {
         let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
         self.last.insert(home, self.open.clone());
         if directory != before {
-            text_box_part::moved(self, before, &directory);
+            text_box_part::moved(self);
         }
         display::read_canvas(self);
         self.ask(Command::Open { session: self.open.clone(), directory });
@@ -377,15 +381,13 @@ impl App {
         display::forget_files(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
-        let (text, directory, open) = (draft.unarrived_text(), draft.directory.clone(), self.open == session);
+        let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
+        let empty = moved.is_empty();
         let writes = self.store.family.parent(session).is_none();
-        let instead = (writes && (open || !text.is_empty())).then(|| {
-            let id = self.start_draft(directory);
-            let draft = self.text_box.state.draft_mut(&id).expect("just made");
-            draft.edit = TextEdit::new(&text);
-            let kept = if text.is_empty() { "" } else { " What you wrote and didn't send is here." };
-            draft.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
-            id
+        let instead = (writes && (open || !empty)).then(|| {
+            let kept = if empty { "" } else { " What you wrote and didn't send is here." };
+            moved.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
+            self.start(moved)
         });
         if open {
             // The rest needs the window, see `leave_deleted`. A thread makes way for the conversation it came from.
@@ -518,24 +520,6 @@ impl App {
         // The rest is heard before the next frame.
         self.waker.iter().for_each(|wake| wake());
         ticket
-    }
-
-    /// Sends what's in the text box. Returns the message's id, or `None` when there was nothing to send.
-    pub fn post(&mut self) -> Option<String> {
-        let (agent, model) = text_box_part::choice(self);
-        let id = self.agents.message_id();
-        let text = self.writing_mut().post(id.clone())?;
-        self.problem = None;
-        let prompt = Prompt { id: id.clone(), text, agent, model, ..Prompt::default() };
-        let session = self.open.clone();
-        self.ask(if self.info().is_none() {
-            let place = Folder::Folder(self.writing().directory.clone());
-            Command::Start(Box::new(Start { session, place, parent: None, permissions: None, prompt }))
-        } else {
-            Command::Send { session, prompt, when: When::Now }
-        });
-        self.arrange();
-        Some(id)
     }
 
     pub fn stop(&mut self, tx: &mut Tx) {

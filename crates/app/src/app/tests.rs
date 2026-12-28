@@ -2,9 +2,12 @@ use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
 };
-use opencode_pickers::PickerHost;
+use rune::TextEdit;
 use serde_json::json;
 use session_view::dock::DockHost;
+
+use types::ModelChoice;
+use types::agents::When;
 
 use super::*;
 use crate::parts::projects::{going_on, working};
@@ -54,7 +57,8 @@ fn exists(app: &mut App) {
 
 fn say(app: &mut App, text: &str) -> String {
     app.writing_mut().edit = TextEdit::new(text);
-    app.post().expect("something to send")
+    let session = app.here().to_owned();
+    text_box::send(app, &session, When::Now, &mut Tx::default()).expect("something to send")
 }
 
 fn event(app: &mut App, ty: &str, mut data: Value) {
@@ -429,17 +433,13 @@ fn a_window_in_the_background_reads_nothing() {
 #[test]
 fn a_new_conversation_does_not_run_with_what_another_project_offers() {
     let mut app = app();
-    app.text_box.pickers.load_providers(&json!([{"id": "p", "name": "P"}]));
-    app.text_box.pickers.load_config(&json!([{"info": {"model": "p/m"}, "model": "p/m"}]));
-    let agents = json!([{"id": "only-here", "name": "only-here", "mode": "primary"}]);
-    app.text_box.pickers.load_live(&json!([{"id": "m", "providerID": "p", "name": "M"}]), &agents);
-    let here = app.picked_choice();
-    assert_eq!(here.0.as_deref(), Some("only-here"));
+    app.writing_mut().pick.agent = Some("only-here".into());
+    let here = text_box::choice(&app, app.here());
     let tx = &mut Tx::default();
     app.open_new("/b".into(), tx);
-    assert_eq!(app.picked_choice(), (None, None), "the server uses its defaults");
+    assert_eq!(text_box::choice(&app, app.here()), text_box::Picked::default(), "the server uses its defaults");
     app.open_new("/work".into(), tx);
-    assert_eq!(app.picked_choice(), here);
+    assert_eq!(text_box::choice(&app, app.here()), here);
 }
 
 #[test]
@@ -458,10 +458,8 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
 fn a_pick_is_let_go_of_once_it_runs_even_in_the_background() {
     let mut app = app();
     exists(&mut app);
-    let model = opencode_kit::model::ModelRef { id: "x".into(), provider: "p".into(), variant: String::new() };
-    let effort = opencode_pickers::Effort::Chosen;
-    let pick = opencode_pickers::Selection { model, agent: "build".into(), effort };
-    app.text_box.pickers.selections.insert(ROOT.into(), pick);
+    let model = Some(ModelChoice { provider: "p".into(), id: "x".into(), effort: None });
+    app.writing_mut().pick = text_box::Picked { agent: Some("build".into()), model, permissions: None };
     knows(&mut app, session("ses_other", None, "/work", 2));
     app.open("ses_other", &mut Tx::default());
     for model in ["x", "y"] {
@@ -474,7 +472,7 @@ fn a_pick_is_let_go_of_once_it_runs_even_in_the_background() {
         );
     }
     app.open(ROOT, &mut Tx::default());
-    assert_eq!(app.selection().model.id, "y", "it was changed elsewhere");
+    assert_eq!(text_box::choice(&app, ROOT).model.unwrap().id, "y", "it was changed elsewhere");
 }
 
 // Threads
