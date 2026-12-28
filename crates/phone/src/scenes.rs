@@ -115,7 +115,9 @@ mod tests {
             let low = |issue: &rune::A11yIssue| {
                 let size = issue.detail.strip_prefix("hit target ").and_then(|size| size.split_once('x'));
                 let height = size.and_then(|(_, rest)| rest.split_once(' ')).map(|(height, _)| height);
-                height.is_some_and(|height| height.parse::<f32>().unwrap() < look::size::TOUCH)
+                // The messages scroll, and are as high as what stands under them leaves.
+                let scrolls = issue.key.as_ref().is_some_and(|key| key.starts_with("messages-"));
+                !scrolls && height.is_some_and(|height| height.parse::<f32>().unwrap() < look::size::TOUCH)
             };
             let small: Vec<_> = drawn.a11y_audit_with(&options).into_iter().filter(low).collect();
             assert!(small.is_empty(), "{tab:?} at {scale} on {size:?}: {small:#?}");
@@ -146,6 +148,12 @@ mod tests {
         let mut drawn = drawn(app, USUAL);
         host::click(&mut drawn, &format!("waits-{}", recordings::approval().id));
         assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        // The card also waits until its place on the screen stands still, which it learns from what was drawn.
+        for clock in [0.5, 0.6] {
+            drawn.state.poll(clock, &mut Tx::default());
+            drawn.invalidate();
+            drawn.frame(FRAME);
+        }
         // A touch right after the card came wasn't meant for it.
         host::click(&mut drawn, "once-per_waits");
         let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
