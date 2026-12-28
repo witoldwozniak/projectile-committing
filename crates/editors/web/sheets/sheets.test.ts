@@ -47,6 +47,8 @@ async function click(sheet: Sheet, row: number, column: number) {
   const name = `${String.fromCharCode(65 + column)}${row + 1}`
   const isPicked = () =>
     sheet.page.evaluate((name) => [...document.querySelectorAll("input")].some((one) => one.value === name), name)
+  // One that is picked already says nothing about whether the sheet hears: right after it is drawn, it doesn't yet.
+  if (await isPicked()) await click(sheet, row, column + 1)
   await expect(async () => {
     await sheet.page.mouse.click(46 + 88 * column + 44, 124 + 24 * row + 12)
     await expect.poll(isPicked, { timeout: 1000 }).toBe(true)
