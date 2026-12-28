@@ -1,10 +1,20 @@
-use super::*;
-use host::{Place, Stage};
-use look::Look;
-use rune::{Cx, ScrollSpec};
-use types::recordings;
+//! Pictures of the view, from the recorded conversation and from one made here, which has what no recording can: what the
+//! tracker knows, and thousands of messages.
 
-type Window = Stage<State>;
+use host::{Place, Scene, Stage};
+use look::{Look, motion, space};
+use rune::{Cx, El, Tx, col, row};
+use serde_json::json;
+use types::tracker::{self, Author, Bookmark, Content, Edit, MessageRef, Reaction, Reply as Answers};
+use types::{
+    Attachment, Change, ChangeKind, Failure, Message, ModelChoice, Notice, Part, Reply, Session, Step, StepState, Time,
+    Update, UserMessage, recordings,
+};
+
+use crate::actions::{On, begin_reply, open_all};
+use crate::{ConversationHost, State, hear, poll, view};
+
+pub(crate) type Window = Stage<State>;
 
 impl ConversationHost for Window {
     fn conversation(&self) -> &State {
@@ -15,36 +25,406 @@ impl ConversationHost for Window {
     }
 }
 
+type Make = fn(Look) -> Window;
+
+/// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
+const PLAIN: [(&str, &str, (f32, f32), Make); 12] = [
+    ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
+    ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
+    ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
+    ("conversation/working", "A step that runs, and a Worker", (760.0, 420.0), working),
+    ("conversation/steps", "Every kind of step in an open turn, one of them failed", (760.0, 1000.0), steps),
+    ("conversation/cards", "Workers and the files that changed", (760.0, 520.0), cards),
+    ("conversation/writing", "A table, code, a list and links", (760.0, 860.0), writing),
+    ("conversation/thread", "An open reply thread with its field", (760.0, 620.0), thread),
+    ("conversation/edited", "Edited, deleted, being edited, and gone back", (760.0, 560.0), edited),
+    ("conversation/menu", "The bar over a message and all that can be done", (760.0, 640.0), menu),
+    ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
+    ("conversation/long", "5,000 messages", (760.0, 900.0), long),
+];
+
 pub fn scenes() -> Vec<Scene> {
-    vec![Scene::new("conversation/messages", "A plain row for each message", (760.0, 900.0), recorded, draw)]
+    let plain = PLAIN.into_iter().map(|(name, about, size, make)| Scene::new(name, about, size, make, draw));
+    let moving = Scene::new("conversation/moves", "What moves. The buttons play it", (760.0, 620.0), moves, stage);
+    plain.chain([moving]).collect()
 }
 
-fn recorded(look: Look) -> Window {
+#[cfg(test)]
+pub(crate) fn made() -> Vec<(&'static str, Make)> {
+    PLAIN.map(|(name, _, _, make)| (name, make)).to_vec()
+}
+
+pub(crate) const ROOM: &str = "ses_room";
+/// December 28, 2026, 14:00 in UTC.
+pub(crate) const START: Time = 1_798_466_400_000;
+const MINUTE: Time = 60_000;
+
+pub(crate) fn recorded(look: Look) -> Window {
     let place = Place::Session(recordings::LIGHTHOUSE_COORDINATOR.into());
     Stage::new(State::default(), look, &recordings::lighthouse(), place)
 }
 
-fn draw(s: &Window, _: &mut Cx<Window>) -> El {
-    let messages = view(s, recordings::LIGHTHOUSE_COORDINATOR);
-    col().w_full().h_full().fill(s.look.chat).scroll(ScrollSpec::default()).child(messages)
+pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
+    let Place::Session(session) = &s.place else { unreachable!("a scene shows a session") };
+    col().w_full().h_full().child(view(s, session))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_message_with_words_gets_a_row() {
-        let state = recorded(Look::dark());
-        let talk = state.store.talk(recordings::LIGHTHOUSE_COORDINATOR).unwrap();
-        let said: Vec<String> = talk
-            .messages
-            .iter()
-            .filter(|message| !matches!(message, Message::Notice(notice) if notice.text.is_empty()))
-            .map(|message| format!("message-{}", message.id()))
-            .collect();
-        assert!(said.len() > 3);
-        let drawn = host::draw(state, (760.0, 900.0), draw);
-        assert!(said.iter().all(|key| drawn.find(key).is_some()));
+/// A conversation with these messages.
+pub(crate) fn with(look: Look, messages: Vec<Message>, records: Vec<tracker::Record>) -> Window {
+    let mut s = Stage::new(State::default(), look, &[], Place::Session(ROOM.into()));
+    let session = |id: &str, title: &str, agent: &str| Session {
+        id: id.into(),
+        title: title.into(),
+        directory: "/work/lighthouse".into(),
+        agent: Some(agent.into()),
+        created: START,
+        ..Session::default()
+    };
+    let worker = |id: &str, title: &str, agent: &str| Session {
+        parent: Some(ROOM.into()),
+        idle: Some(START + 9 * MINUTE),
+        ..session(id, title, agent)
+    };
+    for one in [
+        session(ROOM, "coordinator", "coordinator"),
+        worker("ses_first", "first-room", "builder"),
+        worker("ses_land", "land", "builder"),
+        worker("ses_sky", "night-sky", "builder"),
+        worker("ses_guide", "player-guide", "reviewer"),
+    ] {
+        s.hear(Update::Session(Box::new(one)));
     }
+    s.hear(Update::Works { session: "ses_land".into(), works: true });
+    let failed = Session { outcome: Some(types::Outcome::Failed), ..worker("ses_sky", "night-sky", "builder") };
+    s.hear(Update::Session(Box::new(failed)));
+    s.hear(Update::Asked(types::Request { session: Some("ses_first".into()), ..recordings::approval() }));
+    s.hear(Update::Messages { session: ROOM.into(), messages, older: false });
+    s.hear_tracker(tracker::Update::All(records));
+    s.now = START + 30 * MINUTE;
+    s
+}
+
+pub(crate) fn user(id: &str, minute: i64, text: &str) -> Message {
+    let created = Some(START + minute * MINUTE);
+    Message::User(UserMessage { id: id.into(), created, text: text.into(), files: Vec::new() })
+}
+
+pub(crate) fn reply(id: &str, minute: i64, seconds: i64, parts: Vec<Part>) -> Message {
+    let created = START + minute * MINUTE;
+    Message::Reply(Box::new(Reply {
+        id: id.into(),
+        agent: Some("coordinator".into()),
+        model: Some(ModelChoice { provider: "standin".into(), id: "large".into(), effort: None }),
+        created,
+        completed: Some(created + seconds * 1000),
+        parts,
+        ..Reply::default()
+    }))
+}
+
+pub(crate) fn text(text: &str) -> Part {
+    Part::Text { text: text.into() }
+}
+
+pub(crate) fn step(id: &str, tool: &str, title: &str, state: StepState) -> Step {
+    Step { id: id.into(), tool: tool.into(), title: title.into(), state, ..Step::default() }
+}
+
+fn does(step: Step) -> Part {
+    Part::Step(Box::new(step))
+}
+
+pub(crate) fn record(id: &str, by: Author, content: Content) -> tracker::Record {
+    tracker::sample(id, by, START, content)
+}
+
+pub(crate) fn on(message: &str) -> MessageRef {
+    MessageRef { session: ROOM.into(), message: message.into() }
+}
+
+pub(crate) fn reaction(id: &str, by: Author, message: &str, emoji: &str) -> tracker::Record {
+    record(id, by, Content::Reaction(Reaction { on: on(message), emoji: emoji.into() }))
+}
+
+pub(crate) fn answers(id: &str, by: Author, message: &str, to: &str) -> tracker::Record {
+    record(id, by, Content::Reply(Answers { on: on(to), message: message.into() }))
+}
+
+fn agent() -> Author {
+    Author::Agent(ROOM.into())
+}
+
+pub(crate) fn edit(id: &str, message: &str, text: Option<&str>) -> tracker::Record {
+    record(id, Author::User, Content::Edit(Edit { on: on(message), text: text.map(str::to_owned) }))
+}
+
+/// The conversation of docs/window.png.
+pub(crate) fn chat(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 2, "Write a player guide for the first room, and let someone cheap do the pictures."),
+        reply(
+            "m02",
+            3,
+            30,
+            vec![
+                Part::Reasoning { text: "Someone has to draw.".into(), started: START, completed: Some(START + 4000) },
+                does(step("c1", "read", "docs/rooms.md", StepState::Done)),
+            ],
+        ),
+        reply("m03", 3, 48, vec![text("The guide is on the display. The pictures went to a Worker in #player-guide.")]),
+        user("m04", 7, "Which lamp?"),
+        reply("m05", 8, 4, vec![text("The big one, for now.")]),
+        user("m06", 8, "Take the small one."),
+        reply("m07", 9, 9, vec![text("The small one. I changed it in the guide.")]),
+        user("m08", 11, "We changed the map format today. Your map view reads the old one."),
+        reply("m09", 12, 3, vec![text("Thanks. I gave that to `#land`.")]),
+        user("m10", 14, "Is the lamp test done?"),
+        reply(
+            "m11",
+            15,
+            3,
+            vec![text("It needs you. I opened #first-room on the display so that you can talk to that Worker.")],
+        ),
+    ];
+    let records = vec![
+        reaction("r1", agent(), "m01", "👍"),
+        reaction("r2", Author::User, "m03", "🎉"),
+        reaction("r3", agent(), "m08", "👀"),
+        reaction("r4", Author::User, "m08", "👀"),
+        answers("a1", Author::User, "m04", "m03"),
+        answers("a2", Author::User, "m06", "m05"),
+        answers("a3", agent(), "m09", "m08"),
+        record("b1", Author::User, Content::Bookmark(Bookmark { on: on("m03"), note: String::new() })),
+    ];
+    let mut s = with(look, messages, records);
+    s.part.room_mut(ROOM).news = Some("m09".into());
+    s
+}
+
+fn write_on(s: &mut Window, id: &str, parts: Vec<Part>) {
+    let Message::Reply(mut one) = reply(id, 2, 0, parts) else { unreachable!() };
+    one.completed = None;
+    s.hear(Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(one)) });
+    s.hear(Update::Works { session: ROOM.into(), works: true });
+}
+
+fn streaming(look: Look) -> Window {
+    let first = does(step("c1", "read", "docs/rooms.md", StepState::Done));
+    let said = "I read the rooms first.";
+    let messages = vec![user("m01", 1, "How bright is the lamp?"), reply("m02", 2, 9, vec![text(said), first])];
+    let mut s = with(look, messages, Vec::new());
+    let words = "The lamp in the first room is lit **from dusk on**. It fades over the night:\n\n- at 18:00 it is bright\n- at mid";
+    write_on(&mut s, "m03", vec![text(words)]);
+    s
+}
+
+fn working(look: Look) -> Window {
+    let started = Step { thread: Some("ses_land".into()), ..step("c1", "subagent", "land", StepState::Done) };
+    let messages = vec![user("m01", 1, "Draw the land and run the tests."), reply("m02", 2, 9, vec![does(started)])];
+    let mut s = with(look, messages, Vec::new());
+    write_on(&mut s, "m03", vec![does(step("c2", "shell", "Run the tests", StepState::Running))]);
+    s
+}
+
+pub(crate) fn change(path: &str, added: u32, removed: u32) -> Change {
+    let patch = format!(
+        "--- {path}\n+++ {path}\n@@ -1,3 +1,3 @@\n # The first room\n \n-Bring a lamp.\n+Bring the small lamp.\n"
+    );
+    Change { path: path.into(), change: ChangeKind::Modified, added, removed, patch: Some(patch) }
+}
+
+pub(crate) fn all_steps() -> Vec<Part> {
+    use StepState::{Done, Failed};
+    let list = "rooms.md\nguide.md\n";
+    let steps = vec![
+        Step { output: "1: # Rooms".into(), ..step("c01", "read", "docs/rooms.md", Done) },
+        Step {
+            input: json!({"command": "ls docs"}),
+            output: list.into(),
+            ..step("c02", "shell", "List the documents", Done)
+        },
+        Step { output: "docs/rooms.md:3".into(), ..step("c03", "grep", "lamp", Done) },
+        Step { input: json!({"content": "# The first room"}), ..step("c04", "write", "docs/guide.md", Done) },
+        Step { changes: vec![change("docs/guide.md", 1, 1)], ..step("c05", "edit", "docs/guide.md", Done) },
+        Step { error: Some("File not found: docs/lamps.md".into()), ..step("c06", "read", "docs/lamps.md", Failed) },
+        step("c07", "webfetch", "https://example.com/lamps", Done),
+        Step { input: json!({"questions": [{"question": "Which lamp?"}]}), ..step("c08", "question", "", Done) },
+        Step { thread: Some("ses_guide".into()), ..step("c09", "subagent", "player-guide", Done) },
+        Step { input: json!({"file": "docs/guide.md"}), ..step("c10", "canvas_show", "", Done) },
+        step("c11", "todowrite", "", Done),
+        Step { input: json!({"room": 1}), ..step("c12", "light_lamp", "", Done) },
+    ];
+    let thought = Part::Reasoning {
+        text: "The guide has to name the lamp.".into(),
+        started: START,
+        completed: Some(START + 3000),
+    };
+    std::iter::once(thought).chain(steps.into_iter().map(does)).collect()
+}
+
+fn steps(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 1, "Write a guide for the first room."),
+        reply("m02", 2, 50, all_steps()),
+        reply("m03", 3, 14, vec![text("The guide is written.")]),
+    ];
+    let mut s = with(look, messages, Vec::new());
+    let room = s.part.room_mut(ROOM);
+    let open = |step: &str| format!("step-{ROOM}-{step}");
+    room.open.extend(["turn-m01".to_owned(), open("c02"), open("c05")]);
+    let files = rune_kit::diff::parse(&change("docs/guide.md", 1, 1).patch.expect("it has one"));
+    room.diffs.insert(open("c05"), rune_kit::diff::DiffState::new(files));
+    s
+}
+
+fn cards(look: Look) -> Window {
+    let start = |id: &str, thread: &str, name: &str| {
+        does(Step { thread: Some(thread.into()), ..step(id, "subagent", name, StepState::Done) })
+    };
+    let paths = ["docs/guide.md", "docs/rooms.md", "src/a/very/long/path/that/does/not/fit/lamp.rs", "src/map.rs"];
+    let changes = paths.iter().zip([12, 3, 71, 1]).map(|(path, lines)| change(path, lines, lines / 3)).collect();
+    let parts = vec![
+        start("c1", "ses_first", "first-room"),
+        start("c2", "ses_land", "land"),
+        start("c3", "ses_sky", "night-sky"),
+        start("c4", "ses_guide", "player-guide"),
+        does(Step { changes, ..step("c5", "edit", "4 files", StepState::Done) }),
+    ];
+    let messages = vec![
+        user("m01", 1, "Give the rooms to the Workers."),
+        reply("m02", 2, 134, parts),
+        reply("m03", 4, 14, vec![text("All four have their work, and I tidied up what they start from.")]),
+    ];
+    with(look, messages, Vec::new())
+}
+
+fn writing(look: Look) -> Window {
+    let words = "## The lamps\n\n| Room | Lamp | Checked |\n|---|---|---|\n| First | Small | Yes |\n| Harbor | None | No |\n\n\
+                 The lamp is lit from dusk on, see [the guide](docs/guide.md) and [the web](https://example.com):\n\n\
+                 ```rust\nfn lit(hour: u32) -> bool {\n    // From dusk to dawn.\n    hour >= 18 || hour < 6\n}\n```\n\n\
+                 1. Take `lamp.rs`.\n2. Light it.\n   - Mind the *wind*.\n\n> Bring a lamp.\n";
+    let mut shown = user("m01", 1, "Which rooms have a lamp? I attached the map.");
+    if let Message::User(message) = &mut shown {
+        message.files = vec![Attachment { name: "map.png".into(), mime: "image/png".into(), data: None }];
+    }
+    let mut refused = reply("m04", 5, 1, Vec::new());
+    if let Message::Reply(reply) = &mut refused {
+        let message = "This model can't make pictures.".into();
+        reply.failure = Some(Failure { kind: "provider.invalid-request".into(), message, used_up: None });
+    }
+    let messages = vec![
+        shown,
+        reply("m02", 2, 12, vec![text(words)]),
+        Message::Notice(Notice { id: "m025".into(), text: "The model is small now.".into(), ..Notice::default() }),
+        user("m03", 5, "Draw the harbor too."),
+        refused,
+    ];
+    with(look, messages, Vec::new())
+}
+
+fn thread(look: Look) -> Window {
+    let mut s = chat(look);
+    s.part.room_mut(ROOM).news = None;
+    begin_reply(&mut s, &On::new(ROOM, "m03"));
+    s
+}
+
+fn edited(look: Look) -> Window {
+    let messages = vec![
+        user("m01", 1, "Bring a lamp."),
+        reply("m02", 2, 3, vec![text("I will.")]),
+        user("m03", 3, "This was a mistake."),
+        reply("m04", 4, 3, vec![text("All right.")]),
+        user("m05", 5, "The harbour comes next."),
+        reply("m06", 6, 3, vec![text("Then the harbor.")]),
+        user("m07", 7, "And the crane."),
+        reply("m08", 8, 3, vec![text("And the crane.")]),
+    ];
+    let mut s = with(look, messages, vec![edit("e1", "m01", Some("Bring the *small* lamp.")), edit("e2", "m03", None)]);
+    let known = s.store.session(ROOM).cloned().expect("it was made above");
+    s.hear(Update::Session(Box::new(Session { rewound_to: Some("m07".into()), ..known })));
+    let words = crate::actions::focused("The harbour comes next.");
+    s.part.room_mut(ROOM).edit = Some(("m05".into(), words));
+    s
+}
+
+fn menu(look: Look) -> Window {
+    let mut s = chat(look);
+    open_all(&mut s, &On::new(ROOM, "m08"));
+    s
+}
+
+/// Two messages for each question: 5,000 in all.
+pub(crate) fn many(from: usize, to: usize) -> Vec<Message> {
+    let one = |at: usize| {
+        let id = format!("m{at:06}");
+        let minute = at as i64 / 2 - 2500;
+        match at % 2 {
+            0 => user(&id, minute, &format!("Question {at}: how is the lamp in room {}?", at % 7)),
+            _ => {
+                let more = "It is lit from dusk on, and it fades over the night. ".repeat(at % 9);
+                let read = does(step(&format!("c{at}"), "read", "docs/rooms.md", StepState::Done));
+                reply(&id, minute, 20, vec![read, text(&format!("Answer {at}. {more}"))])
+            }
+        }
+    };
+    (from..to).map(one).collect()
+}
+
+fn long(look: Look) -> Window {
+    with(look, many(0, 5000), Vec::new())
+}
+
+// What moves
+
+pub(crate) fn moves(look: Look) -> Window {
+    let messages = vec![user("m01", 1, "How bright is the lamp?"), reply("m02", 2, 5, vec![text("Bright enough.")])];
+    let mut s = with(look, messages, Vec::new());
+    poll(&mut s, &mut Tx::default());
+    s
+}
+
+/// Tells `s` something, as the window does.
+pub(crate) fn tell(s: &mut Window, update: Update, tx: &mut Tx) {
+    s.hear(update.clone());
+    hear(s, &update, tx);
+    poll(s, tx);
+}
+
+/// The view with a button for each thing that happens to it.
+pub(crate) fn stage(s: &Window, cx: &mut Cx<Window>) -> El {
+    let button = |key: &'static str, does: fn(&mut Window, &mut Tx)| {
+        look::button(&s.look, key, key).press_scale(motion::PRESSED).on_press(does)
+    };
+    let sent = button("Send", |s, tx| {
+        let message = Box::new(user("m03", 3, "Then light the harbor too."));
+        tell(s, Update::Message { session: ROOM.into(), message }, tx);
+        tell(s, Update::Works { session: ROOM.into(), works: true }, tx);
+    });
+    let works = button("Work", |s, tx| {
+        let parts = vec![
+            does(step("c1", "read", "docs/harbor.md", StepState::Done)),
+            does(step("c2", "shell", "Light the harbor", StepState::Running)),
+        ];
+        let Message::Reply(mut one) = reply("m04", 3, 9, parts) else { unreachable!() };
+        one.completed = None;
+        tell(s, Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(one)) }, tx);
+    });
+    let done = button("Finish", |s, tx| {
+        let steps = vec![
+            does(step("c1", "read", "docs/harbor.md", StepState::Done)),
+            does(step("c2", "shell", "Light the harbor", StepState::Done)),
+        ];
+        let answer = reply("m05", 3, 12, vec![text("The harbor is lit. You can see it from the window.")]);
+        for message in [reply("m04", 3, 9, steps), answer] {
+            tell(s, Update::Message { session: ROOM.into(), message: Box::new(message) }, tx);
+        }
+        tell(s, Update::Works { session: ROOM.into(), works: false }, tx);
+    });
+    let react = button("React", |s, _| {
+        let one = reaction("r1", agent(), "m03", "👍");
+        s.hear_tracker(tracker::Update::Record(Box::new(one)));
+    });
+    let bar = row().padding(space::S).gap(space::S).fill(s.look.side).child(sent).child(works).child(done).child(react);
+    col().w_full().h_full().child(bar.w_full().shrink_by(0.0)).child(draw(s, cx))
 }
