@@ -6,6 +6,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod unsaved;
 mod view;
 
 use std::process::ExitCode;
@@ -62,6 +63,6 @@ fn main() -> ExitCode {
         on_key: Some(on_key),
         ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
     };
-    spec.with_state(app).on_focus(|s, focused, _| s.focused = focused).run();
+    spec.with_state(app).on_focus(|s, focused, _| s.focused = focused).on_quit(|s, _| s.quit()).run();
     ExitCode::SUCCESS
 }
