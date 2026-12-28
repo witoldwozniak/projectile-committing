@@ -208,9 +208,10 @@ impl Keeping {
 pub(crate) fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
     let keeping = &s.text_box().keeping;
-    let due = keeping.looked.is_none_or(|looked| keeping.others && now >= looked + LOOK);
+    let due = keeping.looked.is_none_or(|looked| now >= looked + LOOK);
     let restored = due && restore(s);
     let keeping = &s.text_box().keeping;
+    // A window that is alone isn't woken for it. It looks when something happens in it.
     if let Some(looked) = keeping.looked.filter(|_| keeping.others) {
         tx.wake_after(Duration::from_secs_f64(looked + LOOK - now));
     }
@@ -311,7 +312,7 @@ fn lighter(mut saved: Saved) -> Saved {
 }
 
 /// Takes in what windows that closed left behind. Returns whether there was anything. The window does it when it opens and
-/// when the person comes back to it, and this crate now and then while others are open.
+/// when the person comes back to it, and this crate now and then.
 pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
     let now = s.clock();
     let keeping = &mut s.text_box_mut().keeping;

@@ -1402,6 +1402,23 @@ fn the_drafts_of_a_window_that_closes_show_up_in_the_open_one() {
     assert_eq!((text(&comes).as_str(), beside(&comes)), ("mine", vec!["from the other window".to_owned()]));
 }
 
+/// It opened and wrote something after this one had looked, so this one doesn't know of it.
+#[test]
+fn the_drafts_of_a_window_that_opened_later_show_up_too() {
+    let mut first = on(window(Look::dark(), SESSION));
+    first.state.part.keeping.is_open = |_| false;
+    poll(&mut first);
+    let mut later = on(window(Look::dark(), SESSION));
+    later.state.part.keeping.window = "later".into();
+    type_in(&mut later, "from the later one");
+    crate::save(&mut later.state);
+    first.state.kept = later.state.kept.clone();
+    wait(&mut first, 9.0);
+    assert_eq!(text(&first), "");
+    wait(&mut first, 1.5);
+    assert_eq!(text(&first), "from the later one");
+}
+
 /// From the moment it takes a draft over, another window sees that. A crash right after that loses nothing.
 #[test]
 fn a_draft_that_is_taken_over_is_never_nowhere() {
