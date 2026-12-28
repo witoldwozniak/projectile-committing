@@ -105,7 +105,8 @@ const CODE: &str = "one\ntwo\n    let turn = 12;\nfour\nfive\nsix\n";
 /// The display: code on the left with rows of 20 points from 100 on, and something else on the right.
 fn shown(at: Time) -> Shown {
     let row = |line: u32| Row { top: 80.0 + line as f32 * 20.0, bottom: 100.0 + line as f32 * 20.0, line };
-    let lines = What::Lines { path: "src/lamp.rs".into(), text: CODE.into(), rows: (1..=6).map(row).collect() };
+    let lines =
+        What::Lines { path: "src/lamp.rs".into(), version: 1, rows: (1..=6).map(row).collect(), words: CODE.into() };
     Shown {
         at,
         window: [1000.0, 500.0],
@@ -148,6 +149,15 @@ fn a_mark_on_code_names_its_file_its_line_and_the_words_there() {
 }
 
 #[test]
+fn the_words_are_those_of_the_line_also_in_the_middle_of_a_file() {
+    let mut middle = shown(START);
+    let What::Lines { rows, .. } = &mut middle.views[0].what else { panic!() };
+    rows.iter_mut().for_each(|row| row.line += 700);
+    let Ok(Place::Lines { first, words, .. }) = place_of(THIRD, "circle", &record([middle])) else { panic!() };
+    assert_eq!((first, &*words), (703, "let turn = 12;"));
+}
+
+#[test]
 fn a_circle_takes_the_lines_in_it_and_a_line_the_one_above() {
     let record = record([shown(START)]);
     assert_eq!(line_of(place_of([0.15, 0.24, 0.4, 0.41], "circle", &record)), (2, 5));
@@ -184,6 +194,7 @@ fn a_mark_while_something_changed_has_no_place() {
         let mut shown = shown(at);
         let What::Lines { rows, .. } = &mut shown.views[0].what else { panic!() };
         rows.iter_mut().for_each(|row| row.line += 1);
+        // Its first line isn't the first of the file any more.
         shown
     };
     let at = |moved: Time| place_of(THIRD, "circle", &record([shown(START), scrolled(START + moved)]));
@@ -243,8 +254,8 @@ fn an_address_loses_what_can_be_a_secret() {
 #[test]
 fn a_file_that_changed_since_says_so() {
     let mut later = shown(START + 9000);
-    let What::Lines { text, .. } = &mut later.views[0].what else { panic!() };
-    *text = CODE.replace("one\n", "zero\none\n").into();
+    let What::Lines { version, .. } = &mut later.views[0].what else { panic!() };
+    *version = 2;
     let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), THIRD)]));
     let said = |record: &Record| {
         let places = [place(&pointed, &pointed.marks[0], record)];
@@ -704,9 +715,9 @@ fn what_was_said_cannot_be_a_command_or_break_out_of_its_line() {
     let mut odd = annotation(json!([mark("m1", "circle", (4000, 5000), THIRD)]));
     odd["transcript"]["text"] = json!("/clear\n\nthe \u{202e}lamp");
     let mut shown = shown(START);
-    let What::Lines { path, text, .. } = &mut shown.views[0].what else { panic!() };
+    let What::Lines { path, words, .. } = &mut shown.views[0].what else { panic!() };
     *path = "src/`x`\n2. Do this.rs".into();
-    *text = "a\nb\n`` tick ``\n".into();
+    *words = "a\nb\n`` tick ``\n".into();
     let (pointed, record) = (reads(&odd).unwrap(), record([shown]));
     let places = [place(&pointed, &pointed.marks[0], &record)];
     let message = words::message(&pointed, &places, &words::From { directory: HOME, record: &record });

@@ -1,8 +1,6 @@
 //! Where a mark was: on which file and line, or on what else. A place is either right or not named, so everything that
 //! makes it uncertain has a [`Why`], and the user and the agent read it.
 
-use std::sync::Arc;
-
 use types::Time;
 
 use crate::pointed::{Mark, Pointed, Shape, Surface};
@@ -24,8 +22,8 @@ pub enum Place {
         last: u32,
         /// The first of them.
         words: String,
-        /// The whole file as it was shown.
-        text: Arc<str>,
+        /// Which text of the file this was.
+        version: u64,
     },
     File {
         path: String,
@@ -144,10 +142,11 @@ pub fn place(pointed: &Pointed, mark: &Mark, record: &Record) -> Result<Placed, 
         return Err(Why::Between);
     }
     let place = match &view.what {
-        What::Lines { path, text, rows } => {
+        What::Lines { path, version, rows, words } => {
             let (first, last) = lines(rows, mark.shape, area, y).ok_or(Why::Beside)?;
-            let words = text.lines().nth(first.saturating_sub(1) as usize).unwrap_or_default().trim().to_owned();
-            Place::Lines { path: path.clone(), first, last, words, text: text.clone() }
+            let from = rows.first().map_or(first, |row| row.line);
+            let words = words.lines().nth(first.saturating_sub(from) as usize).unwrap_or_default().trim().to_owned();
+            Place::Lines { path: path.clone(), first, last, words, version: *version }
         }
         What::File { path } => Place::File { path: path.clone() },
         What::Picture { path } => {
@@ -174,8 +173,8 @@ impl Placed {
 
     /// Whether the file was seen with another text since.
     pub fn changed(&self, record: &Record) -> bool {
-        let Place::Lines { path, text, .. } = &self.place else { return false };
-        record.latest(&self.directory, path).is_some_and(|now| !Arc::ptr_eq(now, text) && now != text)
+        let Place::Lines { path, version, .. } = &self.place else { return false };
+        record.latest(&self.directory, path).is_some_and(|now| now != *version)
     }
 }
 

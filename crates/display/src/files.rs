@@ -93,14 +93,15 @@ struct Words {
     table: TableState,
     /// The lines with characters that nobody sees.
     hidden: Vec<u32>,
-    /// The text for the record of what was on screen.
-    same: record::Same,
+    /// For the record of what was on screen.
+    versions: record::Versions,
+    beginnings: record::Words,
 }
 
 /// What a file is on screen as.
 pub enum OnScreen {
-    /// Its text, line by line.
-    Text(Arc<str>),
+    /// Its text, line by line, and which one that is.
+    Text(u64),
     View(Kind),
 }
 
@@ -113,12 +114,18 @@ impl Files {
             return Some(OnScreen::View(kind));
         }
         let words = content.text.as_ref()?;
-        Some(OnScreen::Text(words.same.of(&words.edit.text)))
+        Some(OnScreen::Text(words.versions.of(&words.edit.text)))
     }
 
-    /// The lines of `id` that are to be seen in `rect`. `None`: that isn't known yet.
-    pub fn rows(&self, id: &Id, rect: [f32; 4]) -> Option<Vec<pointing::Row>> {
-        record::rows(&self.known.get(id)?.layout, rect)
+    /// The rows of `id` that are to be seen in `rect`, and what their lines begin with, for the text `version`. `None`: that
+    /// isn't known yet.
+    pub fn rows(&self, id: &Id, rect: [f32; 4], version: u64) -> Option<(Vec<pointing::Row>, Arc<str>)> {
+        let known = self.known.get(id)?;
+        let rows = record::rows(&known.layout, rect)?;
+        let words = known.content.as_ref()?.text.as_ref()?;
+        let text = Some(&*words.edit.text).filter(|text| words.versions.of(text) == version);
+        let beginnings = words.beginnings.of(version, &rows, text);
+        Some((rows.into_iter().map(|(row, _)| row).collect(), beginnings))
     }
 
     /// Where the picture `id` is in `rect`.
@@ -338,7 +345,8 @@ impl Words {
             rows: Vec::new(),
             table,
             hidden: Vec::new(),
-            same: record::Same::default(),
+            versions: record::Versions::default(),
+            beginnings: record::Words::default(),
         }
     }
 

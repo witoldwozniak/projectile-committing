@@ -1073,6 +1073,8 @@ fn the_lines_of_code_are_written_down_where_they_are_drawn() {
     let middle = (rows[5].top + rows[5].bottom) / 2.0;
     assert!((middle - 188.0).abs() < 2.0, "{middle}");
     assert!((rows[5].bottom - rows[5].top - 19.0).abs() < 0.5);
+    let pointing::What::Lines { words, .. } = &shown.views[1].what else { panic!() };
+    assert_eq!(words.lines().nth(5), Some("const TURN: Duration = Duration::from_secs(12);"));
 }
 
 #[test]
@@ -1095,6 +1097,47 @@ fn a_scroll_and_another_tab_are_written_down_with_the_frame_that_showed_them() {
     // One frame draws it, the next hears where it is, and one more writes it down.
     (0..3).for_each(|_| next(&mut drawn));
     assert!(matches!(last(&drawn).views[..], [pointing::View { what: pointing::What::Changes, .. }]));
+}
+
+#[test]
+fn a_change_that_comes_before_the_next_frame_does_not_change_what_was_seen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let theirs = kind::base64(LAMP.replace("//! The lamp", "//! Something new\n//! The lamp").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    let since = drawn.state.now;
+    drawn.state.part.files.arrived(&id("src/lamp.rs"), &file, "2", false, std::sync::Arc::new(|| {}));
+    next(&mut drawn);
+    let words = |shown: &pointing::Shown| match &shown.views[0].what {
+        pointing::What::Lines { words, version, .. } => (words.lines().next().unwrap().to_owned(), *version),
+        _ => panic!(),
+    };
+    let before = last(&drawn);
+    assert!(before.at <= since);
+    assert_eq!(words(&before).0, "//! The lamp at the top of the lighthouse.");
+    (0..3).for_each(|_| next(&mut drawn));
+    let after = last(&drawn);
+    assert_eq!(words(&after).0, "//! Something new");
+    assert_ne!(words(&before).1, words(&after).1);
+}
+
+#[test]
+fn typing_into_a_large_file_makes_the_record_no_larger_than_what_is_on_screen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let large = format!("{}{}", "x".repeat(5000), "\nlet tide = 1;".repeat(80_000));
+    for letters in 0..20 {
+        files::typed(&mut drawn.state, &id("src/lamp.rs"), &format!("{letters}{large}"));
+        next(&mut drawn);
+    }
+    let all = record(&drawn.state.part).between(drawn.state.now - 15_000, drawn.state.now).unwrap();
+    let sizes: Vec<usize> = all
+        .flat_map(|shown| &shown.views)
+        .map(|view| match &view.what {
+            pointing::What::Lines { words, rows, .. } => words.len() + std::mem::size_of_val(&rows[..]),
+            _ => 0,
+        })
+        .collect();
+    assert!(sizes.len() > 10, "each letter is another text");
+    assert!(sizes.iter().all(|size| *size < 2000), "{sizes:?}");
 }
 
 #[test]

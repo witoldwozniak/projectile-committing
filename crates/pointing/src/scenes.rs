@@ -64,8 +64,8 @@ pub(crate) mod here {
             let top = 83.5 + (line - 1) as f32 * 19.0;
             Row { top, bottom: top + 19.0, line }
         };
-        let text = include_str!("../captures/lamp.rs.txt").into();
-        let code = What::Lines { path: "src/lamp.rs".into(), text, rows: (1..=26).map(row).collect() };
+        let words = include_str!("../captures/lamp.rs.txt").into();
+        let code = What::Lines { path: "src/lamp.rs".into(), version: 1, rows: (1..=26).map(row).collect(), words };
         Shown {
             at,
             window: [1240.0, 760.0],

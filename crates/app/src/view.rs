@@ -21,6 +21,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
     let p: &Pal = &pal(cx.system_dark());
+    // Until it is drawn: a narrow window shows only the chat.
+    s.display.hidden.set(true);
     let page = match s.page {
         // Nobody fills a place on the start screen yet.
         Page::Start => projects::home(s, p, ::projects::Places::default()),
@@ -32,7 +34,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
     let covered = !overlays.is_empty() || !popup.is_empty() || closing.is_some() || ::projects::covers(s);
-    s.display.drawn.set((Some([width, height]), covered));
+    s.display.window.set(Some([width, height]));
+    s.display.hidden.set(s.display.hidden.get() || covered);
     row()
         .key("window")
         .w_full()

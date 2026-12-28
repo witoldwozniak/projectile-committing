@@ -12,8 +12,8 @@ use types::Time;
 
 /// How long something is remembered, in milliseconds.
 pub const REMEMBERS: Time = 10 * 60 * 1000;
-/// The most that is remembered. Scrolling makes one with each frame.
-const MOST: usize = 4000;
+/// The most that is remembered. Scrolling and typing make one with each frame.
+const MOST: usize = 2000;
 
 /// What was on screen from [`Self::at`] until the next one.
 #[derive(Clone, PartialEq)]
@@ -38,11 +38,15 @@ pub struct View {
 /// What a [`View`] showed. Paths are those in [`Shown::directory`].
 #[derive(Clone, PartialEq)]
 pub enum What {
-    /// The text of a file, line by line.
+    /// The text of a file, line by line. Only what was to be seen of it is here, so that a large file costs no more than a
+    /// small one.
     Lines {
         path: String,
-        text: Arc<str>,
+        /// Another number for each other text.
+        version: u64,
         rows: Vec<Row>,
+        /// The beginning of each of these lines, from that of the first row on, one below the other.
+        words: Arc<str>,
     },
     /// A file in a view that has no lines, such as formatted Markdown or a table.
     File {
@@ -115,14 +119,14 @@ impl Record {
         Some(self.all.range(first..).take_while(move |shown| shown.at <= until))
     }
 
-    /// The text of the file `path` as it was shown last.
-    pub fn latest(&self, directory: &str, path: &str) -> Option<&Arc<str>> {
+    /// The version of the file `path` that was shown last.
+    pub fn latest(&self, directory: &str, path: &str) -> Option<u64> {
         let views = self.all.iter().rev().filter(|shown| shown.directory == directory).flat_map(|shown| &shown.views);
-        let mut texts = views.filter_map(|view| match &view.what {
-            What::Lines { path: one, text, .. } if one == path => Some(text),
+        let mut versions = views.filter_map(|view| match &view.what {
+            What::Lines { path: one, version, .. } if one == path => Some(*version),
             _ => None,
         });
-        texts.next()
+        versions.next()
     }
 }
 

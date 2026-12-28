@@ -6,6 +6,7 @@
 //! last. Nothing is drawn in between, so that is right also after minutes without a frame. Rune tells where things are one
 //! frame later, so a rectangle can be late by one frame. Whoever looks for a mark leaves more room than that.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,6 +21,9 @@ use crate::{DisplayHost, State, files, seen};
 pub fn record(state: &State) -> &Record {
     &state.kept.record
 }
+
+/// Signs of a line that are kept. A message quotes no more.
+const MOST: usize = 200;
 
 /// What this file keeps.
 #[derive(Default)]
@@ -91,7 +95,19 @@ pub fn keep<H: DisplayHost>(s: &mut H) {
     let directory = seen.last().map(|seen| seen.directory.clone()).unwrap_or_default();
     let things: Vec<Thing> = things.filter_map(|seen| thing(s, seen)).collect();
     let (clock, at) = (s.clock(), s.now());
+    // What was closed can come back in another place.
+    let keys: Vec<String> = seen.iter().flat_map(keys).collect();
+    s.display_mut().kept.rects.retain(|key, _| keys.contains(key));
     s.display_mut().kept.last = Some(Last { clock, at, directory, things });
+}
+
+/// Everything that is measured of it.
+fn keys(seen: &crate::Seen) -> Vec<String> {
+    let inner = match &seen.item {
+        Item::File { path, .. } => Some(inner_key(&files::key(seen.tab.as_deref(), path))),
+        _ => None,
+    };
+    inner.into_iter().chain([key(&seen.session, seen.tab.as_deref())]).collect()
 }
 
 fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
@@ -103,9 +119,9 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
             let path = path.clone();
             let inner = inner_key(&files::key(seen.tab.as_deref(), &path));
             match s.display().files.on_screen(&id)? {
-                files::OnScreen::Text(text) => {
+                files::OnScreen::Text(version) => {
                     (key, file) = (inner, Some(id));
-                    What::Lines { path, text, rows: Vec::new() }
+                    What::Lines { path, version, rows: Vec::new(), words: "".into() }
                 }
                 files::OnScreen::View(Kind::Page) => What::OwnPage { path },
                 files::OnScreen::View(Kind::Picture) => {
@@ -133,7 +149,9 @@ fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
         let Thing { key, mut what, file } = thing;
         let mut rect = *state.kept.rects.get(&key)?;
         match (&mut what, file) {
-            (What::Lines { rows, .. }, Some(id)) => *rows = state.files.rows(&id, rect)?,
+            (What::Lines { rows, words, version, .. }, Some(id)) => {
+                (*rows, *words) = state.files.rows(&id, rect, *version)?
+            }
             (What::Picture { .. }, Some(id)) => rect = state.files.picture_in(&id, rect)?,
             _ => {}
         }
@@ -145,8 +163,8 @@ fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
     Shown { at: last.at, window: s.window().unwrap_or_default(), directory: last.directory, views }
 }
 
-/// The rows of a text that are to be seen in `rect`.
-pub fn rows(layout: &rune_kit::CodeLayoutHandle, rect: [f32; 4]) -> Option<Vec<Row>> {
+/// The rows of a text that are to be seen in `rect`, each with where it begins in the text.
+pub fn rows(layout: &rune_kit::CodeLayoutHandle, rect: [f32; 4]) -> Option<Vec<(Row, usize)>> {
     let ([_, top, _, _], text) = (layout.text_rect()?, layout.snapshot()?);
     let [_, from, _, height] = rect;
     let until = from + height;
@@ -158,11 +176,8 @@ pub fn rows(layout: &rune_kit::CodeLayoutHandle, rect: [f32; 4]) -> Option<Vec<R
         if first >= until || last <= from || row.height <= 0.0 {
             break;
         }
-        rows.push(Row {
-            top: first.max(from),
-            bottom: last.min(until),
-            line: u32::try_from(row.source_line).ok()? + 1,
-        });
+        let line = u32::try_from(row.source_line).ok()? + 1;
+        rows.push((Row { top: first.max(from), bottom: last.min(until), line }, row.byte_start));
         y = row.y + row.height + 0.1;
         if text.visual_row_at_y(y).is_none_or(|next| next.visual_row <= row.visual_row) {
             break;
@@ -171,16 +186,45 @@ pub fn rows(layout: &rune_kit::CodeLayoutHandle, rect: [f32; 4]) -> Option<Vec<R
     Some(rows)
 }
 
-/// The same text again as long as it doesn't change, so that remembering it costs little.
+/// What the lines of some rows begin with.
 #[derive(Default)]
-pub struct Same(std::cell::RefCell<Option<Arc<str>>>);
+pub struct Words(RefCell<(u64, Vec<u32>, Arc<str>)>);
 
-impl Same {
-    pub fn of(&self, text: &str) -> Arc<str> {
-        let mut last = self.0.borrow_mut();
-        match &*last {
-            Some(same) if **same == *text => same.clone(),
-            _ => last.insert(text.into()).clone(),
+impl Words {
+    /// `text` is `None` when the file has another one since the rows were drawn. Then the words are those that were read
+    /// before for the same rows, or none.
+    pub fn of(&self, version: u64, rows: &[(Row, usize)], text: Option<&str>) -> Arc<str> {
+        let last = &mut *self.0.borrow_mut();
+        let lines: Vec<u32> = rows.iter().map(|(row, _)| row.line).collect();
+        if last.0 == version && last.1 == lines {
+            return last.2.clone();
         }
+        let Some(text) = text else { return "".into() };
+        let mut words = String::new();
+        let mut before = None;
+        for (row, at) in rows.iter().filter(|(row, _)| before.replace(row.line) != Some(row.line)) {
+            debug_assert!(row.line > 0, "lines are counted from 1");
+            // The first row can be in the middle of a long line.
+            let start = text.get(..*at).and_then(|before| before.rfind('\n')).map_or(0, |end| end + 1);
+            words.extend(text.get(start..).unwrap_or_default().chars().take_while(|c| *c != '\n').take(MOST));
+            words.push('\n');
+        }
+        *last = (version, lines, words.into());
+        last.2.clone()
+    }
+}
+
+/// Gives each text of a file a number.
+#[derive(Default)]
+pub struct Versions(RefCell<(u64, String)>);
+
+impl Versions {
+    pub fn of(&self, text: &str) -> u64 {
+        let (number, last) = &mut *self.0.borrow_mut();
+        if last != text {
+            *number += 1;
+            text.clone_into(last);
+        }
+        *number
     }
 }

@@ -16,8 +16,10 @@ pub use display::{
 #[derive(Default)]
 pub struct Part {
     pub state: State,
-    /// The size of the window's content in the last frame, and whether something of the window lay over the display.
-    pub drawn: Cell<(Option<[f32; 2]>, bool)>,
+    /// The size of the window's content, when the display was in the last frame.
+    pub window: Cell<Option<[f32; 2]>>,
+    /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
+    pub hidden: Cell<bool>,
 }
 
 impl DisplayHost for App {
@@ -38,10 +40,10 @@ impl DisplayHost for App {
         self.projects.canvas_first = true;
     }
     fn window(&self) -> Option<[f32; 2]> {
-        self.display.drawn.get().0
+        self.display.window.get()
     }
     fn covered(&self) -> bool {
-        self.display.drawn.get().1
+        self.display.hidden.get()
     }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
@@ -49,6 +51,7 @@ impl DisplayHost for App {
 }
 
 pub fn view(s: &App) -> El {
+    s.display.hidden.set(false);
     display::view(s, App::here(s))
 }
 

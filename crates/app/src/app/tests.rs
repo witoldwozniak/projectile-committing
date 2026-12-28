@@ -1278,8 +1278,11 @@ fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
 fn what_lies_over_the_window_keeps_marks_from_a_place() {
     let app = app();
     let mut drawn = host::draw(app, (1200.0, 800.0), draw);
-    assert_eq!(drawn.state.display.drawn.get(), (Some([1200.0, 800.0]), false));
+    assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
     drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
     drawn.frame(1.0 / 60.0);
-    assert!(drawn.state.display.drawn.get().1);
+    assert!(drawn.state.display.hidden.get());
+    // A window with room for one column shows the chat.
+    let narrow = host::draw(self::app(), (700.0, 800.0), draw);
+    assert!(narrow.state.display.hidden.get());
 }
