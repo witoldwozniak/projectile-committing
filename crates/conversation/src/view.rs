@@ -8,7 +8,7 @@ use look::{Look, Mark, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
-use types::tracker::{Author, MessageRef};
+use types::tracker::{Author, Content, MessageRef};
 use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
 
 use crate::actions::{self, On};
@@ -768,7 +768,10 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             row().w_full().child(words.wrap_anywhere().shrink().min_w(0.0))
         }
     };
-    let others = actions::contradicts(s.store(), &d.session, id).into_iter().map(|(other, says)| {
+    let record = s.store().records.get(id).map(|record| &record.content);
+    let rule = if let Some(Content::Rule(rule)) = record { Some(rule) } else { None };
+    let others = rule.map(|rule| actions::contradicts(s.store(), id, rule)).unwrap_or_default();
+    let others = others.into_iter().map(|(other, says)| {
         let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
         col()
             .key(format!("against-{id}-{}", other.id))
@@ -778,7 +781,7 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             .child(line(other.text).font(text::BODY).color(look.text))
     });
     let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
-    let project = actions::project_of(s.store(), &d.session, id);
+    let project = rule.and_then(|rule| types::rules::project_of(s.store(), rule));
     let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
     let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
     let buttons = row()

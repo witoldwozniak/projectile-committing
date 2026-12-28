@@ -570,7 +570,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                 state.room_mut(&session).wordings.remove(&id);
                 // Not before: if the tracker didn't take the new one, the old one would be off and nothing in its place.
                 if rule.state == RuleState::On {
-                    let off = tools::switched_off(&s.store().records, &id, &rule);
+                    let off = types::rules::switched_off(&s.store().records, &id, &rule);
                     off.into_iter().for_each(|change| _ = s.save(change));
                 }
             }
