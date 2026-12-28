@@ -64,6 +64,10 @@ export async function open(name, text, { answer, kept, size = { width: 1000, hei
       // A test can have the window refuse comments.
       window.takes = true;
       port.comment = async (...all) => (log("comment")(...all), window.takes);
+      port.download = async (file, name) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        log("download")(btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join("")), name);
+      };
       port.kept = kept;
       port.pdf = async (...all) => (log("pdf")(...all), "Exported");
       port.ask = async (what) => {

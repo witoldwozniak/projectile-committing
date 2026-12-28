@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
-import { open, stop } from "../slides/stage.js";
+import { browser, open, stop } from "../slides/stage.js";
 import { ticks } from "./chart.js";
 import example from "./example.json" with { type: "json" };
 
@@ -177,4 +177,27 @@ test("the numbers beside a chart are round and hold all of it", () => {
     expect(all[0]).toBeLessThanOrEqual(least);
     expect(all.at(-1)).toBeGreaterThanOrEqual(most * (1 - 1e-9));
   }
+});
+
+test("in a narrow display every button is there", async () => {
+  const { page, shut } = await open("data", undefined, { answer: reader().answer, size: { width: 440, height: 600 } });
+  for (const button of await page.locator("header button:visible").all()) {
+    const { x, width } = await button.boundingBox();
+    expect(x >= 0 && x + width <= 440).toBe(true);
+  }
+  await shut();
+});
+
+test("a table that takes a while says so", async () => {
+  const { answer } = reader();
+  let go;
+  const waits = new Promise((done) => (go = done));
+  const slow = async (what) => (what.ask === "open" && (await waits), answer(what));
+  const opening = open("data", undefined, { answer: slow });
+  const { contexts } = await browser().then((chrome) => ({ contexts: () => chrome.contexts() }));
+  await expect.poll(async () => (await contexts().at(-1)?.pages()[0]?.textContent(".where").catch(() => "")) ?? "").toBe("Reading…");
+  go();
+  const { page, shut } = await opening;
+  await expect(page.locator(".where")).toHaveText(/rows/);
+  await shut();
 });

@@ -191,3 +191,12 @@ test("changes don't wait for pictures", async () => {
   expect([program.at, program.pictures.length - before]).toEqual([2, 1]);
   await shut();
 });
+
+test("in a narrow display every button is there", async () => {
+  const { page, shut } = await open("builds", undefined, { answer: baku({ slow: true }).answer, size: { width: 440, height: 700 } });
+  for (const button of await page.locator("header button:visible").all()) {
+    const { x, width } = await button.boundingBox();
+    expect(x >= 0 && x + width <= 440).toBe(true);
+  }
+  await shut();
+});

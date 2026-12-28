@@ -7,6 +7,8 @@ import { draw } from "./chart.js";
 const ROW = 28;
 const BLOCK = 100;
 const BLOCKS = 40;
+/** After this many milliseconds, whoever waits hears that something happens. */
+const SLOW = 300;
 /** Browsers stop at about twice this height. Beyond it, the scroll bar moves by more than one row at a time. */
 const TALLEST = 8_000_000;
 
@@ -71,10 +73,16 @@ export function data(root, port) {
   async function loadNow(name) {
     const mine = ++turn;
     let answer;
+    const where = find(".where");
+    const was = where.textContent;
+    const slow = setTimeout(() => (where.textContent = "Reading…"), SLOW);
     try {
       answer = await port.ask({ ask: "open", table: name || null });
     } catch (problem) {
+      where.textContent = was;
       return port.say(problem.message);
+    } finally {
+      clearTimeout(slow);
     }
     // A newer one is on its way, and whoever waits wants that.
     if (mine !== turn) return loading;

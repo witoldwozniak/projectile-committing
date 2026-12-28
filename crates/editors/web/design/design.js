@@ -10,19 +10,23 @@ export function design(root, port) {
     <header>
       <span class="widths" role="group" aria-label="Width"></span>
       <button data-do="undo" disabled>Undo</button>
+      <button data-do="redo" disabled>Redo</button>
       <span class="gap"></span>
       <span class="where" role="status"></span>
     </header>
     <div class="stage"><iframe title="Design"></iframe><div class="bar" hidden></div></div>`;
   const find = (what) => root.querySelector(what);
-  const [stage, frame, undo] = [find(".stage"), find("iframe"), find("[data-do=undo]")];
+  const [stage, frame, undo, redo] = [".stage", "iframe", "[data-do=undo]", "[data-do=redo]"].map(find);
   let width = port.kept?.width ?? WIDTHS.Desktop;
   let source = "";
   const before = [];
+  /** What was taken back, to be done again. */
+  const after = [];
 
   const sheet = new Sheet(frame, find(".bar"), {
     save: (next, from) => {
       before.push(from);
+      after.length = 0;
       show(next);
       port.save(next, from);
     },
@@ -54,6 +58,7 @@ export function design(root, port) {
   function show(text) {
     source = text;
     undo.disabled = before.length === 0;
+    redo.disabled = after.length === 0;
     return sheet.show(source);
   }
 
@@ -67,17 +72,22 @@ export function design(root, port) {
     sheet.moved();
   }
 
-  undo.onclick = () => {
-    const last = before.pop();
-    const from = source;
-    show(last);
-    port.save(last, from);
-  };
+  /** Goes to the newest version of `from`, and leaves the one that is here in `to`. */
+  function travel(from, to) {
+    const next = from.pop();
+    if (next === undefined) return;
+    const here = source;
+    to.push(here);
+    show(next);
+    port.save(next, here);
+  }
+  undo.onclick = () => travel(before, after);
+  redo.onclick = () => travel(after, before);
   function key(event) {
     if (event.target.closest?.("textarea, input, [contenteditable]")) return;
-    if (event.key.toLowerCase() !== "z" || !(event.ctrlKey || event.metaKey) || event.shiftKey || undo.disabled) return;
+    if (event.key.toLowerCase() !== "z" || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    undo.click();
+    travel(...(event.shiftKey ? [after, before] : [before, after]));
   }
   addEventListener("keydown", key);
   new ResizeObserver(fit).observe(stage);
@@ -86,7 +96,7 @@ export function design(root, port) {
     if (sheet.editing) return sheet.show(text);
     if (text === source && sheet.paper && !sheet.stale) return;
     // Going back past somebody else's change would take it away.
-    if (text !== source) before.length = 0;
+    if (text !== source) before.length = after.length = 0;
     return show(text);
   }
 

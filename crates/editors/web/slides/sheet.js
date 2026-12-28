@@ -110,6 +110,10 @@ export class Sheet {
       if (target) this.pick(target);
       else this.unpick();
     });
+    page.addEventListener("mousedown", (event) => {
+      // A double click beside a text would select the whole page.
+      if (event.detail > 1 && !this.editing?.contains(event.target)) event.preventDefault();
+    });
     page.addEventListener("dblclick", (event) => {
       if (this.editing) return;
       const target = this.paper.textAround(event.target);

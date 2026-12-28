@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+
 import { expect, test } from "@playwright/test";
 import { lure, misbehaving } from "./misbehaving.js";
 import { open, stop } from "./stage.js";
@@ -203,6 +205,59 @@ test("links in pictures lead nowhere either", async () => {
   await shut();
 });
 
+test("what was taken back can be done again, until something else is changed", async () => {
+  const { page, inside, saved, shut } = await editor();
+  const type = async (words) => {
+    await inside.locator("h1").dblclick();
+    await page.keyboard.type(words);
+    await page.keyboard.press("Enter");
+    await inside.locator("h1", { hasText: words }).waitFor();
+  };
+  await type("One");
+  await type("Two");
+  const shows = (words) => inside.locator("h1", { hasText: words }).waitFor();
+  await page.click("[data-do=undo]");
+  await shows("One");
+  await page.keyboard.press("Control+z");
+  await shows("Harbor");
+  await page.keyboard.press("Control+Shift+z");
+  await shows("One");
+  await page.click("[data-do=redo]");
+  await shows("Two");
+  await expect(page.locator("[data-do=redo]")).toBeDisabled();
+  expect((await saved()).map((text) => /<h1>(\w+)/.exec(text)[1])).toEqual(["One", "Two", "One", "Harbor", "One", "Two"]);
+  await page.click("[data-do=undo]");
+  await shows("One");
+  await type("Three");
+  await expect(page.locator("[data-do=redo]")).toBeDisabled();
+  await shut();
+});
+
+test("a double click beside a text selects nothing", async () => {
+  const { page, inside, shut } = await editor();
+  await inside.locator("section").first().dblclick({ position: { x: 1000, y: 600 } });
+  expect(await inside.locator("body").evaluate((body) => String(body.ownerDocument.getSelection()))).toBe("");
+  await inside.locator("h1").dblclick();
+  await page.keyboard.type("Typed");
+  expect(await inside.locator("h1").textContent()).toBe("Typed");
+  await page.keyboard.press("Escape");
+  await shut();
+});
+
+test("in a narrow display every button is there, and the slides can be turned", async () => {
+  const { page, inside, shut } = await open("slides", DECK, { size: { width: 440, height: 700 } });
+  for (const button of await page.locator("header button:visible").all()) {
+    const { x, width } = await button.boundingBox();
+    expect(x >= 0 && x + width <= 440).toBe(true);
+  }
+  await page.click("[data-do=on]");
+  await inside.locator("h2").waitFor({ state: "visible" });
+  await expect(page.locator("[data-do=on]")).toBeDisabled();
+  await page.click("[data-do=back]");
+  await inside.locator("h1").waitFor({ state: "visible" });
+  await shut();
+});
+
 test("presenting goes through the slides with the arrow keys", async () => {
   const { page, inside, shut } = await editor();
   await page.click("[data-do=present]");
@@ -216,7 +271,8 @@ test("presenting goes through the slides with the arrow keys", async () => {
 
 test("the PDF has a page for each slide", async () => {
   const { page, calls, shut, browser } = await editor();
-  await page.click("[data-do=pdf]");
+  await page.click("[data-do=export]");
+  await page.click("[data-do=print]");
   const [[html, size]] = await calls("pdf");
   expect(size).toEqual([1280, 720]);
   const paper = await browser.newPage();
@@ -226,6 +282,61 @@ test("the PDF has a page for each slide", async () => {
   // 1280 by 720 points of the screen are 960 by 540 of a PDF.
   expect(pdf).toMatch(/\/MediaBox\s*\[0 0 960 540/);
   await paper.close();
+  await shut();
+});
+
+/** The words on each page of a PDF of ours, and the pictures, by their head. */
+function read(pdf) {
+  const text = pdf.toString("latin1");
+  const others = new Map([...text.matchAll(/<([0-9a-f]{4})> <([0-9a-f]{8})>\n/g)].map(([, code, both]) => [code, both]));
+  const letters = (hex) => hex.match(/.{4}/g).map((one) => others.get(one) ?? one).join("").match(/.{4}/g);
+  const words = [...text.matchAll(/BT 3 Tr\n([^]*?)ET/g)].map(([, page]) =>
+    [...page.matchAll(/([\d.]+) ([\d.]+) Tm <([0-9a-f]+)> Tj/g)].map(([, x, y, hex]) => ({
+      text: letters(hex).map((one) => String.fromCharCode(parseInt(one, 16))).join("").trim(),
+      x: Number(x),
+      y: Number(y),
+    })),
+  );
+  const pictures = [...text.matchAll(/\/Subtype \/Image \/Width (\d+) \/Height (\d+)[^]*?\/Filter \/(\w+)/g)].map((one) => one.slice(1));
+  // Each object is where the table says.
+  const [, table] = /xref\n0 \d+\n([^]*?)trailer/.exec(text);
+  const places = [...table.matchAll(/(\d{10}) 00000 n/g)].map(([, place], at) => text.startsWith(`${at + 1} 0 obj`, Number(place)));
+  return { sizes: [...text.matchAll(/\/MediaBox \[([^\]]*)\]/g)].map(([, box]) => box), words, pictures, whole: places.every(Boolean) };
+}
+
+test("the exact PDF has a picture of each slide in its size, with the words at their places", async () => {
+  const deck = DECK.replace("Harbor   lights", "Żółte światła 🏮").replace("<style>", "<style>:root { --ink: #f3ead8 } h1 { color: var(--ink) } ")
+    .replace("<h2>", '<!-- a -- b --><h2 @odd="x" onclick="parent.ran = true">');
+  const { page, calls, shut } = await editor(deck);
+  await page.click("[data-do=export]");
+  await page.click("[data-do=pdf]");
+  await expect.poll(async () => (await calls("download")).length + (await calls("say")).length, { timeout: 20_000 }).toBe(1);
+  expect(await calls("say")).toEqual([]);
+  const [[bytes, name]] = await calls("download");
+  if (process.env.KEEP) writeFileSync(process.env.KEEP, Buffer.from(bytes, "base64"));
+  const { sizes, words, pictures, whole } = read(Buffer.from(bytes, "base64"));
+  expect([name, whole, sizes]).toEqual(["Harbor.pdf", true, ["0 0 960 540", "0 0 960 540"]]);
+  expect(pictures.map(([width, height]) => [width, height])).toEqual([["3840", "2160"], ["3840", "2160"]]);
+  expect(words[0].map(({ text }) => text).join(" ")).toBe("Żółte światła 🏮 What we learned in ten weeks & three storms");
+  expect(words[1].map(({ text }) => text).slice(0, 4)).toEqual(["Findings", "Lamps", "failed", "twice"]);
+  // The heading is above the line below it, and a line goes on to the right.
+  expect(words[0][0].y).toBeGreaterThan(words[0][3].y);
+  expect(words[0][4].x).toBeGreaterThan(words[0][3].x);
+  expect(await page.evaluate(() => window.ran)).toBe(undefined);
+  await expect(page.locator("[data-do=export]")).toHaveText("Export");
+  await shut();
+});
+
+test("the menu of exports opens and closes with the keyboard", async () => {
+  const { page, shut } = await editor();
+  await page.focus("[data-do=export]");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-do=pdf]")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator("[data-do=print]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".menu")).toBeHidden();
+  await expect(page.locator("[data-do=export]")).toBeFocused();
   await shut();
 });
 
@@ -317,7 +428,8 @@ test("no address on the page or in the PDF says where the page is", async () => 
   expect(new Set(await inside.locator("a").evaluateAll(addresses))).toEqual(new Set(["about:invalid", ""]));
   await inside.getByText("near").click({ modifiers: ["Control"] });
   expect(await calls("link")).toEqual([["notes.md"]]);
-  await page.click("[data-do=pdf]");
+  await page.click("[data-do=export]");
+  await page.click("[data-do=print]");
   const [[html]] = await calls("pdf");
   const paper = await browser.newPage();
   await paper.setContent(html);
@@ -332,7 +444,8 @@ test("nothing runs or loads while the PDF is made either", async () => {
   const { page, calls, shut, browser } = await editor(DECK);
   const { bait, hits, file } = await lure();
   await page.evaluate((text) => editor.show(text), file);
-  await page.click("[data-do=pdf]");
+  await page.click("[data-do=export]");
+  await page.click("[data-do=print]");
   const [[html]] = await calls("pdf");
   // Printed as it is, without the frame that keeps scripts out.
   const paper = await browser.newPage();

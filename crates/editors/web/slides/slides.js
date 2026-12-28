@@ -1,6 +1,7 @@
 // Slides: an HTML file in which each <section> is a slide of 1280 by 720.
 
 import { Paper } from "./paper.js";
+import { pictures } from "./pdf.js";
 import { Sheet } from "./sheet.js";
 
 const [WIDTH, HEIGHT, SMALL] = [1280, 720, 168];
@@ -32,13 +33,20 @@ const NEW = `
 export function slides(root, port) {
   root.innerHTML = `
     <header>
+      <button data-do="back" aria-label="Previous slide" title="Previous slide">‹</button>
       <span class="where" role="status"></span>
+      <button data-do="on" aria-label="Next slide" title="Next slide">›</button>
       <button data-do="add">Add slide</button>
       <button data-do="remove">Remove slide</button>
       <button data-do="undo" disabled>Undo</button>
+      <button data-do="redo" disabled>Redo</button>
       <span class="gap"></span>
       <button data-do="present">Present</button>
-      <button data-do="pdf">Export PDF</button>
+      <span class="export"><button data-do="export" aria-haspopup="menu" aria-expanded="false">Export</button>
+        <span class="menu" role="menu" hidden>
+          <button role="menuitem" data-do="pdf">PDF, exact pages<small>The text is a picture. It can be searched and copied.</small></button>
+          <button role="menuitem" data-do="print">Print…<small>Real text. Choose the paper in the next window.</small></button>
+        </span></span>
     </header>
     <main>
       <nav aria-label="Slides"><div class="all"><iframe tabindex="-1" aria-hidden="true"></iframe><ol></ol></div></nav>
@@ -51,6 +59,8 @@ export function slides(root, port) {
   let now = 0;
   let source = "";
   const before = [];
+  /** What was taken back, to be done again. */
+  const after = [];
 
   const sheet = new Sheet(frame, find(".bar"), {
     save: (next, from) => change(next, from),
@@ -69,6 +79,7 @@ export function slides(root, port) {
 
   function change(next, from = source) {
     before.push(from);
+    after.length = 0;
     draw(next);
     port.save(next, from);
   }
@@ -95,7 +106,8 @@ export function slides(root, port) {
       }),
     );
     button("undo").disabled = before.length === 0;
-    button("remove").disabled = button("present").disabled = button("pdf").disabled = all.length === 0;
+    button("redo").disabled = after.length === 0;
+    button("remove").disabled = button("present").disabled = button("export").disabled = all.length === 0;
     turn();
     return sheet.show(source);
   }
@@ -104,6 +116,8 @@ export function slides(root, port) {
   function turn() {
     const count = list.children.length;
     find(".where").textContent = count ? `${now + 1} of ${count}` : "";
+    button("back").disabled = now === 0;
+    button("on").disabled = now >= count - 1;
     [...list.children].forEach((row, at) => row.firstChild.toggleAttribute("aria-current", at === now));
     sheet.page?.querySelectorAll("[data-paper-slide]").forEach((one, at) => one.toggleAttribute("data-paper-now", at === now));
     fit();
@@ -141,18 +155,20 @@ export function slides(root, port) {
       event.preventDefault();
       go(now + step);
     } else if (event.key === "Escape" && presents) present(false);
-    else if (event.key.toLowerCase() === "z" && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+    else if (event.key.toLowerCase() === "z" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      undo();
+      travel(...(event.shiftKey ? [after, before] : [before, after]));
     }
   }
 
-  function undo() {
-    const last = before.pop();
-    if (last === undefined) return;
-    const from = source;
-    draw(last);
-    port.save(last, from);
+  /** Goes to the newest version of `from`, and leaves the one that is here in `to`. */
+  function travel(from, to) {
+    const next = from.pop();
+    if (next === undefined) return;
+    const here = source;
+    to.push(here);
+    draw(next);
+    port.save(next, here);
   }
 
   /** Where the slide `now` is in the source. */
@@ -180,18 +196,54 @@ export function slides(root, port) {
     const start = source.slice(0, startOffset).trimEnd().length;
     changeSlides(source.slice(0, start) + source.slice(endOffset), list.children.length - 1, now);
   };
-  button("undo").onclick = undo;
+  button("undo").onclick = () => travel(before, after);
+  button("redo").onclick = () => travel(after, before);
+  button("back").onclick = () => go(now - 1);
+  button("on").onclick = () => go(now + 1);
   button("present").onclick = () => present(true);
-  button("pdf").onclick = async () => {
-    button("pdf").disabled = true;
+  const menu = find(".menu");
+  function opens(on) {
+    menu.hidden = !on;
+    button("export").setAttribute("aria-expanded", on);
+    if (on) menu.querySelector("button").focus();
+  }
+  button("export").onclick = () => opens(menu.hidden);
+  menu.addEventListener("focusout", (event) => {
+    if (!find(".export").contains(event.relatedTarget)) opens(false);
+  });
+  find(".export").addEventListener("keydown", (event) => {
+    const items = [...menu.querySelectorAll("button")];
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (menu.hidden || (!step && event.key !== "Escape")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (step) return items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+    opens(false);
+    button("export").focus();
+  });
+  /** Runs one of the ways out, one at a time. */
+  const exports = (way) => async () => {
+    opens(false);
+    button("export").disabled = true;
+    button("export").textContent = "Exporting…";
     try {
-      port.say(await port.pdf(forPrint(source), [WIDTH, HEIGHT]));
+      await way();
     } catch (problem) {
-      port.say(`The PDF wasn't made: ${problem.message}`);
+      port.say(`The slides weren't exported: ${problem.message}`);
     } finally {
-      button("pdf").disabled = false;
+      button("export").disabled = false;
+      button("export").textContent = "Export";
     }
   };
+  button("print").onclick = exports(async () => port.say(await port.pdf(forPrint(source), [WIDTH, HEIGHT])));
+  button("pdf").onclick = exports(async () => {
+    const paper = new Paper(source);
+    const title = paper.nodes.find((node) => node.tagName === "title")?.childNodes[0]?.value ?? "";
+    const show = (doc, at) =>
+      doc.querySelectorAll("[data-paper-slide]").forEach((one, there) => one.toggleAttribute("data-paper-now", there === at));
+    const file = await pictures(paper.safe(ONE, { numbered: false, slides: true }), paper.slides().length, show, [WIDTH, HEIGHT]);
+    port.download(file, `${title.replace(/[^\p{L}\p{N} _-]+/gu, " ").trim().slice(0, 60) || "Slides"}.pdf`);
+  });
   addEventListener("keydown", key);
   new ResizeObserver(fit).observe(stage);
 
@@ -199,7 +251,7 @@ export function slides(root, port) {
     if (sheet.editing) return sheet.show(text);
     if (text === source && sheet.paper && !sheet.stale) return;
     // Going back past somebody else's change would take it away.
-    if (text !== source) before.length = 0;
+    if (text !== source) before.length = after.length = 0;
     return draw(text);
   }
 
