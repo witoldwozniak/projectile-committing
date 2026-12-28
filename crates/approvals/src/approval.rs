@@ -13,16 +13,17 @@ use crate::{ApprovalsHost, asks, give, usable};
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 220.0;
 const COVERS: f32 = 240.0;
-/// A command of this many characters is hard to read, so the commands in it are listed too.
-const LONG: usize = 160;
 
 /// Something to judge by, in its box.
 enum Line {
-    /// Our own words.
+    /// Our own words, as a warning and as a heading.
     Says(&'static str),
+    Note(&'static str),
     /// The harness's or the agent's.
     Message(String),
     Code(String),
+    /// What says the same once more.
+    Small(String),
 }
 
 pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval: &Approval) -> El {
@@ -40,6 +41,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let about: Vec<&str> = lines.iter().filter_map(Line::told).collect();
     let line = |line: &Line| match line {
         Line::Says(says) => card::note(look, *says).color(look.waits),
+        Line::Note(says) => card::note(look, *says),
+        Line::Small(words) => card::code(look, words).font(text::SMALL.mono()).color(look.muted).px(space::S),
         Line::Message(words) => card::words(look, card::plain(words)),
         Line::Code(words) => {
             let words = card::code(look, words).w_full();
@@ -65,7 +68,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         let when = automation.when.as_deref().map_or_else(|| "It isn't known when".to_owned(), card::plain);
         facts.push(fact("When", card::note(look, when).color(look.waits)));
     }
-    let known = approval.step.is_some();
+    let (known, fits) = (approval.step.is_some(), fits(approval));
     let says = match &approval.automation {
         // What it runs has to be known to be allowed for good.
         Some(Automation { runs: None, .. }) => None,
@@ -73,19 +76,30 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             Some("All runs from now on. It doesn't ask again, and nobody watches".to_owned())
         }
         Some(_) => Some("All runs from now on".to_owned()),
+        None if known && !fits => Some("What OpenCode will run, this one time".to_owned()),
         None if known => Some("Only what stands above, this one time".to_owned()),
         None => Some("The whole call, this one time, also what is missing above".to_owned()),
     };
     let allow = if by_itself { "Allow every run" } else { "Allow once" };
     let allowed = says.as_deref().unwrap_or("Not offered here: it isn't known what it would run");
-    let color = if by_itself || !known { look.waits } else { look.text };
+    let color = if by_itself || !known || !fits { look.waits } else { look.text };
     facts.push(fact(allow, card::note(look, allowed).color(color)));
     // Nothing is allowed for good that can't be seen whole.
-    let always = approval.can_always && known && !by_itself;
+    let always = approval.can_always && known && fits && !by_itself;
     if always {
         facts.push(fact("Always allow", covers(s, request, approval)));
     } else if approval.can_always && !by_itself {
-        facts.push(fact("Always allow", card::note(look, "Not offered here: the whole call isn't known")));
+        facts.push(fact(
+            "Always allow",
+            card::note(
+                look,
+                if known {
+                    "Not offered here: the call isn't what will run"
+                } else {
+                    "Not offered here: the whole call isn't known"
+                },
+            ),
+        ));
     }
     let rejects = "Also what else its message asks for. The agent stops";
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
@@ -114,7 +128,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
 impl Line {
     fn told(&self) -> Option<&str> {
         match self {
-            Line::Says(_) => None,
+            Line::Says(_) | Line::Note(_) | Line::Small(_) => None,
             Line::Message(words) | Line::Code(words) => Some(words),
         }
     }
@@ -132,15 +146,44 @@ fn value(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
 }
 
+/// The command that will run, as whoever asks wrote it.
+fn runs(approval: &Approval) -> Option<&str> {
+    match &approval.automation {
+        Some(Automation { runs: Some(Runs::Command(command)), .. }) => Some(command),
+        Some(_) => None,
+        None => approval.step.as_ref()?.input.get("command")?.as_str(),
+    }
+}
+
+/// Whether it asks for the call itself, and not for something about it, such as another folder that a command reaches.
+fn itself(approval: &Approval) -> bool {
+    approval.automation.is_some() || approval.step.as_ref().is_some_and(|step| step.tool == approval.action)
+}
+
+/// Whether what will run is in the command that is shown.
+fn fits(approval: &Approval) -> bool {
+    // A line that goes on after a backslash comes back as one.
+    let squeezed = |text: &str| text.chars().filter(|c| !c.is_whitespace() && *c != '\\').collect::<String>();
+    let Some(command) = runs(approval).filter(|_| itself(approval)).map(squeezed) else { return true };
+    approval.resources.iter().all(|resource| command.contains(&squeezed(resource)))
+}
+
 /// All that is known of what is asked for, the main thing first.
 fn lines(approval: &Approval) -> Vec<Line> {
     let mut lines = Vec::new();
+    if !fits(approval) {
+        // Another plugin can change a call after the model wrote it. So what will really run comes first.
+        lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:"));
+        lines.extend(approval.resources.iter().map(|resource| Line::Code(resource.clone())));
+        lines.push(Line::Note("The agent's call:"));
+    }
     if !approval.message.is_empty() {
         lines.push(Line::Message(approval.message.clone()));
     }
     let code = |name: &str, value: &str| Line::Code(format!("{name}: {value}"));
     if let Some(Automation { name, runs, .. }) = &approval.automation {
         lines.push(match runs {
+            Some(Runs::Command(command)) if !fits(approval) => Line::Small(command.clone()),
             Some(Runs::Command(command)) => Line::Code(command.clone()),
             Some(Runs::Code(script)) => Line::Code(script.clone()),
             Some(Runs::Prompt(prompt)) => code("An agent is told", prompt),
@@ -153,7 +196,10 @@ fn lines(approval: &Approval) -> Vec<Line> {
     let step = approval.step.as_deref();
     let given = step.and_then(|step| step.input.as_object()).unwrap_or(&empty);
     let command = given.get("command").and_then(Value::as_str);
-    lines.extend(command.map(|command| Line::Code(command.to_owned())));
+    let written = |command: &str| {
+        if fits(approval) { Line::Code(command.to_owned()) } else { Line::Small(command.to_owned()) }
+    };
+    lines.extend(command.map(written));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
     lines.extend(changes.iter().map(|change| {
         let Change { path, added, removed, patch, change } = change;
@@ -166,24 +212,17 @@ fn lines(approval: &Approval) -> Vec<Line> {
         Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}"))
     }));
 
-    // What the harness made of it, where that says more than the call.
-    let runs = match &approval.automation {
-        Some(Automation { runs: Some(Runs::Command(command)), .. }) => Some(&**command),
-        _ => command,
-    };
-    // Otherwise it asks for something about the call, such as another folder that the command reaches.
-    let itself = approval.automation.is_some() || step.is_some_and(|step| step.tool == approval.action);
-    let shown = |resource: &String| {
-        let short = |command: &str| !command.contains('\n') && command.len() < LONG;
-        let in_command = runs
-            .is_some_and(|command| command == resource || (itself && short(command) && command.contains(&**resource)));
-        in_command || (itself && resource == "*") || changes.iter().any(|change| change.path == *resource)
-    };
-    let resources: Vec<&String> = approval.resources.iter().filter(|resource| !shown(resource)).collect();
-    if !resources.is_empty() && step.is_some() {
-        lines.push(Line::Says(if runs.is_some() && itself { "The commands in it:" } else { "It asks for:" }));
+    // What the harness made of it. It leaves out some of a call, such as `cd`.
+    let resources = || approval.resources.iter().filter(|resource| *resource != "*");
+    let fits = fits(approval);
+    if resources().next().is_some() && fits {
+        let of_command = runs(approval).is_some() && itself(approval);
+        if step.is_some() || of_command {
+            lines.push(Line::Note(if of_command { "What OpenCode reads in it:" } else { "OpenCode asks for:" }));
+        }
+        let main = step.is_none() && !of_command;
+        lines.extend(resources().map(|to| if main { Line::Code(to.clone()) } else { Line::Small(to.clone()) }));
     }
-    lines.extend(resources.into_iter().map(|resource| Line::Code(resource.clone())));
 
     // The changes say what was given to a tool for files.
     let whole = !changes.is_empty() && changes.iter().all(|change| change.patch.is_some());

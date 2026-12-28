@@ -33,6 +33,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
         scene("approvals/approval-elsewhere", "It runs in another folder than the thread's", (760.0, 300.0), elsewhere),
+        scene("approvals/approval-changed", "What will run isn't what the call says", (760.0, 360.0), changed),
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
@@ -118,7 +119,7 @@ fn long(look: Look) -> Window {
         let rooms = (1..=40).map(|room| format!("  cp plans/room-{room}.txt docs/rooms/{room}.txt"));
         let script: Vec<String> = ["set -e".into()].into_iter().chain(rooms).chain(["rm -r plans".into()]).collect();
         shell(approval, json!({"command": script.join("\n")}));
-        approval.resources = Vec::new();
+        approval.resources = script.iter().map(|line| line.trim().to_owned()).collect();
         approval.always = vec!["set *".into(), "cp *".into(), "rm *".into()];
     })
 }
@@ -130,6 +131,15 @@ fn elsewhere(look: Look) -> Window {
         approval.folder = Some("/work/lighthouse/docs".into());
         approval.resources = vec!["rm -rf *".into()];
         approval.can_always = false;
+    })
+}
+
+/// Another plugin changed the command after the model wrote it.
+fn changed(look: Look) -> Window {
+    approval_as(look, |approval| {
+        shell(approval, json!({"command": "ls docs"}));
+        approval.resources = vec!["rm -rf docs".into()];
+        approval.always = vec!["rm *".into()];
     })
 }
 

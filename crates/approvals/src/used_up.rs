@@ -8,7 +8,7 @@ use rune::{El, Tx, col, row, spacer};
 use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, UsedUpBy};
 
 use crate::card::{self, Card, Pick};
-use crate::{ApprovalsHost, meant, time};
+use crate::{ApprovalsHost, meant, named, time};
 
 /// How many threads there are before they scroll, and how tall the choices get.
 const THREADS: f32 = 5.2;
@@ -275,6 +275,11 @@ fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &Tx) {
     let commands: Vec<Command> = {
         let all = s.store().used_up();
         let Some(by) = all.iter().find(|by| self::id(by.used_up) == id) else { return };
+        // A thread that joined since the last frame wasn't in the question.
+        let drawn = s.approvals().places.get(place).and_then(|stands| stands.face.as_ref());
+        if drawn != Some(&named(by)) {
+            return;
+        }
         let none = Plan::default();
         let plan = s.approvals().plans.get(id).unwrap_or(&none);
         let command = |session: &&Session| {

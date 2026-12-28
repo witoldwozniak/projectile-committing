@@ -119,7 +119,7 @@ fn a_command_stands_there_whole_with_the_folder_it_runs_in() {
     let words = host::words(&mut drawn(elsewhere(Look::dark())));
     let has = |line: &str| words.lines().any(|known| known == line);
     assert!(has("cd drafts && ls | wc -l && rm -rf *") && has("Starts in") && has("/work/lighthouse/docs"), "{words}");
-    assert!(!has(FOLDER) && !has("rm -rf *"), "{words}");
+    assert!(!has(FOLDER), "{words}");
 }
 
 #[test]
@@ -128,28 +128,75 @@ fn another_folder_that_a_command_reaches_is_named() {
         shell(approval, json!({"command": "ls /tmp/lamps"}));
         (approval.action, approval.resources) = ("external_directory".into(), vec!["/tmp/lamps".into()]);
     })));
-    assert!(words.contains("It asks for:") && words.lines().any(|line| line == "/tmp/lamps"), "{words}");
+    assert!(words.contains("OpenCode asks for:") && words.lines().any(|line| line == "/tmp/lamps"), "{words}");
 }
 
 #[test]
-fn the_commands_in_a_long_line_are_listed() {
-    let make = |length: usize| {
-        let mut stage = approval_as(Look::dark(), |approval| {
-            shell(approval, json!({"command": format!("echo {} && rm -rf docs", "a".repeat(length))}));
-            approval.resources = vec!["rm -rf docs".into()];
-        });
-        stage.part.grow_old();
-        let words = host::words(&mut drawn(stage));
-        words.lines().any(|line| line == "rm -rf docs")
+fn what_will_run_always_stands_there() {
+    for (make, runs) in [(approval as fn(Look) -> Window, "ls docs"), (elsewhere, "rm -rf *")] {
+        let words = host::words(&mut drawn(make(Look::dark())));
+        let after = words.split_once("What OpenCode reads in it:").expect("it is said").1;
+        assert!(after.lines().any(|line| line == runs), "{words}");
+        assert!(!words.contains("OpenCode will run"), "{words}");
+    }
+}
+
+#[test]
+fn a_call_that_was_changed_is_not_taken_at_its_word() {
+    let mut drawn = drawn(changed(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["OpenCode will run this", "The agent's call:", "What OpenCode will run, this one time"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Only what stands above"), "{words}");
+    let at = |line: &str| words.lines().position(|known| known == line).unwrap_or_else(|| panic!("no {line}: {words}"));
+    assert!(at("rm -rf docs") < at("ls docs"), "what will run comes first: {words}");
+    assert!(drawn.find(&format!("always-{}", first(&drawn.state))).is_none());
+}
+
+#[test]
+fn a_line_that_goes_on_is_the_same_command() {
+    let mut stage = approval_as(Look::dark(), |approval| {
+        shell(approval, json!({"command": "ls \\\n  docs && pwd"}));
+        approval.resources = vec!["ls docs".into(), "pwd".into()];
+    });
+    stage.part.grow_old();
+    assert!(!host::words(&mut drawn(stage)).contains("OpenCode will run"));
+}
+
+#[test]
+fn an_approval_that_changes_has_to_be_read_again() {
+    // It comes first without its call, and then with it.
+    let mut drawn = drawn(missing(Look::dark()));
+    let whole = approval(Look::dark()).store.requests()[0].clone();
+    let once = format!("once-{}", whole.id);
+    let (x, y) = drawn.find(&once).unwrap();
+    let click = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(FRAME);
     };
-    assert!(!make(10) && make(300));
+    // The harness spoke, and the click came before the next frame.
+    drawn.state.hear(Update::Answered(whole.id.clone()));
+    drawn.state.hear(Update::Asked(whole.clone()));
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [], "another card was on screen");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    click(&mut drawn);
+    assert_eq!(answered(&drawn), [], "it just changed");
+    drawn.state.part.grow_old();
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn), [(whole.id, Answer::Once)]);
 }
 
 #[test]
 fn a_file_shows_what_would_change() {
     let words = host::words(&mut drawn(file(Look::dark())));
     assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
-    assert!(!words.contains("newString") && !words.contains("It asks for"), "the change says it already");
+    assert!(!words.contains("newString"), "the change says it already");
     assert!(words.contains("+++ docs/guide.md") && !words.contains("Index:") && !words.contains("==="), "{words}");
     assert!(words.contains("Every use of edit, whatever it is given"));
 }
@@ -178,7 +225,6 @@ fn what_runs_by_itself_is_not_allowed_once() {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
     assert!(!words.contains("Allow once") && !words.contains("this one time"), "{words}");
-    assert!(!words.lines().any(|line| line == "./check-lamps.sh"), "the command says it already");
 }
 
 #[test]

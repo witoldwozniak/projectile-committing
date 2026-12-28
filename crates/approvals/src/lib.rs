@@ -35,7 +35,7 @@ pub struct State {
     front: Option<Instant>,
     /// The sessions on screen, with what stands in the text box's place in each, and since when. Nothing can be pressed in
     /// a session that isn't here.
-    places: HashMap<String, (Option<String>, Option<Instant>)>,
+    places: HashMap<String, Stands>,
     /// By [`Request::id`].
     given: HashMap<String, Given>,
     /// By [`used_up::id`].
@@ -52,6 +52,15 @@ pub struct State {
     refused: HashSet<String>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
+}
+
+/// What stands in the text box's place in a session on screen.
+struct Stands {
+    /// From [`face`]. `None`: the text box.
+    face: Option<String>,
+    /// The request as it was drawn. It can change: the whole call can come later than the approval.
+    request: Option<Request>,
+    since: Option<Instant>,
 }
 
 /// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
@@ -99,12 +108,12 @@ impl State {
     /// Whether what stands in `session` has been there long enough to be read before it was clicked. Never when
     /// [`poll`] wasn't told that `session` is on screen.
     pub fn settled_in(&self, session: &str) -> bool {
-        self.places.get(session).is_some_and(|(_, since)| old(*since))
+        self.places.get(session).is_some_and(|stands| old(stands.since))
     }
 
     /// Nobody could read what stands there until now.
     fn unread(&mut self) {
-        self.places.values_mut().for_each(|(_, since)| *since = Some(Instant::now()));
+        self.places.values_mut().for_each(|stands| stands.since = Some(Instant::now()));
     }
 
     /// The window has the focus now, or lost it. What stands there may have changed since the person last looked.
@@ -119,7 +128,7 @@ impl State {
     pub fn grow_old(&mut self) {
         let long_ago = Instant::now().checked_sub(TOO_SOON);
         self.front = self.front.and(long_ago);
-        self.places.values_mut().for_each(|(_, since)| *since = long_ago);
+        self.places.values_mut().for_each(|stands| stands.since = long_ago);
     }
 
     fn choice(&mut self, request: &str, question: &str) -> Option<&mut question::Choice> {
@@ -159,14 +168,13 @@ fn used_up<'a, H: ApprovalsHost>(s: &'a H, session: &str) -> Vec<UsedUpBy<'a>> {
 /// is under the pointer.
 pub fn face<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
     let first = waiting(s, session, directory).first().map(|request| request.id.clone());
-    first.or_else(|| {
-        // A thread that joins changes what the button does.
-        let named = |by: &UsedUpBy| {
-            let sessions = by.sessions.iter().map(|session| &*session.id);
-            [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
-        };
-        used_up(s, session).first().map(named)
-    })
+    first.or_else(|| used_up(s, session).first().map(named))
+}
+
+/// Names a limit with the threads that it stopped: one that joins changes what the button does.
+fn named(by: &UsedUpBy) -> String {
+    let sessions = by.sessions.iter().map(|session| &*session.id);
+    [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
 }
 
 /// The key of the card that stands there, to give it the keyboard.
@@ -270,7 +278,10 @@ fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
 
 /// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
 pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &Tx) {
-    if !meant(s, session, tx) || on_its_way(s, request) {
+    // Only what stood there can be answered, and not what it became since the last frame.
+    let drawn = s.approvals().places.get(session).and_then(|stands| stands.request.as_ref());
+    let same = drawn.is_some_and(|drawn| drawn.id == request && s.store().request(request) == Some(drawn));
+    if !meant(s, session, tx) || !same || on_its_way(s, request) {
         return;
     }
     // Whoever doesn't want to answer lets go of what they typed.
@@ -385,17 +396,18 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
 /// Notes what stands in each session on screen. Returns those where that changed.
 fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> Vec<String> {
     let face = |(session, directory): (String, String)| {
+        let request = waiting(s, &session, &directory).first().copied().cloned();
         let face = face(s, &session, &directory);
-        (session, face)
+        (session, (face, request))
     };
-    let now: HashMap<String, Option<String>> = sessions.into_iter().map(face).collect();
+    let now: HashMap<String, (Option<String>, Option<Request>)> = sessions.into_iter().map(face).collect();
     let State { places, rooms, .. } = s.approvals_mut();
     places.retain(|session, _| now.contains_key(session));
     rooms.retain(|session, _| now.contains_key(session));
     let mut swapped = Vec::new();
-    for (session, face) in now {
-        let known = places.get(&session).map(|(face, _)| face);
-        if known == Some(&face) {
+    for (session, (face, request)) in now {
+        let known = places.get(&session);
+        if known.is_some_and(|known| known.face == face && known.request == request) {
             continue;
         }
         // A session that comes on screen with its text box has nothing new to tell.
@@ -406,7 +418,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> Vec<S
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
-        places.insert(session, (face, Some(Instant::now())));
+        places.insert(session, Stands { face, request, since: Some(Instant::now()) });
     }
     swapped
 }
@@ -425,7 +437,7 @@ fn rooms(state: &mut State) -> bool {
         (room.low, room.buttons) = (low, None);
         ends.remove(&format!("all-in-{session}"));
         // Something else is under the pointer now.
-        if let Some((Some(face), since)) = places.get_mut(session) {
+        if let Some(Stands { face: Some(face), since, .. }) = places.get_mut(session) {
             // What scrolled by itself tells anew where it stands.
             ends.retain(|key, _| !key.ends_with(&format!("-{face}")));
             *since = Some(Instant::now());
