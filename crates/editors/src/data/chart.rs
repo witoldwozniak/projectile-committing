@@ -240,7 +240,8 @@ fn along(cell: &Cell) -> Option<(f64, bool)> {
 fn date(text: &str) -> Option<f64> {
     let (day, time) = text.split_once(['T', ' ']).unwrap_or((text, ""));
     let mut parts = day.split('-');
-    let (year, month) = (parts.next().filter(|year| year.len() == 4)?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?);
+    let (year, month) =
+        (parts.next().filter(|year| year.len() == 4)?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?);
     let day = parts.next().map_or(Some(1), |day| day.parse::<i64>().ok())?;
     if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;

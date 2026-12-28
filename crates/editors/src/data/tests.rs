@@ -8,7 +8,11 @@ struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str, text: impl AsRef<[u8]>) -> Temp {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let folder = std::env::temp_dir().join(format!("editors-data-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let folder = std::env::temp_dir().join(format!(
+            "editors-data-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(name);
         fs::write(&path, text).unwrap();
@@ -91,7 +95,12 @@ fn objects_and_lines_are_tables_too() {
 
 #[test]
 fn a_broken_file_says_so() {
-    for (name, text) in [("a.json", "[1, 2"), ("a.json", "12"), ("a.csv", "a\n\"open"), ("a.sqlite", "no database, but long enough to look at")] {
+    for (name, text) in [
+        ("a.json", "[1, 2"),
+        ("a.json", "12"),
+        ("a.csv", "a\n\"open"),
+        ("a.sqlite", "no database, but long enough to look at"),
+    ] {
         let file = Temp::new(name, text);
         assert!(Reader::open(&file.0).is_err(), "{name}: {text}");
     }

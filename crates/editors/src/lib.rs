@@ -12,10 +12,16 @@ use host::Host;
 use rune::{El, KeyEvent, Tx};
 use types::{Update, tracker};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod builds;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod data;
+pub mod design;
 pub mod docs;
 mod frame;
 pub mod merge;
 mod scenes;
+pub mod slides;
 
 pub use frame::{File, Keep, Stands};
 pub use scenes::scenes;

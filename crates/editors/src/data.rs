@@ -87,10 +87,19 @@ pub struct Column {
 #[serde(rename_all = "snake_case")]
 pub enum Change {
     /// `row` is `None` for the names on top. `was` is what the person saw there.
-    Set { row: Option<u64>, column: usize, was: Cell, to: String },
+    Set {
+        row: Option<u64>,
+        column: usize,
+        was: Cell,
+        to: String,
+    },
     AddRow,
-    RemoveRow { row: u64 },
-    AddColumn { name: String },
+    RemoveRow {
+        row: u64,
+    },
+    AddColumn {
+        name: String,
+    },
 }
 
 /// What the page can ask for. `table` is empty for a file that is only one.
@@ -98,11 +107,23 @@ pub enum Change {
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
     /// Which tables there are, and the columns of one.
-    Open { table: Option<String> },
-    Rows { table: String, first: u64, count: usize },
-    Chart { table: String, chart: chart::Chart },
+    Open {
+        table: Option<String>,
+    },
+    Rows {
+        table: String,
+        first: u64,
+        count: usize,
+    },
+    Chart {
+        table: String,
+        chart: chart::Chart,
+    },
     /// `stamp` is the one that came with the rows.
-    Change { change: Change, stamp: String },
+    Change {
+        change: Change,
+        stamp: String,
+    },
 }
 
 enum Kind {
@@ -140,10 +161,14 @@ impl Reader {
                 let names: Vec<_> = database.tables.iter().map(|(name, _)| name).collect();
                 let named = table.as_ref().and_then(|table| database.tables.iter().find(|(name, _)| name == table));
                 let Some((table, _)) = named.or(database.tables.first()) else {
-                    return Ok(json!({ "tables": [], "table": "", "columns": [], "count": 0, "stamp": self.stamp, "changes": false }));
+                    return Ok(
+                        json!({ "tables": [], "table": "", "columns": [], "count": 0, "stamp": self.stamp, "changes": false }),
+                    );
                 };
                 let shown = database.shown(path, table)?;
-                Ok(json!({ "tables": names, "table": table, "columns": shown.columns, "count": shown.count, "stamp": self.stamp, "changes": false }))
+                Ok(
+                    json!({ "tables": names, "table": table, "columns": shown.columns, "count": shown.count, "stamp": self.stamp, "changes": false }),
+                )
             }
             (Ask::Rows { first, count, .. }, Kind::Text(text)) => {
                 Ok(json!({ "rows": text.rows(path, *first, (*count).min(PAGE))?, "stamp": self.stamp }))
@@ -156,7 +181,8 @@ impl Reader {
             (Ask::Chart { chart, .. }, Kind::Text(text)) => {
                 let names: Vec<_> = text.columns().into_iter().map(|column| column.name).collect();
                 let wanted = chart.columns();
-                let places = wanted.iter().map(|name| names.iter().position(|one| one == name)).collect::<Option<Vec<_>>>();
+                let places =
+                    wanted.iter().map(|name| names.iter().position(|one| one == name)).collect::<Option<Vec<_>>>();
                 let places = places.ok_or("A column of this chart isn't there any more.")?;
                 chart.draw(&mut |take| {
                     text.each(path, &mut |cells| take(places.iter().map(|at| cells[*at].clone()).collect()))

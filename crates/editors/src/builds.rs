@@ -79,9 +79,17 @@ pub struct Change {
 pub enum Ask {
     /// Which objects there are, and where.
     Open,
-    Picture { view: View, light: Light, width: u32, height: u32 },
+    Picture {
+        view: View,
+        light: Light,
+        width: u32,
+        height: u32,
+    },
     /// `stamp` is the one that came with the objects.
-    Change { change: Change, stamp: String },
+    Change {
+        change: Change,
+        stamp: String,
+    },
 }
 
 /// A build that is shown.
@@ -99,7 +107,8 @@ impl Build {
     /// `program` is Baku's command, `ba` when it is installed. Nothing is asked of it yet.
     pub fn new(program: &Path, path: &Path) -> Build {
         let sum = path.as_os_str().as_encoded_bytes().iter();
-        let sum = sum.fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+        let sum =
+            sum.fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
         let session = format!("projectile-{}-{sum:x}", std::process::id());
         Build { program: program.to_owned(), session, path: path.to_owned(), stamp: None, slow: false }
     }
@@ -131,7 +140,9 @@ impl Build {
         if let Ask::Change { stamp, .. } = ask
             && *stamp != now
         {
-            return Err(fresh("Somebody else saved this build meanwhile. Look at it as it is now, and try again.".into()));
+            return Err(fresh(
+                "Somebody else saved this build meanwhile. Look at it as it is now, and try again.".into(),
+            ));
         }
         if self.stamp.as_ref() != Some(&now) {
             self.run("session.open", &["--path", &self.path.to_string_lossy()]).map_err(fresh)?;
@@ -161,8 +172,10 @@ impl Build {
         if about["path"].as_str().is_some_and(|open| Path::new(open) != self.path) {
             return Err((true, "Baku was started again.".into()));
         }
-        let all = self.run("scene.inspect", &["--detail", "true", "--include_bounds", "true"]).map_err(|why| (true, why))?;
-        let objects = all["objects"].as_array().ok_or((false, "Baku didn't say which objects there are.".to_owned()))?;
+        let all =
+            self.run("scene.inspect", &["--detail", "true", "--include_bounds", "true"]).map_err(|why| (true, why))?;
+        let objects =
+            all["objects"].as_array().ok_or((false, "Baku didn't say which objects there are.".to_owned()))?;
         let objects: Vec<_> = objects
             .iter()
             .map(|one| {
@@ -248,7 +261,8 @@ impl Build {
         let [out, errors] = [out, errors].map(|one| one.join().expect("reading doesn't panic"));
         let (out, errors) = (out.map_err(|error| error.to_string())?, errors.map_err(|error| error.to_string())?);
         let said = if out.trim().is_empty() { errors } else { out };
-        let said: Value = serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))?;
+        let said: Value =
+            serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))?;
         match said["error"]["message"].as_str() {
             Some(why) => Err(why.rsplit("Error: ").next().unwrap_or(why).to_owned()),
             None => Ok(said),

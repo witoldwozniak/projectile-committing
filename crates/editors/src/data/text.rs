@@ -97,7 +97,8 @@ impl Text {
 
     /// Hands every row to `take`, one at a time.
     pub fn each(&self, path: &Path, take: &mut dyn FnMut(Vec<Cell>) -> Result<(), String>) -> Result<(), String> {
-        let Some(first) = self.index.read(path, self.names(), 1).map_err(|error| error.to_string())?.first().cloned() else {
+        let Some(first) = self.index.read(path, self.names(), 1).map_err(|error| error.to_string())?.first().cloned()
+        else {
             return Ok(());
         };
         let mut walk = walk(path, first.at, self.index.shape).map_err(|error| error.to_string())?;
@@ -118,12 +119,17 @@ impl Text {
         match self.index.shape {
             Shape::Csv(between) => {
                 let mut fields = fields(&record.bytes, between).into_iter();
-                let mut cells: Vec<Cell> =
-                    self.columns.iter().map(|_| fields.next().map_or(Cell::Null, |field| Cell::said(field.text))).collect();
+                let mut cells: Vec<Cell> = self
+                    .columns
+                    .iter()
+                    .map(|_| fields.next().map_or(Cell::Null, |field| Cell::said(field.text)))
+                    .collect();
                 // A row that is longer than the names shows what it has more at its end.
                 let more = fields.map(|field| field.text).collect::<Vec<_>>();
                 if let Some(last) = cells.last_mut().filter(|_| !more.is_empty()) {
-                    *last = Cell::Odd([vec![last.words().to_owned()], more].concat().join(&char::from(between).to_string()));
+                    *last = Cell::Odd(
+                        [vec![last.words().to_owned()], more].concat().join(&char::from(between).to_string()),
+                    );
                 }
                 cells
             }
@@ -133,7 +139,9 @@ impl Text {
             },
             Shape::Array | Shape::Lines => match entries(&record.bytes) {
                 Some(entries) => (self.columns.iter())
-                    .map(|name| entries.iter().find(|(key, _)| key == name).map_or(Cell::Null, |(_, raw)| Cell::json(raw.get())))
+                    .map(|name| {
+                        entries.iter().find(|(key, _)| key == name).map_or(Cell::Null, |(_, raw)| Cell::json(raw.get()))
+                    })
                     .collect(),
                 None => {
                     let whole = String::from_utf8_lossy(&record.bytes);
@@ -168,7 +176,8 @@ impl Text {
             (Shape::Csv(between), Change::AddRow) => {
                 let between = char::from(between).to_string();
                 // A row of one empty field would be an empty line, which is no row.
-                let row = if self.columns.len() < 2 { "\"\"".to_owned() } else { between.repeat(self.columns.len() - 1) };
+                let row =
+                    if self.columns.len() < 2 { "\"\"".to_owned() } else { between.repeat(self.columns.len() - 1) };
                 put_line(&mut text, &row);
             }
             (Shape::Csv(between), Change::AddColumn { name }) => {
@@ -228,7 +237,9 @@ impl Text {
                 }
                 text.replace_range(start..end, "");
             }
-            (_, Change::Set { row: None, .. }) => return Err("The names in a JSON file are changed by the agent.".into()),
+            (_, Change::Set { row: None, .. }) => {
+                return Err("The names in a JSON file are changed by the agent.".into());
+            }
             (shape, Change::Set { row: Some(row), column, to, .. }) => {
                 let record = self.record(path, *row)?;
                 let bytes = String::from_utf8_lossy(&record.bytes).into_owned();
@@ -327,7 +338,12 @@ fn between(head: &[u8], comma: bool) -> u8 {
     let line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let count = |one: u8| {
         let mut quoted = false;
-        line.iter().filter(|byte| { quoted ^= **byte == b'"'; !quoted && **byte == one }).count()
+        line.iter()
+            .filter(|byte| {
+                quoted ^= **byte == b'"';
+                !quoted && **byte == one
+            })
+            .count()
     };
     // The last of those that are equal wins, so the comma stands last.
     b"|\t;,".iter().copied().max_by_key(|one| count(*one)).expect("the list isn't empty")

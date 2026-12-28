@@ -15,3 +15,8 @@ rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 types.workspace = true
+
+# What reads files and starts programs. The phone has neither.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The same version and features as OpenCode's browser-pane has.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "limits"] }

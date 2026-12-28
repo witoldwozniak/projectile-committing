@@ -44,7 +44,10 @@ fn a_new_build_is_a_file_that_opens_again() {
     bench.build().create().unwrap();
     assert_eq!(fs::read(bench.path()).unwrap(), before);
     let open = bench.build().answer(&Ask::Open).unwrap();
-    assert_eq!((&open["objects"][0]["name"], &open["objects"][0]["bounds"]["max"]), (&json!("Cube"), &json!([1, 1, 2])));
+    assert_eq!(
+        (&open["objects"][0]["name"], &open["objects"][0]["bounds"]["max"]),
+        (&json!("Cube"), &json!([1, 1, 2]))
+    );
 }
 
 #[test]
@@ -107,12 +110,16 @@ fn a_session_that_was_lost_is_opened_again() {
     build.answer(&Ask::Open).unwrap();
     fs::remove_file(bench.folder.0.join(&build.session)).unwrap();
     // Baku started anew has a file without a name.
-    build.run("session.open", &["--path", &{
-        let other = bench.folder.0.join("other.blend");
-        fs::write(&other, "[]").unwrap();
-        other.to_string_lossy().into_owned()
-    }])
-    .unwrap();
+    build
+        .run(
+            "session.open",
+            &["--path", &{
+                let other = bench.folder.0.join("other.blend");
+                fs::write(&other, "[]").unwrap();
+                other.to_string_lossy().into_owned()
+            }],
+        )
+        .unwrap();
     assert_eq!(build.answer(&Ask::Open).unwrap()["objects"].as_array().unwrap().len(), 2);
 }
 

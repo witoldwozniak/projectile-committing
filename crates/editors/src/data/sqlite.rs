@@ -36,7 +36,8 @@ impl Database {
         let mut tables = Vec::new();
         for row in rows {
             let (name, kind) = row.map_err(say)?;
-            let rowid = kind == "table" && connection.prepare(&format!("SELECT rowid FROM {} LIMIT 0", quote(&name))).is_ok();
+            let rowid =
+                kind == "table" && connection.prepare(&format!("SELECT rowid FROM {} LIMIT 0", quote(&name))).is_ok();
             tables.push((name, rowid));
         }
         Ok(Database { tables })
@@ -45,8 +46,10 @@ impl Database {
     pub fn shown(&self, path: &Path, table: &str) -> Result<Shown, String> {
         self.know(table)?;
         let connection = open(path)?;
-        let mut info = connection.prepare("SELECT name, type FROM pragma_table_xinfo(?1) WHERE hidden != 1").map_err(say)?;
-        let columns = info.query_map([table], |row| Ok(Column { name: row.get(0)?, kind: row.get(1)? })).map_err(say)?;
+        let mut info =
+            connection.prepare("SELECT name, type FROM pragma_table_xinfo(?1) WHERE hidden != 1").map_err(say)?;
+        let columns =
+            info.query_map([table], |row| Ok(Column { name: row.get(0)?, kind: row.get(1)? })).map_err(say)?;
         let columns = columns.collect::<Result<_, _>>().map_err(say)?;
         let count = connection
             .query_row(&format!("SELECT count(*) FROM {}", quote(table)), [], |row| row.get::<_, i64>(0))
