@@ -1204,13 +1204,19 @@ mod tests {
     /// It began while no window listened, and only its first message says who made it.
     #[test]
     fn a_session_that_an_agent_made_unheard_gets_the_mode_that_its_rules_are_from() {
-        let full = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
+        let denied = json!({"action": "shell", "resource": "*", "effect": "deny"});
+        let full = Value::from(permissions::rules(PermissionMode::FullAccess, std::slice::from_ref(&denied)));
         let origin = json!({"sessionOrigin": {"sessionID": "ses_maker"}});
         for (first, has_mode, adopts) in
             [(origin.clone(), true, true), (origin, false, false), (json!({}), true, false)]
         {
             let full = full.clone();
-            let (server, asked) = played(move |_, words| {
+            let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = changes.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.starts_with("PATCH") {
+                    kept.lock().unwrap().push(body.clone());
+                }
                 let mut made = thread();
                 (made["parentID"], made["metadata"], made["permissions"]) = (Value::Null, Value::Null, full.clone());
                 let answer = match words {
@@ -1229,8 +1235,11 @@ mod tests {
                 heard.recv_timeout(Duration::from_secs(20)).unwrap(),
                 Heard::Guarded { problem: None, .. }
             ));
-            let asked = asked.lock().unwrap();
-            assert_eq!(asked.iter().any(|asked| asked.starts_with("PATCH")), adopts, "{asked:?}");
+            let changes = changes.lock().unwrap();
+            assert_eq!(!changes.is_empty(), adopts, "{changes:?}");
+            // The maker's agent may not use the shell, and this one couldn't either until now.
+            let keeps = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&denied));
+            assert!(changes.first().is_none_or(keeps), "{changes:?}");
         }
     }
 

@@ -381,7 +381,8 @@ pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &
     let rules = known.map(|known| permissions::replaced_beside(created, mode, &known));
     let mut change = json!({});
     if permissions::is_adopted(created) {
-        change["metadata"] = created["metadata"].clone();
+        // Neither is on the server yet.
+        change = json!({"metadata": created["metadata"], "permissions": created["permissions"]});
     }
     if let Some(rules) = rules.filter(|rules| created["permissions"].as_array() != Some(rules)) {
         change["permissions"] = rules.into();

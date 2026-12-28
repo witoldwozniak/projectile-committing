@@ -108,13 +108,13 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
 }
 
 /// The mode that a session got from the one that made it, though nothing says so. OpenCode's tool with which an agent makes a
-/// session hands on the rules of the agent's session without its metadata. `modes` are those that it can be.
+/// session hands on the rules of the agent's session as they are, without its metadata. So the end of our rules has to be there:
+/// another program's can begin like a mode and mean something else. `modes` are those that it can be.
 pub fn inherited(created: &Value, modes: &[PermissionMode]) -> Option<PermissionMode> {
     if created["parentID"].is_string() || mode(created).is_some() {
         return None;
     }
-    let rules: Vec<Value> =
-        created["permissions"].as_array()?.iter().filter(|rule| !is_browser(rule)).cloned().collect();
+    let rules = created["permissions"].as_array().filter(|rules| rules.iter().any(is_end))?;
     // One mode can begin like another, so the longest counts.
     modes.iter().copied().filter(|mode| rules.starts_with(&own(*mode))).max_by_key(|mode| own(*mode).len())
 }
@@ -124,9 +124,14 @@ pub fn looks_inherited(info: &Value) -> Option<PermissionMode> {
     inherited(info, &MODES.map(|(mode, _)| mode))
 }
 
-/// The session `created` with `mode` as its own. Its metadata isn't on the server yet.
+/// The session `created` with `mode` as its own, which isn't on the server yet. That may only take rights away. So whatever
+/// was asked about or denied beside the mode's own rules counts as somebody else's from now on, and stays.
 pub fn adopted(created: &Value, mode: PermissionMode) -> Value {
     let mut adopted = created.clone();
+    let rules = created["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+    let beside = rules.strip_prefix(&own(mode)[..]).expect("its mode was read from them");
+    let beside = beside.iter().filter(|rule| !is_end(rule) && tightens(rule)).cloned();
+    adopted["permissions"] = self::rules(mode, &[]).into_iter().chain(beside).collect();
     adopted["metadata"] = keep(created, mode);
     adopted[ADOPTED] = true.into();
     adopted
@@ -174,24 +179,25 @@ fn is_browser(rule: &Value) -> bool {
 
 /// The rules of `mode`, for an agent that has the rules `agents`, in place of those that the session `info` has now.
 pub fn replaced(info: &Value, mode: PermissionMode, agents: &[Value]) -> Vec<Value> {
-    // Only what the browser was lent. That it's denied otherwise comes with the agent's rules each time.
-    let lent = |rule: &&Value| is_browser(rule) && rule["effect"] != "deny";
-    let lent = info["permissions"].as_array().into_iter().flatten().rfind(lent).cloned();
-    let mut all = rules(mode, agents);
-    let more: Vec<Value> = others(info).into_iter().filter(|rule| !all.contains(rule)).collect();
-    all.extend(more.into_iter().chain(lent));
-    all
+    // Also those that are among ours: an exception of ours can stand behind that one.
+    rules(mode, agents).into_iter().chain(others(info)).collect()
 }
 
-/// The denials in the session `info` that somebody else added, such as another program that holds it tighter.
+/// Whether `rule` holds a session tighter, or is about the browser that OpenCode's desktop lends it.
+fn tightens(rule: &Value) -> bool {
+    rule["effect"] != "allow" || is_browser(rule)
+}
+
+/// What somebody else put into the session `info`, such as another program that holds it tighter, in its order.
 fn others(info: &Value) -> Vec<Value> {
     let rules = info["permissions"].as_array().map_or(&[][..], Vec::as_slice);
-    let theirs = match rules.iter().rposition(is_end) {
-        Some(end) => &rules[end + 1..],
-        // Somebody put others in the place of ours.
-        None => rules,
-    };
-    theirs.iter().filter(|rule| rule["effect"] == "deny" && !is_browser(rule)).cloned().collect()
+    if let Some(end) = rules.iter().rposition(is_end) {
+        return rules[end + 1..].iter().filter(|rule| tightens(rule)).cloned().collect();
+    }
+    // Somebody put others in the place of ours. What they say about everything is up to the mode.
+    let whole = |rule: &Value| rule["action"] == ALL && rule["resource"] == ALL && rule["effect"] == "ask";
+    let rules = mode(info).and_then(|mode| rules.strip_prefix(&own(mode)[..])).unwrap_or(rules);
+    rules.iter().filter(|rule| tightens(rule) && !whole(rule)).cloned().collect()
 }
 
 /// The mode of the session `info`. `None` for one that this app never gave any. When it can't be read, it's the one that
@@ -367,6 +373,84 @@ mod tests {
             let [shell, edit, grep] = decides(&thread);
             assert_eq!((edit.as_str(), grep.as_str()), ("deny", "deny"), "{mode:?}");
             assert_ne!(shell, "deny", "{mode:?}: that was the parent's");
+        }
+    }
+
+    /// Whatever stands in a session: when it gets the mode of who made it, nothing is allowed that wasn't before.
+    #[test]
+    fn a_session_that_is_adopted_never_gets_more_rights() {
+        let mut state = 0x1234_5678_u32;
+        let mut pick = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+        let (actions, resources) = (["*", "shell", "edit", "read", BROWSER], ["*", "a*", "ab", "*.env", "b"]);
+        let mut some = |most: usize| -> Vec<Value> {
+            let count = pick(most);
+            let rule = |_| rule(actions[pick(5)], resources[pick(5)], ["allow", "deny", "ask"][pick(3)]);
+            (0..count).map(rule).collect()
+        };
+        let freedom = |rules: &[Value], action: &str, resource: &str| {
+            ["deny", "ask", "allow"].iter().position(|effect| decide(rules, action, resource) == *effect).unwrap()
+        };
+        let mut adoptions = 0;
+        for _ in 0..3000 {
+            for (mode, _) in MODES {
+                let mut before = if some(2).is_empty() { rules(mode, &some(4)) } else { own(mode) };
+                before.extend(some(4));
+                let info = json!({"permissions": before});
+                let Some(mode) = looks_inherited(&info) else { continue };
+                adoptions += 1;
+                let mut info = adopted(&info, mode);
+                let agents = some(4);
+                for step in [replaced_beside, replaced, replaced] {
+                    info["permissions"] = step(&info, mode, &agents).into();
+                    let after = info["permissions"].as_array().unwrap();
+                    for (action, resource) in
+                        actions[1..].iter().flat_map(|action| ["ab", "b", "x.env", "c"].map(|what| (*action, what)))
+                    {
+                        let (was, is) = (freedom(&before, action, resource), freedom(after, action, resource));
+                        assert!(is <= was, "{action} {resource}\nbefore {before:#?}\nafter {after:#?}");
+                    }
+                }
+            }
+        }
+        assert!(adoptions > 1000, "{adoptions}");
+    }
+
+    /// A session of another program, or one from a build that didn't end its rules, can begin like one of ours.
+    #[test]
+    fn only_rules_with_our_end_are_the_ones_of_a_maker() {
+        for (mode, _) in MODES {
+            for more in [vec![], vec![rule("shell", ALL, "ask")], vec![rule("shell", ALL, "deny")]] {
+                let theirs: Vec<Value> = own(mode).into_iter().chain(more).collect();
+                assert_eq!(looks_inherited(&json!({"permissions": theirs})), None, "{mode:?}");
+            }
+        }
+    }
+
+    /// Somebody else can hold a session tighter by an "ask" as well as by a denial.
+    #[test]
+    fn what_somebody_else_wants_to_be_asked_about_stays() {
+        let (ask, deny) = (rule("shell", ALL, "ask"), rule("edit", "docs/*", "deny"));
+        let agents = [deny.clone(), rule("edit", "docs/a", "allow")];
+        let mut added = json!({"metadata": keep(&Value::Null, PermissionMode::FullAccess)});
+        added["permissions"] = rules(PermissionMode::FullAccess, &agents).into();
+        let mut whole = added.clone();
+        added["permissions"].as_array_mut().unwrap().extend([ask.clone(), deny.clone()]);
+        let mut asking = whole.clone();
+        whole["permissions"] = json!([rule(ALL, ALL, "allow"), ask, deny]);
+        asking["permissions"] = json!([rule(ALL, ALL, "ask"), ask, deny]);
+        for mut info in [added, whole, asking] {
+            for _ in 0..2 {
+                info["permissions"] = replaced(&info, PermissionMode::FullAccess, &agents).into();
+                let rules = info["permissions"].as_array().unwrap();
+                assert_eq!(decide(rules, "shell", "ls"), "ask");
+                assert_eq!(decide(rules, "edit", "docs/a"), "deny", "our exception isn't theirs");
+                assert_eq!(decide(rules, "read", "a"), "allow", "the rest has the mode that the user chose");
+            }
         }
     }
 

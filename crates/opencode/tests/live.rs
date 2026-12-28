@@ -861,6 +861,46 @@ fn what_an_agent_made_while_no_window_listened_is_held_later() {
     assert!(!live.project.join("closed.md").exists(), "its own agent may not");
 }
 
+/// Another program made it, and its rules begin like full access. That one of our agents wrote to it first says nothing
+/// about who made it.
+#[test]
+fn a_session_of_another_program_keeps_its_rules_when_our_agent_writes_to_it() {
+    use types::agents::PermissionMode::FullAccess;
+    let shell = json!({"name": "shell", "input": {"command": "touch ran", "description": "Try"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Look there", "turns": [{"text": "Looked."}]},
+        {"said": "Try", "turns": [write("open.md"), {"tools": [shell]}, {"text": "Tried."}]},
+    ]});
+    let mut live = start(&rules);
+    let ours = begin(&mut live, FullAccess, "Hello");
+    until_said(&mut live, &ours, "Hi.");
+    let rule = |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
+    let body =
+        json!({"location": {"directory": live.folder()}, "permissions": [rule("*", "allow"), rule("shell", "ask")]});
+    let theirs = live.ask("POST", "/api/session", &body)["data"]["id"].as_str().unwrap().to_owned();
+    let prompt = format!("/api/session/{theirs}/prompt");
+    live.ask("POST", &prompt, &json!({"text": "Look there", "metadata": {"sessionOrigin": {"sessionID": ours}}}));
+    live.until_quiet(&theirs);
+    for new_window in [false, true] {
+        if new_window {
+            live.new_window();
+            live.until("the session", |live| live.store.session(&theirs).is_some());
+        } else {
+            live.ask("POST", &prompt, &json!({"text": "Try"}));
+        }
+        live.until("the approval", |live| {
+            live.store.requests().iter().any(|asks| asks.session.as_ref() == Some(&theirs))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        live.listen();
+        assert_eq!(live.store.session(&theirs).unwrap().permissions, None);
+        let info = live.ask("GET", &format!("/api/session/{theirs}"), &Value::Null);
+        assert_eq!(info["data"]["permissions"], body["permissions"]);
+        assert!(live.project.join("open.md").exists() && !live.project.join("ran").exists());
+    }
+}
+
 /// A window that keeps a message until the agent is done must not take the end of the turn before for the end of this one.
 #[test]
 fn when_an_agent_is_done_it_is_known_how_that_ended() {
