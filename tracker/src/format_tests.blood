@@ -89,7 +89,7 @@ layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestC
 
 test "every example is answered as the format says" {
     let names = [
-        "health", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
+        "health", "health-proof", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
         "not-allowed", "create", "changes", "remove", "conflict-used", "conflict-removed", "change", "conflict", "conflict-remove", "tool-list", "tool-list-more", "tool-nobody",
         "tool-rule", "tool-save", "tool-remove", "create-again", "create-against",
     ]
@@ -99,7 +99,7 @@ test "every example is answered as the format says" {
     }
     // `access.json` is the file with the tokens, and no call.
     assert files == names.len() + 1
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens()), Meanwhile } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), Meanwhile } {
         prepare(.None, "history_1")?
         fill(samples)?
         let server = http.TestServer.new()?
@@ -134,13 +134,14 @@ test "every example is answered as the format says" {
 test "the file with the address and the tokens is read" {
     let file = provide { std.sys.Host } { at(json_of(std.sys.Fs.read_text("$EXAMPLES/access.json")?), "file").encode() }
     // The tokens in the example are shorter than real ones, to be read.
-    let real = file.replace("-token", "-token-0123456789")
-    let (port, tokens) = read_access(real)?
-    assert port == 4098
+    let real = file.replace("-token", "-token-0123456789").replace("-tracker", "-tracker-0123")
+    let (tokens, identity) = read_access(real)?
+    assert identity.port == 4098 && identity.proof == "proof-of-the-tracker-0123"
     assert (tokens.window, tokens.agents, tokens.delivery)
         == ("window-token-0123456789", "agents-token-0123456789", "delivery-token-0123456789")
     for wrong in [
         file, "{}", real.replace("127.0.0.1", "0.0.0.0"), real.replace(":4098", ""), real.replace("agents-token", "window-token"),
+        real.replace("proof-of-the-tracker-0123", "short"), real.replace("proof-of-the-tracker-0123", "window-token-0123456789"),
     ] {
         assert (try read_access(wrong)) is .Err(_)
     }

@@ -21,7 +21,7 @@ struct Options {
 }
 
 @derive(std.Json)
-priv struct Access { url: str, tokens: AccessTokens }
+priv struct Access { url: str, tokens: AccessTokens, proof: str }
 
 @derive(std.Json)
 priv struct AccessTokens { window: str, agents: str, delivery: str }
@@ -31,7 +31,7 @@ priv struct AccessTokens { window: str, agents: str, delivery: str }
 pub struct Stop { message: str }
 
 /// Reads where to listen and who may call.
-pub fn read_access(text: str) -> (u16, Tokens) fails { Stop } {
+pub fn read_access(text: str) -> (Tokens, Identity) fails { Stop } {
     // What stands in the file is never repeated in a message, because of the tokens.
     let access = std.json.decode<Access>(text) catch { _ => fail Stop { message: "it isn't in the format" } }
     let start = "http://127.0.0.1:"
@@ -42,7 +42,16 @@ pub fn read_access(text: str) -> (u16, Tokens) fails { Stop } {
     // 128 random bits are at least 22 letters.
     if window.len() < 22 || agents.len() < 22 || delivery.len() < 22 { fail Stop { message: "a token is too short" } }
     if window == agents || window == delivery || agents == delivery { fail Stop { message: "two tokens are the same" } }
-    (port.to_u16(), Tokens { window, delivery, agents })
+    let proof = access.proof
+    if proof.len() < 22 { fail Stop { message: "the proof is too short" } }
+    // It is never sent, so nobody may learn it as a token either.
+    if proof == window || proof == agents || proof == delivery { fail Stop { message: "the proof is also a token" } }
+    (Tokens { window, delivery, agents }, Identity { port: port.to_u16(), proof })
+}
+
+/// How to put a backup back. The files beside belong to the records that were there before, and would spoil it.
+priv fn put_back(records: str) -> str {
+    "To put a backup in its place, first remove $records-wal and $records-shm if they are there, then copy it to $records."
 }
 
 /// Takes away the rights of everybody but the user.
@@ -61,7 +70,7 @@ priv fn ready_records(records: str, note: Option<Note>, fresh: str)
 {
     if std.sys.Fs.exists(records)? {
         if std.sys.Fs.stat(records)?.len == 0 {
-            fail StoreError { message: "$records is empty, so something has deleted what was in it. Put a backup in its place, or remove the file to start with no records." }
+            fail StoreError { message: "$records is empty, so something has deleted what was in it. ${put_back(records)} To start with no records, remove the file." }
         }
         for path in [records.clone(), "$records-wal", "$records-shm"] {
             if std.sys.Fs.exists(path)? { make_private(path)? }
@@ -69,7 +78,7 @@ priv fn ready_records(records: str, note: Option<Note>, fresh: str)
         return
     }
     if std.sys.Fs.exists("$records-wal")? {
-        fail StoreError { message: "$records is gone, but the last changes to it are still in $records-wal. Put the file or a backup back. For a backup, or to start with no records, remove $records-wal too." }
+        fail StoreError { message: "$records is gone, but the last changes to it are still in $records-wal. Put the file back if you have it. ${put_back(records)} To start with no records, remove $records-wal." }
     }
     let new = "$records.new"
     for path in [new.clone(), "$new-wal", "$new-shm"] {
@@ -144,20 +153,20 @@ pub fn main() -> u8 {
             let signals = std.sys.Signals.open([.Term, .Int])?
             defer signals.close() ?? ()
             check_private(access)?
-            let (port, tokens) = read_access(std.sys.Fs.read_text(access)?)?
+            let (tokens, identity) = read_access(std.sys.Fs.read_text(access)?)?
             // The system lets go of it when the program ends, however it ends.
             let .Some(lock) = std.sys.Fs.try_lock_path(records)? else {
                 fail StoreError { message: "Another tracker already uses $records." }
             }
             defer lock.release()
-            let listener = listen(port)?
+            let listener = listen(identity.port)?
             defer std.sys.Net.close_quiet(move listener)
             let beside = "$records.note"
             let note = read_note(beside)
             let fresh = new_id("history") catch { problem => fail StoreError { message: problem.words() } }
             ready_records(records, note, fresh)?
             provide {
-                sql.sqlite.Open(records, .{}), Store.Sqlite, Store.Noted(beside), Server(tokens), Stopping(signals),
+                sql.sqlite.Open(records, .{}), Store.Sqlite, Store.Noted(beside), Server(tokens, identity), Stopping(signals),
                 http.WorkerLane.None, http.PipeLane.None, http.SseHub.None,
             } {
                 prepare(note, fresh)?
@@ -170,7 +179,7 @@ pub fn main() -> u8 {
             StoreError { message, .. } => report(message)
             std.sys.IoError { path, kind } => report("$path: $kind.")
             std.Malformed { .. } => report("$access isn't text.")
-            error => report("$records is damaged or is no SQLite file ($error). Put a backup in its place, or move it away to start with no records.")
+            error => report("$records is damaged or is no SQLite file ($error). ${put_back(records)} To start with no records, move all of them away.")
         }
     }
 }

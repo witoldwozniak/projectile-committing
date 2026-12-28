@@ -6,6 +6,7 @@
       "window": "window-token",
       "agents": "agents-token",
       "delivery": "delivery-token"
-    }
+    },
+    "proof": "proof-of-the-tracker"
   }
 }

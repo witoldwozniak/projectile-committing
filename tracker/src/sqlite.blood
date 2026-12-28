@@ -120,7 +120,7 @@ pub fn prepare(note: Option<Note>, fresh: str) needs { sql.Db } fails { StoreErr
     } catch {
         StoreError { message, unsure } => fail StoreError { message, unsure }
         error => fail StoreError {
-            message: "The records are damaged or are no SQLite file ($error). Put a backup in their place, or move them away to start with none."
+            message: "The records are damaged or are no SQLite file ($error). To put a backup in their place, first remove tracker.sqlite-wal and tracker.sqlite-shm if they are there, then copy it to tracker.sqlite."
         }
     }
 }

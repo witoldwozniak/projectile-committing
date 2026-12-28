@@ -77,7 +77,7 @@ fn free_port() -> u16 {
 fn write_access(folder: &Path, port: u16) {
     let token = |of: &str| format!("{of}-0123456789abcdef0123456789abcdef");
     let tokens = Tokens { window: token("window"), agents: token("agents"), delivery: token("delivery") };
-    let access = Access { url: format!("http://127.0.0.1:{port}"), tokens };
+    let access = Access { url: format!("http://127.0.0.1:{port}"), tokens, proof: token("proof") };
     let file = folder.join("tracker.json");
     std::fs::write(&file, serde_json::to_string(&access).unwrap()).unwrap();
     std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
