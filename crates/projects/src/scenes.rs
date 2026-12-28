@@ -41,8 +41,21 @@ impl ProjectsHost for Window {
     fn again(&mut self) -> Option<serde_json::Value> {
         self.kept.get(kept::PART).cloned()
     }
-    fn write_here(&mut self, tx: &mut Tx) {
-        tx.focus("text-box", true);
+    fn commands(&self, session: &str) -> Vec<Offered> {
+        let offered = |name: &str, says: &str| Offered { id: name.into(), name: name.into(), says: says.into() };
+        let works = self.store.works(session).then(|| offered("stop", "Stops the agent"));
+        let all = [
+            offered("task", "Adds a task to the project"),
+            offered("model", "Picks the provider and the model"),
+            offered("usage", "Shows limits, tokens and cost"),
+            offered("compact", "Makes room by summing up the conversation"),
+            offered("review", "Reviews what changed since the last commit, file by file (Project)"),
+        ];
+        works.into_iter().chain(all).collect()
+    }
+    fn run_command(&mut self, session: &str, id: &str, _: &mut Tx) {
+        let words = host::Insert::Text(format!("/{id}"));
+        self.done.push(host::Done::Inserted(session.to_owned(), words));
     }
 }
 

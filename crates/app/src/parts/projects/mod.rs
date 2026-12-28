@@ -4,10 +4,15 @@
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
-use projects::{Places, ProjectsHost};
+use projects::{Offered, Places, ProjectsHost};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
+use text_box::commands::{self, Own, What};
 use types::{State, Update, tracker};
+
+mod icons;
+
+use host::Host as _;
 
 use crate::app::App;
 use crate::view::{button, troubles};
@@ -26,11 +31,13 @@ pub struct Part {
     pub popup: Popup<App>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
+    icons: icons::Files,
 }
 
 impl Part {
     pub fn attach(&mut self, waker: &Waker) {
         self.state.attach(waker.clone());
+        self.icons.attach(waker.clone());
     }
 }
 
@@ -60,15 +67,33 @@ impl ProjectsHost for App {
         // What can't be read now can't be written either, and that says so.
         self.kept.again(projects::PART).ok().flatten()
     }
-    fn write_here(&mut self, tx: &mut Tx) {
-        self.projects.canvas_first = false;
-        if !super::approvals::focus(self, tx) {
-            if self.writes() {
-                tx.focus("prompt", false);
-            } else {
-                tx.focus_next_in("chat-column", true);
-            }
+    fn commands(&self, session: &str) -> Vec<Offered> {
+        // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
+        let writes = self.store.family.parent(session).is_none();
+        let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
+        let all = commands::all(self, session).into_iter().filter(|one| fits(&one.what));
+        let offered = all.map(|one| {
+            let says = match one.what {
+                What::Own(_) => one.says,
+                What::Shortcut(_) => format!("{} ({})", one.says, one.from),
+            };
+            Offered { id: id_of(&one.what), name: one.name, says }
+        });
+        offered.collect()
+    }
+    fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx) {
+        // It was there when the palette opened.
+        match commands::all(self, session).into_iter().find(|one| id_of(&one.what) == id) {
+            Some(one) => commands::run(self, session, &one.what, tx),
+            None => self.say("This command can't do anything here any more.".into()),
         }
+    }
+}
+
+fn id_of(what: &What) -> String {
+    match what {
+        What::Own(own) => format!("own {}", own.name()),
+        What::Shortcut(id) => format!("shortcut {id}"),
     }
 }
 
@@ -85,6 +110,11 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let homes = s.store.projects.order().to_vec();
+    s.projects.icons.look_in(&homes);
+    for (home, bytes) in s.projects.icons.found() {
+        projects::found_icon(s, &home, bytes);
+    }
     ::projects::poll(s, tx)
 }
 

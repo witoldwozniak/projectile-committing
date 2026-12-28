@@ -32,8 +32,8 @@ use types::{Command, Update, tracker};
 pub use channels::view as channels;
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
-pub use finder::{Mode, open as open_finder};
-pub use icons::icon;
+pub use finder::{Mode, Offered, open as open_finder};
+pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{Note, show as show_note, take_back as take_back_note};
 pub use scenes::scenes;
@@ -57,6 +57,7 @@ pub struct State {
     finder: Option<finder::Finder>,
     timeline: timeline::State,
     usage: usage::State,
+    versions: settings::Versions,
     notes: Vec<notes::Shown>,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
@@ -121,8 +122,11 @@ pub trait ProjectsHost: Host {
     /// Reads again what this part kept ([`kept::PART`]), with what another window kept since. `None`: there is nothing.
     fn again(&mut self) -> Option<serde_json::Value>;
 
-    /// Gives the keyboard to the text box of the open session, or to what waits in its place.
-    fn write_here(&mut self, tx: &mut Tx);
+    /// What the text box offers after a `/` in `session` right now, for the palette.
+    fn commands(&self, session: &str) -> Vec<Offered>;
+
+    /// Carries out the one with this [`Offered::id`], or puts it into the text box when more has to be written behind it.
+    fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
 }
 
 /// Changes what is kept for the next window.
@@ -274,6 +278,7 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
+    settings::hear(s, update);
     if let Update::Projects(_) | Update::AllSessions = update {
         s.projects_mut().pictures.stale = true;
     }
@@ -283,7 +288,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
 /// Whether `update` refuses something that this part asked by itself, or that a page shows in its place. Then the window
 /// needn't say it too.
 pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
-    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket))
+    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket) || s.projects().versions.asked_for(*ticket))
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
@@ -303,6 +308,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
+    settings::poll(s, tx);
     changed |= read_thread(s);
     changed | notes::poll(s, tx)
 }

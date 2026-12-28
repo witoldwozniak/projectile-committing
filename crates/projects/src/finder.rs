@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use host::{Beside, Insert, Place};
+use host::{Beside, Place};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use types::agents::Since;
 use types::tracker::{Content, MessageRef};
-use types::{Command, Item, Message, ShortcutFrom, Time};
+use types::{Command, Item, Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
@@ -75,15 +75,14 @@ const HOLDS: f64 = 2.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Go(Place),
-    Send(Command),
+    /// A command of the text box in this session, by [`Offered::id`].
+    Run(String, String),
     Swap,
     Put(String, bool),
     Mute(String, bool),
     Show(Item),
     /// Starts a terminal in the session, and shows it.
     Terminal(String),
-    /// Puts the command into the text box of the session, where it is finished.
-    Write(String, String),
 }
 
 #[derive(Clone)]
@@ -92,6 +91,17 @@ pub struct Found {
     pub title: String,
     note: String,
     pub act: Act,
+}
+
+/// A command that the text box offers after a `/`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    /// Tells it from others with the same name.
+    pub id: String,
+    /// Without the slash.
+    pub name: String,
+    /// What it does, and where it comes from when it isn't the app's own.
+    pub says: String,
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, mode: Mode, _: &mut Tx) {
@@ -231,12 +241,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     };
     if let Place::Session(here) = s.place() {
         add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
-        if s.store().works(&here) {
-            add("Stop the agent", "/stop", Act::Send(Command::Stop { session: here.clone() }));
-        }
         if let Some(info) = s.store().session(&here) {
-            add("Make room in this conversation", "/compact", Act::Send(Command::Compact { session: here.clone() }));
-            add("Copy this conversation", "/fork", Act::Send(Command::Fork { session: here.clone(), before: None }));
             if info.parent.is_some() && rests(s, &here) {
                 let away = is_away(s, info);
                 let words = if away { "Bring this thread back" } else { "Put this thread away" };
@@ -246,32 +251,6 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("Open the changes", "/open changes", Act::Show(Item::Changes { since: Since::LastCommit }));
         add("Open the files", "/open files", Act::Show(Item::Folder { path: String::new() }));
         add("Open a terminal", "/open terminal", Act::Terminal(here.clone()));
-        // A thread gets its work from its Coordinator and has no text box.
-        if s.store().family.parent(&here).is_none() {
-            for (name, words) in [
-                ("/task", "Give a task to a Worker"),
-                ("/remind", "Set a reminder"),
-                ("/model", "Pick the model"),
-                ("/effort", "Pick how hard it thinks"),
-                ("/rewind", "Go back to an earlier message"),
-            ] {
-                add(name, words, Act::Write(here.clone(), format!("{name} ")));
-            }
-            let directory = s.store().session(&here).map(|info| info.directory.clone());
-            let directory = directory.or_else(|| s.draft(&here).map(|draft| draft.directory)).unwrap_or_default();
-            if let Some(Ok(catalog)) = s.store().catalog(&directory) {
-                for shortcut in &catalog.shortcuts {
-                    let from = match shortcut.from {
-                        ShortcutFrom::Project => "from the project",
-                        ShortcutFrom::User => "yours",
-                        ShortcutFrom::Harness => "from the harness",
-                    };
-                    let note = format!("{} ({from})", shortcut.description);
-                    let words = format!("/{} ", shortcut.name);
-                    add(words.trim_end(), &note, Act::Write(here.clone(), words.clone()));
-                }
-            }
-        }
     }
     if let Some(home) = home_open(s) {
         let muted = s.settings().muted.contains(&home);
@@ -281,6 +260,15 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    if let Place::Session(here) = s.place() {
+        // What stands above under a name of its own isn't there twice.
+        let known: Vec<String> = all.iter().map(|found| found.note.clone()).collect();
+        let offered = s.commands(&here).into_iter().map(|one| {
+            let act = Act::Run(here.clone(), one.id);
+            Found { group: "Commands", title: format!("/{}", one.name), note: one.says, act }
+        });
+        all.extend(offered.filter(|one| !known.contains(&one.title)));
+    }
     all
 }
 
@@ -406,9 +394,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     s.projects_mut().finder = None;
     match act {
         Act::Go(place) => s.go(place, tx),
-        Act::Send(command) => {
-            s.send(command);
-        }
+        Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Swap => columns::swap(s, tx),
         Act::Put(session, true) if !rests(s, &session) => {
             s.say("This thread works or waits for you, so it can't be put away.".into());
@@ -421,10 +407,6 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
             let name = format!("Terminal {}", taken + 1);
             s.send(Command::StartTerminal { session, name: name.clone(), command: None });
             s.show(Item::Terminal { name }, Beside::Tab, tx);
-        }
-        Act::Write(session, words) => {
-            s.insert(&session, Insert::Text(words), tx);
-            s.write_here(tx);
         }
     }
 }
@@ -524,7 +506,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .px(space::S)
             .gap(space::M)
             .child(title.grow(1.0).min_w(0.0))
-            .child(bits::note(look, found.note.clone()).nowrap());
+            .child(bits::note(look, found.note.clone()).truncate().max_w_frac(0.7));
         let row = if here { row.fill(look.selected) } else { row };
         let act = found.act.clone();
         rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));

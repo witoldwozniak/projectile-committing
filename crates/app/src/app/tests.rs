@@ -575,6 +575,27 @@ fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
 }
 
 #[test]
+fn the_palette_offers_the_text_boxes_commands_and_a_thread_only_those_without_one() {
+    use ::projects::ProjectsHost as _;
+    let mut app = app();
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_child", Some(ROOT), "/work", 2)]);
+    app.open("ses_child", &mut Tx::default());
+    let names = |app: &App, of: &str| app.commands(of).into_iter().map(|one| one.name).collect::<Vec<_>>();
+    assert_eq!(names(&app, "ses_child"), ["compact", "fork"]);
+    app.open(ROOT, &mut Tx::default());
+    let here = names(&app, ROOT);
+    assert!(["task", "model", "open", "compact"].iter().all(|name| here.contains(&(*name).to_owned())), "{here:?}");
+    assert!(!here.contains(&"stop".to_owned()), "nothing works");
+    // One that needs more words goes into the text box, before what is there.
+    app.writing_mut().edit = TextEdit::new("the lamp");
+    let task = app.commands(ROOT).into_iter().find(|one| one.name == "task").unwrap();
+    app.run_command(ROOT, &task.id, &mut Tx::default());
+    assert_eq!(app.writing().edit.text, "/task the lamp");
+    app.run_command(ROOT, "own stop", &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("This command can't do anything here any more."));
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);

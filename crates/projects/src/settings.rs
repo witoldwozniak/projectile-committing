@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
-use types::{Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, WebLinks};
+use types::{
+    Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, Ticket, Time, Update, WebLinks,
+};
 
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, work};
@@ -41,6 +43,58 @@ fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of:
         }
     });
     line(s, words, note, switch)
+}
+
+/// How the versions of the programs are kept current.
+#[derive(Default)]
+pub struct Versions {
+    /// When to ask next. `None` before the harness was heard.
+    next: Option<Time>,
+    asked: Option<Ticket>,
+    /// Why they aren't known, or not the newest.
+    refused: Option<String>,
+}
+
+/// How often the app looks for updates by itself. The harness counts a model as new once, so asking often would hide it.
+const LOOKS: Time = bits::DAY;
+
+impl Versions {
+    pub fn asked_for(&self, ticket: Ticket) -> bool {
+        self.asked == Some(ticket)
+    }
+}
+
+fn look_for_versions<H: ProjectsHost>(s: &mut H) {
+    let next = Some(s.now() + LOOKS);
+    let asked = Some(s.send(Command::Versions));
+    // What was refused before stays true until an answer comes.
+    let versions = &mut s.projects_mut().versions;
+    (versions.next, versions.asked) = (next, asked);
+}
+
+pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
+    let versions = &mut s.projects_mut().versions;
+    match update {
+        Update::Connected => {
+            versions.next.get_or_insert(0);
+        }
+        Update::Versions(_) => versions.refused = None,
+        Update::Refused { ticket, why } if versions.asked == Some(*ticket) => {
+            versions.refused = Some(why.words().to_owned());
+        }
+        _ => {}
+    }
+}
+
+/// Looks for updates once a day, when the user wants that and is at the window.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let wanted = s.settings().look_for_updates && s.focused();
+    let Some(next) = s.projects().versions.next.filter(|_| wanted) else { return };
+    if s.now() >= next {
+        look_for_versions(s);
+    }
+    let left = s.projects().versions.next.map_or(LOOKS, |next| next - s.now());
+    tx.wake_after(std::time::Duration::from_millis(left.max(1_000) as u64));
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> El {
@@ -201,17 +255,22 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             .child(controls.shrink_by(0.0).child(mute))
     });
     let projects = section("Projects", projects.collect());
-    let mut all = vec![looks, writing, told, works, projects];
-    all.extend(versions(s, &models).map(|lines| section("Versions", lines)));
-    bits::page(look, "settings", all)
+    let versions = section("Versions", versions(s, &models));
+    bits::page(look, "settings", vec![looks, writing, told, works, projects, versions])
 }
 
-fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Option<Vec<El>> {
+fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<El> {
     let look = s.look();
     let versions = &s.store().versions;
-    if versions.programs.is_empty() && versions.models.is_empty() {
-        return None;
-    }
+    let refused = s.projects().versions.refused.as_ref().map(|why| {
+        let words = format!("The versions couldn't be read: {why}");
+        rune::text(words).font(text::SMALL).color(look.waits).wrap().role("alert")
+    });
+    let now = look::button(look, "look-now", "Look now")
+        .h(bits::low(look, 28.0))
+        .fill(look.raised)
+        .on_press(|s: &mut H, _: &mut Tx| look_for_versions(s));
+    let asks = line(s, "Programs and models", "", now);
     let programs = versions.programs.iter().map(|program| {
         let (words, color) = match (&program.installed, &program.newest) {
             (None, _) => ("not installed".to_owned(), look.muted),
@@ -225,7 +284,7 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Option<Vec<El>> {
         let names: Vec<String> = versions.models.iter().map(|choice| models.name(choice)).collect();
         line(s, "New models", "", bits::body(look, names.join(", ")))
     });
-    Some(programs.chain(models).collect())
+    std::iter::once(asks).chain(refused).chain(programs).chain(models).collect()
 }
 
 // Models

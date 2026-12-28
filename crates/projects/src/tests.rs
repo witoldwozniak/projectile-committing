@@ -269,11 +269,13 @@ fn every_command_does_what_its_button_does() {
         finder::run(s, found.act, &mut Tx::default());
         s.done.pop()
     };
-    let compact = Command::Compact { session: here.clone() };
-    assert_eq!(act(&mut stage, "/compact"), Some(Done::Sent(compact)));
-    let words = host::Insert::Text("/model ".into());
-    assert_eq!(act(&mut stage, "/model"), Some(Done::Inserted(here, words)));
+    let ran = |id: &str| Some(Done::Inserted(here.clone(), host::Insert::Text(format!("/{id}"))));
+    assert_eq!(act(&mut stage, "/compact"), ran("compact"));
+    assert_eq!(act(&mut stage, "/model"), ran("model"));
+    assert_eq!(act(&mut stage, "reviews changed"), ran("review"), "by what it does, too");
     assert_eq!(act(&mut stage, "/usage"), Some(Done::Went(Place::Usage)));
+    let twice = finder::found(&stage, Mode::Commands, "/usage");
+    assert_eq!(twice.iter().filter(|found| found.title != "Usage" && found.title == "/usage").count(), 0);
 }
 
 #[test]
@@ -1137,7 +1139,7 @@ fn nothing_moves_in_the_palette_when_something_changes_behind_it() {
         s.part.finder.as_ref().unwrap().found().iter().map(|found| found.title.clone()).collect()
     };
     let before = titles(&drawn.state);
-    let at = before.iter().position(|title| title == "Stop the agent").expect("it works");
+    let at = before.iter().position(|title| title == "/stop").expect("it works");
     (0..at).for_each(|_| press(&mut drawn, Key::Down, Mods::NONE));
     let done = Update::Works { session: LIGHTHOUSE_COORDINATOR.into(), works: false };
     let told = types::Session { id: "ses_new".into(), title: "tides".into(), ..Default::default() };
@@ -1153,7 +1155,7 @@ fn nothing_moves_in_the_palette_when_something_changes_behind_it() {
     assert_eq!(after[..before.len()], before[..], "every row is where it was");
     assert!(after[before.len()..].contains(&"#tides".to_owned()), "what is new comes after them");
     press(&mut drawn, Key::Enter, Mods::NONE);
-    assert_eq!(drawn.state.done, [Done::Sent(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() })]);
+    assert_eq!(drawn.state.done, [Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), host::Insert::Text("/stop".into()))]);
 }
 
 #[test]
@@ -1248,4 +1250,61 @@ fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
     }
     let [news, open, quiet] = TALL.get().map(|tall| tall.expect("the mark is there"));
     assert!((4.0..20.0).contains(&news) && open > 2.0 * news && quiet == 0.0, "{news}, {open}, {quiet}");
+}
+
+#[test]
+fn the_icon_in_a_projects_folder_shows_where_it_has_no_picture_and_no_color() {
+    const FLOWER: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path d='M0 0h8v8H0z'/></svg>";
+    let mut stage = project(Look::dark());
+    let own = icons::picture(&stage, &folder("Garden")).unwrap().clone();
+    for name in ["Garden", "Harbor", "Museum"] {
+        found_icon(&mut stage, &folder(name), FLOWER.into());
+    }
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.part.pictures.wait());
+    assert!(icons::picture(&stage, &folder("Harbor")).is_some());
+    assert!(icons::picture(&stage, &folder("Museum")).is_none(), "somebody chose a color for its letters");
+    let garden = icons::picture(&stage, &folder("Garden")).unwrap();
+    assert_eq!(garden.pixels().size(), own.pixels().size());
+    // One that isn't a picture leaves the letters.
+    found_icon(&mut stage, &folder("Harbor"), (&b"no picture"[..]).into());
+    poll(&mut stage, &mut Tx::default());
+    stage.part.pictures.wait();
+    assert!(icons::picture(&stage, &folder("Harbor")).is_none());
+}
+
+#[test]
+fn versions_are_looked_for_once_a_day_when_the_user_wants_that() {
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Versions)).count();
+    let tx = &mut Tx::default();
+    for wanted in [true, false] {
+        let mut stage = project(Look::dark());
+        stage.settings.look_for_updates = wanted;
+        poll(&mut stage, tx);
+        assert_eq!(asked(&stage), 0, "nobody was heard yet");
+        for _ in 0..3 {
+            hear(&mut stage, &Update::Connected, tx);
+            poll(&mut stage, tx);
+        }
+        assert_eq!(asked(&stage), usize::from(wanted), "a lost connection is no reason to look again");
+        stage.now += bits::DAY;
+        poll(&mut stage, tx);
+        assert_eq!(asked(&stage), 2 * usize::from(wanted));
+    }
+}
+
+#[test]
+fn the_settings_page_looks_for_versions_and_says_why_it_has_none() {
+    let mut stage = crate::scenes::settings(Look::dark());
+    stage.settings.look_for_updates = false;
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    drawn.state.done.clear();
+    click(&mut drawn, "look-now");
+    assert_eq!(drawn.state.done, [Done::Sent(Command::Versions)]);
+    let refused =
+        Update::Refused { ticket: types::Ticket(1), why: types::Refusal::Failed("The program is broken.".into()) };
+    assert!(shows_itself(&drawn.state, &refused));
+    drawn.update(|s, tx| hear(s, &refused, tx));
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("The versions couldn't be read: The program is broken."));
 }
