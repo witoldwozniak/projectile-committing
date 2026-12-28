@@ -79,7 +79,8 @@ pub enum Stands {
     Shut(String),
     /// It can be changed.
     Open,
-    /// It can be changed, and isn't saved until the user tries again or changes more.
+    /// It can be changed, and isn't saved until the user tries again or changes more. When the file is gone, changing more
+    /// isn't enough.
     Unsaved(String),
     /// Somebody else changed the same, or made something of it that the editor can't open. The user picks with
     /// [`File::keep`], and nothing is saved until then.
@@ -278,7 +279,10 @@ impl File {
         self.changed = Some(now);
         self.first.get_or_insert(now);
         self.unheard = None;
-        if let Stands::Unsaved(_) = self.stands {
+        // One that isn't on the disk any more is made again only with [`Self::save`].
+        if self.base.1.is_some()
+            && let Stands::Unsaved(_) = self.stands
+        {
             self.stands = Stands::Open;
         }
     }
@@ -1415,5 +1419,34 @@ mod tests {
         disk.file.discard();
         disk.run();
         assert!(matches!(disk.file.stands(), Stands::Shut(_)) && disk.text.is_none());
+    }
+
+    #[test]
+    fn typing_on_does_not_make_a_deleted_file_again() {
+        // The deletion is heard of by itself, or only when something is saved.
+        for heard in [true, false] {
+            let mut disk = opened();
+            disk.typed("mine\n");
+            disk.text = None;
+            if heard {
+                disk.others_deleted();
+                disk.run();
+            } else {
+                disk.rest();
+            }
+            for text in ["mine and\n", "mine and more\n"] {
+                disk.typed(text);
+                disk.rest();
+                assert!(matches!(disk.file.stands(), Stands::Unsaved(_)), "heard: {heard}");
+                assert_eq!((disk.file.text(), &disk.text), (text, &None));
+            }
+            assert!(disk.file.to_keep().is_some());
+            disk.file.save();
+            disk.run();
+            assert_eq!(disk.both(), ("mine and more\n", "mine and more\n"));
+            disk.typed("again\n");
+            disk.rest();
+            assert_eq!(disk.both(), ("again\n", "again\n"));
+        }
     }
 }
