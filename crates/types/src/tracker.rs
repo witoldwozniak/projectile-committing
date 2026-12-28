@@ -2,6 +2,7 @@
 //! `format/README.md`, with examples that the tests here and the tracker's own read.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -602,7 +603,7 @@ impl ProblemKind {
 }
 
 /// The file `tracker.json` in the data folder, which says where the running tracker is and how to sign in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     pub url: String,
     pub tokens: Tokens,
@@ -612,7 +613,7 @@ pub struct Access {
 }
 
 /// Who holds a token decides who made a change ([`Author`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {
     /// The window's. Its changes are the user's.
     pub window: String,
@@ -620,6 +621,20 @@ pub struct Tokens {
     pub agents: String,
     /// For the program that delivers to agents.
     pub delivery: String,
+}
+
+/// Without the secrets, so none gets into a log or a panic.
+impl fmt::Debug for Access {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Access").field("url", &self.url).finish_non_exhaustive()
+    }
+}
+
+/// Without the secrets too.
+impl fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Tokens").finish_non_exhaustive()
+    }
 }
 
 /// Where a tool call carries the session of the agent that makes it, in the `_meta` of MCP. OpenCode puts it there.
@@ -670,5 +685,14 @@ mod tests {
         let ids: std::collections::HashSet<String> = (0..1000).map(|_| new_id(&content)).collect();
         assert_eq!(ids.len(), 1000);
         assert!(ids.iter().all(|id| id.starts_with("reaction_")));
+    }
+
+    #[test]
+    fn a_log_never_shows_how_to_sign_in() {
+        let secret = |name: &str| format!("secret-{name}");
+        let tokens = Tokens { window: secret("window"), agents: secret("agents"), delivery: secret("delivery") };
+        let access = Access { url: "http://127.0.0.1:1".into(), tokens, proof: secret("proof") };
+        let shown = format!("{access:?} {access:#?} {:?}", access.tokens);
+        assert!(shown.contains("127.0.0.1:1") && !shown.contains("secret"), "{shown}");
     }
 }

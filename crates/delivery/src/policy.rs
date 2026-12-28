@@ -41,6 +41,9 @@ pub const BODY: usize = 200;
 /// The same for the title of a conversation.
 pub const TITLE: usize = 80;
 
+/// How long the tracker may be out of reach before the user is told. It takes a moment to start, and is asked every second.
+pub const OUT_OF_REACH: Time = 2 * SECOND;
+
 /// How long the harness may take to say that it has a letter.
 pub const TELL: Time = MINUTE;
 /// The wait before a letter that didn't get through is sent again. It doubles each time, up to the second one.

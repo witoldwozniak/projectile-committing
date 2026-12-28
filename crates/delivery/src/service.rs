@@ -150,6 +150,8 @@ pub struct Service {
 
     /// The tracker is there.
     tracked: bool,
+    /// Since when the tracker is out of reach and why, until the user is told.
+    out_of_reach: Option<(Time, String)>,
     /// The harness is there.
     connected: bool,
     /// Since when, by the steady clock.
@@ -218,6 +220,7 @@ impl Service {
             store: Store::default(),
             records: Records::default(),
             tracked: false,
+            out_of_reach: None,
             connected: false,
             listed: false,
             letters: HashMap::new(),
@@ -305,6 +308,9 @@ impl Service {
         if self.rules_again.is_some_and(|at| at <= now) {
             self.write_rules(now);
         }
+        if let Some((_, why)) = self.out_of_reach.take_if(|(since, _)| now - *since >= policy::OUT_OF_REACH) {
+            self.problem("tracker", Some(why));
+        }
         self.rest();
         self.look_for_news(now);
         self.play(now);
@@ -334,6 +340,7 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        due.extend(self.out_of_reach.as_ref().map(|(since, _)| since + policy::OUT_OF_REACH));
         due.extend(self.unclear().map(|at| steady(at + policy::UNCLEAR)).filter(|at| *at > now));
         due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
         for (_, reset) in self.resets() {
@@ -428,6 +435,7 @@ impl Service {
         match news {
             tracker::News::All { history, revision, mut records } => {
                 self.problem("tracker", None);
+                self.out_of_reach = None;
                 self.tracked = true;
                 self.problem("record", self.unreadable.values().next().cloned());
                 self.records.apply(Written::All(records.clone()));
@@ -482,7 +490,12 @@ impl Service {
                 // The next list tells of them again.
                 self.unreadable.clear();
                 self.tracked = false;
-                self.problem("tracker", Some(why));
+                if self.problems.contains_key("tracker") {
+                    self.problem("tracker", Some(why));
+                } else {
+                    let since = self.out_of_reach.as_ref().map_or(now, |(since, _)| *since);
+                    self.out_of_reach = Some((since, why));
+                }
             }
             tracker::News::Unreadable { id, why } => {
                 self.problem("record", Some(why.clone()));

@@ -83,11 +83,6 @@ fn run() -> Result<(), String> {
     let heard = next.clone();
     // At the end nobody listens any more.
     let hear = move |what: Heard| drop(heard.send(Some(what)));
-    let program = variable("PROJECTILE_COMMITTING_TRACKER").unwrap_or_else(|| TRACKER.into());
-    let _keeper = keeper::keep(program, folder.clone(), {
-        let hear = hear.clone();
-        move |why| hear(Heard::Problem(service::TRACKER, why))
-    });
     let problem = |part: &'static str| {
         let hear = hear.clone();
         move |why: Option<String>| hear(Heard::Problem(part, why))
@@ -119,10 +114,16 @@ fn run() -> Result<(), String> {
                 move |what| hear(Heard::Log(what))
             },
         )?),
-        speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))?),
+        speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))),
         awake: Box::new(Inhibit::new(problem("awake"))),
     };
     let mut running = Service::new(outside, folder.join(memory::FILE), settings, now())?;
+    // The last thing that starts. A start that fails before it leaves the tracker's file as it was.
+    let program = variable("PROJECTILE_COMMITTING_TRACKER").unwrap_or_else(|| TRACKER.into());
+    let keeper = keeper::keep(program, folder, {
+        let hear = hear.clone();
+        move |why| hear(Heard::Problem(service::TRACKER, why))
+    });
     watch(file, hear);
 
     loop {
@@ -130,7 +131,10 @@ fn run() -> Result<(), String> {
         let wait = running.next(at).map_or(WAIT, |due| Duration::from_millis((due - at.steady).max(0).cast_unsigned()));
         match all.recv_timeout(wait.min(WAIT)) {
             Ok(Some(heard)) => running.hear(heard, now()),
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                keeper.stop();
+                return Ok(());
+            }
             Err(RecvTimeoutError::Timeout) => running.tick(now()),
             Err(RecvTimeoutError::Disconnected) => unreachable!("this function holds a sender"),
         }
@@ -196,7 +200,7 @@ fn try_out() -> Result<(), String> {
     let mut awake = Inhibit::new(move |why| drop(say.send(why)));
     awake.stay(true);
     println!("The computer stays awake: `systemd-inhibit --list` names Projectile Committing.");
-    let player = Player::new(&folder, |_| {})?;
+    let player = Player::new(&folder, |_| {});
     let mut wrong = None;
     for sound in sounds::ALL {
         println!("Sound: {sound:?}");

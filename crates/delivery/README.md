@@ -83,6 +83,10 @@ one longer, from half a second to half a minute. The user is told after the thir
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
 ends with a message.
 
+`tracker.json` is removed only when this program is told to end. When it fails, also at its start, the file stays, because the
+agents that run were told of what is in it. It is written only when something in it changes, so a full disk doesn't keep a
+tracker that crashed from starting again. The user is told that the tracker is out of reach after two seconds.
+
 After a crash somebody else can sit at that address. So every connection of this program begins with a challenge that only the
 tracker can answer, and the call with the token follows on the same one (`tracker::http`, which the window uses too). A `tracker.json` from before that gets the secret it
 needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
