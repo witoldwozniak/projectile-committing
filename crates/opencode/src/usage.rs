@@ -199,6 +199,20 @@ fn title(text: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
+/// How the names of Claude's limits begin, and what we call them. What follows is a model or a use.
+const CLAUDES: [(&str, &str); 2] = [("five_hour", "5 hours"), ("seven_day", "Week")];
+
+/// Claude's name for a limit in ours, such as "Week" for `seven_day`.
+pub fn claudes_limit(name: &str) -> String {
+    let known = CLAUDES.iter().find_map(|(start, ours)| Some((ours, name.strip_prefix(start)?)));
+    let words = |name: &str| title(name.trim_start_matches('_')).replace('_', " ");
+    match known {
+        Some((ours, "")) => (*ours).to_owned(),
+        Some((ours, of)) => format!("{ours} ({})", words(of)),
+        None => words(name),
+    }
+}
+
 /// `None` when nobody is signed in, or by a key, which has no limits of a plan.
 fn claude(answer: &Value) -> Result<Option<Plan>, String> {
     let response = &answer["response"];
@@ -221,10 +235,9 @@ fn claude(answer: &Value) -> Result<Option<Plan>, String> {
             models: Vec::new(),
         }
     };
-    let fixed = [("five_hour", "5 hours"), ("seven_day", "Week"), ("seven_day_opus", "Week (Opus)")];
-    let fixed = fixed.into_iter().chain([("seven_day_sonnet", "Week (Sonnet)")]);
-    let fixed = fixed.filter(|(key, _)| rates[key].is_object());
-    let mut limits: Vec<Limit> = fixed.map(|(key, name)| limit(name.to_owned(), &rates[key])).collect();
+    let rows = rates.as_object().into_iter().flatten();
+    let rows = rows.filter(|(key, row)| CLAUDES.iter().any(|(start, _)| key.starts_with(start)) && row.is_object());
+    let mut limits: Vec<Limit> = rows.map(|(key, row)| limit(claudes_limit(key), row)).collect();
     for row in rates["model_scoped"].as_array().into_iter().flatten() {
         let name = format!("Week ({})", row["display_name"].as_str().unwrap_or("one model"));
         if !limits.iter().any(|known| known.name == name) {
@@ -435,7 +448,7 @@ mod tests {
         assert_eq!((plan.provider.as_str(), plan.name.as_str(), plan.resets), ("claude-agent", "Claude Max", None));
         let named: Vec<_> =
             plan.limits.iter().map(|limit| (limit.name.as_str(), limit.percent, limit.used_up)).collect();
-        let all = [("5 hours", Some(100.0), true), ("Week", Some(41.5), false), ("Week (Opus)", None, false)];
+        let all = [("5 hours", Some(100.0), true), ("Week", Some(41.5), false), ("Week (Large)", None, false)];
         assert_eq!(named, all);
         assert_eq!(plan.limits[0].renews, Some(1_767_258_000_000));
     }
@@ -464,6 +477,12 @@ mod tests {
         assert!(chatgpt(&error("broken")).unwrap_err().contains("broken"));
         let counted = json!({"result": {"rateLimits": {}, "rateLimitResetCredits": {"availableCount": 2}}});
         assert_eq!(chatgpt(&counted).unwrap().unwrap().resets, None, "how many, but not until when");
+    }
+
+    #[test]
+    fn a_limit_of_a_model_that_nobody_knows_yet_has_a_name() {
+        let named = ["five_hour", "seven_day", "seven_day_new_model", "overage"].map(claudes_limit);
+        assert_eq!(named, ["5 hours", "Week", "Week (New model)", "Overage"]);
     }
 
     #[test]

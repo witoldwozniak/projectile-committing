@@ -7,6 +7,7 @@ use types::agents::PermissionMode;
 use types::{ModelChoice, Time, UsedUp};
 
 use crate::permissions;
+use crate::usage::claudes_limit;
 
 /// Where the note stands in a session's metadata, which OpenCode keeps without looking inside.
 pub const NOTE: &str = "projectile-committing";
@@ -28,15 +29,6 @@ const USED_UP: [&str; 8] = [
 const SUBSCRIPTION_WORDS: [&str; 4] =
     ["usage limit", "usage_limit_reached", "subscription limit reached", "\"ratelimittype\""];
 
-/// The names of Claude's limits as its programs write them, and as we do.
-const WINDOWS: [(&str, &str); 5] = [
-    ("five_hour", "5 hours"),
-    ("seven_day_opus", "Week (Opus)"),
-    ("seven_day_sonnet", "Week (Sonnet)"),
-    ("seven_day", "Week"),
-    ("overage", "Extra usage"),
-];
-
 /// The limit that is used up, when `error` says so. `at` is when it happened, and `provider` who was asked.
 pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
     let body = error.body.as_deref().unwrap_or_default();
@@ -51,18 +43,13 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
     let field = |name: &str| [&body["error"][name], &body[name]].into_iter().find(|value| !value.is_null()).cloned();
     let renews = field("resets_at").or(field("resetsAt")).and_then(|seconds| seconds.as_i64()).map(|s| s * 1000);
     let renews = renews.or(field("resets_in_seconds").and_then(|s| s.as_i64()).map(|s| at + s * 1000));
-    let window = field("rateLimitType").and_then(|name| name.as_str().map(window));
+    let window = field("rateLimitType").and_then(|name| name.as_str().map(claudes_limit));
     let named = body["metadata"]["limitName"].as_str().or(body["error"]["metadata"]["limitName"].as_str());
     Some(UsedUp {
         provider: provider.to_owned(),
         limit: window.or(named.map(str::to_owned)),
         renews: renews.or(error.retry_after_ms.map(|wait| at + wait)),
     })
-}
-
-fn window(name: &str) -> String {
-    let known = WINDOWS.iter().find(|(theirs, _)| *theirs == name);
-    known.map_or_else(|| name.replace('_', " "), |(_, ours)| (*ours).to_owned())
 }
 
 /// A session that goes on by itself at `at`.
