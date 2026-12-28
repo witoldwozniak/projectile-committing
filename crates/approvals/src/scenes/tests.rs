@@ -270,10 +270,10 @@ fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
     let large = |lines: Vec<super::super::approval::Line>| {
         lines.into_iter().filter_map(|line| line.told().map(str::to_owned)).collect::<Vec<_>>().join("\n")
     };
-    let shown = large(super::super::approval::lines(approval, approval.fits()));
+    let shown = large(super::super::approval::lines(approval, approval.fits(), &[]));
     assert!(approval.resources.iter().all(|resource| shown.contains(resource)), "{shown}");
     let Ask::Approval(changed) = changed(Look::dark()).store.requests()[0].ask.clone() else { panic!("an approval") };
-    let shown = large(super::super::approval::lines(&changed, changed.fits()));
+    let shown = large(super::super::approval::lines(&changed, changed.fits(), &[]));
     assert!(shown.contains("rm -rf docs") && shown.lines().any(|line| line == "ls docs"), "{shown}");
     assert!(drawn.find(&format!("always-{}", request.id)).is_none());
     assert!(drawn.find(&format!("once-{}", request.id)).is_some());
@@ -1250,19 +1250,94 @@ fn change(path: &str, patch: &str) -> Change {
 }
 
 #[test]
-fn a_file_that_is_moved_is_named_with_both_paths() {
-    let header = |old: &str| format!("--- {old}\n+++ {old}\n@@ -1,1 +1,1 @@\n-a\n+b\n");
-    let moved = |path: &str, old: &str| {
-        let words = host::words(&mut drawn(changed_by_patch(change(path, &header(old)), "+b")));
-        words.contains(&format!("{old} is moved to {path}. A file that is there already is replaced."))
-    };
-    assert!(moved("docs/new.md", "/work/lighthouse/docs/old.md"));
-    assert!(moved("docs/Guide.md", "/work/lighthouse/docs/guide.md"), "only another case");
-    assert!(!moved("docs/guide.md", "/work/lighthouse/docs/guide.md") && !moved("docs/guide.md", "docs/guide.md"));
-    // Nothing in it changes, so the harness has no lines to show.
-    let only = "Index: /w/a.md\n===\n--- /w/a.md\n+++ /w/a.md\n";
-    let words = host::words(&mut drawn(changed_by_patch(change("b.md", only), "*** Move to: b.md")));
-    assert!(words.contains("/w/a.md is moved to b.md"), "{words}");
+fn what_happens_to_other_files_is_told_above_the_change() {
+    let mut stage = moved(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.uncompared = vec!["/etc/lamps".into()];
+    stage.hear(Update::Asked(request));
+    let words = host::words(&mut drawn(ready(stage)));
+    let at =
+        |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
+    for says in [
+        "docs/guide.py is moved to docs/rooms/guide.py.",
+        "Something is at docs/rooms/guide.py already. Allowing replaces it.",
+        "It isn't known whether /etc/lamps was changed after the agent asked.",
+    ] {
+        assert!(at(says) < at("Changes: docs/rooms/guide.py (+1 -1)"), "{words}");
+    }
+}
+
+#[test]
+fn a_change_that_would_undo_another_can_only_be_allowed_knowingly() {
+    let mut drawn = in_front(ready(file(Look::dark())), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    let key = |what: &str| format!("{what}-{request}");
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)]);
+    // Somebody changed the file in the meantime, so the harness didn't do it.
+    let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
+    let files = vec!["docs/guide.md".to_owned()];
+    let refused = Update::Refused { ticket, why: Refusal::Outdated { why: "It was changed.".into(), files } };
+    assert!(crate::shows_itself(&drawn.state, &refused));
+    drawn.update(|s, tx| crate::hear(s, &refused, tx));
+    show(&mut drawn);
+    let words = host::words(&mut drawn);
+    for wanted in [
+        "docs/guide.md was changed after the agent asked, so nothing was done yet. Allowing undoes that change.",
+        "What stands above. It undoes what changed in docs/guide.md since",
+        "This card changed: more is known now. Read it again.",
+        "Not offered here: a file was changed after the agent asked",
+    ] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(drawn.find(&key("always")).is_none());
+    // The button in the same place means something else now, so a second click has to wait.
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn).len(), 1);
+    drawn.pointer_move(1.0, 1.0);
+    settle(&mut drawn);
+    assert_eq!(color_of(&drawn, &key("once")), Some(drawn.state.look.raised), "nothing invites to press it");
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn)[1..], [(request.clone(), Answer::Anyway)]);
+}
+
+#[test]
+fn the_agent_can_be_told_to_look_again() {
+    for size in [(760.0, 700.0), (320.0, 700.0)] {
+        let mut drawn = in_front(outdated(Look::dark()), size, draw);
+        let again = format!("again-{}", first(&drawn.state));
+        let ([x, _, w, _], _) = drawn.presented(&again).unwrap();
+        assert!(x >= 0.0 && x + w <= size.0, "{x} and {w} in {}", size.0);
+        host::click(&mut drawn, &again);
+        let words = "docs/guide.md changed since you read it. Read it again before you change it.";
+        assert_eq!(answered(&drawn), [(first(&drawn.state), Answer::RejectWith(words.into()))]);
+    }
+}
+
+#[test]
+fn the_rest_of_a_large_change_can_be_opened() {
+    let mut drawn = in_front(cut(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("whole-docs/rooms.md-{request}"));
+    let item = types::Item::Asked { request, path: "docs/rooms.md".into() };
+    assert_eq!(drawn.state.done, [Done::Showed(item, host::Beside::Tab)]);
+}
+
+/// The harness also names a file when it shortened only what the agent wrote, and the change itself is whole.
+#[test]
+fn a_change_that_is_whole_after_all_is_shown_as_whole() {
+    let mut stage = file(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.cut = vec!["docs/guide.md".into()];
+    stage.hear(Update::Asked(request.clone()));
+    let mut drawn = drawn(ready(stage));
+    let words = host::words(&mut drawn);
+    assert!(!words.contains("Only the first") && words.contains("What stands above, this one time"), "{words}");
+    assert!(drawn.find(&format!("always-{}", request.id)).is_some());
 }
 
 #[test]
@@ -1365,7 +1440,7 @@ fn nothing_is_lost_between_two_pieces() {
         let text = format!("{text}\n\nend");
         let long = approval_as(Look::dark(), |approval| shell(approval, json!({"command": text})));
         let Ask::Approval(approval) = &long.store.requests()[0].ask else { panic!("an approval") };
-        let shown = Evidence::new(approval, types::Fits::Yes);
+        let shown = Evidence::new(approval, types::Fits::Yes, &[]);
         let pieces: Vec<&str> =
             shown.lines().filter(|line| matches!(line, Line::Code(_))).filter_map(Line::told).collect();
         assert!(pieces.len() > 4 && pieces.iter().all(|piece| piece.split('\n').count() <= 50), "{}", pieces.len());

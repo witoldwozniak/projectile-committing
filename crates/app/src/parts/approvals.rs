@@ -54,6 +54,10 @@ pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
     ::approvals::hear_tracker(s, update, tx);
 }
 
+pub fn shows_itself(s: &App, update: &Update) -> bool {
+    ::approvals::shows_itself(s, update)
+}
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     ::approvals::hear(s, update, tx);
 }

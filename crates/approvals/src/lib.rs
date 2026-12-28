@@ -15,7 +15,7 @@ use look::{space, text};
 use question::Given;
 use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
-use types::{Answer, Ask, Automation, Command, Fits, Request, Ticket, Update, UsedUpBy, tracker};
+use types::{Answer, Ask, Automation, Command, Fits, Refusal, Request, Ticket, Update, UsedUpBy, tracker};
 
 mod approval;
 mod card;
@@ -54,6 +54,8 @@ pub struct State {
     sent: HashMap<Ticket, Sent>,
     /// Requests whose answer was refused. The harness needn't say that they wait again.
     refused: HashSet<String>,
+    /// Requests that can't be allowed as if nothing had happened: these files were changed since the agent asked.
+    outdated: HashMap<String, Vec<String>>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
     /// Counts what changed under the pointer. See [`Stands::turn`].
@@ -74,6 +76,8 @@ struct Stands {
     fits: Fits,
     /// What the approval shows to judge by, made once as well.
     evidence: Option<Rc<approval::Evidence>>,
+    /// From [`State::outdated`].
+    outdated: Vec<String>,
     /// The [`State::turn`] in which it became what it is.
     turn: u64,
     /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
@@ -81,6 +85,14 @@ struct Stands {
     since: Option<Instant>,
     /// What to say when it changed while it stood there.
     changed: Option<&'static str>,
+}
+
+/// What stands in a session from now on, as in [`Stands`].
+struct New {
+    session: String,
+    face: Option<String>,
+    request: Option<Request>,
+    outdated: Vec<String>,
 }
 
 const MORE: &str = "This card changed: more is known now. Read it again.";
@@ -412,6 +424,12 @@ fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
     }
 }
 
+/// Whether the card says what `update` says, so that the window needn't. Ask before [`hear`].
+pub fn shows_itself<H: ApprovalsHost>(s: &H, update: &Update) -> bool {
+    let sent = |ticket: &Ticket| s.approvals().sent.contains_key(ticket);
+    matches!(update, Update::Refused { ticket, why: Refusal::Outdated { .. } } if sent(ticket))
+}
+
 /// Takes in what the store doesn't keep, such as an answer that was refused.
 pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
@@ -420,9 +438,12 @@ pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             s.approvals_mut().sent.remove(ticket);
         }
         // The window says why. An approval that still waits can be answered again, and so can a question.
-        Update::Refused { ticket, .. } => {
+        Update::Refused { ticket, why } => {
             s.approvals_mut().going.remove(ticket);
             let sent = s.approvals_mut().sent.remove(ticket);
+            if let (Some(sent), Refusal::Outdated { files, .. }) = (&sent, why) {
+                s.approvals_mut().outdated.insert(sent.request.clone(), files.clone());
+            }
             s.approvals_mut().refused.extend(sent.iter().map(|sent| sent.request.clone()));
             let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());
             if let Some(typed) = gone.and_then(|sent| sent.typed) {
@@ -492,17 +513,23 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         let face = face(s, session, directory);
         let known = s.approvals().places.get(session);
         // This happens before every frame, and a request can be very large: only one that is new is copied.
-        let same = known.is_some_and(|known| known.face == face && known.request.as_ref() == request);
-        (!same).then(|| (session.clone(), face, request.cloned()))
+        let outdated = request.and_then(|request| s.approvals().outdated.get(&request.id));
+        let outdated = outdated.map(Vec::as_slice).unwrap_or_default();
+        let same = known
+            .is_some_and(|known| known.face == face && known.request.as_ref() == request && known.outdated == outdated);
+        (!same).then(|| {
+            let (session, request, outdated) = (session.clone(), request.cloned(), outdated.to_vec());
+            New { session, face, request, outdated }
+        })
     };
-    let news: Vec<(String, Option<String>, Option<Request>)> = sessions.iter().filter_map(news).collect();
+    let news: Vec<New> = sessions.iter().filter_map(news).collect();
     let State { places, rooms, turn, .. } = s.approvals_mut();
     let next = *turn + 1;
     let stays = |session: &String| sessions.iter().any(|(here, _)| here == session);
     places.retain(|session, _| stays(session));
     rooms.retain(|session, _| stays(session));
     let (mut changed, mut swapped) = (false, Vec::new());
-    for (session, face, request) in news {
+    for New { session, face, request, outdated } in news {
         let known = places.get(&session);
         let same_face = known.is_some_and(|known| known.face == face);
         let before = known.and_then(|known| known.request.as_ref()).filter(|_| same_face);
@@ -522,11 +549,14 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         let (fits, evidence) = match request.as_ref().map(|request| &request.ask) {
             Some(Ask::Approval(approval)) => {
                 let fits = approval.fits();
-                (fits, Some(Rc::new(approval::Evidence::new(approval, fits))))
+                (fits, Some(Rc::new(approval::Evidence::new(approval, fits, &outdated))))
             }
             _ => (Fits::Yes, None),
         };
-        places.insert(session, Stands { face, request, fits, evidence, turn: next, since: None, changed: tells });
+        places.insert(
+            session,
+            Stands { face, request, fits, evidence, outdated, turn: next, since: None, changed: tells },
+        );
         *turn = next;
     }
     (changed, swapped)
@@ -575,6 +605,7 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
     let state = s.approvals_mut();
     state.given.retain(|request, _| waits.contains(request));
     state.refused.retain(|request| waits.contains(request));
+    state.outdated.retain(|request, _| waits.contains(request));
     for (request, mut new) in new {
         // What was typed stays when the harness tells a request anew.
         state.given.remove(&request).into_iter().for_each(|old| new.take_over(old));
