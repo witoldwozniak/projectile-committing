@@ -15,7 +15,7 @@ blood build tracker.main -o build/projectile-committing-tracker
 build/projectile-committing-tracker ~/.local/share/projectile-committing
 ```
 
-The argument is the data folder. It has to hold `tracker.json` with the address and the tokens. What it looks like, who
+The argument is the data folder. It has to hold `tracker.json` with the address, the tokens and the proof. What it looks like, who
 writes it and who starts the tracker is in [format/README.md](../format/README.md), "Finding it and signing in". The
 records are in `tracker.sqlite` in the same folder, made if it isn't there, for the user's eyes only. Beside it stands
 `tracker.sqlite.note`, which says how far the changes had come. With it the tracker notices at its start that an older
@@ -62,3 +62,11 @@ cargo test -p tracker --features live --test live --locked   # the window's conn
 
 To add a kind or a field: the example in `format/tracker/list.json` first, then `kinds.blood` and
 `crates/types/src/tracker.rs`.
+
+## Known limits
+
+- The tracker takes at most 256 connections. Any program on this computer can hold them without a token, for 10 seconds at a
+  time, and keep others out. Blood's `http` package has one limit for all connections, so none can be kept for those who
+  have shown a token.
+- Whoever gets the token for agents can act as any of them ([format/README.md](../format/README.md), "Finding it and signing
+  in").

@@ -1,6 +1,8 @@
 //! Who wrote a message that OpenCode calls the user's. It gives an agent everything that way: what the user writes, what
 //! another agent tells it, and what a program sends. Every message that this app sends for the user carries a mark in its
-//! metadata, which OpenCode keeps and shows neither to the agent nor lets it write with its tools.
+//! metadata, which OpenCode keeps and shows neither to the agent nor lets it write with its tools for sessions. An agent
+//! that may run commands can write it all the same (`opencode api`), so the mark is for showing who wrote something, and
+//! nothing may be allowed because of it.
 
 use serde_json::{Value, json};
 use types::Author;
