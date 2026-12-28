@@ -9,8 +9,6 @@ use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
 use types::{State, Update, tracker};
 
-use host::Host as _;
-
 use crate::app::App;
 use crate::view::{button, troubles};
 
