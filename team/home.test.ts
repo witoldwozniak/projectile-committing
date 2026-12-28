@@ -282,3 +282,22 @@ test("data that was deleted after the move starts anew", async () => {
 	await moveOldHome(home, old)
 	expect(existsSync(home)).toBe(false)
 })
+
+test("a worktree without its note is said, and the move goes on once Git forgot it", async () => {
+	const [note] = worktree(old)
+	rmSync(note)
+	await expect(moveOldHome(home, old)).rejects.toThrow("is missing")
+	git(join(home, "project"), "worktree", "prune")
+	await moveOldHome(home, old)
+	expect(existsSync(join(home, "moving"))).toBe(false)
+})
+
+test("a full disk before the move changes nothing", async () => {
+	mkdirSync(old)
+	// Writing there fails as on a full disk.
+	symlinkSync("/dev/full", join(old, "moving"))
+	await expect(moveOldHome(home, old)).rejects.toThrow("nothing was changed: ENOSPC")
+	expect([readdirSync(base), readdirSync(old)]).toEqual([["command-center-team"], []])
+	await moveOldHome(home, old)
+	expect(existsSync(home)).toBe(true)
+})
