@@ -167,8 +167,33 @@ fn what_is_told_is_not_told_again_after_a_restart_and_what_came_meanwhile_is() {
         Update::Waits(types::Waits::Known),
     ]);
     world.pass(2000);
-    world.messages("ses_g", vec![]);
+    ["ses_a", "ses_f", "ses_g"].iter().for_each(|session| world.messages(session, vec![]));
     assert_eq!(world.shown(), ["Waits for you in lighthouse", "Title of ses_g failed in lighthouse"]);
+}
+
+#[test]
+fn a_tracker_that_comes_back_tells_nothing_new() {
+    let mut world = World::new(everything());
+    let on = on("ses_far", "msg_1");
+    let reaction = Content::Reaction(types::tracker::Reaction { on, emoji: "👍".into() });
+    let now = world.now;
+    let all = vec![project(), event(2, Happened::Merged, None, now), record(3, "reaction_1", Author::User, reaction)];
+    let news = News::All { revision: 3, records: all };
+    world.tracker(news.clone());
+    let sent = world.sent();
+    assert_eq!(sent.len(), 1);
+    world.agents(vec![Update::Done(sent[0].0)]);
+    world.pass(5000);
+    world.done();
+    for _ in 0..2 {
+        world.tracker(News::Offline("gone".into()));
+        world.tracker(news.clone());
+        world.pass(5000);
+        assert_eq!(world.done(), []);
+        world.kill();
+        world.arrive(vec![]);
+        world.done();
+    }
 }
 
 #[test]
