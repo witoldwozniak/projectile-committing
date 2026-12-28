@@ -99,8 +99,8 @@ The phone draws the same views with `Look::for_touch`. So whatever can be presse
 height, and nothing is reachable only by hovering or a right click.
 
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
-`crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
-in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
+`crates/app/src/parts/`. It draws `projects`, but not the `view` of the other four yet: for those it shows OpenCode's views, connected in the
+same files. To put yours in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
 take the crates that are no longer used off `crates/app/Cargo.toml` and `opencode-crates.json`. OpenCode's text box and
 approvals build on its message view (`ComposerHost` and `DockHost` need `TimelineHost`), so `session-view` can only go
 with the last of the three. Until then, an implementation that another part's old view needs has to stay.
@@ -131,10 +131,17 @@ host::click(&mut drawn, "channel-ses_first_room");
 assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into()))]);
 ```
 
+Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
+entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
+has an id, such as `BankedReset::id`. A part that keeps only the keys it knows adds the others again
+(`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
+
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
-  `crates/app/src/view.rs`.
+  `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
+- `projects::show_note` shows a note in the window. Nothing calls it until the window is connected to the program of
+  "Delivery to agents", which decides which notes come.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
@@ -142,16 +149,14 @@ What other parts fill or connect later:
   and home" puts it into a project's menu and beside the settings.
 - A sign-in on that page only names its command. When the display shows terminals, `ToolsHost::terminal`
   (`crates/app/src/parts/tools.rs`) starts one with `Command::StartTerminal` and shows it.
-- The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
-  "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
-  they aren't there yet.
-- `Command::GoOnAfterRestart` isn't sent by the window yet, so work that a restart cut off waits for the user. Whoever
-  changes `Settings::go_on` sends it, and the window sends it once at its start.
+- The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
+- `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
+  adapter leaves the work alone that a restart cut off.
 
-One thing that is known and left to a part:
+One thing that is known:
 
-- Two windows overwrite each other's settings, because each writes all of what it read at its start
-  (`crates/app/src/kept.rs`). "Projects, channels and home" makes the last change count for each setting.
+- While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
+  changed holds only until the window closes. The window says so each time, and never overwrites the file.
 
 ## Where to find what the plan asks for
 
