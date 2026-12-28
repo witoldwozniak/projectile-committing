@@ -7,6 +7,7 @@ use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -231,10 +232,12 @@ pub fn listen(
 /// The other end, for a window and for the program for voice.
 pub struct Connection {
     stream: UnixStream,
+    there: Arc<AtomicBool>,
 }
 
 impl Connection {
-    /// Connects to the program that delivers, on the data in `folder`. `tell` gets what it says, from another thread, and
+    /// Connects to the program that delivers, on the data in `folder`. The system does that for one that hangs too:
+    /// [`Self::there`] says whether it answers. `tell` gets what it says, from another thread, and
     /// `None` when the connection is over, also when that program hangs. Then a window tries again after a moment.
     pub fn open(folder: &Path, tell: impl Fn(Option<Told>) + Send + 'static) -> io::Result<Connection> {
         Connection::open_with(folder, SILENCE, tell)
@@ -249,10 +252,13 @@ impl Connection {
         stream.set_read_timeout(Some(silence))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let read = stream.try_clone()?;
+        let there = Arc::new(AtomicBool::new(false));
+        let answers = there.clone();
         thread::spawn(move || {
             let mut lives = false;
             for (number, line) in BufReader::new(&read).lines().enumerate() {
                 let Ok(line) = line else { break };
+                answers.store(true, Ordering::Relaxed);
                 let sign = serde_json::from_str::<String>(&line).is_ok_and(|line| line == ALIVE);
                 if number == 0 || sign && !lives {
                     lives = sign;
@@ -266,9 +272,15 @@ impl Connection {
             }
             // One that hangs may still hold the other end.
             read.shutdown(std::net::Shutdown::Both).ok();
+            answers.store(false, Ordering::Relaxed);
             tell(None);
         });
-        Ok(Connection { stream })
+        Ok(Connection { stream, there })
+    }
+
+    /// Whether that program has said something and isn't gone. What is said to it before may be heard by nobody.
+    pub fn there(&self) -> bool {
+        self.there.load(Ordering::Relaxed)
     }
 
     pub fn say(&mut self, said: &Said) -> io::Result<()> {
@@ -323,11 +335,13 @@ mod tests {
             listen(&folder, Starter::Program, move |what| news.send(what).unwrap(), |why| panic!("{why}")).unwrap();
         let (told, hears) = channel();
         let silence = Duration::from_millis(600);
-        let _window = Connection::open_with(&folder, silence, move |what| drop(told.send(what))).unwrap();
+        let window = Connection::open_with(&folder, silence, move |what| drop(told.send(what))).unwrap();
         assert_eq!(heard.recv_timeout(LONG), Ok(News::Came(1)));
+        assert!(!window.there(), "the system connected, and the program said nothing");
         // As one from before the sign of life: it may be silent after its first word.
         listener.tell(1, &Told::Rests(true));
         assert_eq!(hears.recv_timeout(LONG), Ok(Some(Told::Rests(true))));
+        assert!(window.there());
         assert!(hears.recv_timeout(silence * 2).is_err(), "nobody expects a sign that never came");
         for _ in 0..12 {
             listener.alive();
@@ -335,6 +349,7 @@ mod tests {
         }
         assert!(hears.try_recv().is_err(), "a sign of life is no news, and the connection lasts");
         assert_eq!(hears.recv_timeout(LONG), Ok(None), "nothing came for too long");
+        assert!(!window.there());
         assert_eq!(heard.recv_timeout(LONG), Ok(News::Left(1)));
         fs::remove_dir_all(folder).unwrap();
     }

@@ -151,7 +151,11 @@ fn keep_connected(
             };
             match order {
                 Ok(Do::Say(said)) => {
-                    let arrived = connection.as_mut().is_some_and(|connection| connection.say(&said).is_ok());
+                    // One that hangs lets itself be told too, and hears nothing. An answer that isn't heard now must not
+                    // count later, when the user knows that it didn't get through. Where the user is can come first.
+                    let is_answer = matches!(said, Said::Chose { .. });
+                    let to = connection.as_mut().filter(|connection| !is_answer || connection.there());
+                    let arrived = to.is_some_and(|connection| connection.say(&said).is_ok());
                     match said {
                         Said::Window { .. } => window = Some(said),
                         Said::Chose { key, .. } if !arrived => {
@@ -350,10 +354,12 @@ mod tests {
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Came(1)));
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Said(1, looks("ses_2"))));
         link.say(chose());
-        assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Said(1, chose())));
+        assert_eq!(next(&link), News::NotSaid("a".into()), "nothing says yet that it hears");
         listener.tell(1, &Told::Rests(true));
         assert_eq!(next(&link), News::There, "it said something");
         assert_eq!(next(&link), News::Told(Told::Rests(true)));
+        link.say(chose());
+        assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Said(1, chose())));
         // The window closes.
         let start = Instant::now();
         drop(link);
