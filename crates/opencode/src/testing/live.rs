@@ -185,6 +185,26 @@ impl Live {
         self.opencode.connect(Arc::new(|| {}));
     }
 
+    /// Opens another window next to the one that is there. Its news are for whoever polls it.
+    pub fn another_window(&self) -> Opencode {
+        let mut window = Opencode::new(address(self.port)).on_computer(Arc::new(Recorded::default()));
+        window.connect(Arc::new(|| {}));
+        window
+    }
+
+    /// Asks the server itself, as another program would.
+    pub fn ask(&self, method: &str, path: &str, body: &Value) -> Value {
+        let mut curl = Program::new("curl");
+        curl.args(["--silent", "--show-error", "--noproxy", "*", "--user", &format!("opencode:{PASSWORD}")]);
+        curl.args(["--request", method, "--header", "content-type: application/json"]);
+        if !body.is_null() {
+            curl.args(["--data", &body.to_string()]);
+        }
+        let answer = curl.arg(format!("http://127.0.0.1:{}{path}", self.port)).output().expect("curl");
+        assert!(answer.status.success(), "{method} {path}: {}", String::from_utf8_lossy(&answer.stderr));
+        serde_json::from_slice(&answer.stdout).unwrap_or_default()
+    }
+
     pub fn folder(&self) -> String {
         self.project.to_str().expect("a readable path").to_owned()
     }

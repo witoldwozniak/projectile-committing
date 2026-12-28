@@ -137,6 +137,7 @@ impl Opencode {
             if self.sessions.is_news(&id, asked) { self.take_info(info) } else { self.tell_session(&id) }
         }
         self.look(List::Conversations);
+        self.guard_all();
     }
 
     /// `list` arrived.
@@ -201,7 +202,7 @@ impl Opencode {
             }
             let note = Note { made: Self::moment(info), restart: true, restarts, ..Note::default() };
             let id = after_restart(&session, info.busy.get().unwrap_or(0));
-            self.tell_to_go_on(None, GoOn { session, id, model: None, waiting: None, note: Some(note) });
+            self.tell_to_go_on(None, GoOn { session, stop: false, id, model: None, waiting: None, note: Some(note) });
         }
     }
 
@@ -268,7 +269,8 @@ impl Opencode {
             // After a stop the queue is what waits. Work in the middle comes before it.
             let waiting = queued.filter(|_| halted.is_none()).map(|waiting| waiting.message.id);
             let model = model.as_ref().map(translate::their_model);
-            let go_on = GoOn { session, id: client::message_id(), model, waiting, note: None };
+            let go_on =
+                GoOn { stop: self.runs.on(&session), session, id: client::message_id(), model, waiting, note: None };
             return self.tell_to_go_on(Some(ticket), go_on);
         };
         let Some(Halted { why, .. }) = halted else {
@@ -324,7 +326,7 @@ impl Opencode {
             // The note stays until the run begins, so nothing is lost when this doesn't get through.
             let note = self.halts.details.get(&session).and_then(|details| details.note.clone());
             let model = later.model.as_ref().map(translate::their_model);
-            self.tell_to_go_on(None, GoOn { session, id: later.id, model, waiting: None, note });
+            self.tell_to_go_on(None, GoOn { session, stop: false, id: later.id, model, waiting: None, note });
         }
         let wait = Duration::from_millis(u64::try_from(next - now()).unwrap_or(0).max(1));
         let wait = if next <= now() { LOOK } else { wait.min(LOOK) };

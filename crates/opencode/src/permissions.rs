@@ -83,27 +83,23 @@ fn denied(mode: PermissionMode, agents: &[Value]) -> Vec<Value> {
     all
 }
 
-/// The rules of `agent` in the server's lists of a folder: its agents, and the documents of its settings. `None` stands
-/// for the agent that OpenCode takes by itself, the first of the list. The error says why they aren't known for sure.
-pub fn of_agent(agents: &Value, settings: &Value, agent: Option<&str>) -> Result<Vec<Value>, String> {
+/// The rules of `agent` on the server's list of a folder's agents. `None` stands for the agent that OpenCode takes by
+/// itself, the first of the list. The error says why they aren't known.
+pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, String> {
     let agents = agents.as_array().map_or(&[][..], Vec::as_slice);
     let found = match agent {
         Some(id) => agents.iter().find(|row| row["id"] == *id),
         None => agents.first(),
     };
     let found = found.ok_or_else(|| format!("the server names no agent {}", agent.unwrap_or("at all")))?;
-    let rules = found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone();
-    // A server that just started lists its agents before it has read the settings.
-    let documents = settings.as_array().into_iter().flatten();
-    let set = documents.filter_map(|document| document["info"]["permissions"].as_array()).flatten();
-    // The server writes the home folder out.
-    let as_is = |rule: &&Value| !rule["resource"].as_str().is_some_and(|text| text.starts_with(['~', '$']));
-    let mut denied = set.filter(|rule| rule["effect"] == "deny").filter(as_is);
-    let is = |a: &Value, b: &Value| ["action", "resource", "effect"].iter().all(|key| a[key] == b[key]);
-    if denied.any(|set| !rules.iter().any(|rule| is(rule, set))) {
-        return Err("the server hasn't read its settings yet".into());
-    }
-    Ok(rules)
+    Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
+}
+
+/// What stands behind the mode's own rules in the session `info`: the denials that were known when they were written.
+pub fn denied_in(info: &Value) -> Vec<Value> {
+    let own = mode(info).map_or(usize::MAX, |mode| own(mode).len());
+    let rules = info["permissions"].as_array().into_iter().flatten().filter(|rule| !is_browser(rule));
+    rules.skip(own).cloned().collect()
 }
 
 fn rule(action: &str, resource: &str, effect: &str) -> Value {
@@ -116,8 +112,10 @@ fn is_browser(rule: &Value) -> bool {
 
 /// The rules of `mode`, for an agent that has the rules `agents`, in place of those that the session `info` has now.
 pub fn replaced(info: &Value, mode: PermissionMode, agents: &[Value]) -> Vec<Value> {
-    let kept = info["permissions"].as_array().into_iter().flatten().filter(|rule| is_browser(rule)).cloned();
-    rules(mode, agents).into_iter().chain(kept).collect()
+    // Only what the browser was lent. That it's denied otherwise comes with the agent's rules each time.
+    let lent = |rule: &&Value| is_browser(rule) && rule["effect"] != "deny";
+    let lent = info["permissions"].as_array().into_iter().flatten().rfind(lent).cloned();
+    rules(mode, agents).into_iter().chain(lent).collect()
 }
 
 /// The mode of the session `info`. `None` for one without rules, or with rules that aren't of a mode.
@@ -198,13 +196,23 @@ mod tests {
     }
 
     #[test]
-    fn rules_that_are_not_known_for_sure_are_an_error() {
-        let deny = rule("shell", "gh release *", "deny");
-        let agents = |rules: &[&Value]| json!([{"id": "build", "permissions": rules}]);
-        let settings = json!([{"type": "document", "info": {"permissions": [deny]}}, {"type": "directory"}]);
-        assert_eq!(of_agent(&agents(&[&deny]), &settings, None), Ok(vec![deny.clone()]));
-        assert!(of_agent(&agents(&[]), &settings, None).is_err(), "the settings aren't in it yet");
-        assert!(of_agent(&agents(&[&deny]), &settings, Some("other")).is_err());
-        assert!(of_agent(&json!([]), &json!([]), None).is_err());
+    fn the_rules_stay_as_many_however_often_they_are_written() {
+        let agents = [rule("*", "*", "allow"), rule(BROWSER, ALL, "deny"), rule("shell", "rm *", "deny")];
+        let mut info = json!({"permissions": [rule(BROWSER, ALL, "allow")]});
+        info["permissions"] = replaced(&info, PermissionMode::FullAccess, &agents).into();
+        let once = info["permissions"].clone();
+        for _ in 0..5 {
+            info["permissions"] = replaced(&info, PermissionMode::FullAccess, &agents).into();
+        }
+        assert_eq!(info["permissions"], once);
+        assert_eq!(decide(once.as_array().unwrap(), BROWSER, "x"), "allow", "it stays lent");
+        assert_eq!(denied_in(&info), [rule("shell", "rm *", "deny")]);
+    }
+
+    #[test]
+    fn an_agent_that_is_not_there_is_an_error() {
+        let agents = json!([{"id": "build", "permissions": []}]);
+        assert_eq!(of_agent(&agents, None), Ok(Vec::new()));
+        assert!(of_agent(&agents, Some("other")).is_err() && of_agent(&json!([]), None).is_err());
     }
 }

@@ -1,7 +1,7 @@
 //! Keeps up with an OpenCode server: what it asks, what arrives in any order, what has to be asked again, and what of it
 //! is news for whoever listens.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -15,7 +15,9 @@ use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::WireError;
 use rune_core::time::{Instant, UNIX_EPOCH, system_now};
 use serde_json::{Value, json};
-use types::agents::{Agents, Command, Place, Prompt, Refusal, Start, Ticket, Update, Waiting, Waker, When};
+use types::agents::{
+    Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Update, Waiting, Waker, When,
+};
 use types::{Answer, Ask, Context, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
 
 use self::halts::Halts;
@@ -26,6 +28,7 @@ use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
+use crate::guard::{self, Looked, Stopped};
 use crate::requests::{GLOBAL, Requests};
 use crate::runs::Runs;
 use crate::server::address;
@@ -98,6 +101,22 @@ struct Told {
     contexts: HashMap<String, Context>,
 }
 
+/// The sessions whose rules are looked at.
+#[derive(Default)]
+struct Guards {
+    waiting: VecDeque<String>,
+    flying: HashSet<String>,
+    /// What was read of the settings before this doesn't count.
+    since: Option<Instant>,
+}
+
+/// Said while a session has full access on a server without the plugin that holds what is forbidden.
+const OPEN: &str = "With full access, a thread's agent that may only read can also write, because this OpenCode server \
+                    doesn't have the plugin for tools and project setups.";
+
+/// How many are looked at at once.
+const GUARDS: usize = 4;
+
 /// An OpenCode server, as [`Agents`].
 pub struct Opencode {
     pub(crate) server: Server,
@@ -135,6 +154,12 @@ pub struct Opencode {
     /// The files that are watched, by folder and path, and since when.
     watched: HashMap<(String, String), Instant>,
     halts: Halts,
+    guards: Guards,
+    /// Files of the settings that can't be read, by the folder where they count.
+    unreadable: HashMap<String, Vec<String>>,
+    /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
+    open: HashSet<String>,
+    holds_asked: HashSet<String>,
     /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
     rests: HashMap<String, Rest>,
     rests_asked: HashSet<String>,
@@ -250,6 +275,10 @@ impl Opencode {
             contexts: Flights::default(),
             watched: HashMap::new(),
             halts: Halts::default(),
+            guards: Guards::default(),
+            unreadable: HashMap::new(),
+            open: HashSet::new(),
+            holds_asked: HashSet::new(),
             rests: HashMap::new(),
             rests_asked: HashSet::new(),
             terminals: HashMap::new(),
@@ -348,7 +377,12 @@ impl Opencode {
             Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
             Command::Stop { session } => {
                 self.forget_later(&session);
-                self.call(Some(ticket), What::Stop { session });
+                let on_way = self.talks.get(&session).map(Talk::on_way).unwrap_or_default();
+                if !on_way.is_empty() && self.runs.on(&session) {
+                    // What takes back a message waits for it. What runs ends now.
+                    self.call(None, What::Stop { session: session.clone(), on_way: Vec::new() });
+                }
+                self.call(Some(ticket), What::Stop { session, on_way });
             }
             Command::GoOn { session, model, at } => self.go_on(ticket, session, model, at),
             Command::GoOnAfterRestart(go_on) => {
@@ -360,8 +394,12 @@ impl Opencode {
             }
             Command::Answer { request, answer } => self.answer(ticket, &request, answer),
             Command::Fork { session, before } => self.call(Some(ticket), What::Fork { session, before }),
-            Command::Rewind { session, to, files } => self.call(Some(ticket), What::Rewind { session, to, files }),
-            Command::UndoRewind { session } => self.call(Some(ticket), What::UndoRewind { session }),
+            Command::Rewind { session, to, files, overwrite } => {
+                self.call(Some(ticket), What::Rewind { session, to, files, overwrite });
+            }
+            Command::UndoRewind { session, overwrite } => {
+                self.call(Some(ticket), What::UndoRewind { session, overwrite });
+            }
             Command::Compact { session } => {
                 self.call(Some(ticket), What::Compact { session, id: client::message_id() });
             }
@@ -847,6 +885,7 @@ impl Opencode {
             }
             Incoming::Opened | Incoming::Reconnected => {
                 self.offline = false;
+                self.holds_asked.clear();
                 self.news.push(Update::Connected);
                 self.catch_up();
             }
@@ -858,6 +897,44 @@ impl Opencode {
             Incoming::Failed(e) => self.failed(&e),
             // Parts of OpenCode this app doesn't show.
             _ => {}
+        }
+    }
+
+    /// Every session with a permission mode gets what the settings say now. One that rests can be woken by others: a
+    /// thread's report, a program, another window.
+    fn guard_all(&mut self) {
+        self.guards.since = Some(Instant::now());
+        let has_mode = |id: &str| self.halts.details.get(id).is_some_and(|details| details.permissions.is_some());
+        let rest = self.sessions.iter().filter(|info| has_mode(&info.id) && !info.is_archived());
+        // Those that work come first, also when nothing is known about them yet.
+        let all: Vec<String> =
+            self.runs.iter().map(str::to_owned).chain(rest.map(|info| info.id.to_string())).collect();
+        self.guard(all);
+    }
+
+    /// Looks at the rules of `sessions`, a few at a time: there can be hundreds.
+    fn guard(&mut self, sessions: impl IntoIterator<Item = String>) {
+        for session in sessions {
+            if !self.guards.waiting.contains(&session) {
+                self.guards.waiting.push_back(session);
+            }
+        }
+        // A lost connection looks at all of them again when it's back.
+        while !self.offline
+            && self.guards.flying.len() < GUARDS
+            && let Some(at) = self.guards.waiting.iter().position(|session| !self.guards.flying.contains(session))
+        {
+            let session = self.guards.waiting.remove(at).expect("just found");
+            self.guards.flying.insert(session.clone());
+            let since = self.guards.since.unwrap_or_else(Instant::now);
+            self.call(None, What::Guard { session, since });
+        }
+    }
+
+    /// Asks whether the server holds in `directory` what is forbidden, unless it was asked already.
+    fn ask_holds(&mut self, directory: String) {
+        if self.holds_asked.insert(directory.clone()) {
+            self.call(None, What::Holds { directory });
         }
     }
 
@@ -880,6 +957,37 @@ impl Opencode {
                 self.news.push(update);
             }
             Heard::Incoming(message) => self.take(message),
+            Heard::TakenBack { session, id, text } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.forget(&id);
+                    self.touch(&session);
+                }
+                let why = Refusal::Failed(guard::STOPPED.into());
+                self.news.push(Update::NotSent { session, message: id, text, why });
+            }
+            Heard::Settings(Looked { directory, unreadable, full }) => {
+                if full {
+                    self.ask_holds(directory.clone());
+                }
+                if unreadable.is_empty() {
+                    self.unreadable.remove(&directory);
+                } else {
+                    self.unreadable.insert(directory, unreadable);
+                }
+            }
+            Heard::Holds { directory, holds } => match holds {
+                Some(true) => _ = self.open.remove(&directory),
+                Some(false) => _ = self.open.insert(directory),
+                None => _ = self.holds_asked.remove(&directory),
+            },
+            Heard::Guarded { session, problem } => {
+                self.guards.flying.remove(&session);
+                let lost = matches!(&problem, Some(Stopped::Wire(error)) if error.status().is_none());
+                if let Some(problem) = problem.filter(|_| !(lost && self.offline)) {
+                    self.news.push(Update::Problem(problem.why().words().to_owned()));
+                }
+                self.guard([]);
+            }
             Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
             Heard::Page { session, asked, messages, cursor } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
@@ -1099,11 +1207,8 @@ impl Opencode {
             | "provider.updated"
             | "command.updated"
             | "skill.updated" => {
-                if ty == "agent.updated" && self.link.is_some() {
-                    // Whoever works now goes on under what the settings forbid from here on. The others get it with their
-                    // next message.
-                    let running: Vec<String> = self.runs.iter().map(str::to_owned).collect();
-                    running.into_iter().for_each(|session| self.call(None, What::Guard { session }));
+                if matches!(ty, "agent.updated" | "config.updated") && self.link.is_some() {
+                    self.guard_all();
                 }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
@@ -1113,7 +1218,12 @@ impl Opencode {
                 self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });
             }
             "filesystem.changed" => self.file_changed(data["file"].as_str().unwrap_or_default()),
-            "plugin.updated" => self.news.push(Update::PluginsChanged),
+            "plugin.updated" => {
+                self.holds_asked.clear();
+                let again: Vec<String> = self.open.iter().cloned().collect();
+                again.into_iter().for_each(|directory| self.ask_holds(directory));
+                self.news.push(Update::PluginsChanged);
+            }
             _ => {
                 if let Some(session) = data["sessionID"].as_str() {
                     self.take_session_event(session, ty, data);
@@ -1169,7 +1279,7 @@ impl Opencode {
         }
         // The rules of an agent aren't those of another, and a thread gets the rules of who started it.
         if ty == "session.agent.selected" || (ty == "session.created" && data["parentID"].is_string()) {
-            self.call(None, What::Guard { session: session.to_owned() });
+            self.guard([session.to_owned()]);
         }
         self.halts_event(session, ty, data);
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {
@@ -1292,6 +1402,18 @@ impl Opencode {
         unlisted.sort_unstable();
         let trouble: Vec<String> =
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
+        let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
+        let unreadable = unreadable.into_iter().map(|file| {
+            format!("{file} can't be read. What was forbidden before stays forbidden, and nothing gets full access.")
+        });
+        let full = |id: &str| {
+            self.halts.details.get(id).is_some_and(|details| details.permissions == Some(PermissionMode::FullAccess))
+        };
+        let open = self
+            .sessions
+            .iter()
+            .any(|info| self.open.contains(&*info.directory) && !info.is_archived() && full(&info.id));
+        let trouble: Vec<String> = trouble.into_iter().chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
         if trouble != self.told.trouble {
             self.told.trouble = trouble.clone();
             self.news.push(Update::Trouble(trouble));

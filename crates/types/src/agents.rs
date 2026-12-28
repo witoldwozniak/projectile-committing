@@ -188,10 +188,15 @@ pub enum Command {
         to: String,
         /// Whether the files go back too.
         files: bool,
+        /// Whether files that the person changed by hand may be overwritten. Otherwise nothing is done when there are any
+        /// ([`Refusal::Overwrites`]).
+        overwrite: bool,
     },
     /// Brings back what [`Command::Rewind`] hid.
     UndoRewind {
         session: String,
+        /// The same for files that were changed since the step back.
+        overwrite: bool,
     },
     Compact {
         session: String,
@@ -334,6 +339,12 @@ pub enum Refusal {
     Failed(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
+    /// It would overwrite these files, which the person changed by hand, so nothing was done. The command can be given
+    /// again with `overwrite`, once the person knows.
+    Overwrites {
+        why: String,
+        files: Vec<String>,
+    },
     /// The connection broke before an answer came: it may have been done.
     Unsure(String),
 }
@@ -558,7 +569,11 @@ pub enum DisplayRefusal {
 impl Refusal {
     pub fn words(&self) -> &str {
         match self {
-            Refusal::NotSupported(why) | Refusal::Failed(why) | Refusal::Changed(why) | Refusal::Unsure(why) => why,
+            Refusal::NotSupported(why)
+            | Refusal::Failed(why)
+            | Refusal::Changed(why)
+            | Refusal::Overwrites { why, .. }
+            | Refusal::Unsure(why) => why,
         }
     }
 }

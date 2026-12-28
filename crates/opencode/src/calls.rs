@@ -8,14 +8,13 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
 
-use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
+use opencode_kit::async_task::{AsyncQueue, async_queue, spawn_async};
 use opencode_kit::client::{Incoming, Prompt as TheirPrompt, Server};
-use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
+use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
 use types::{Context, Ticket, Time, UsageOf};
@@ -24,8 +23,9 @@ use crate::approvals::{self, Rest};
 use crate::computer::Computer;
 use crate::engine::{PAGE, plain};
 use crate::files;
+use crate::going_back::{self, Lost};
+use crate::guard::{self, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
-use crate::permissions;
 use crate::server::encode;
 use crate::translate;
 use crate::usage;
@@ -80,6 +80,11 @@ pub(crate) enum What {
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
     Guard {
         session: String,
+        since: Instant,
+    },
+    /// Whether the server has the plugin that holds what is forbidden also while no window is open.
+    Holds {
+        directory: String,
     },
     /// Whether the server went on with a session by itself after it restarted.
     Resumed {
@@ -122,8 +127,10 @@ pub(crate) enum What {
         label: Option<String>,
         wake: bool,
     },
+    /// `on_way` are messages that the server may not have yet, by id and text. They are taken back.
     Stop {
         session: String,
+        on_way: Vec<(String, String)>,
     },
     GoOn(Box<GoOn>),
     /// Keeps `note` in the session, or takes it off. `stop` ends what runs first.
@@ -140,9 +147,11 @@ pub(crate) enum What {
         session: String,
         to: String,
         files: bool,
+        overwrite: bool,
     },
     UndoRewind {
         session: String,
+        overwrite: bool,
     },
     Compact {
         session: String,
@@ -174,6 +183,8 @@ pub(crate) enum Requeue {
 
 pub(crate) struct GoOn {
     pub session: String,
+    /// Whether to end what runs first: OpenCode may still be trying a used-up limit again and again.
+    pub stop: bool,
     /// The id of the message that says so.
     pub id: String,
     pub model: Option<ModelRef>,
@@ -191,6 +202,24 @@ pub(crate) enum Heard {
         session: String,
         id: String,
         why: Refusal,
+    },
+    /// The message was on its way when the person stopped the agent, and was taken back.
+    TakenBack {
+        session: String,
+        id: String,
+        text: String,
+    },
+    /// Files of the settings that can't be read.
+    Settings(Looked),
+    /// The rules of `session` were looked at.
+    Guarded {
+        session: String,
+        problem: Option<Stopped>,
+    },
+    /// Whether the server holds in `directory` what is forbidden, also while no window is open. `None`: it didn't say.
+    Holds {
+        directory: String,
+        holds: Option<bool>,
     },
     /// In the words of OpenCode's client, for what it could have said as well.
     Incoming(Incoming),
@@ -260,12 +289,13 @@ impl What {
             | What::Keep { session, .. }
             | What::Fork { session, .. }
             | What::Rewind { session, .. }
-            | What::UndoRewind { session }
-            | What::Guard { session }
+            | What::UndoRewind { session, .. }
+            | What::Guard { session, .. }
             | What::Compact { session, .. }
             | What::Update { session, .. }
             | What::Delete { session } => Some(session),
-            // A stop doesn't wait for anything.
+            // One that takes back a message has to come after it. Any other stop doesn't wait.
+            What::Stop { session, on_way } if !on_way.is_empty() => Some(session),
             _ => None,
         }
     }
@@ -275,20 +305,26 @@ impl What {
 pub(crate) fn connect(server: Server, computer: Option<Arc<dyn Computer>>, waker: Waker) -> (Calls, Receiver<Heard>) {
     let (sender, inbox) = channel();
     let mut lanes: HashMap<String, AsyncQueue<Call>> = HashMap::new();
+    let shared = Arc::new(Shared::default());
     let calls = move |call: Call| {
+        if let What::Stop { on_way, .. } = &call.what {
+            // At once, so that one that waits its turn isn't sent at all.
+            on_way.iter().for_each(|(message, _)| shared.stop(message));
+        }
+        let shared = shared.clone();
         let (server, computer, sender, waker) = (server.clone(), computer.clone(), sender.clone(), waker.clone());
         let Some(lane) = call.what.lane().map(str::to_owned) else {
             let done = async move {
                 // One call has nothing after it to break off.
-                let _ = tell(&sender, &waker, answer(&server, computer.as_deref(), call).await);
+                let _ = tell(&sender, &waker, answer(&server, computer.as_deref(), &shared, call).await);
             };
             return spawn_async("call", done).expect("no thread for a call");
         };
         let lane = lanes.entry(lane).or_insert_with(|| {
             async_queue("session", move |call: Call| {
-                let (server, computer) = (server.clone(), computer.clone());
+                let (server, computer, shared) = (server.clone(), computer.clone(), shared.clone());
                 let (sender, waker) = (sender.clone(), waker.clone());
-                async move { tell(&sender, &waker, answer(&server, computer.as_deref(), call).await) }
+                async move { tell(&sender, &waker, answer(&server, computer.as_deref(), &shared, call).await) }
             })
         });
         assert!(lane.send(call).is_ok(), "the calls of a session stopped");
@@ -330,7 +366,7 @@ fn at(session: &str, rest: &str) -> String {
     format!("/api/session/{session}{rest}")
 }
 
-async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) -> Vec<Heard> {
+async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Shared, call: Call) -> Vec<Heard> {
     let Call { ticket, what } = call;
     let asked_by = || ticket.expect("only a command asks for this");
     match what {
@@ -366,15 +402,26 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
-        What::Guard { session } => match guard(server, &session, None, None).await {
-            Ok(()) => Vec::new(),
-            // It was deleted since.
-            Err(Stopped::Wire(error)) if error.is_session_not_found() => Vec::new(),
-            Err(stopped) => vec![refused(ticket, stopped.why())],
-        },
+        What::Guard { session, since } => {
+            let looked = guard(server, shared, &session, None, None, since).await;
+            let mut heard = Vec::new();
+            let mut problem = None;
+            match looked {
+                Ok(looked) => heard.extend(looked.map(Heard::Settings)),
+                // It was deleted since, or nobody can work in it any more.
+                Err(Stopped::Wire(error)) if error.is_session_not_found() || guard::is_folder_gone(&error) => {}
+                Err(stopped) => problem = Some(stopped),
+            }
+            heard.push(Heard::Guarded { session, problem });
+            heard
+        }
         What::Approvals { session, ids } => {
             let rests = approvals::read(server, &session, ids).await;
             vec![Heard::Approvals { session, rests }]
+        }
+        What::Holds { directory } => {
+            let holds = guard::holds(server, &directory).await;
+            vec![Heard::Holds { directory, holds }]
         }
         What::Resumed { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
@@ -397,18 +444,25 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
 
-        What::Start(new) => start(server, *new).await,
+        What::Start(new) => start(server, shared, *new).await,
         What::Send { session, permissions, prompt } => {
             let id = prompt.id.clone().expect("every message has one");
-            vec![Heard::Incoming(match send(server, &session, permissions, &prompt).await {
-                Ok(()) => Incoming::PromptAccepted { session, id },
-                Err(Stopped::Wire(error)) => Incoming::SendFailed { session, id, error },
-                Err(stopped) => return vec![Heard::NotSent { session, id, why: stopped.why() }],
-            })]
+            match send(server, shared, &session, permissions, &prompt).await {
+                Ok(looked) => {
+                    let accepted = Heard::Incoming(Incoming::PromptAccepted { session, id });
+                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).collect()
+                }
+                Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
+                Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
+            }
         }
         What::Move { session, message, delivery } => {
             if let Some(why) = read_already(server, &session, &message).await {
                 return vec![refused(ticket, why)];
+            }
+            // One for the running turn wakes a resting agent.
+            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now()).await {
+                return vec![refused(ticket, stopped.why())];
             }
             done(ticket, server.set_delivery(&session, &message, delivery).await)
         }
@@ -420,14 +474,21 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
         }
         What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
         What::Tell { session, id, text, label, wake } => {
+            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now()).await {
+                return vec![refused(ticket, stopped.why())];
+            }
             let body = json!({"id": id, "text": text, "resume": wake});
             done(ticket, server.write("POST", &at(&session, "/synthetic"), Some(labelled(body, label))).await)
         }
-        What::Stop { session } => done(ticket, server.interrupt(&session).await),
+        What::Stop { session, on_way } => stop(server, ticket, session, on_way).await,
         What::GoOn(go_on) => {
-            let result = self::go_on(server, &go_on).await;
-            let failed = result.as_ref().err().map(plain);
-            let mut heard = if ticket.is_some() { done(ticket, result) } else { Vec::new() };
+            let result = self::go_on(server, shared, &go_on).await;
+            let failed = result.as_ref().err().map(|stopped| stopped.why().words().to_owned());
+            let mut heard = match (ticket, result) {
+                (None, _) => Vec::new(),
+                (Some(ticket), Ok(())) => vec![Heard::Update(Update::Done(ticket))],
+                (ticket, Err(stopped)) => vec![refused(ticket, stopped.why())],
+            };
             heard.extend(details(server, go_on.session.clone()).await);
             heard.push(Heard::WentOn { session: go_on.session, failed, asked_for: ticket.is_some() });
             heard
@@ -445,8 +506,18 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             }
             Err(error) => vec![refused(ticket, refusal(&error))],
         },
-        What::Rewind { session, to, files } => done(ticket, rewind(server, &session, &to, files).await),
-        What::UndoRewind { session } => done(ticket, server.revert_clear(&session).await),
+        What::Rewind { session, to, files, overwrite } => match rewind(server, &session, &to, files, overwrite).await {
+            Ok(lost) if !lost.is_empty() => vec![refused(ticket, lost.why())],
+            result => done(ticket, result),
+        },
+        What::UndoRewind { session, overwrite } => {
+            let lost = if overwrite { Ok(Lost::default()) } else { going_back::by_undo(server, &session).await };
+            match lost {
+                Ok(lost) if !lost.is_empty() => vec![refused(ticket, lost.why())],
+                Ok(_) => done(ticket, server.revert_clear(&session).await),
+                Err(error) => done::<()>(ticket, Err(error)),
+            }
+        }
         What::Compact { session, id } => done(ticket, server.compact(&session, &id, None).await),
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
@@ -539,112 +610,50 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 
 // Changing
 
-async fn start(server: &Server, new: New) -> Vec<Heard> {
+async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
-    match create(server, new).await {
-        Ok(info) => vec![
-            Heard::Incoming(Incoming::Created(info, None)),
-            Heard::Incoming(Incoming::PromptAccepted { session, id }),
-        ],
+    match create(server, shared, new).await {
+        Ok((info, looked)) => {
+            let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
+            told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings)).collect()
+        }
         Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
         Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-/// Why something wasn't done.
-enum Stopped {
-    Wire(WireError),
-    /// What the agent may not do couldn't be read, so its permission mode can't be set safely.
-    Rules(String),
-}
-
-impl From<WireError> for Stopped {
-    fn from(error: WireError) -> Stopped {
-        Stopped::Wire(error)
-    }
-}
-
-impl Stopped {
-    fn why(&self) -> Refusal {
-        match self {
-            Stopped::Wire(error) => refusal(error),
-            Stopped::Rules(why) => Refusal::Failed(format!(
-                "Nothing was started, because what the settings forbid the agent isn't known for sure: {why}."
-            )),
-        }
-    }
-}
-
-/// How often, and how far apart, a server that has just started is asked for its settings.
-const TRIES: usize = 10;
-const TRY_AGAIN: Duration = Duration::from_millis(300);
-
-/// The rules that `agent` has in `directory`, those of the server's settings among them.
-async fn agents_rules(server: &Server, directory: &str, agent: Option<&str>) -> Result<Vec<Value>, Stopped> {
-    let query = location_query(Some(directory));
-    let mut why = String::new();
-    for again in 0..TRIES {
-        if again > 0 {
-            sleep_async(TRY_AGAIN).await;
-        }
-        let read = async |what: &str| server.get_ready(&format!("/api/{what}{query}")).await;
-        let found = match (read("agent").await, read("config").await) {
-            (Ok(agents), Ok(settings)) => permissions::of_agent(&agents["data"], &settings, agent),
-            (Err(error), _) | (_, Err(error)) => Err(plain(&error)),
-        };
-        match found {
-            Ok(rules) => return Ok(rules),
-            Err(error) => why = error,
-        }
-    }
-    Err(Stopped::Rules(why))
-}
-
-/// Gives `session` the rules of `mode`, or of the one it has, together with what `agent`, or the one it has, may not do. A
-/// session without a mode keeps what it has.
-async fn guard(
-    server: &Server,
-    session: &str,
-    mode: Option<PermissionMode>,
-    agent: Option<&str>,
-) -> Result<(), Stopped> {
-    let info = server.get(&at(session, "")).await?["data"].take();
-    let Some(mode) = mode.or(permissions::mode(&info)) else { return Ok(()) };
-    let directory = info["location"]["directory"].as_str().unwrap_or_default();
-    let agents = agents_rules(server, directory, agent.or(info["agent"].as_str())).await?;
-    let rules = Value::from(permissions::replaced(&info, mode, &agents));
-    if rules != info["permissions"] {
-        server.write("PATCH", &at(session, ""), Some(json!({"permissions": rules}))).await?;
-    }
-    Ok(())
-}
-
-async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, Stopped> {
+async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::SessionInfo, Option<Looked>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let directory = match place {
         Place::Folder(directory) => directory,
         Place::NewWorktree { of, branch } => {
-            if permissions.is_some() {
+            if let Some(mode) = permissions {
                 // Before anything is made, because a worktree isn't taken back.
-                agents_rules(server, &of, prompt.agent.as_deref()).await?;
+                guard::for_new(server, shared, &of, mode, prompt.agent.as_deref()).await?;
             }
             let place = server.resolve_location(&of).await?;
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
+    let mut looked = None;
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
     }
     if let Some(mode) = permissions {
-        let agents = agents_rules(server, &directory, prompt.agent.as_deref()).await?;
-        body["permissions"] = permissions::rules(mode, &agents).into();
+        let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref()).await?;
+        body["permissions"] = rules.into();
+        looked = Some(now);
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
     }
     if let Some(model) = prompt.model.take() {
         body["model"] = translate::model_body(&model);
+    }
+    let id = prompt.id.clone().expect("every message has one");
+    if shared.is_stopped(&id) {
+        return Err(Stopped::ByPerson);
     }
     let created = server.write("POST", "/api/session", Some(body)).await?;
     let first = async {
@@ -654,13 +663,16 @@ async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, Stoppe
         }
         if permissions.is_none() && parent.is_some() {
             // It has its parent's rules, but not its parent's agent.
-            guard(server, &session, None, None).await?;
+            looked = guard(server, shared, &session, None, None, Instant::now()).await?;
+        }
+        if shared.is_stopped(&id) {
+            return Err(Stopped::ByPerson);
         }
         server.send(&session, &prompt).await?;
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
-        Ok(info) => Ok(parse_session(&info["data"])),
+        Ok(info) => Ok((parse_session(&info["data"]), looked)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
             if !matches!(&stopped, Stopped::Wire(error) if !error.failed_for_sure()) {
@@ -673,12 +685,13 @@ async fn create(server: &Server, new: New) -> Result<theirs::SessionInfo, Stoppe
 
 async fn send(
     server: &Server,
+    shared: &Shared,
     session: &str,
     permissions: Option<PermissionMode>,
     prompt: &TheirPrompt,
-) -> Result<(), Stopped> {
+) -> Result<Option<Looked>, Stopped> {
     // Also without a new mode: the settings may have changed since, and another agent may do other things.
-    guard(server, session, permissions, prompt.agent.as_deref()).await?;
+    let looked = guard(server, shared, session, permissions, prompt.agent.as_deref(), Instant::now()).await?;
     // Before the message, because OpenCode's client leaves them out for one that waits.
     if let Some(agent) = &prompt.agent {
         server.switch_agent(session, agent).await?;
@@ -686,8 +699,11 @@ async fn send(
     if let Some(model) = &prompt.model {
         server.switch_model(session, model).await?;
     }
+    if prompt.id.as_ref().is_some_and(|id| shared.is_stopped(id)) {
+        return Err(Stopped::ByPerson);
+    }
     server.send(session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
-    Ok(())
+    Ok(looked)
 }
 
 fn labelled(mut body: Value, label: Option<String>) -> Value {
@@ -703,10 +719,54 @@ async fn halt(server: &Server, session: &str) -> Result<(), WireError> {
     server.wait(session).await
 }
 
-async fn rewind(server: &Server, session: &str, to: &str, files: bool) -> Result<(), WireError> {
-    halt(server, session).await?;
+/// Goes back, or returns the files that it would overwrite and does nothing.
+async fn rewind(server: &Server, session: &str, to: &str, files: bool, overwrite: bool) -> Result<Lost, WireError> {
+    let look = async || {
+        if files && !overwrite { going_back::by_rewind(server, session, to).await } else { Ok(Lost::default()) }
+    };
+    // Before the agent is stopped, because a refusal does nothing. And after: what it wrote last is known only then.
+    let runs = server.get("/api/session/active").await?["data"][session].is_object();
+    let lost = if runs { Lost::default() } else { look().await? };
+    if !lost.is_empty() {
+        return Ok(lost);
+    }
+    if runs {
+        halt(server, session).await?;
+        let lost = look().await?;
+        if !lost.is_empty() {
+            return Ok(lost);
+        }
+    }
     let body = json!({"messageID": to, "files": files});
-    server.write("POST", &at(session, "/revert/stage"), Some(body)).await.map(|_| ())
+    server.write("POST", &at(session, "/revert/stage"), Some(body)).await.map(|_| Lost::default())
+}
+
+/// Ends what runs, and takes back the messages `on_way`.
+async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: Vec<(String, String)>) -> Vec<Heard> {
+    let stopped = server.interrupt(&session).await;
+    if on_way.is_empty() {
+        return done(ticket, stopped);
+    }
+    match stopped {
+        // It was to begin with one of them.
+        Err(error) if error.is_session_not_found() => return done(ticket, Ok(())),
+        Err(error) => return done::<()>(ticket, Err(error)),
+        Ok(()) => {}
+    }
+    let waiting = match inbox(server, &session).await {
+        Ok(rows) => rows,
+        Err(error) => return done::<()>(ticket, Err(error)),
+    };
+    let mut heard = Vec::new();
+    // One that isn't there was never sent, or the agent has read it: then it stands in the conversation.
+    for (id, text) in on_way.into_iter().filter(|(id, _)| waiting.iter().any(|row| row["id"] == **id)) {
+        match server.cancel_inbox(&session, &id).await {
+            Ok(()) => heard.push(Heard::TakenBack { session: session.clone(), id, text }),
+            Err(error) => return heard.into_iter().chain(done::<()>(ticket, Err(error))).collect(),
+        }
+    }
+    heard.extend(done(ticket, Ok(())));
+    heard
 }
 
 async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -> Result<(), WireError> {
@@ -721,21 +781,29 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
     server.write("PATCH", &at(session, ""), Some(json!({"metadata": metadata}))).await.map(|_| ())
 }
 
-async fn go_on(server: &Server, go_on: &GoOn) -> Result<(), WireError> {
-    let GoOn { session, id, model, waiting, note } = go_on;
-    // OpenCode may still be trying the limit again and again.
-    halt(server, session).await?;
+async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
+    let GoOn { session, stop, id, model, waiting, note } = go_on;
+    // Another window was faster. Its run must not be touched.
+    let told = server.get(&at(session, &format!("/message/{id}"))).await.is_ok();
+    if told || inbox(server, session).await?.iter().any(|row| row["id"] == **id) {
+        return Ok(());
+    }
+    if *stop {
+        halt(server, session).await?;
+    }
+    guard(server, shared, session, None, None, Instant::now()).await?;
     if let Some(model) = model {
         server.switch_model(session, model).await?;
     }
     keep(server, session, note.as_ref(), false).await?;
     match waiting {
-        Some(first) => server.set_delivery(session, first, Delivery::Steer).await,
+        Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
         None => {
             let body = json!({"id": id, "text": GO_ON, "description": GOES_ON});
-            server.write("POST", &at(session, "/synthetic"), Some(body)).await.map(|_| ())
+            server.write("POST", &at(session, "/synthetic"), Some(body)).await?;
         }
     }
+    Ok(())
 }
 
 async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, change: Requeue, runs: bool) -> Vec<Heard> {

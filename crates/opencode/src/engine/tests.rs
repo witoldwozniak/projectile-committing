@@ -796,5 +796,7 @@ fn the_rules_of_a_session_are_looked_at_when_its_agent_changes_or_it_begins() {
     event(&mut code, "session.execution.started", json!({}));
     asked.take(&code);
     code.hear_event("agent.updated", &json!({}));
-    assert!(asked.has(&code, "guard ses_root"), "it works with rules that may have changed");
+    assert!(asked.take(&code).is_empty(), "the look before isn't over");
+    code.hear_call(Heard::Guarded { session: ROOT.into(), problem: None });
+    assert_eq!(asked.take(&code), ["guard ses_root"], "it may have read the rules before they changed");
 }

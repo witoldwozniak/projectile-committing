@@ -283,6 +283,18 @@ impl Talk {
         sent
     }
 
+    /// The messages that the server didn't say it has, by id and text.
+    pub fn on_way(&self) -> Vec<(String, String)> {
+        self.outbox.iter().map(|(id, text)| (id.clone(), text.clone())).collect()
+    }
+
+    /// Message `id` was taken back, whether or not the server had said that it has it.
+    pub fn forget(&mut self, id: &str) {
+        self.outbox.entry(id.to_owned()).or_default();
+        self.give_back(id);
+        self.waiting.retain(|waiting| waiting.message.id != id);
+    }
+
     /// Message `id` didn't get to the server. Returns its text.
     pub fn give_back(&mut self, id: &str) -> Option<String> {
         let text = self.outbox.remove(id)?;

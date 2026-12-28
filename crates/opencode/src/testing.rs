@@ -95,7 +95,8 @@ fn call_words(what: &What) -> String {
         What::Details { session } => format!("details {session}"),
         What::AllDetails { .. } => "details".to_owned(),
         What::Failure { session } => format!("failure {session}"),
-        What::Guard { session } => format!("guard {session}"),
+        What::Guard { session, .. } => format!("guard {session}"),
+        What::Holds { directory } => format!("holds {directory}"),
         What::Approvals { session, .. } => format!("approvals {session}"),
         What::Resumed { session } => format!("resumed {session}"),
         What::Start(new) => match &new.place {
@@ -103,7 +104,7 @@ fn call_words(what: &What) -> String {
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
-        What::Stop { session } => format!("stop {session}"),
+        What::Stop { session, .. } => format!("stop {session}"),
         What::GoOn(go_on) => {
             let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
             format!("go on {}{model}", go_on.session)

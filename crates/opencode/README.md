@@ -12,6 +12,8 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
 | `permissions.rs` | The three permission modes as OpenCode's rules |
+| `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
+| `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes and terminals |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
@@ -33,7 +35,10 @@ Every command but `Setups` is carried out. What the server can't do is refused w
 - `Setups` is left to "Tools and project setups", which brings the plugin.
 - A session with a permission mode doesn't start, and a message to it isn't sent, when the server doesn't say for sure what
   its settings forbid.
-- A file outside the session's folder isn't written.
+- Nothing new gets full access while a file of the settings can't be read.
+- A file outside the session's folder isn't written, and no new file whose path has a link in it.
+- `Rewind` and `UndoRewind` that would overwrite what the person changed by hand (`Refusal::Overwrites`), until the command
+  says `overwrite`.
 
 What to know about the rest:
 
@@ -47,18 +52,30 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
   them again under their old ids. If one doesn't get back in, it comes back as `NotSent`.
-- **`Stop`** ends the run and nothing else starts. OpenCode's own app goes on with messages for the running turn. `GoOn`
+- **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes back
+  as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped. OpenCode's own app goes on with messages for the running turn. `GoOn`
   then sends the first message that waits, or, when none does, tells the agent to go on.
 - **Going back** stops the run first. The hidden messages stay in `Talk::messages`, and `Session::rewound_to` says where
-  they begin. The next message removes them.
+  they begin. The next message removes them. With files, the server puts back whole files and doesn't look at them first,
+  so the adapter compares what they hold with what the agent left there, by the hash of the contents in the server's
+  diffs. A file for which the server names none, such as one that a thread or a program changed after the last message,
+  counts as one to ask about.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass. "Accept
   edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are none of
   the three show as `None`.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so the
-  adapter repeats those denials behind the mode's rules. It brings them up to date with every message, when the agent
-  changes, and when the settings change while an agent works. A thread that an agent starts gets a copy of the rules of
-  who started it. What only the thread's own agent may not do is added a moment after it began, and only while a window
-  is open.
+  adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when the agent
+  changes, and for every session that isn't archived when the settings change and with each connection. It waits until
+  the server has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
+- **Threads can do more than their agent may.** A thread that an agent starts gets a copy of the rules of who started it,
+  and they win over those of its own agent. **With no window open, and without the plugin for tools and project setups on
+  the server, an agent that may only read can write for its whole run.** With a window open, the adapter adds what the
+  thread's agent may not do a moment after the thread began. The plugin does it before the thread begins. While a session
+  has full access on a server without the plugin, `Trouble` says so.
+- **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
+  adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read. Then the
+  session keeps the denials it has, `Trouble` names the file, and nothing new gets full access. It doesn't notice it for
+  a file that is a link, an agent's Markdown file, or a file that the server was given by `OPENCODE_CONFIG`.
 - **Files with a message:** one without `data` is a file of the project, by its path. The agent gets it, but OpenCode's
   client doesn't list it with the message afterwards.
 - **Shortcuts:** the server doesn't say where a command is from. One that lies in the project's `.opencode/commands` is the
@@ -68,7 +85,9 @@ What to know about the rest:
   file changes, and with each new connection.
 - **`Write`** reads the file and compares it first, because OpenCode's call takes no version. A change in the moment between
   the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that leads to
-  the file.
+  the file. Before it makes a
+  new file, the adapter has the server run a command that looks for links on the path, because OpenCode says of a link
+  that leads out of the project only that there is no file.
 
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
