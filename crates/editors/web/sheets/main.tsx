@@ -71,6 +71,19 @@ api.addEvent(api.Event.CommandExecuted, ({ type }) => {
 // A cell opens and ends without a change of the file. Whether it is open can only be asked a moment later.
 for (const event of [api.Event.SheetEditStarted, api.Event.SheetEditEnded]) api.addEvent(event, () => void setTimeout(changed))
 
+// A click on the cells, or on the gray picture that Univer shows until they are drawn, takes the keyboard from the hidden
+// field that Univer types in. After the cells it comes back a moment later, after the gray picture never. A key that is
+// pressed without it would be lost.
+window.addEventListener(
+  "mousedown",
+  (event) => {
+    const field = document.activeElement as HTMLElement | null
+    const target = event.target as Element
+    if (target.closest("canvas, [aria-busy=true]") && field?.isContentEditable) event.preventDefault()
+  },
+  true,
+)
+
 // The tests wait for this: nothing hears a key before it.
 api.addEvent(api.Event.LifeCycleChanged, ({ stage }) => {
   if (stage === api.Enum.LifecycleStages.Rendered) document.documentElement.dataset.ready = "yes"

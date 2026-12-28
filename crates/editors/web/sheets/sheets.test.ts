@@ -34,10 +34,11 @@ function cell(sheet: Sheet, row: number, column: number, name?: string) {
   const file = sheet.json()
   return file.sheets[name ?? file.sheetOrder[0]].cellData?.[row]?.[column]
 }
-/** The sheet shows turn `turn`, and hears keys. */
+/** The sheet shows turn `turn`, is drawn, and hears keys. */
 const ready = async (sheet: Sheet, turn: number) => {
   await turned(sheet.page, turn)
   await sheet.page.locator("html[data-ready]").waitFor()
+  await sheet.page.locator("[aria-busy=true]").waitFor({ state: "detached" })
 }
 const saved = (sheet: Sheet) => until(() => sheet.stands().stands === "saved", "it is saved")
 
@@ -399,5 +400,47 @@ test("what another program copied is pasted into a cell once, and a cut cell mov
   await click(sheet, 6, 2)
   await press(sheet, "Control+v")
   await until(() => cell(sheet, 6, 2)?.v === "from elsewhere" && !cell(sheet, 5, 1)?.v, "it has moved")
+  await done(sheet)
+})
+
+test("a click on the cells doesn't take the keyboard away, not even for a moment", async () => {
+  const sheet = await open("new.sheet.json")
+  await ready(sheet, 0)
+  await click(sheet, 0, 1)
+  await sheet.page.evaluate(() => {
+    document.addEventListener("focusout", () => (document.documentElement.dataset.lost = "yes"))
+  })
+  await click(sheet, 3, 2)
+  await sheet.page.keyboard.type("4")
+  await press(sheet, "Enter")
+  await until(() => cell(sheet, 3, 2)?.v === 4, "the number is in the cell")
+  expect(await sheet.page.locator("html[data-lost]").count()).toBe(0)
+  await done(sheet)
+})
+
+test("what is typed after a click on a sheet that isn't drawn yet is kept", async () => {
+  const sheet = await open("new.sheet.json")
+  // Univer takes its gray picture away with the next frames. They come only when the test says so.
+  await sheet.page.addInitScript(() => {
+    const held: FrameRequestCallback[] = []
+    const real = window.requestAnimationFrame.bind(window)
+    let holds = true
+    window.requestAnimationFrame = (then) => (holds ? held.push(then) : real(then))
+    Object.assign(window, {
+      draw() {
+        holds = false
+        for (const then of held.splice(0)) real(then)
+      },
+    })
+  })
+  await sheet.page.reload()
+  await sheet.page.locator("html[data-ready]").waitFor()
+  await sheet.page.locator("[aria-busy=true]").waitFor()
+  await sheet.page.mouse.click(90, 136)
+  await sheet.page.keyboard.type("4")
+  await sheet.page.evaluate(() => (window as unknown as { draw(): void }).draw())
+  await sheet.page.locator("[aria-busy=true]").waitFor({ state: "detached" })
+  await press(sheet, "Enter")
+  await until(() => cell(sheet, 0, 0)?.v === 4, "the number is in the first cell")
   await done(sheet)
 })
