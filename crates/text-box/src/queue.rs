@@ -1,0 +1,141 @@
+//! The messages that wait for the agent. They stand below the conversation in their order.
+
+use look::{Look, corner, size, space, text};
+use rune::{El, Icon, Tx, col, el, icon, row};
+use rune_theme_opencode::icons;
+use types::Command as Ask;
+use types::agents::{Waiting, When};
+
+use crate::menu::first_line;
+use crate::{TextBoxHost, pressable, small_button, submit};
+
+/// `None` when nothing waits.
+pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let waiting = &s.store().talk(session)?.waiting;
+    if waiting.is_empty() {
+        return None;
+    }
+    let look = s.look();
+    let works = s.store().works(session);
+    let words = match (works, waiting.len()) {
+        (true, 1) => "1 message waits".to_owned(),
+        (true, count) => format!("{count} messages wait"),
+        (false, _) => "The queue waits until you go on".to_owned(),
+    };
+    let head = row()
+        .w_full()
+        .h(24.0)
+        .items_center()
+        .px(space::S)
+        .child(rune::text(words).font(text::SMALL).color(look.muted).truncate().shrink())
+        .child(rune::spacer());
+    let here = session.to_owned();
+    let go_on = (!works).then(|| {
+        small_button(look, &format!("go-on-{session}"), "Go on").on_press(move |s: &mut H, _: &mut Tx| {
+            s.send(Ask::GoOn { session: here.clone(), model: None, at: None });
+        })
+    });
+    let changing = s.text_box().draft(session).and_then(|draft| draft.changing.as_ref()).map(|(id, _)| &**id);
+    let last = waiting.len() - 1;
+    let rows = waiting.iter().enumerate();
+    let rows = rows.map(|(at, waits)| {
+        let this = changing == Some(&*waits.message.id);
+        draw::<H>(look, session, waits, (at > 0, at < last), this).animate_layout()
+    });
+    let list = col()
+        .key(format!("queue-{session}"))
+        .role("list")
+        .label("Messages that wait")
+        .w_full()
+        .shrink()
+        .max_h(4.5 * size::ROW)
+        .scroll(rune::ScrollSpec::default())
+        .children(rows);
+    Some(
+        col()
+            .w_full()
+            .padding(space::XS)
+            .radius(corner::ROW)
+            .border(size::LINE, look.line)
+            .fill(look.sunken)
+            .child(head.children(go_on))
+            .child(list),
+    )
+}
+
+/// `can`: whether it can go up and down.
+fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool, bool), changing: bool) -> El {
+    let id = &waits.message.id;
+    let (says, to, does, help) = match waits.when {
+        When::Now => ("next step", When::Queued, "Queue", "Keep it until the work is finished"),
+        When::Queued => ("queued", When::Now, "Send now", "Send it into the work that goes on"),
+    };
+    let button = |what: &str, says: &str, glyph: El, does: fn(&mut H, &str, &str, &mut Tx)| {
+        let (session, id) = (session.to_owned(), id.clone());
+        pressable(look, &format!("{what}-{session}-{id}"))
+            .size(24.0, 24.0)
+            .shrink_by(0.0)
+            .center()
+            .label(says.to_owned())
+            .help(says.to_owned())
+            .child(glyph)
+            .on_press(move |s: &mut H, tx: &mut Tx| does(s, &session, &id, tx))
+    };
+    let glyph = |glyph: &'static Icon| icon(glyph, 16.0).color(look.muted);
+    let (here, message) = (session.to_owned(), id.clone());
+    let send = small_button(look, &format!("move-{session}-{id}"), does).shrink_by(0.0).help(help).on_press(
+        move |s: &mut H, _: &mut Tx| {
+            s.send(Ask::Move { session: here.clone(), message: message.clone(), when: to });
+        },
+    );
+    // The buttons of all rows stand below each other.
+    let place = || el().size(24.0, 24.0).shrink_by(0.0);
+    let up = glyph(&icons::CHEVRON_DOWN).rotate(std::f32::consts::PI);
+    let up = button("up", "Move it up", up, |s, session, id, _| step(s, session, id, true));
+    let down = glyph(&icons::CHEVRON_DOWN);
+    let down = button("down", "Move it down", down, |s, session, id, _| step(s, session, id, false));
+    let files = waits.message.files.len();
+    let files = (files > 0).then(|| {
+        row()
+            .shrink_by(0.0)
+            .items_center()
+            .child(icon(&icons::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(rune::text(files.to_string()).font(text::SMALL).color(look.muted))
+    });
+    let row = row()
+        .key(format!("waits-{session}-{id}"))
+        .role("listitem")
+        .w_full()
+        .h(size::ROW)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::XS)
+        .px(space::S)
+        .radius(corner::ROW)
+        .hover(look.hover)
+        .transition(look::motion::arrive())
+        .child(rune::text(first_line(&waits.message.text)).font(text::BODY).color(look.text).truncate().shrink())
+        .children(files)
+        .child(rune::text(if changing { "in the text box" } else { says }).font(text::SMALL).color(look.muted).nowrap())
+        .child(rune::spacer())
+        .child(send)
+        .child(button("change", "Change it", glyph(&icons::EDIT), submit::start_change))
+        .child(if can.0 { up } else { place() })
+        .child(if can.1 { down } else { place() })
+        .child(button("back", "Take it back", glyph(&icons::CLOSE_SMALL), |s, session, id, _| {
+            s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
+        }));
+    if changing { row.fill(look.selected) } else { row }
+}
+
+/// Moves the message `id` by one place.
+fn step<H: TextBoxHost>(s: &mut H, session: &str, id: &str, up: bool) {
+    let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
+    let mut messages: Vec<String> = waiting.iter().map(|waiting| waiting.message.id.clone()).collect();
+    // The agent may have read it since the button was drawn.
+    let Some(at) = messages.iter().position(|message| message == id) else { return };
+    let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < messages.len()) };
+    let Some(to) = to else { return };
+    messages.swap(at, to);
+    s.send(Ask::Order { session: session.to_owned(), messages });
+}

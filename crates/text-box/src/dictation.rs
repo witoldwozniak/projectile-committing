@@ -1,0 +1,309 @@
+//! Dictation. [Hex](https://anoma.ly/hex/) listens and turns speech into words, on the user's computer. Only this file
+//! knows it: the text box knows [`Ears`], and tests give it their own.
+
+use rune::Waker;
+use types::Update;
+
+use crate::{TextBoxHost, keyboard};
+
+/// Whatever turns speech into words.
+pub trait Ears {
+    /// Starts to listen. `wake` is called from any thread when [`Self::heard`] has something.
+    fn listen(&mut self, wake: Waker);
+    /// Stops listening. The rest of the words comes as [`Heard::All`].
+    fn finish(&mut self);
+    /// Stops listening and forgets what was said.
+    fn discard(&mut self);
+    /// What came since the last call, in order.
+    fn heard(&mut self) -> Vec<Heard>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// It listens now.
+    Ready,
+    /// All words so far. The last ones may still change.
+    SoFar(String),
+    /// All words, for good.
+    All(String),
+    /// It doesn't listen, or not any more, and why.
+    Failed(String),
+}
+
+/// A dictation into one text box.
+pub(crate) struct Listening {
+    pub session: String,
+    /// Where the words go, in bytes, and those that are there now.
+    at: usize,
+    words: String,
+    pub ready: bool,
+    /// The user stopped it, and the last words are on their way.
+    pub ending: bool,
+}
+
+/// Starts to listen for the text box of `session`, or stops when it does already.
+pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
+    let state = s.text_box_mut();
+    state.deaf = None;
+    if let Some(listening) = &mut state.listening {
+        if !std::mem::replace(&mut listening.ending, true) {
+            state.ears.finish();
+        }
+        return;
+    }
+    let draft = state.draft_mut(session).expect("an open session has a text box");
+    draft.recalled = None;
+    let at = draft.edit.range().1;
+    let (session, words) = (session.to_owned(), String::new());
+    state.listening = Some(Listening { session, at, words, ready: false, ending: false });
+    let wake = s.waker();
+    s.text_box_mut().ears.listen(wake);
+}
+
+/// Stops listening, and takes the words back out.
+pub fn discard<H: TextBoxHost>(s: &mut H) {
+    let state = s.text_box_mut();
+    write(state, "");
+    state.listening = None;
+    state.ears.discard();
+}
+
+/// Writes down what was heard. Returns whether there was anything.
+pub fn take_in<H: TextBoxHost>(s: &mut H) -> bool {
+    let state = s.text_box_mut();
+    let heard = state.ears.heard();
+    let any = !heard.is_empty();
+    for heard in heard {
+        // What still comes after it was thrown away isn't wanted.
+        let Some(listening) = &mut state.listening else { break };
+        match heard {
+            Heard::Ready => listening.ready = true,
+            Heard::SoFar(words) => write(state, &words),
+            Heard::All(words) => {
+                write(state, &words);
+                state.listening = None;
+            }
+            Heard::Failed(why) => {
+                // The words that came before stay.
+                state.deaf = Some((listening.session.clone(), why));
+                state.listening = None;
+            }
+        }
+    }
+    any
+}
+
+/// Puts `words` where the last ones are.
+fn write(state: &mut crate::State, words: &str) {
+    let Some(listening) = &mut state.listening else { return };
+    // The conversation may be gone.
+    let Some(draft) = state.drafts.get_mut(&listening.session) else { return };
+    // Something may have come before them since, such as a message that wasn't sent.
+    let text = &draft.edit.text;
+    let there = |at: usize| text.get(at..).is_some_and(|rest| rest.starts_with(&listening.words));
+    let at = if there(listening.at) { Some(listening.at) } else { text.rfind(&listening.words) };
+    let (at, end) = at.map_or((text.len(), text.len()), |at| (at, at + listening.words.len()));
+    let apart = !words.is_empty() && text[..at].ends_with(|c: char| !c.is_whitespace());
+    let words = format!("{}{}", if apart { " " } else { "" }, words.trim());
+    draft.edit.set_selection(at, end);
+    draft.edit.insert(&words);
+    (listening.at, listening.words) = (at, words);
+}
+
+/// Nothing listens for a conversation that is gone.
+pub(crate) fn hear<H: TextBoxHost>(s: &mut H, update: &Update) {
+    if let Update::Gone(session) = update
+        && s.text_box().listening.as_ref().is_some_and(|listening| listening.session == *session)
+    {
+        discard(s);
+    }
+}
+
+/// What to say under the text box of `session` about the microphone, and whether it's a problem.
+pub(crate) fn words<H: TextBoxHost>(s: &H, session: &str) -> Option<(String, bool)> {
+    let state = s.text_box();
+    if let Some(listening) = state.listening.as_ref().filter(|listening| listening.session == session) {
+        let words = match (listening.ending, listening.ready) {
+            (true, _) => "Writing down the last words…".to_owned(),
+            (_, true) => format!("Listening. {} stops, Escape throws it away.", keyboard::DICTATE.shown()),
+            _ => "Starting the microphone…".to_owned(),
+        };
+        return Some((words, false));
+    }
+    state.deaf.as_ref().filter(|(deaf, _)| deaf == session).map(|(_, why)| (why.clone(), true))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn ears() -> Box<dyn Ears> {
+    Box::new(Nobody::default())
+}
+
+/// A browser can't reach Hex.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct Nobody(bool);
+
+#[cfg(target_arch = "wasm32")]
+impl Ears for Nobody {
+    fn listen(&mut self, wake: Waker) {
+        self.0 = true;
+        wake();
+    }
+    fn finish(&mut self) {}
+    fn discard(&mut self) {
+        self.0 = false;
+    }
+    fn heard(&mut self) -> Vec<Heard> {
+        let why = "Dictation needs Hex, which only the app on the computer can reach.";
+        if std::mem::take(&mut self.0) { vec![Heard::Failed(why.into())] } else { Vec::new() }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ears() -> Box<dyn Ears> {
+    Box::new(hex::Hex::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod hex {
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    use hex_client::Cmd;
+
+    use super::{Ears, Heard, Waker};
+
+    /// One dictation at a time, each on a thread of its own.
+    #[derive(Default)]
+    pub struct Hex {
+        going: Option<(Sender<Cmd>, Receiver<Heard>)>,
+    }
+
+    /// Hex's own folder on Linux, unless `HEX_APPLICATION_SUPPORT_DIR` names another. It writes there how to reach it.
+    fn folder() -> Option<PathBuf> {
+        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let data = set("XDG_DATA_HOME").or_else(|| set("HOME").map(|home| home.join(".local/share")));
+        set("HEX_APPLICATION_SUPPORT_DIR").or_else(|| data.map(|data| data.join("hex")))
+    }
+
+    impl Ears for Hex {
+        fn listen(&mut self, wake: Waker) {
+            let (heard, hears) = mpsc::channel();
+            let (tells, told) = mpsc::channel();
+            self.going = Some((tells, hears));
+            let Some(folder) = folder() else {
+                heard.send(Heard::Failed("HOME isn't set, so Hex can't be found.".into())).expect("it is held above");
+                return wake();
+            };
+            let file = hex_client::discovery(&folder);
+            let work = move || dictate(&file, &folder, &told, &heard, &wake);
+            std::thread::Builder::new().name("dictation".into()).spawn(work).expect("the system has a thread left");
+        }
+
+        fn finish(&mut self) {
+            // It may have ended by itself, which `heard` says.
+            self.going.iter().for_each(|(tells, _)| _ = tells.send(Cmd::Stop));
+        }
+
+        fn discard(&mut self) {
+            // Without anybody who listens to it, it throws the recording away.
+            self.going = None;
+        }
+
+        fn heard(&mut self) -> Vec<Heard> {
+            self.going.iter().flat_map(|(_, hears)| hears.try_iter()).collect()
+        }
+    }
+
+    pub(super) fn dictate(file: &Path, folder: &Path, told: &Receiver<Cmd>, heard: &Sender<Heard>, wake: &Waker) {
+        hex_client::dictate(file, folder, "Projectile Committing", told, &mut |said| {
+            // Nobody hears it after `discard`.
+            _ = heard.send(match said {
+                hex_client::Heard::Ready => Heard::Ready,
+                hex_client::Heard::Partial { stable, tentative } => Heard::SoFar(stable + &tentative),
+                hex_client::Heard::Words(words) => Heard::All(words),
+                hex_client::Heard::Failed(problem) => Heard::Failed(match problem.says.as_str() {
+                    hex_client::NOT_RUNNING => "Hex isn't running. Start it to dictate.".into(),
+                    says => format!("{says}."),
+                }),
+            });
+            wake();
+        });
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// Answers one request as Hex does, and returns which one it was.
+    fn answer(mut stream: TcpStream) -> String {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim().to_ascii_lowercase();
+            if let Some(found) = line.strip_prefix("content-length:") {
+                length = found.trim().parse().unwrap();
+            }
+            if line.is_empty() {
+                break;
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).unwrap();
+        let what = first.split(' ').nth(1).unwrap().to_owned();
+        let body = match what.as_str() {
+            "/dictations" => r#"{"id":7,"ownerToken":"mine"}"#,
+            "/dictations/7/partials" => "data: {\"stable\":\"Light the\",\"tentative\":\" lamb\"}\n\n",
+            "/dictations/7/finish" => r#"{"transcript":"Light the lamp."}"#,
+            _ => "{}",
+        };
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        stream.write_all((head + body).as_bytes()).unwrap();
+        what
+    }
+
+    #[test]
+    fn hexs_words_arrive_as_they_are_spoken() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let folder = std::env::temp_dir().join(format!("text-box-hex-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("local-api.json");
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(&file, format!(r#"{{"port":{port},"token":"secret"}}"#)).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                std::thread::spawn(move || answer(stream.unwrap()));
+            }
+        });
+
+        let (tells, told) = mpsc::channel();
+        let (heard, hears) = mpsc::channel();
+        let at = folder.clone();
+        let wake: Waker = std::sync::Arc::new(|| {});
+        std::thread::spawn(move || hex::dictate(&file, &at, &told, &heard, &wake));
+        let next = || hears.recv_timeout(std::time::Duration::from_secs(10)).expect("Hex says something");
+        assert_eq!(next(), Heard::Ready);
+        assert_eq!(next(), Heard::SoFar("Light the lamb".into()));
+        tells.send(hex_client::Cmd::Stop).unwrap();
+        assert_eq!(next(), Heard::All("Light the lamp.".into()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn without_hex_it_says_so() {
+        let folder = std::env::temp_dir().join("there is no hex here");
+        let (_tells, told) = mpsc::channel();
+        let (heard, hears) = mpsc::channel();
+        let wake: Waker = std::sync::Arc::new(|| {});
+        hex::dictate(&folder.join("local-api.json"), &folder, &told, &heard, &wake);
+        assert_eq!(hears.recv().unwrap(), Heard::Failed("Hex isn't running. Start it to dictate.".into()));
+    }
+}

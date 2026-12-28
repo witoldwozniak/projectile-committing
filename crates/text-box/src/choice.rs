@@ -1,0 +1,259 @@
+//! Who answers the next message: the agent, the provider and the model, how hard it thinks, and what it may do without
+//! asking.
+
+use types::agents::PermissionMode;
+use types::{Model, ModelChoice, Session};
+
+use crate::draft::Picked;
+use crate::menu::{Does, Kind, Row};
+use crate::{TextBoxHost, commands};
+
+/// What the next message of `session` goes out with: what was picked, otherwise what the session runs with, otherwise
+/// what new ones start with.
+pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    let pick = s.text_box().draft(session).map(|draft| draft.pick.clone()).unwrap_or_default();
+    let runs = s.store().session(session);
+    let start = || commands::catalog(s, session).and_then(|catalog| catalog.default_model.clone());
+    Picked {
+        agent: pick.agent.or_else(|| runs?.agent.clone()),
+        model: pick.model.or_else(|| runs?.model.clone()).or_else(|| default(s, session)).or_else(start),
+        permissions: pick.permissions.or_else(|| runs?.permissions),
+    }
+}
+
+/// What has to go out with the next message. A new conversation starts with what the user set for the project or the app,
+/// and what neither names is left to the harness.
+pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    let mut pick = s.text_box().draft(session).map(|draft| draft.pick.clone()).unwrap_or_default();
+    if s.store().session(session).is_none() {
+        pick.model = pick.model.or_else(|| default(s, session));
+    }
+    pick
+}
+
+fn default<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {
+    let directory = &s.text_box().draft(session)?.directory;
+    let home = match s.store().session(session) {
+        Some(_) => return None,
+        None => s.store().projects.around(directory),
+    };
+    s.settings().project_models.get(home).or(s.settings().model.as_ref()).cloned()
+}
+
+pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, change: impl FnOnce(&mut Picked)) {
+    let runs = s.store().session(session).cloned();
+    let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
+    change(&mut draft.pick);
+    runs.iter().for_each(|runs| settle(&mut draft.pick, runs));
+}
+
+pub(crate) fn pick_effort<H: TextBoxHost>(s: &mut H, session: &str, effort: Option<String>) {
+    let model = now(s, session).model.expect("only a model has efforts");
+    pick(s, session, |pick| pick.model = Some(ModelChoice { effort, ..model }));
+}
+
+/// Lets go of what the session runs with now, so that a later change made elsewhere shows.
+pub(crate) fn settle(pick: &mut Picked, runs: &Session) {
+    if pick.agent == runs.agent {
+        pick.agent = None;
+    }
+    if pick.model == runs.model {
+        pick.model = None;
+    }
+    if pick.permissions == runs.permissions {
+        pick.permissions = None;
+    }
+}
+
+fn is(model: &Model, choice: &ModelChoice) -> bool {
+    model.provider == choice.provider && model.id == choice.id
+}
+
+/// The models on offer: the favorites, then those of each provider, then the providers that are signed out.
+pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<Row> {
+    let Some(catalog) = commands::catalog(s, session) else { return Vec::new() };
+    let now = now(s, session).model.unwrap_or_default();
+    let context = s.store().talk(session).and_then(|talk| talk.context);
+    let search = words.to_lowercase();
+    let fits = |model: &&Model| {
+        let names = [&model.name, &model.provider_name, &model.id].map(|name| name.to_lowercase());
+        search.split_whitespace().all(|word| names.iter().any(|name| name.contains(word)))
+    };
+    let favorites = &s.settings().favorites;
+    let favorite = |model: &Model| favorites.iter().any(|favorite| is(model, favorite));
+    let row = |model: &Model, group: &str| {
+        let effort = now.effort.clone().filter(|effort| model.efforts.contains(effort));
+        let choice = ModelChoice { provider: model.provider.clone(), id: model.id.clone(), effort };
+        let used = context.map_or(0, |context| context.used);
+        let small = model.holds.filter(|holds| *holds < used);
+        let says = match (small, model.holds) {
+            (Some(holds), _) => format!("Holds {}, and this thread has {}", tokens(holds), tokens(used)),
+            (None, Some(holds)) => tokens(holds),
+            (None, None) => String::new(),
+        };
+        let key = format!("{group}:{}/{}", model.provider, model.id);
+        Row {
+            warns: small.is_some(),
+            checked: is(model, &now),
+            star: Some(favorite(model)),
+            ..Row::new(key, model.name.clone(), says, Does::Model(choice))
+        }
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    let mut group = |head: String, mut found: Vec<Row>| {
+        found.first_mut().into_iter().for_each(|first| first.head = Some(head.clone()));
+        rows.append(&mut found);
+    };
+    let starred = catalog.models.iter().filter(fits).filter(|model| favorite(model));
+    let starred = starred.map(|model| Row { tag: model.provider_name.clone(), checked: false, ..row(model, "favorite") });
+    group("Favorites".into(), starred.collect());
+    let mut providers: Vec<&str> = Vec::new();
+    for model in &catalog.models {
+        if !providers.contains(&&*model.provider) {
+            providers.push(&model.provider);
+        }
+    }
+    for id in providers {
+        let theirs: Vec<&Model> = catalog.models.iter().filter(|model| model.provider == id).filter(fits).collect();
+        let Some(first) = theirs.first() else { continue };
+        let paid = catalog.providers.iter().find(|provider| provider.id == id).map(|provider| provider.subscription);
+        let how = match paid {
+            Some(true) => " · subscription",
+            Some(false) => " · paid by use",
+            None => "",
+        };
+        group(format!("{}{how}", first.provider_name), theirs.into_iter().map(|model| row(model, "all")).collect());
+    }
+    let out = catalog.providers.iter().filter(|provider| !provider.signed_in);
+    let out = out.filter(|provider| provider.name.to_lowercase().contains(&search));
+    rows.extend(out.map(|provider| Row {
+        head: Some(format!("{} · signed out", provider.name)),
+        ..Row::note(format!("out:{}", provider.id), "", "")
+    }));
+    rows
+}
+
+pub(crate) fn efforts<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<Row> {
+    let Some(now) = now(s, session).model else { return Vec::new() };
+    let Some(model) = commands::catalog(s, session).and_then(|catalog| catalog.model(&now)) else { return Vec::new() };
+    if model.efforts.is_empty() {
+        return Vec::new();
+    }
+    let search = words.to_lowercase();
+    let row = |effort: Option<&String>, title: String, says: String| Row {
+        checked: now.effort.as_ref() == effort,
+        ..Row::new(title.clone(), title, says, Does::Effort(effort.cloned()))
+    };
+    let own = row(None, "Default".into(), format!("What {} does by itself", model.name));
+    let theirs = model.efforts.iter().map(|effort| row(Some(effort), capital(effort), String::new()));
+    [own].into_iter().chain(theirs).filter(|row| row.title.to_lowercase().contains(&search)).collect()
+}
+
+pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
+    let now = now(s, session).permissions;
+    let all = [
+        (PermissionMode::AskFirst, "Asks before commands and changes"),
+        (PermissionMode::AcceptEdits, "Changes files by itself, and asks before other things"),
+        (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
+    ];
+    let row = |(mode, says): (PermissionMode, &str)| Row {
+        checked: now == Some(mode),
+        ..Row::new(mode_name(mode), capital(mode_name(mode)), says, Does::Permissions(mode))
+    };
+    all.map(row).into()
+}
+
+pub(crate) fn agents<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
+    let now = now(s, session).agent;
+    let Some(catalog) = commands::catalog(s, session) else { return Vec::new() };
+    let people = catalog.agents.iter().filter(|agent| agent.for_people);
+    let row = |agent: &types::Agent| Row {
+        checked: now.as_ref() == Some(&agent.id),
+        ..Row::new(&*agent.id, &*agent.name, &*agent.description, Does::Agent(agent.id.clone()))
+    };
+    people.map(row).collect()
+}
+
+/// Why a list is empty.
+pub(crate) fn nothing<H: TextBoxHost>(s: &H, session: &str, kind: &Kind) -> &'static str {
+    let directory = commands::directory(s, session);
+    let catalog = s.store().catalog(&directory);
+    match kind {
+        Kind::Model | Kind::Agent if matches!(catalog, Some(Err(_))) => "The models didn't load.",
+        Kind::Model | Kind::Agent if catalog.is_none() => "The models are still loading.",
+        Kind::Model if catalog.is_some_and(|catalog| catalog.as_ref().is_ok_and(|all| all.models.is_empty())) => {
+            "No provider is signed in."
+        }
+        Kind::Effort => "This model has no levels of effort.",
+        _ => "Nothing fits.",
+    }
+}
+
+/// Makes `model` a favorite, or takes it off.
+pub(crate) fn star<H: TextBoxHost>(s: &mut H, model: &ModelChoice) {
+    let mut settings = s.settings().clone();
+    let same = |favorite: &ModelChoice| favorite.provider == model.provider && favorite.id == model.id;
+    if settings.favorites.iter().any(same) {
+        settings.favorites.retain(|favorite| !same(favorite));
+    } else {
+        settings.favorites.push(ModelChoice { effort: None, ..model.clone() });
+    }
+    s.change_settings(settings);
+}
+
+/// The name on the button. It names the provider too when the same model is there through another.
+pub(crate) fn model_name<H: TextBoxHost>(s: &H, session: &str) -> String {
+    let Some(now) = now(s, session).model else { return "Model".into() };
+    let Some(catalog) = commands::catalog(s, session) else { return now.id };
+    let Some(model) = catalog.model(&now) else { return now.id };
+    let twice = catalog.models.iter().filter(|other| other.name == model.name).count() > 1;
+    if twice { format!("{}, {}", model.name, model.provider_name) } else { model.name.clone() }
+}
+
+pub(crate) fn mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::AskFirst => "asks first",
+        PermissionMode::AcceptEdits => "accepts edits",
+        PermissionMode::FullAccess => "full access",
+    }
+}
+
+pub(crate) fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A number of tokens, short.
+pub(crate) fn tokens(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        // From here on it would round to a thousand thousands.
+        1000..999_500 => format!("{}k", (count + 500) / 1000),
+        _ if count % 1_000_000 < 50_000 => format!("{}M", count / 1_000_000),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_short() {
+        let all = [(0, "0"), (999, "999"), (1000, "1k"), (148_400, "148k"), (999_600, "1.0M"), (1_000_000, "1M")];
+        for (count, wanted) in all.into_iter().chain([(1_048_576, "1M"), (1_500_000, "1.5M")]) {
+            assert_eq!(tokens(count), wanted, "{count}");
+        }
+    }
+
+    #[test]
+    fn only_what_the_session_runs_with_is_let_go_of() {
+        let model = |id: &str| Some(ModelChoice { provider: "p".into(), id: id.into(), effort: None });
+        let all = Picked { agent: Some("plan".into()), model: model("a"), permissions: Some(PermissionMode::AskFirst) };
+        let mut pick = all.clone();
+        settle(&mut pick, &Session { model: model("b"), agent: Some("plan".into()), ..Session::default() });
+        assert_eq!(pick, Picked { agent: None, ..all });
+        settle(&mut pick, &Session { model: model("a"), ..Session::default() });
+        assert_eq!(pick, Picked { model: None, agent: None, permissions: Some(PermissionMode::AskFirst) });
+    }
+}
