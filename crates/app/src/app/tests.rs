@@ -772,7 +772,10 @@ fn every_project_gets_its_record_in_the_tracker_once() {
         let known = |id: &str, name: &str, directory: &str| {
             parse_project(&json!({"id": id, "name": name, "canonical": directory, "vcs": "git", "time": {}})).unwrap()
         };
-        arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2)]);
+        arrive(
+            &mut app,
+            vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2), session("ses_c", None, "/c", 3)],
+        );
         hear(&mut app, Incoming::Projects(vec![known("p_a", "Alpha", "/a"), known("p_b", "Beta", "/b")]));
         (app, told)
     };
@@ -780,8 +783,9 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     let polls = |app: &mut App| (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
     polls(&mut app);
     assert!(told.borrow().sent.is_empty(), "nobody knows yet what the tracker has");
-    // Beta has one already, with another id and an older name.
-    told.borrow_mut().news.push(Update::All(vec![record("project_older", named("Bee", "/b"))]));
+    // Beta has one already, with another id and an older name. The harness has no name for the folder of Sea.
+    let sea = record("project_sea", named("Sea", "/c"));
+    told.borrow_mut().news.push(Update::All(vec![record("project_older", named("Bee", "/b")), sea.clone()]));
     polls(&mut app);
     let sent = std::mem::take(&mut told.borrow_mut().sent);
     let of = |directory: &str| {
@@ -790,6 +794,7 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     };
     let beta = Change::Save { id: "project_older".into(), content: named("Beta", "/b"), revision: 4 };
     assert_eq!(of("/b"), [beta], "only its name changes");
+    assert_eq!(of("/c"), [], "a folder's last part is no better name");
     let [Change::Save { id, content, revision: 0 }] = &of("/a")[..] else { panic!("{sent:?}") };
     assert!(id.starts_with("project_") && id.len() == 24 && *content == named("Alpha", "/a"), "{id}");
     // Another window makes the same.
@@ -798,13 +803,44 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     polls(&mut other);
     assert!(heard.borrow().sent.iter().any(|change| matches!(change, Change::Save { id: same, .. } if same == id)));
     // Once it is there, nothing is saved again, also after the connection was lost.
-    let all = vec![record(id, named("Alpha", "/a")), record("project_older", named("Beta", "/b"))];
+    let all = vec![record(id, named("Alpha", "/a")), record("project_older", named("Beta", "/b")), sea];
     for news in [Update::Offline("gone".into()), Update::All(all)] {
         told.borrow_mut().news.push(news);
         polls(&mut app);
     }
     let again = told.borrow().sent.iter().filter(|change| matches!(change, Change::Save { .. })).count();
     assert_eq!(again, 0);
+}
+
+/// What a server offers is read for a project with a task to start, because only that says whether it would be started.
+#[test]
+fn what_the_server_offers_is_read_where_a_task_can_be_started() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, TaskState, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let homes = [("a", TaskState::Next), ("b", TaskState::Done)];
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2)]);
+    let records = homes.into_iter().flat_map(|(name, state)| {
+        let (project, directory) = (format!("project_{name}"), format!("/{name}"));
+        let is = Project { name: name.into(), directory: directory.clone(), state: ProjectState::Active };
+        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0});
+        let task: Task = serde_json::from_value(task).unwrap();
+        let id = format!("task_{name}");
+        [
+            sample(&project, Author::User, 1, Content::Project(is)),
+            sample(&id, Author::User, 1, Content::Task(Box::new(task))),
+        ]
+    });
+    told.borrow_mut().news.push(Update::All(records.collect()));
+    // There is no server here, so the answer is that it couldn't be read.
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/a").is_none() {
+        assert!(Instant::now() < until, "nobody read it");
+        app.poll(0.0, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.store.catalog("/b").is_none());
 }
 
 #[test]

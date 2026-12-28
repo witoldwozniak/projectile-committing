@@ -13,7 +13,8 @@ What it does today:
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
   While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
-  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks.
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  when the server doesn't have it.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it

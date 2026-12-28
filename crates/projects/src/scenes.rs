@@ -269,6 +269,15 @@ pub(crate) fn work(look: Look) -> Window {
     let mut stage = start(look);
     let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
     stage.hear_tracker(tracker::Update::All(few.collect()));
+    let command = types::Shortcut {
+        id: format!("command:{UPDATE_NOW}"),
+        name: UPDATE_NOW.into(),
+        description: "Writes a report".into(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let catalog = types::Catalog { shortcuts: vec![command], ..Default::default() };
+    stage.hear(Update::Catalog { directory: sample::folder("Lighthouse"), catalog: Ok(catalog) });
     // Harbor has a coordinator and no report. Garden has a report and nobody who could write another.
     for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
         let info = stage.store.session(id).unwrap().clone();

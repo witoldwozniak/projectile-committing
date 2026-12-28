@@ -1,11 +1,11 @@
 //! What Home asks of agents: a new report of a project, and the start of a task.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use look::{Look, space};
 use rune::{El, Tx, row};
 use types::tracker::{Change, Content, Record, Task, TaskState, Update as Tracked};
-use types::{Ticket, Time, Update};
+use types::{ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
 use crate::{ProjectsHost, bits};
@@ -13,7 +13,7 @@ use crate::{ProjectsHost, bits};
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
 
-/// The command that the team's plugin for tasks brings along.
+/// The command that the team's plugin for tasks brings along. A server that has it starts tasks too.
 pub const UPDATE_NOW: &str = "update-now";
 
 #[derive(Default)]
@@ -162,6 +162,29 @@ pub fn starting<H: ProjectsHost>(s: &H, record: &Record) -> bool {
     s.projects().asks.starting.values().any(|id| *id == record.id)
 }
 
+/// The folders of the projects with a task that can be started. The window reads their catalogs, because only they tell
+/// whether anybody would start it.
+pub fn have_tasks_to_start<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
+    let next = |record: &&Record| matches!(&record.content, Content::Task(task) if task.state == TaskState::Next);
+    s.store().records.iter().filter(next).filter_map(|record| home_of(s, record)).map(str::to_owned).collect()
+}
+
+/// Why nobody would start the task `record`. It would then stand there as one that is worked on, for good.
+fn cannot_start<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
+    let Some(home) = home_of(s, record) else {
+        return Some("The work tracker doesn't know the project of this task.".into());
+    };
+    match s.store().catalog(home) {
+        None => Some("The window doesn't know yet whether the server can start tasks. Try again in a moment.".into()),
+        Some(Err(why)) => Some(format!("Whether the server can start tasks couldn't be read: {why}")),
+        Some(Ok(catalog)) => {
+            let starts = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == UPDATE_NOW;
+            let words = "The server can't start tasks, because the team's plugin for them isn't there.";
+            (!catalog.shortcuts.iter().any(starts)).then(|| words.into())
+        }
+    }
+}
+
 /// The button that starts the task `record`, when it can be started.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El> {
     if task.state != TaskState::Next || starting(s, record) {
@@ -170,9 +193,12 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El>
     let look = s.look();
     // The plugin for tasks gives it to an agent, and puts the session in.
     let content = Content::Task(Box::new(Task { state: TaskState::Working, session: None, ..task.clone() }));
-    let (id, revision) = (record.id.clone(), record.revision);
+    let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
     let button = small(look, &format!("start-{id}"), "Start").label(format!("Start this task: {}", task.goal));
     Some(button.help("Start this task").on_press(move |s: &mut H, _: &mut Tx| {
+        if let Some(why) = cannot_start(s, &this) {
+            return s.say(why);
+        }
         let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
         s.projects_mut().asks.starting.insert(ticket, id.clone());
     }))

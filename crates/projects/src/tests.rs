@@ -1522,6 +1522,53 @@ fn a_task_is_started_with_one_click() {
 }
 
 #[test]
+fn a_task_that_nobody_would_start_stays_as_it_is() {
+    let refused = |catalog: Option<Result<types::Catalog, String>>| {
+        let mut stage = start(Look::dark());
+        let mut records = sample::night();
+        for record in &mut records {
+            if let tracker::Content::Project(project) = &mut record.content
+                && project.directory == folder("Lighthouse")
+            {
+                project.directory = "/work/another".into();
+            }
+        }
+        stage.hear_tracker(tracker::Update::All(records));
+        if let Some(catalog) = catalog {
+            stage.hear(Update::Catalog { directory: "/work/another".into(), catalog });
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        click(&mut drawn, "start-task_next_2");
+        let [Done::Said(why)] = &drawn.state.done[..] else { panic!("{:?}", drawn.state.done) };
+        why.clone()
+    };
+    assert!(refused(None).contains("doesn't know yet"));
+    assert!(refused(Some(Err("It is busy.".into()))).contains("It is busy."));
+    // A skill with this name isn't the plugin.
+    let skill = types::Shortcut {
+        id: "skill:update-now".into(),
+        name: UPDATE_NOW.into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Skill,
+        from: types::ShortcutFrom::User,
+    };
+    for shortcuts in [vec![], vec![skill]] {
+        assert!(refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("isn't there"));
+    }
+}
+
+/// Nobody could keep a report of a project that the tracker doesn't know.
+#[test]
+fn a_project_that_the_tracker_does_not_know_is_not_asked_for_a_report() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let is_harbor = |record: &tracker::Record| matches!(&record.content, tracker::Content::Project(project) if project.directory == folder("Harbor"));
+    let records = sample::night().into_iter().filter(|record| !is_harbor(record));
+    stage.hear_tracker(tracker::Update::All(records.collect()));
+    let drawn = drawn_in(stage, (1300.0, 3000.0));
+    assert!(drawn.find("update-/work/lighthouse").is_some() && drawn.find("update-/work/harbor").is_none());
+}
+
+#[test]
 fn a_report_is_asked_for_and_waited_for() {
     let stage = crate::scenes::work(Look::dark());
     let home = folder("Harbor");

@@ -30,7 +30,9 @@ use look::size;
 use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
-pub use asks::{UPDATE_NOW, Wanted, ours as is_ours, sent as report_asked, wanted as wanted_reports};
+pub use asks::{
+    UPDATE_NOW, Wanted, have_tasks_to_start, ours as is_ours, sent as report_asked, wanted as wanted_reports,
+};
 pub use channels::view as channels;
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};

@@ -1,6 +1,8 @@
 //! The "Projects, channels and home" part: the strip, the channels, the pages without a session, the heading of the chat,
 //! and how the chat and the display share the window. All of it is drawn by the crate `projects`.
 
+use std::collections::HashSet;
+
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
@@ -38,6 +40,10 @@ pub struct Part {
     icons: icons::Files,
     pub delivery: delivery::Link,
     records: records::Records,
+    /// The projects whose catalogs were asked for since the server was reached.
+    catalogs: HashSet<String>,
+    /// The tracker or the server said something, so a catalog may be missing.
+    look_for_tasks: bool,
 }
 
 impl Part {
@@ -129,10 +135,15 @@ fn id_of(what: &What) -> String {
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    if matches!(update, Update::Connected) {
+        s.projects.catalogs.clear();
+        s.projects.look_for_tasks = true;
+    }
     ::projects::hear(s, update, tx);
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    s.projects.look_for_tasks = true;
     records::hear_tracker(s, update);
     ::projects::hear_tracker(s, update, tx);
 }
@@ -148,6 +159,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         projects::found_icon(s, &home, bytes);
     }
     records::poll(s);
+    if std::mem::take(&mut s.projects.look_for_tasks) {
+        for directory in projects::have_tasks_to_start(s) {
+            if s.projects.catalogs.insert(directory.clone()) {
+                s.send(Command::Catalog { directory });
+            }
+        }
+    }
     for wanted in projects::wanted_reports(s) {
         ask_for_a_report(s, wanted);
     }
