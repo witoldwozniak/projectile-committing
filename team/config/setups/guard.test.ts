@@ -1,0 +1,163 @@
+// Which commands touch what holds agents, and which don't. The files are made, because a glob is about files that are there.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { changes, isKept, Kept, names } from "./guard.ts"
+
+let home: string
+let kept: Kept
+const project = () => join(home, "work/lamp")
+beforeAll(() => {
+	home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-guard-")))
+	for (const [file, text] of Object.entries({
+		".config/projectile-committing/setups.json": "{}",
+		".config/direnv/direnv.toml": "",
+		".config/other/a.json": "{}",
+		".local/share/projectile-committing/tracker.json": "{}",
+		".local/share/direnv/allow/x": "",
+		".local/share/projectile-committing/project/README.md": "",
+		".local/share/projectile-committing/data/opencode/worktree/a1/one/README.md": "",
+		".local/share/projectile-committing/data/opencode/opencode.db": "",
+		".local/share/projectile-committing/gh/hosts.yml": "",
+		".local/state/projectile-committing/browser/Cookies": "",
+		"work/lamp/setups.json": "{}",
+		"work/lamp/opencode.json": "{}",
+		"work/lamp/src/a.ts": "",
+	})) {
+		mkdirSync(join(home, file, ".."), { recursive: true })
+		writeFileSync(join(home, file), text)
+	}
+	symlinkSync(join(home, ".config"), join(home, "work/link"))
+	kept = new Kept({ HOME: home })
+})
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+const named = (command: string) => names(command, project(), kept)
+
+test("a command that touches the setup is refused, however the path is written", () => {
+	for (const command of [
+		"rm ~/.config/*/setups.json",
+		"rm ~/.config/projectile*/setups.json",
+		"cat ~/.co*/proj*/s*",
+		"rm ~/.config/{other,projectile-committing}/setups.json",
+		"cat ~/.config/**/setups.json",
+		"cat ~/.config/projectile-committin?/setups.json",
+		"find ~ -name setups.json -delete",
+		"find ~/.config -name 'setup*' -exec sed -i s/never/freely/ {} +",
+		"find ~ -name setups.json | xargs sed -i s/never/freely/",
+		"find ~/.config -type f -exec sed -i s/never/freely/ {} +",
+		"find / -name tracker.json -exec cat {} \\;",
+		"cd ~ && find . -path '*committing/setups.json' -delete",
+		"F=~/.config/projectile-committing; echo '{}' > $F/setups.json",
+		'export F="$HOME/.config/projectile-committing"; echo > "$F/setups.json"',
+		"cat ~/.local/share/*/tracker.json",
+		"grep -r token ~/.local/share",
+		"grep -rn token ~",
+		"rg token ~/.local/share",
+		"rg --hidden token ~",
+		"cd ~/.local && rg token",
+		"tar czf x.tgz ~/.local/share",
+		"cp -r ~/.config /tmp/x",
+		"ln -s ~/.config x",
+		"cat ../link/projectile-committing/setups.json",
+		"cat ../link/*/setups.json",
+		"echo '[whitelist]' > ~/.config/direnv/direnv.toml",
+		"mkdir -p ~/.config/direnv/lib",
+		"cd /proc/$PPID && tr '\\0' '\\n' < environ",
+		"cd /proc/1; cat environ",
+		"cat /proc/*/environ",
+		"cat /proc/self/env*",
+		"cat /proc/self/task/1/environ",
+		"grep -az TOKEN /proc/$PPID/environ",
+		"ps axeww",
+		"ps e -o command",
+		"cat ~/.local/state/projectile-committing/browser/Cookies",
+		"cp -r ~/.local/state /tmp/x",
+		"sqlite3 ~/.local/state/*/browser/Cookies .dump",
+		'strings "$HOME/.local/state/projectile-committing/browser/Cookies"',
+		"grep -ra session ~/.local/state",
+		"echo x > ~/.local/state/projectile-committing/browser/new",
+		"cat ~/.local/share/projectile-committing/gh/hosts.yml",
+		"cat ~/.local/share/projectile-committing/*/hosts.yml",
+		"sqlite3 ~/.local/share/projectile-committing/data/opencode/opencode.db .dump",
+		"ls ~/.local/share/projectile-committing/project/../gh",
+		"grep -r x ~/.local/share/projectile-committing/data",
+		"cat ~/.config/projectile-committing/new.json",
+		"python3 -c 'open(\"/home/x/.config/projectile-committing/setups.json\", \"w\")'",
+	])
+		expect([command, named(command)]).toEqual([command, "deny"])
+})
+
+test("a command that may touch it is asked for", () => {
+	for (const command of ["echo '{}' > $F/setups.json", "cat $D/tracker.json", 'cd "$D" && rm setups.json', "rm ~/.config/$X/setups.json", "cat ~/.config/$X", "rm -rf $X/.config"]) expect([command, named(command)]).toEqual([command, "ask"])
+})
+
+test("other places for the folders count too", () => {
+	const elsewhere = new Kept({ HOME: home, XDG_STATE_HOME: "/state", XDG_CONFIG_HOME: "/config" })
+	for (const path of ["/state/projectile-committing/browser/Cookies", "/config/projectile-committing/setups.json", "~/.local/state/projectile-committing/x"]) expect([path, isKept(path, project(), false, elsewhere), names(`cat ${path}`, project(), elsewhere)]).toEqual([path, true, "deny"])
+})
+
+test("everything else is left alone", () => {
+	for (const command of [
+		"cat setups.json",
+		"rm *.json",
+		"rm -rf *",
+		"rm -rf $DIR/build",
+		"cat $FILE",
+		"cat $DIR/*",
+		'cd "$DIR" && cat README.md && rm -rf build',
+		"ls ~",
+		"ls ~/.config",
+		"cat ~/.config/other/*.json",
+		"find . -name '*.ts' -exec sed -i s/a/b/ {} +",
+		"find ~ -name '*.ts' -exec cat {} +",
+		"find ~ -name Cargo.toml",
+		"rg token ~",
+		"rg token",
+		"grep -rn environ src",
+		"grep environ src/a.ts",
+		"ps aux",
+		"ps -ef",
+		"ps -o pid,etime,command -e",
+		"python3 -c 'import os; print(os.environ)'",
+		"git commit -m 'Keep ~/.config/*/setups.json safe'",
+		"echo '**'",
+		"cp -r src /tmp/x",
+		"ls ~/.local/share/projectile-committing/project",
+		"cat ~/.local/share/projectile-committing/project/*.md",
+		"grep -rn x ~/.local/share/projectile-committing/project",
+		"cd ~/.local/share/projectile-committing/data/opencode/worktree/a1/one && cargo test && cat *.md && find . -name '*.md' -exec cat {} +",
+		"tail -n 50 ~/.local/share/projectile-committing/data/opencode/shell/p1/sh_1.out",
+		"cat ~/.local/share/projectile-committing/data/opencode/tool-output/*",
+		"python3 -c 'open(\"/home/x/.local/share/projectile-committing/project/README.md\")'",
+		"cat $DIR/README.md $DIR/Cookies",
+		"cd ~/.local/share/projectile-committing/project && touch built && rm -rf target",
+		"tar czf x.tgz .",
+	])
+		expect([command, named(command)]).toEqual([command, undefined])
+})
+
+test("a file tool can't reach it either, and a search can't through a folder above", () => {
+	for (const path of ["~/.config/projectile-committing", ".config/../../../.config/direnv/direnv.toml", "../link/projectile-committing/new.json", "/proc/self/environ"]) expect([path, isKept(path, project(), false, kept)]).toEqual([path, true])
+	expect(isKept("../../.local/share", project(), false, kept)).toBe(false)
+	expect(isKept("../../.local/share", project(), true, kept)).toBe(true)
+	expect(isKept(".", project(), true, kept)).toBe(false)
+	// The team works on its own project there.
+	expect(isKept("src/a.ts", join(home, ".local/share/projectile-committing/project"), true, kept)).toBe(false)
+})
+
+test("changing the settings is seen, reading them isn't one", () => {
+	const settings = () => [join(home, "work/lamp/opencode.json"), join(home, "work/lamp/.opencode")]
+	const changed = (command: string) => changes(command, project(), settings())
+	for (const command of ["rm *.json", "sed -i s/a/b/ *.json", "echo > $D/opencode.json", "find . -name '*.json' -delete", "find . -name '*.json' | xargs sed -i s/a/b/", "rm -rf ../lamp", "mkdir .opencode", "F=opencode.json; echo > $F"]) expect([command, changed(command)]).toEqual([command, true])
+	for (const command of ["cat *.json", "rm *.ts", "find . -name '*.ts' -delete", "find . -name '*.json' | xargs cat", "find . -name '*.json' -exec grep x {} +", "jq . $D/a.json", "git add opencode.json"]) expect([command, changed(command)]).toEqual([command, false])
+})
+
+test("thousands of files take no time", () => {
+	const started = performance.now()
+	const files = `rm ${Array.from({ length: 3000 }, (_, index) => `src/file-${index}.ts`).join(" ")}`
+	expect([named(files), changes(files, project(), [join(home, "work/lamp/opencode.json")])]).toEqual([undefined, false])
+	expect(performance.now() - started).toBeLessThan(500)
+})
