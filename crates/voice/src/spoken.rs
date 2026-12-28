@@ -105,7 +105,7 @@ impl Sentences {
             self.kept = true;
         } else if let Some(entry) = entry(trimmed) {
             self.flush(out);
-            self.list.push(entry.to_owned());
+            self.list.push(entry);
             self.long |= self.list.len() > LONG_LIST;
         } else if trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | ' ')) {
             self.flush(out);
@@ -187,35 +187,64 @@ fn is_text(begin: &str) -> bool {
     }
 }
 
-fn entry(line: &str) -> Option<&str> {
-    let rest = match line.chars().next()? {
-        '-' | '*' | '+' | '•' => &line[line.chars().next()?.len_utf8()..],
-        c if c.is_ascii_digit() => line.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')'])?,
-        _ => return None,
-    };
-    let text = rest.strip_prefix(' ')?.trim_start();
-    Some(text.strip_prefix("[ ] ").or(text.strip_prefix("[x] ")).unwrap_or(text))
+/// The text of an entry. A number in front of it is said too, because the user may refer to it.
+fn entry(line: &str) -> Option<String> {
+    let mark = line.chars().next()?;
+    if mark.is_ascii_digit() {
+        let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let number = &line[..line.len() - rest.len()];
+        return Some(format!("{number}, {}", rest.strip_prefix(['.', ')'])?.strip_prefix(' ')?.trim_start()));
+    }
+    let rest = line.strip_prefix(['-', '*', '+', '•'])?;
+    Some(rest.strip_prefix(' ')?.trim_start().to_owned())
 }
 
-/// Where the first sentence ends, when more than white space tells that it does.
+/// Where the first sentence ends, when more than white space tells that it does. Not inside of marks that are still open,
+/// because what they do to the words is only known once they close.
 fn end_of_sentence(text: &str) -> Option<usize> {
-    let (mut code, mut brackets) = (false, 0_i32);
+    let (mut code, mut brackets, mut open) = (false, 0_i32, None);
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
             '`' => code = !code,
+            '*' | '_' | '~' if !code => {
+                let run = text[at..].len() - text[at..].trim_start_matches(c).len();
+                (1..run).for_each(|_| {
+                    chars.next();
+                });
+                let before = text[..at].chars().next_back();
+                let after = text[at + run..].chars().next();
+                let marks = &text[at..at + run];
+                if open == Some(marks) {
+                    open = before.is_some_and(char::is_whitespace).then_some(marks);
+                } else if open.is_none()
+                    && (c != '~' || run == 2)
+                    && !before.is_some_and(char::is_alphanumeric)
+                    && after.is_some_and(|after| !after.is_whitespace())
+                {
+                    open = Some(marks);
+                }
+            }
             '(' | '[' => brackets += 1,
             ')' | ']' => brackets -= 1,
-            '.' | '!' | '?' | '…' | ':' | ';' if !code && brackets <= 0 => {
+            '.' | '!' | '?' | '…' | ':' | ';' if !code && brackets <= 0 && open != Some("~~") => {
                 let mut end = at + c.len_utf8();
                 while let Some((next, closing)) = chars.peek().copied()
-                    && matches!(closing, '.' | '!' | '?' | '"' | '”' | '\'' | '’' | '*' | '_' | ')')
+                    && (matches!(closing, '.' | '!' | '?' | '"' | '”' | '\'' | '’' | ')')
+                        || open.is_some_and(|marks| marks.starts_with(closing)))
                 {
+                    if open.is_some_and(|marks| text[next..].starts_with(marks)) {
+                        end = next + open.take().map_or(0, str::len);
+                        while chars.peek().is_some_and(|(at, _)| *at < end) {
+                            chars.next();
+                        }
+                        continue;
+                    }
                     end = next + closing.len_utf8();
                     chars.next();
                 }
                 let followed = chars.peek().is_some_and(|(_, next)| next.is_whitespace());
-                if followed && !(c == '.' && end == at + 1 && goes_on(&text[..at])) {
+                if open.is_none() && followed && !(c == '.' && end == at + 1 && goes_on(&text[..at])) {
                     return Some(end);
                 }
             }
@@ -236,83 +265,98 @@ fn has_words(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }
 
-/// Text without its Markdown, the way one would read it to someone.
+/// Text without its Markdown. Only what is surely a mark of Markdown goes. Everything else stays for `aloud.rs`, which
+/// finds words for it.
 fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
         if c == '`' {
-            if let Some((code, left)) = after.split_once('`') {
-                out.push_str(&code_in_words(code));
+            let marks = rest.len() - rest.trim_start_matches('`').len();
+            if let Some((code, left)) = rest[marks..].split_once(&rest[..marks]) {
+                out.push_str(code.trim());
+                rest = left;
+                continue;
+            }
+        } else if c == '~' && rest.starts_with("~~") {
+            // Struck out: it doesn't count any more, so all of it goes.
+            if let Some((_, left)) = rest[2..].split_once("~~") {
                 rest = left;
                 continue;
             }
         } else if c == '!'
             && after.starts_with('[')
-            && let Some((_, _, left)) = link(after)
-        {
-            rest = left;
-            continue;
-        } else if c == '['
-            && let Some((label, _, left)) = link(rest)
+            && let Some((label, left)) = link(after)
         {
             out.push_str(&plain(label));
             rest = left;
             continue;
-        } else if c == '<' && after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
-            if let Some((_, left)) = after.split_once('>') {
-                rest = left;
-                continue;
-            }
-        } else if (rest.starts_with("https://") || rest.starts_with("http://")) && !out.ends_with(char::is_alphanumeric)
+        } else if c == '['
+            && let Some((label, left)) = link(rest)
         {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let address = rest[..end].trim_end_matches(['.', ',', ')', ';', ':', '!', '?']);
-            let host = address.split("//").nth(1).unwrap_or_default().split('/').next().unwrap_or_default();
-            out.push_str(host.trim_start_matches("www."));
-            rest = &rest[address.len()..];
+            out.push_str(&plain(label));
+            rest = left;
+            continue;
+        } else if c == '<'
+            && let Some(left) = tag(rest)
+        {
+            out.push(' ');
+            rest = left;
+            continue;
+        } else if matches!(c, '*' | '_')
+            && let Some((inside, left)) = emphasis(rest, out.chars().next_back())
+        {
+            out.push_str(&plain(inside));
+            rest = left;
             continue;
         }
-        let inside_word = out.ends_with(char::is_alphanumeric) && after.starts_with(char::is_alphanumeric);
-        match c {
-            '*' | '`' | '~' | '|' => {}
-            '_' if inside_word => out.push(' '),
-            '_' => {}
-            // Pictures and marks have no sound.
-            c if is_picture(c) => {}
-            c => out.push(c),
-        }
+        out.push(c);
         rest = after;
     }
-    let words: Vec<String> = out.split_whitespace().map(path_in_words).collect();
-    words.join(" ")
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `[label](address)`, and what follows.
-fn link(text: &str) -> Option<(&str, &str, &str)> {
+fn link(text: &str) -> Option<(&str, &str)> {
     let (label, rest) = text.strip_prefix('[')?.split_once("](")?;
-    let (address, rest) = rest.split_once(')')?;
-    Some((label, address, rest))
+    let (_, rest) = rest.split_once(')')?;
+    Some((label, rest))
 }
 
-/// `Store::used_up()` becomes "Store used up".
-fn code_in_words(code: &str) -> String {
-    path_in_words(code).replace("::", " ").replace("()", "").replace(['_', '{', '}', '<', '>', '"', '$'], " ")
-}
-
-/// Of a path only its last part is said.
-fn path_in_words(word: &str) -> String {
-    let parts: Vec<&str> = word.trim_end_matches('/').split('/').collect();
-    let is_path = parts.len() > 2 || (parts.len() == 2 && (parts[0].is_empty() || parts[1].contains('.')));
-    if !is_path || word.contains(' ') {
-        return word.to_owned();
+/// `*this*`, `**this**` and `_this_`, and what follows. The marks have to stand at the edges of words: in `2*3*4` they
+/// are signs.
+fn emphasis(text: &str, before: Option<char>) -> Option<(&str, &str)> {
+    let mark = text.chars().next()?;
+    let count = text.len() - text.trim_start_matches(mark).len();
+    if count > 3 || before.is_some_and(char::is_alphanumeric) {
+        return None;
     }
-    parts.last().copied().unwrap_or(word).to_owned()
+    let (marks, inside) = text.split_at(count);
+    if inside.starts_with(char::is_whitespace) {
+        return None;
+    }
+    inside.match_indices(marks).find_map(|(at, _)| {
+        let (inside, left) = (&inside[..at], &inside[at + count..]);
+        let closes = !inside.is_empty()
+            && !inside.ends_with(|c: char| c.is_whitespace() || c == mark)
+            && !left.starts_with(|c: char| c.is_alphanumeric() || c == mark);
+        closes.then_some((inside, left))
+    })
 }
 
-fn is_picture(c: char) -> bool {
-    matches!(u32::from(c), 0x2190..=0x21FF | 0x2300..=0x23FF | 0x2500..=0x27BF | 0x2B00..=0x2BFF | 0xFE00..=0xFE0F | 0x200D | 0x1F000..=0x1FAFF)
+const TAGS: &[&str] = &[
+    "a", "b", "br", "code", "details", "div", "em", "hr", "i", "img", "kbd", "li", "ol", "p", "pre", "small", "span",
+    "strong", "sub", "summary", "sup", "u", "ul",
+];
+
+/// What follows a tag of HTML. `<b and c>` is none.
+fn tag(text: &str) -> Option<&str> {
+    let (inside, left) = text.strip_prefix('<')?.split_once('>')?;
+    let inside = inside.strip_prefix('/').unwrap_or(inside).trim_end_matches('/').trim_end();
+    let (name, more) = inside.split_once(' ').unwrap_or((inside, ""));
+    let known = TAGS.contains(&name.to_ascii_lowercase().as_str());
+    (known && more.split_whitespace().all(|one| one.contains("=\"") || one.ends_with('"'))).then_some(left)
 }
 
 #[cfg(test)]
@@ -336,7 +380,7 @@ mod tests {
             all(ANSWER),
             [
                 "I found it.",
-                "The timeout in lib.rs was too short, e.g. for a slow disk.",
+                "The timeout in crates/voice/src/lib.rs was too short, e.g. for a slow disk.",
                 "Here is the change:",
                 "All tests pass now.",
                 "Shall I open a pull request?"
@@ -386,9 +430,5 @@ mod tests {
         let mut sentences = Sentences::default();
         assert!(sentences.write("```\nls\n```\n").is_empty() && sentences.end().is_empty());
         assert!(sentences.only_on_screen());
-        assert_eq!(
-            all("Look 🎉 at https://www.example.com/a/b?c=d, and `Store::used_up()`."),
-            ["Look at example.com, and Store used up."]
-        );
     }
 }

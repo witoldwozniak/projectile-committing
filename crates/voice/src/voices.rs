@@ -5,9 +5,9 @@ use std::path::Path;
 use sonora_common_audio::push_sinc_resampler::PushSincResampler;
 
 use crate::ears::Runtime;
-use crate::polish;
 use crate::store::{Catalog, Entry, Speaks, Store};
 use crate::talk::{FRAMES, SPEAKS, SPOKEN_FRAME};
+use crate::{aloud, polish};
 
 mod llama;
 mod phonon;
@@ -26,7 +26,7 @@ pub struct Voice {
     model: Box<dyn Model>,
     /// English words have to be written the Polish way.
     respell: bool,
-    polish: bool,
+    language: String,
 }
 
 impl Voice {
@@ -52,16 +52,15 @@ impl Voice {
         let mut model = model;
         // The first words take longer than all others, so they are said to nobody.
         model.speak("Test.", &mut |_| true)?;
-        let polish = entry.language == "pl";
-        Ok(Voice { model, respell: polish && !entry.knows_english, polish })
+        Ok(Voice { model, respell: !entry.knows_english, language: entry.language.clone() })
     }
 
     /// Says a sentence. The sound comes at [`SPEAKS`].
     pub fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
-        let text = match (self.polish, self.respell) {
-            (true, respell) => polish::prepare(text, respell),
-            (false, _) => text.to_owned(),
-        };
+        let mut text = aloud::say(text, &self.language);
+        if self.language == "pl" {
+            text = polish::prepare(&text, self.respell);
+        }
         let mut speed = Resampler::new(self.model.rate());
         let mut wanted = true;
         self.model.speak(&text, &mut |sound| {

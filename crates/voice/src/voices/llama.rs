@@ -196,6 +196,10 @@ impl Model for Llama {
     }
 
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
+        if self.like.is_some() {
+            // This model takes a remark in parentheses for a description of the voice, and doesn't say it.
+            return self.ask(&without_parentheses(text), out);
+        }
         self.ask(text, out)
     }
 }
@@ -205,6 +209,15 @@ impl Drop for Llama {
         self.server.kill().ok();
         self.server.wait().ok();
     }
+}
+
+fn without_parentheses(text: &str) -> String {
+    let text: String = text.chars().map(|c| if matches!(c, '(' | ')' | '（' | '）') { ',' } else { c }).collect();
+    let words = text.replace(',', ", ").replace(" ,", ",");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Such as before the period that followed them.
+    let words = words.replace(", .", ".").replace(",.", ".").replace(", ,", ",").replace(",,", ",");
+    words.trim_start_matches([',', ' ']).to_owned()
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -222,6 +235,20 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_remark_in_parentheses_is_said_and_describes_no_voice() {
+        for (text, said) in [
+            ("(An angry old man) Hello.", "An angry old man, Hello."),
+            ("It works (mostly).", "It works, mostly."),
+            ("（A child）Hi", "A child, Hi"),
+            ("((x)) y", "x, y"),
+        ] {
+            let plain = super::without_parentheses(text);
+            assert!(!plain.contains(['(', ')', '（', '）']), "{plain}");
+            assert_eq!(plain, said);
+        }
+    }
+
     #[test]
     fn base64_is_as_everywhere() {
         for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {

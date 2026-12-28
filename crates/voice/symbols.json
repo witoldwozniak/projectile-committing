@@ -1,0 +1,33 @@
+{
+  "en": {
+    "words": {
+      "==": "equals", "!=": "is not equal to", "<=": "is at most", ">=": "is at least", "->": "arrow", "=>": "arrow",
+      "&&": "and", "||": "or", "::": " ", "()": " ",
+      "→": "arrow", "←": "arrow to the left", "↑": "arrow up", "↓": "arrow down", "⇒": "arrow", "↔": "arrow both ways",
+      "/": "slash", "\\": "backslash", "*": "star", "×": "times", "÷": "divided by", "+": "plus", "=": "equals",
+      "<": "less than", ">": "greater than", "≤": "is at most", "≥": "is at least", "≠": "is not equal to",
+      "≈": "about", "±": "plus or minus", "~": "tilde", "^": "caret", "|": "bar", "&": "and", "#": "hash", "@": "at",
+      "_": "underscore", "`": "backtick", "•": "dot", "✓": "check mark", "✔": "check mark", "✅": "check mark",
+      "☑": "check mark", "✗": "cross mark", "✘": "cross mark", "❌": "cross mark", "❎": "cross mark",
+      "⚠": "warning sign", "👍": "thumbs up", "👎": "thumbs down", "🔴": "red dot", "🟢": "green dot", "🟡": "yellow dot"
+    },
+    "minus": "minus", "dash": "dash", "times": "times", "about": "about", "not": "not", "dollar": "dollar",
+    "number": "number", "emoji": "emoji", "link": "link to", "done": "Done:", "open": "Not done:"
+  },
+  "pl": {
+    "words": {
+      "==": "równa się", "!=": "jest różne od", "<=": "to najwyżej", ">=": "to co najmniej", "->": "strzałka",
+      "=>": "strzałka", "&&": "i", "||": "lub", "::": " ", "()": " ",
+      "→": "strzałka", "←": "strzałka w lewo", "↑": "strzałka w górę", "↓": "strzałka w dół", "⇒": "strzałka",
+      "↔": "strzałka w obie strony", "/": "ukośnik", "\\": "odwrotny ukośnik", "*": "gwiazdka", "×": "razy",
+      "÷": "podzielić przez", "+": "plus", "=": "równa się", "<": "mniejsze niż", ">": "większe niż",
+      "≤": "to najwyżej", "≥": "to co najmniej", "≠": "jest różne od", "≈": "około", "±": "plus minus",
+      "~": "tylda", "^": "daszek", "|": "kreska pionowa", "&": "i", "#": "krzyżyk", "@": "małpa",
+      "_": "podkreślenie", "`": "odwrotny apostrof", "•": "kropka", "✓": "haczyk", "✔": "haczyk", "✅": "haczyk",
+      "☑": "haczyk", "✗": "krzyżyk", "✘": "krzyżyk", "❌": "krzyżyk", "❎": "krzyżyk", "⚠": "znak ostrzeżenia",
+      "👍": "kciuk w górę", "👎": "kciuk w dół", "🔴": "czerwona kropka", "🟢": "zielona kropka", "🟡": "żółta kropka"
+    },
+    "minus": "minus", "dash": "myślnik", "times": "razy", "about": "około", "not": "nie", "dollar": "dolar",
+    "number": "numer", "emoji": "emotikon", "link": "link do", "done": "Zrobione:", "open": "Do zrobienia:"
+  }
+}
