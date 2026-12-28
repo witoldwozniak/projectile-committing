@@ -8,7 +8,7 @@ use crate::{Beside, Host, Insert, Place};
 /// A window without a server, for the scenes and tests of a part. It knows what a recording says, and writes down what
 /// the part asks for instead of doing it. `part` is the part's own state, which its trait hands out:
 ///
-/// ```ignore
+/// ```text
 /// impl ConversationHost for Stage<conversation::State> { … }
 /// ```
 pub struct Stage<T> {

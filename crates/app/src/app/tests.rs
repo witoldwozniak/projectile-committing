@@ -450,7 +450,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(app.dock_pending(&app.here()).len(), 1);
+    assert_eq!(app.dock_pending(app.here()).len(), 1);
 }
 
 #[test]

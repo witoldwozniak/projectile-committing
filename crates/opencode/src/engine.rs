@@ -1044,8 +1044,8 @@ fn difference(session: &str, before: &Message, now: &Message) -> Vec<Update> {
     }
     let whole = || vec![Update::Message { session: session.to_owned(), message: Box::new(now.clone()) }];
     let (Message::Reply(old), Message::Reply(new)) = (before, now) else { return whole() };
-    let apart_from_parts = types::Reply { parts: old.parts.clone(), ..new.clone() };
-    if apart_from_parts != *old || new.parts.len() < old.parts.len() {
+    let apart_from_parts = types::Reply { parts: old.parts.clone(), ..(**new).clone() };
+    if apart_from_parts != **old || new.parts.len() < old.parts.len() {
         return whole();
     }
     let (session, message) = (|| session.to_owned(), || new.id.clone());

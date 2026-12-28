@@ -9,7 +9,7 @@ use crate::{ModelChoice, Time};
 pub enum Message {
     User(UserMessage),
     /// One step of the model. A run with tools has several in a row, and together they are one turn.
-    Reply(Reply),
+    Reply(Box<Reply>),
     /// Something happened that nobody said.
     Notice(Notice),
     Compaction(Compaction),

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by [0003](0003-own-chat-view.md)
 date: 2026-12-23
 decision-makers: the maintainer
 ---

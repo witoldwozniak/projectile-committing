@@ -371,7 +371,7 @@ mod tests {
     use crate::Reply;
 
     fn reply(parts: Vec<Part>) -> Update {
-        let message = Box::new(Message::Reply(Reply { id: "m".into(), parts, ..Reply::default() }));
+        let message = Box::new(Message::Reply(Box::new(Reply { id: "m".into(), parts, ..Reply::default() })));
         Update::Message { session: "s".into(), message }
     }
 

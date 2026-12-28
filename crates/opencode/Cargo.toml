@@ -14,6 +14,8 @@ types.workspace = true
 [features]
 # Lets the window's own tests say what the server answers (`testing`).
 testing = []
+# Runs the tests against a real OpenCode server (tests/live.rs), which needs `bun` and `bun install` in team/.
+live = ["testing"]
 
 [dev-dependencies]
 opencode = { workspace = true, features = ["testing"] }
@@ -24,4 +26,4 @@ required-features = ["testing"]
 
 [[test]]
 name = "live"
-required-features = ["testing"]
+required-features = ["live"]

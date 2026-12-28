@@ -1,7 +1,7 @@
 # Projectile Committing
 
 A desktop app for working with coding agents, without lock-in to one AI vendor. A swarm of agents is building it from
-[one plan](docs/plan.md). The program still calls itself *Command center* until the first part of that plan is done.
+[one plan](docs/plan.md).
 
 What is here today is a desktop window for working with agents on an [OpenCode](https://github.com/anomalyco/opencode) server, drawn with
 [Rune](https://github.com/anomalyco/rune). Experimental: expect it to break. This project is not made by
@@ -43,7 +43,7 @@ running OpenCode server.
 ```sh
 cargo run -- ~/some/project         # the start screen, with this project in the taskbar
 cargo run -- --new ~/some/project   # a new conversation in this project
-cargo install --path . --locked     # installs the `command-center` command
+cargo install --path crates/app --locked   # installs the `projectile-committing` command
 ```
 
 The first build compiles OpenCode's shared code and Rune, which takes several minutes. After that, a change to this
@@ -71,7 +71,7 @@ plugin's folder in the server's `opencode.json`:
 
 `panes` is the most a canvas may hold. Without the plugin everything else works, and the canvas says what is missing.
 
-`command-center --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
+`projectile-committing --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
 
 ## Known limits
 
@@ -94,27 +94,32 @@ plugin's folder in the server's `opencode.json`:
 ## Work on it
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --features opencode/live --locked -- -D warnings
+cargo test --workspace --locked
+cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
+cd team && bun run check
 ```
 
-| File | What it holds |
+| Folder | What it holds |
 |---|---|
-| `src/launch.rs` | Command line, finding the server, what the window opens on |
-| `src/app.rs` | Everything the window shows: which page is open, the lists from the server and its events |
-| `src/chat.rs` | One conversation: what arrives from the server and what goes back |
-| `src/projects.rs`, `src/sessions.rs`, `src/runs.rs` | The projects, their conversations, and which of those are working |
-| `src/flights.rs` | What was asked of the server and isn't answered yet, so nothing is asked twice at once |
-| `src/requests.rs` | One list of waiting approvals and questions, from events and lists in any order |
-| `src/family.rs` | Which threads belong to which conversation |
-| `src/view.rs`, `src/start.rs`, `src/threads.rs` | The taskbar and shared parts, the start screen, the heading with its thread list |
-| `src/canvas.rs` | Every canvas the window heard of, and what it asks of the canvas plugin in `team/config/canvas/` |
-| `src/files.rs` | What OpenCode's file viewer asks of this app, and where links may lead |
-| `src/panes.rs` | Draws the canvas |
-| `src/catalog.rs` | The agents, models and efforts on offer |
-| `src/hosts.rs` | What OpenCode's shared views ask of this app |
-| `src/notice.rs` | The window that only shows a message |
+| `crates/` | The app, with a crate for each part. [crates/README.md](crates/README.md) says how they fit together and whose they are |
+| `format/` | How the window, the tools of agents and the tracker talk to each other, with [examples](format/README.md) that all sides test against |
+| `team/` | The [team](team/README.md) of agents, the start script and the canvas's plugin |
+| `dev/` | A [stand-in for a model](dev/README.md), which does what a script says |
+| `docs/` | The plan and the decisions |
 
-A debug build can draw itself without a screen, which is how to check a change to the interface from a terminal:
+Every part has scenes, which are pictures of it drawn from recorded conversations, without a server:
+
+```sh
+cargo run -p gallery                                # lists them
+cargo run -p gallery -- look                        # opens one: all colors, corners and styles of text
+cargo run -p gallery -- look --snap look.png        # draws it to a file, also without a screen
+cargo run -p gallery -- --all pictures/             # draws all of them
+```
+
+A debug build of the app can draw itself without a screen too. This is how to check a change to the interface from a
+terminal, against a running server:
 
 ```sh
 cargo run -- --script steps.json --realtime --at 6 --snap window.png ~/some/project
@@ -131,13 +136,15 @@ Both are unstable, so `Cargo.toml` pins each to one commit: those of an OpenCode
 every day. The commits between releases can hold a Rune that crashes. To move:
 
 1. Pick the commit of an [OpenCode release](https://github.com/anomalyco/opencode/releases) tagged `v<version>`, such
-   as `v2.6.7`, and set it as `rev` for every OpenCode crate. Tags with another beginning, such as `cli-rs-`, don't ship
+   as `v2.6.7`, and set it as `rev` for every OpenCode crate in
+   `Cargo.toml`. Tags with another beginning, such as `cli-rs-`, don't ship
    the desktop app.
 2. Set Rune's `rev` to the one in that commit's `packages/desktop/Cargo.toml`.
 3. Replace `Cargo.lock` with that commit's `packages/desktop/Cargo.lock` and run `cargo build`, which trims it. A lock
    file made from nothing can pick library versions that OpenCode doesn't build with.
 4. Copy the toolchain version from its `rust-toolchain.toml`.
-5. Fix what no longer compiles, then try a message, an approval and a question against a live server.
+5. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
+   ([crates/opencode/README.md](crates/opencode/README.md)). The version in `team/package.json` has to be the same.
 6. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
    Pictures drawn without a screen don't show every crash.
 

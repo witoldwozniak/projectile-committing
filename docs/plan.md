@@ -75,7 +75,7 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 
 ## Decisions
 
-- **Our own chat view, laid out like Discord,** in place of OpenCode's. The app should not look and work like OpenCode Desktop, and the view should not depend on what runs the agents. It replaces [decision 0001](decisions/0001-own-app-with-opencodes-chat-view.md) and is the most work in the plan. Easy to undo, because conversations stay on the server.
+- **Our own chat view, laid out like Discord,** in place of OpenCode's. The app should not look and work like OpenCode Desktop, and the view should not depend on what runs the agents. [Decision 0003](decisions/0003-own-chat-view.md) has the reasons. It is the most work in the plan. Easy to undo, because conversations stay on the server.
 - **OpenCode Server runs the agents.** The window knows only our own types for conversations, messages, steps, requests and models, and one part translates them. Hard to undo: it is the contract between all parts.
 - **The window is Rust with [Rune](https://github.com/anomalyco/rune), small programs are [Blood](https://github.com/anomalyco/blood).** Rune is a Rust framework.
 - **The tracker is a program of its own, written in Blood** ([decision 0002](decisions/0002-work-tracker-as-its-own-program.md)). Rust with SQLite itself was the other choice: more proven, but with less use of Blood. What follows from Blood: the tracker and the window share a written format and not code; its database runs with `synchronous = FULL`, because Blood's SQL package can otherwise lose the last commits in a power cut; and another program restarts it, because some errors in Blood end the whole process. Hard to undo, because the window and the agents' tools depend on it.
@@ -86,16 +86,16 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 
 ### The code this starts from
 
-- 5,837 lines of Rust, and TypeScript for the agent team. In a cloud machine with 4 cores and 15 GB of memory the first test build took 514 s and at most 5.1 GB, and all 106 Rust tests passed.
-- Its chat, text box, approvals, file viewer, pickers and icons are OpenCode Desktop's own crates, and 16 of its 19 source files name one of them.
+- A Cargo workspace with a crate for each part, and TypeScript for the agent team. Which file belongs to whom, and how the crates fit together, is in [crates/README.md](../crates/README.md). On a cloud machine with 4 cores and 15 GB of memory the first build takes about nine minutes and 5 GB.
+- The chat, text box, approvals, file viewer, pickers and icons in the window are still OpenCode Desktop's own crates. Which of our crates uses which, and until when, is in `crates/opencode-crates.json`.
 - No real model is known to have finished a task with the team in `team/`.
 - `untilQuiet()` in `team/start.ts` looks for running commands only in the team's own folder. Once the window can start conversations in other folders on that server, it has to ask for each.
-- The canvas relies on two details inside OpenCode's file viewer: the names of its rows (`aim_files` in `src/files.rs`) and how it names open files.
+- The canvas relies on two details inside OpenCode's file viewer: the names of its rows (`aim_files` in `crates/app/src/parts/display/files.rs`) and how it names open files.
 - OpenCode and Rune change daily. Pin only the pair of an OpenCode release: a Rune between releases has crashed.
 
 ### What OpenCode's client already offers
 
-`opencode-kit`, the part of OpenCode that talks to the server, is separate from its views. The existing app uses it. At `e78283a2` its `client/wire.rs` and `client.rs` cover:
+`opencode-kit`, the part of OpenCode that talks to the server, is separate from its views. The adapter uses it. At `e78283a2` its `client/wire.rs` and `client.rs` cover:
 
 - starting a session with a chosen agent and model, and in a new Git worktree;
 - sending a message now or into a queue, and moving it between the two;
@@ -138,7 +138,7 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 ### Rules
 
 - `Cargo.toml` of the workspace, `Cargo.lock` and `check.yml` are changed by the coordinator when it merges. A builder writes what it needs in its pull request.
-- Shared types live in one crate that belongs to the "Foundation" part. A builder who needs a change there asks the coordinator, who has it made in a pull request of its own that every branch then takes in.
+- Shared types live in `crates/types`, and nobody but the coordinator has them changed. A builder who needs a change there asks the coordinator, who has it made in a pull request of its own that every branch then takes in.
 - OpenCode and Rune stay at the pinned release until every part is merged.
 - A part is merged when its check passes, `check.yml` is green and the reviewer approves. After three rounds without approval the coordinator decides, and asks the user only if the plan doesn't answer it.
 - Each part brings its own scene: a picture drawn without a screen from recorded conversations. The reviewer looks at it.
@@ -202,7 +202,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
 - Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, and survive a server restart.
 - Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
-- Pointers: `opencode-kit`'s `client/wire.rs`, `src/runs.rs`, `src/requests.rs`, `src/flights.rs`, `team/config/test-server.ts`.
+- Pointers: `opencode-kit`'s `client/wire.rs`; `crates/types/src/agents.rs` for the interface; `crates/opencode/README.md` for what is still refused; `crates/opencode/tests/live.rs`.
 - Carries out: OpenCode Server runs the agents.
 - Order: after Foundation.
 - Open questions: none. What the server can't do is reported as "not supported", never hidden.
@@ -222,7 +222,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: the text box is OpenCode Desktop's, and has no attachments, mentions or commands.
 - Check: scenes and input tests for live Markdown, chips for files, threads and models, `/` commands and skills, attachments, queue or send now, putting a draft aside, recalling earlier messages, and picking the model, effort and permission mode. With a stand-in for Hex, words appear while the user speaks and stay in the text box to be edited; without Hex running, the microphone says so.
 - Scope: dictation goes through Hex and OpenCode's `hex-client` crate behind a wrapper. No suggested next message.
-- Pointers: `rune-kit`'s `TextArea`; `src/chat.rs` for drafts; T3 Code's `docs/user/composer.md` and `docs/user/permission-modes.md`.
+- Pointers: `rune-kit`'s `TextArea`; `crates/text-box/src/draft.rs` for drafts; T3 Code's `docs/user/composer.md` and `docs/user/permission-modes.md`.
 - Carries out: whose chat view the app uses.
 - Order: after Foundation.
 - Open questions: none. Keys follow T3 Code unless Linux uses them for something else.
@@ -232,7 +232,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: approvals and questions are drawn by OpenCode Desktop's code.
 - Check: scenes for an approval, a question with one and with several answers, and two that wait at once; the existing test that a click right after an approval appears is ignored still passes.
 - Scope: in the conversation and in its threads. The home screen only links to them.
-- Pointers: `src/hosts.rs`, `src/family.rs`. `src/requests.rs`, which keeps the list of what waits, belongs to the adapter.
+- Pointers: `crates/app/src/parts/approvals.rs`, `crates/types/src/family.rs`. `crates/opencode/src/requests.rs`, which keeps the list of what waits, belongs to the adapter.
 - Carries out: work never waits for the user, except where a permission mode says so.
 - Order: after Foundation.
 - Open questions: none.
@@ -242,7 +242,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
 - Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the settings page.
-- Pointers: `src/start.rs`, `src/threads.rs`, `src/view.rs`, `src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
+- Pointers: `crates/app/src/parts/projects/`, `crates/types/src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
 - Open questions: none.
@@ -252,7 +252,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: the canvas shows files with OpenCode Desktop's viewer. It has no tabs, changes, terminal, browser or chat, and nothing can be written in it.
 - Check: scenes for tabs, a split, the same split in a window that is too narrow, code, Markdown, a table, a picture, a tree of files, changes in the code, a terminal, a web page and the place for a thread's chat. Tests that an agent can open each kind of thing, a thread included, that an agent can't replace a pane the user types in, that comments on lines arrive in the text box as one message, and that a page an agent wrote can't reach files or sign-ins. One file changed by the user and an agent at the same moment keeps both changes or asks.
 - Scope: the frame, and everything in the list except the seven editors. First of all, a web page in the browser pane on Wayland, with typing, copy and paste and resizing. Web pages use OpenCode's `browser-pane` crate and the terminal its `terminal` crate, each behind a wrapper: this part's two lasting entries on the list of OpenCode crates. It also builds the one way in which the user and an agent edit the same file.
-- Pointers: `src/canvas.rs`, `src/panes.rs`, `src/files.rs`, `team/config/canvas/`; OpenCode's `browser-pane` crate.
+- Pointers: `crates/display/src/canvas.rs`, `crates/app/src/parts/display/`, `team/config/canvas/`, `format/README.md`; OpenCode's `browser-pane` crate.
 - Carries out: what the display shows.
 - Order: after Foundation.
 - Open questions: none.
@@ -282,7 +282,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Problem: there is no place for issues, tasks and reports that outlives a conversation.
 - Check: tests create, change, order and list projects, issues, tasks, reports, reactions, reply threads, bookmarks and reminders through its interface and through its tools for agents; a second storage used only in tests passes the same tests, which proves that the interface doesn't depend on ours; a backup taken with the original SQLite's own backup command during a write opens cleanly and passes its integrity check; after the program is killed during a write, nothing that was confirmed is missing.
 - Scope: our own storage only. GitHub Issues and Linear come later behind the same interface. Agents reach it with MCP over HTTP, one tracker for all projects. Blood's `mcp` package only speaks over standard input and output, so this part adds HTTP to it with Blood's `http` package. A tool call has to show which agent makes it, and one that doesn't is refused.
-- Pointers: `docs/decisions/0002-work-tracker-as-its-own-program.md`; "What the tracker holds"; Blood's packages `http`, `mcp`, `sql` and `bsqlite`, at Blood 0.0.25.
+- Pointers: `format/README.md` for the calls, the events, the sign-in and the tools; `docs/decisions/0002-work-tracker-as-its-own-program.md`; "What the tracker holds"; Blood's packages `http`, `mcp`, `sql` and `bsqlite`, at Blood 0.0.25.
 - Adds a job to `check.yml` that installs Blood and runs its tests.
 - Carries out: where issues and reports live.
 - Order: after Foundation.

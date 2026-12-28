@@ -136,9 +136,9 @@ pub fn message(message: &theirs::Message) -> Message {
             text: text.to_string(),
             files: theirs::user_files(id).iter().map(attachment).collect(),
         }),
-        theirs::Message::Assistant(assistant) => Message::Reply(reply(assistant)),
+        theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant))),
         // A command that a person ran, as the step that it is.
-        theirs::Message::Note { id, step, .. } => Message::Reply(Reply { id: id.clone(), ..reply(step) }),
+        theirs::Message::Note { id, step, .. } => Message::Reply(Box::new(Reply { id: id.clone(), ..reply(step) })),
         theirs::Message::Compaction(compaction) => Message::Compaction(Compaction {
             id: compaction.id.clone(),
             created: compaction.created,

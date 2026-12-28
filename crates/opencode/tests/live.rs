@@ -1,5 +1,5 @@
 //! The adapter against a real OpenCode server with the stand-in model. They need `bun` and `bun install` in `team/`:
-//! `cargo test -p opencode --features testing --test live`.
+//! `cargo test -p opencode --features live --test live`.
 
 use opencode::testing::live::Live;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ fn start(script: &Value) -> Live {
 fn replies<'a>(live: &'a Live, session: &str) -> Vec<&'a Reply> {
     let messages = live.store.talk(session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
     let replies = messages.iter().filter_map(|message| match message {
-        Message::Reply(reply) => Some(reply),
+        Message::Reply(reply) => Some(&**reply),
         _ => None,
     });
     replies.collect()

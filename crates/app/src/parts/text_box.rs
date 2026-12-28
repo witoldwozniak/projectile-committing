@@ -122,7 +122,7 @@ fn drop_settled_picks(s: &mut App) {
     let pickers = &s.text_box.pickers;
     let settled = |session: &&String| {
         let runs = s.store.session(session).map(running);
-        let picked = pickers.selections.get(*session).map(|pick| s.with_inherited(pick.clone()));
+        let picked = pickers.selections.get(session).map(|pick| s.with_inherited(pick.clone()));
         runs.zip(picked).is_some_and(|(now, pick)| now.agent == pick.agent && same_model(&now.model, &pick.model))
     };
     let opened = s.text_box.state.drafts().map(|draft| &draft.session);

@@ -91,7 +91,7 @@ impl Asked {
         opencode.write(Write::Cancel { session: String::new(), item: String::new() });
         let (session, method) = (END.to_owned(), String::new());
         let question = Question { ticket: Ticket(0), session, directory: String::new(), method, input: json!({}) };
-        opencode.link().display.send(question).ok().expect("the queue stopped");
+        opencode.link().display.send(question).expect("the queue stopped");
         let mut ends = 0;
         let mut all = Vec::new();
         while ends < 3 {

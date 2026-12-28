@@ -31,6 +31,6 @@ impl Opencode {
 
     /// Every event since the last call, for OpenCode's file viewer. They are kept from the first call on.
     pub fn raw_events(&mut self) -> Vec<(String, Value)> {
-        self.events.get_or_insert_default().drain(..).collect()
+        std::mem::take(self.events.get_or_insert_default())
     }
 }

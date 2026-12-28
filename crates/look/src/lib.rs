@@ -122,31 +122,31 @@ impl Look {
     /// The look the app has by default.
     pub fn dark() -> Look {
         Look {
-            side: Color::srgb(0x12_12_14),
-            chat: Color::srgb(0x1a_1a_1e),
-            selected: Color::srgb(0x2c_2c_30),
-            raised: Color::srgb(0x22_23_27),
-            line: Color::srgb(0x28_28_2d),
+            side: Color::srgb(0x121214),
+            chat: Color::srgb(0x1a1a1e),
+            selected: Color::srgb(0x2c2c30),
+            raised: Color::srgb(0x222327),
+            line: Color::srgb(0x28282d),
             hover: Color::WHITE.alpha(0.035),
-            sunken: Color::srgb(0x13_14_16),
-            text: Color::srgb(0xdf_e0_e3),
-            muted: Color::srgb(0x94_97_9f),
+            sunken: Color::srgb(0x131416),
+            text: Color::srgb(0xdfe0e3),
+            muted: Color::srgb(0x94979f),
             on_fill: Color::WHITE,
-            accent: Color::srgb(0x58_65_a8),
-            link: Color::srgb(0x5a_a7_f0),
-            waits: Color::srgb(0xf0_b2_32),
-            done: Color::srgb(0x4f_b4_77),
-            failed: Color::srgb(0xe5_5b_60),
-            news: Color::srgb(0xd8_39_3f),
+            accent: Color::srgb(0x5865a8),
+            link: Color::srgb(0x5aa7f0),
+            waits: Color::srgb(0xf0b232),
+            done: Color::srgb(0x4fb477),
+            failed: Color::srgb(0xe55b60),
+            news: Color::srgb(0xd8393f),
             tints: [
-                (0x5b_67_c7, 0x8d_9b_f0),
-                (0x4c_8a_5c, 0x6c_c3_86),
-                (0xa9_55_7b, 0xe0_7f_a8),
-                (0x6f_62_b8, 0xa8_9b_ec),
-                (0x3d_82_ae, 0x6c_b8_e6),
-                (0x96_71_3a, 0xd9_ae_68),
-                (0x3f_87_86, 0x68_c4_c2),
-                (0xa8_5c_48, 0xe7_94_7d),
+                (0x5b67c7, 0x8d9bf0),
+                (0x4c8a5c, 0x6cc386),
+                (0xa9557b, 0xe07fa8),
+                (0x6f62b8, 0xa89bec),
+                (0x3d82ae, 0x6cb8e6),
+                (0x96713a, 0xd9ae68),
+                (0x3f8786, 0x68c4c2),
+                (0xa85c48, 0xe7947d),
             ]
             .map(|(fill, name)| Tint { fill: Color::srgb(fill), name: Color::srgb(name) }),
         }
@@ -156,16 +156,16 @@ impl Look {
     pub fn lighter() -> Look {
         let dark = Look::dark();
         Look {
-            side: Color::srgb(0x2c_2d_31),
-            chat: Color::srgb(0x32_33_39),
-            selected: Color::srgb(0x41_42_48),
-            raised: Color::srgb(0x39_3a_40),
-            line: Color::srgb(0x3c_3d_43),
-            sunken: Color::srgb(0x2a_2b_2f),
-            text: Color::srgb(0xe6_e7_ea),
-            muted: Color::srgb(0xa9_ac_b4),
-            link: Color::srgb(0x70_b6_f6),
-            done: Color::srgb(0x5f_c4_87),
+            side: Color::srgb(0x2c2d31),
+            chat: Color::srgb(0x323339),
+            selected: Color::srgb(0x414248),
+            raised: Color::srgb(0x393a40),
+            line: Color::srgb(0x3c3d43),
+            sunken: Color::srgb(0x2a2b2f),
+            text: Color::srgb(0xe6e7ea),
+            muted: Color::srgb(0xa9acb4),
+            link: Color::srgb(0x70b6f6),
+            done: Color::srgb(0x5fc487),
             tints: dark.tints.map(|tint| Tint { name: tint.name.mix(Color::WHITE, 0.15), ..tint }),
             ..dark
         }
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn contrast_is_measured_as_wcag_does() {
         assert!((contrast(Color::WHITE, Color::BLACK) - 21.0).abs() < 0.01);
-        assert!((contrast(Color::srgb(0x77_77_77), Color::WHITE) - 4.48).abs() < 0.01);
+        assert!((contrast(Color::srgb(0x777777), Color::WHITE) - 4.48).abs() < 0.01);
     }
 
     #[test]
