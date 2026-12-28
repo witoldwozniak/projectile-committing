@@ -10,6 +10,11 @@ pub struct Web;
 
 impl Web {
     pub fn allow(&mut self, _: &str, _: &str) {}
+
+    /// Never here, so links open in the user's own browser.
+    pub fn works(&self) -> bool {
+        false
+    }
 }
 
 /// What the user typed as the address of a page.

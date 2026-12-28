@@ -38,6 +38,8 @@ pub struct Web {
     allowed: HashSet<(String, String)>,
     /// Counts the pages of the project, for a name that no two have.
     count: u64,
+    /// The browser can't run here, so links open in the user's own. It is known once a page was opened.
+    failed: bool,
     /// Stands where the page's picture would, in scenes: they have no browser.
     stand_in: Option<rune::Image>,
 }
@@ -65,6 +67,16 @@ impl Web {
     /// The user opened the page on this tab, so it may have their sign-ins.
     pub fn allow(&mut self, session: &str, tab: &str) {
         self.allowed.insert((session.to_owned(), tab.to_owned()));
+    }
+
+    /// Whether a page opens here, as far as anybody knows.
+    pub fn works(&self) -> bool {
+        !self.failed
+    }
+
+    #[cfg(test)]
+    pub fn fail(&mut self) {
+        self.failed = true;
     }
 
     /// Draws `picture` where a page would be.
@@ -161,6 +173,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         }
     }
     changed |= host.poll();
+    web.failed = matches!(host.status(), EngineStatus::Failed(_) | EngineStatus::Unsupported);
     let (ticked, wake) = host.tick_prompts(rune::time::Instant::now());
     changed |= ticked | host.reconcile_drawn_viewports(rune::time::Instant::now());
     let wake = wake.into_iter().chain(host.drawn_viewport_wake_at()).min();
@@ -440,6 +453,16 @@ fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     Some(bar.child(answer("web-no", "Cancel", false)).child(answer("web-yes", "OK", true)))
 }
 
+/// What happens without the built-in browser.
+const OUTSIDE: &str = "Until it does, links open in your own browser.";
+
+/// Opens the page in the user's own browser. A page of the project has no address to open there.
+fn outside<H: DisplayHost>(s: &H, page: &Page) -> Option<El> {
+    let address = s.display().web.tab(page).filter(|_| matches!(page, Page::Tab(..)))?.url.clone();
+    let button = look::button(s.look(), "web-outside", "Open it in your browser");
+    Some(button.on_press(move |s: &mut H, tx: &mut Tx| s.open_outside(&address, tx)))
+}
+
 /// The page's picture, or why there is none.
 fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     let look: &Look = s.look();
@@ -468,11 +491,15 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         }
         EngineStatus::Verifying => return frame::note(look, "Checking the browser…", ""),
         EngineStatus::Paused(why) => return frame::note(look, "Getting the browser…", why.describe()),
-        EngineStatus::Unsupported => return frame::note(look, "There is no browser for this computer", ""),
+        EngineStatus::Unsupported => {
+            let note = frame::note(look, "There is no built-in browser for this computer", OUTSIDE);
+            return note.children(outside(s, page));
+        }
         EngineStatus::Failed(why) => {
             let again = look::button(look, "web-again", "Try again")
                 .on_press(|s: &mut H, _: &mut Tx| s.display_mut().web.host_mut().start_install());
-            return frame::note(look, "The browser doesn't run", &why.to_string()).child(again);
+            let note = frame::note(look, "The built-in browser can't run", &format!("{why} {OUTSIDE}"));
+            return note.child(row().gap(space::S).child(again).children(outside(s, page)));
         }
         EngineStatus::Unchecked | EngineStatus::NotInstalled | EngineStatus::Installed | EngineStatus::Connecting => {
             return frame::note(look, "Starting the browser…", "");

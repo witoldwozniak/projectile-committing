@@ -114,7 +114,7 @@ pub fn follow<H: DisplayHost>(s: &mut H, session: &str, link: &str, in_file: Opt
     };
     match leads(link, in_file, &directory) {
         // The user clicked, so the page gets the user's own sign-ins.
-        Leads::Web(address) if (web == WebLinks::Display) != other => {
+        Leads::Web(address) if (web == WebLinks::Display) != other && s.display().web.works() => {
             crate::show(s, session, Item::Web { address, profile: Profile::User }, Beside::Tab, tx);
         }
         Leads::Web(address) | Leads::Mail(address) => s.open_outside(&address, tx),

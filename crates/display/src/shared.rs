@@ -15,7 +15,7 @@ const REST: Time = 1_000;
 /// Agents wait this long after the last key.
 pub const QUIET: Time = 3 * 60_000;
 /// The plugin is told again that the user types. Shorter than [`QUIET`], so that it never runs out between.
-const AGAIN: Time = 60_000;
+pub const AGAIN: Time = 60_000;
 
 /// Something to ask of the harness.
 #[derive(Clone, Debug, PartialEq, Eq)]

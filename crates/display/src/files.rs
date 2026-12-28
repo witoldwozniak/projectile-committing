@@ -13,11 +13,11 @@ use rune_kit::{
     Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
     TableState,
 };
-use types::{Attachment, Command, Item, Refusal};
+use types::{Attachment, Command, Item, Refusal, Time};
 
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
-use crate::shared::{Next, Shared};
+use crate::shared::{AGAIN, Next, QUIET, Shared};
 use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
@@ -26,6 +26,8 @@ pub type Id = (String, String);
 #[derive(Default)]
 pub struct Files {
     known: HashMap<Id, File>,
+    /// When the plugin was last told that the user types in a view of another part.
+    told: HashMap<Id, Time>,
     /// Reads pictures in the background.
     pictures: Option<ImageCache>,
 }
@@ -57,6 +59,8 @@ struct Content {
     picture: Option<Image>,
     /// Grows with each content, for what draws it from a copy.
     version: u64,
+    /// The version that the harness gave it.
+    from: String,
 }
 
 /// A file for the view of another part.
@@ -66,12 +70,14 @@ pub struct Drawn<'a> {
     pub session: &'a str,
     pub file: &'a Id,
     pub content: Raw<'a>,
-    /// Another one for each content that came from the disk. What the user types doesn't change it.
+    /// Another one for each content that came from the disk.
     pub version: u64,
+    /// The harness's name for this content, for `from` of [`Command::Write`].
+    pub from: &'a str,
 }
 
 pub enum Raw<'a> {
-    /// As the user sees it, with what they typed and nobody saved yet.
+    /// As it is on the disk.
     Text(&'a str),
     Bytes(&'a Arc<[u8]>),
 }
@@ -123,7 +129,7 @@ impl Files {
             }
             (_, None) => None,
         };
-        known.content = Some(Content { kind, text, raw, picture, version: number });
+        known.content = Some(Content { kind, text, raw, picture, version: number, from: version.to_owned() });
     }
 
     pub fn unread(&mut self, id: &Id, why: &str) {
@@ -223,6 +229,27 @@ impl Words {
     }
 }
 
+/// The user changed the file `id` in a view of another part. Call it with each change: agents leave the file and its tab
+/// alone until [`QUIET`] after the last one. The view saves the file itself.
+pub fn typing<H: DisplayHost>(s: &mut H, id: &Id) {
+    let now = s.now();
+    let told = s.display_mut().files.told.get(id).copied();
+    if told.is_some_and(|told| now < told + AGAIN) {
+        return;
+    }
+    s.display_mut().files.told.insert(id.clone(), now);
+    // With what may still come before the next time that the plugin hears of it.
+    tell(s, id, now + QUIET + AGAIN);
+}
+
+/// Tells the plugin until when agents leave a file alone.
+fn tell<H: DisplayHost>(s: &mut H, (directory, path): &Id, until: Time) {
+    // The plugin knows files by their folder, whichever session of it is open.
+    let Some(session) = s.here() else { return };
+    let question = s.display().canvases.ask(&session, directory, Ask::Typing { path: path.clone(), until });
+    crate::put(s, question);
+}
+
 /// Asks for a file that is on screen when it isn't here or is old.
 pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
     let known = s.display_mut().files.known.entry(id.clone()).or_default();
@@ -253,12 +280,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
                 Next::Write { text, from } => {
                     request(s, Command::Write { directory, path, text, from }, Asked::Write(id.clone()));
                 }
-                Next::Typing { until } => {
-                    // The plugin knows files by their folder, whichever session of it is open.
-                    let Some(session) = s.here() else { continue };
-                    let question = s.display().canvases.ask(&session, &directory, Ask::Typing { path, until });
-                    crate::put(s, question);
-                }
+                Next::Typing { until } => tell(s, &id, until),
             }
         }
         let wake = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.wake());
@@ -276,6 +298,10 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
             continue;
         };
         if known.aimed == Some(seen.shown) || known.content.is_none() {
+            continue;
+        }
+        if known.content.as_ref().is_some_and(|content| content.kind == Kind::Another) {
+            known.aimed = Some(seen.shown);
             continue;
         }
         if known.lines != *lines || (lines.is_some() && !known.source) {
@@ -321,6 +347,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 file: id,
                 content: words.as_ref().map_or(Raw::Bytes(&content.raw), |words| Raw::Text(words.shared.text())),
                 version: content.version,
+                from: &content.from,
             }),
             (Some(Kind::Picture), _) => picture(look, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
@@ -334,13 +361,20 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
     };
     let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
     let words = known.content.as_ref().and_then(|content| content.text.as_ref());
-    let toggle = known.content.as_ref().filter(|content| content.kind.formats() && content.text.is_some()).map(|_| {
-        let (id, words) = (id.clone(), if known.source { "Formatted" } else { "Source" });
-        look::button(look, &format!("{key}-source"), words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
-            let known = s.display_mut().files.known.get_mut(&id).expect("it is drawn");
-            known.source = !known.source;
+    let toggle = known
+        .content
+        .as_ref()
+        .filter(|content| {
+            // What another part draws it also saves. Its text isn't changed here, so that only one of the two does.
+            content.kind.formats() && content.kind != Kind::Another && content.text.is_some()
         })
-    });
+        .map(|_| {
+            let (id, words) = (id.clone(), if known.source { "Formatted" } else { "Source" });
+            look::button(look, &format!("{key}-source"), words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+                let known = s.display_mut().files.known.get_mut(&id).expect("it is drawn");
+                known.source = !known.source;
+            })
+        });
     let bar = frame::bar(look)
         .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
         .children(words.and_then(|words| state(s, words)))
@@ -466,8 +500,7 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
-/// The user made this text out of the file, in a view of another part or a scene. It is saved, agents wait, and what an
-/// agent changes meanwhile is brought together with it, as for what is typed into the editor here.
+/// Puts `text` into the editor as if the user had typed it, for scenes and tests.
 pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     if let Some(words) = s.display_mut().files.words_mut(id) {
         words.edit.replace_text_recorded(text);

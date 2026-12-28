@@ -53,7 +53,7 @@ impl DisplayHost for Window {
             Raw::Bytes(bytes) => (file.file.clone(), format!("The tide has {} bytes", bytes.len())),
         };
         let higher = look::button(self.look(), "higher", &says);
-        higher.on_press(move |s: &mut Window, _: &mut Tx| typed(s, &id, "high"))
+        higher.on_press(move |s: &mut Window, _: &mut Tx| typing(s, &id))
     }
     #[cfg(test)]
     fn more(&self, _: &str) -> Vec<El> {

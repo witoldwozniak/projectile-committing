@@ -48,7 +48,7 @@ fn what_is_not_there_is_said() {
 }
 
 #[test]
-fn another_part_draws_its_files_and_changes_them() {
+fn another_part_draws_and_saves_its_files_and_agents_wait() {
     let mut stage = one(Look::dark(), a("a.tide"));
     let arrives = |stage: &mut Window, content: &[u8]| {
         let file = Attachment { data: Some(kind::base64(content)), ..Attachment::default() };
@@ -56,23 +56,23 @@ fn another_part_draws_its_files_and_changes_them() {
     };
     arrives(&mut stage, b"low");
     let mut both = drawn(stage, LONE);
-    click(&mut both, "higher");
-    assert!(words(&mut both).contains("The tide says high"));
-    both.update(|s, tx| {
-        s.now += 2_000;
-        poll(s, tx);
-    });
-    let saved = Done::Sent(Command::Write {
-        directory: "/work/lighthouse".into(),
-        path: "a.tide".into(),
-        text: "high".into(),
-        from: Some("1".into()),
-    });
-    assert!(both.state.done.contains(&saved), "{:?}", both.state.done);
-    assert!(asked(&both.state).iter().any(|(method, _)| method == "typing"), "agents wait");
-    let key = format!("file-0-{}-source", "a.tide");
-    click(&mut both, &key);
-    assert!(!words(&mut both).contains("The tide says"), "its source shows");
+    assert!(both.find("file-0-a.tide-source").is_none(), "only the other part changes it");
+    let typing = |s: &Window| {
+        let calls = asked(s).into_iter().filter(|(method, _)| method == "typing");
+        calls.map(|(_, input)| input["until"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let start = both.state.now;
+    // A letter every second: agents wait from the first until three minutes after the last, and nothing is saved here.
+    for _ in 0..150 {
+        click(&mut both, "higher");
+        both.update(|s, tx| {
+            poll(s, tx);
+            s.now += 1_000;
+        });
+        assert!(typing(&both.state).last().unwrap() >= &(both.state.now - 1_000 + QUIET));
+    }
+    assert_eq!(typing(&both.state).len(), 3, "not with every letter, since {start}");
+    assert!(!both.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))));
 
     let mut stage = one(Look::dark(), a("a.tide"));
     arrives(&mut stage, &[0, 159, 146]);
@@ -162,6 +162,15 @@ fn links_open_where_the_settings_say() {
         } else {
             assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
         }
+    }
+    // Without the built-in browser, all go to the user's own.
+    for (web, other) in [(WebLinks::Display, false), (WebLinks::Browser, true)] {
+        let mut stage = guide(Look::dark());
+        stage.settings.web_links = web;
+        stage.part.web.fail();
+        stage.done.clear();
+        follow(&mut stage, ROOT, page, None, other, &mut Tx::default());
+        assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
     }
     let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
     assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);

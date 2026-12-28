@@ -34,7 +34,7 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
-pub use files::{Drawn, Id, Raw, typed};
+pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, view};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
@@ -128,12 +128,12 @@ pub trait DisplayHost: Host {
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
 
     /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
-    /// here. A file with text keeps its source behind a button.
+    /// here, and saves the file itself.
     fn draws(&self, _path: &str) -> bool {
         false
     }
 
-    /// That view. What the user changes in it goes to [`typed`].
+    /// That view. It calls [`typing`] with each change that the user makes, so that agents wait.
     fn draw(&self, file: Drawn) -> El {
         unreachable!("no part draws {}", file.file.1)
     }
