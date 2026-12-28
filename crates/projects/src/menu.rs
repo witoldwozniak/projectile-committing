@@ -92,10 +92,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             };
             let what = Dragged::Project(home.clone());
             if let Some(at) = spots.iter().position(place) {
-                if matches!(spots[at], Spot::Folder(_)) {
+                if let Spot::Folder(folder) = &spots[at] {
                     let what = what.clone();
                     let out = Target::Between(at + 1);
                     item("take-out", "Take out of the folder", Box::new(move |s, _| strip::land(s, &what, &out)));
+                    // A finger has no other mouse button for the folder's own menu.
+                    let (id, from, side) = (folder.id, menu.from.clone(), menu.side);
+                    let act = move |s: &mut H, tx: &mut Tx| open(s, Of::Folder(id), from.clone(), side, tx);
+                    item("folder", "The folder: name, place, take apart", Box::new(act));
                 } else {
                     moves(&mut item, &what, at, spots.len());
                     if at > 0 {

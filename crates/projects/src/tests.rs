@@ -101,6 +101,28 @@ fn a_folder_opens_closes_and_still_says_that_something_is_new() {
 }
 
 #[test]
+fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut drawn = drawn(stage);
+    let to_folder = |drawn: &mut Runtime<Window>| {
+        click(drawn, "project-menu");
+        settle(drawn);
+        click(drawn, "menu-folder");
+        settle(drawn);
+    };
+    to_folder(&mut drawn);
+    click(&mut drawn, "folder-name");
+    write(&mut drawn, " and water");
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert!(words(&mut drawn).contains("and water"), "{}", words(&mut drawn));
+    assert!(drawn.state.part.menu.is_none());
+    to_folder(&mut drawn);
+    click(&mut drawn, "menu-apart");
+    assert_eq!(strip_of(&drawn.state), "LiGaHaOrMu");
+}
+
+#[test]
 fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
     let stage = project(Look::dark());
     let found = channels::channels(&stage, &folder("Lighthouse"));

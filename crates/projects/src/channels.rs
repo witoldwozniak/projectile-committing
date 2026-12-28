@@ -225,15 +225,20 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
         Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),
         _ => ends,
     };
-    // A finished thread has a button in the word's place while the pointer is on its row.
+    // A finished thread has a button in the word's place while the pointer is on its row. The open one has it beside the
+    // word all the time, because a finger can't hover.
     let row = if rests(s, id) && s.store().session(id).is_some() && (away || !root) {
         let (says, glyph) = if away { ("Bring back", &bits::BRING_BACK) } else { ("Put away", &bits::PUT_AWAY) };
         let session = id.to_owned();
-        let button = bits::aside(look, &format!("put-{id}"), says, glyph)
-            .focus_group_item(false)
-            .on_press(move |s: &mut H, tx: &mut Tx| put(s, &session, !away, tx));
-        let button = row_end(button);
-        row.child(el().h_full().items_center().child(ends.group_opacity(1.0, 0.0)).child(button).min_w(22.0))
+        let key = format!("put-{id}");
+        let button = if here { bits::small(look, &key, says, glyph) } else { bits::aside(look, &key, says, glyph) };
+        let button = button.focus_group_item(false).on_press(move |s: &mut H, tx: &mut Tx| put(s, &session, !away, tx));
+        if here {
+            row.child(ends).child(button)
+        } else {
+            let ends = ends.group_opacity(1.0, 0.0);
+            row.child(el().h_full().items_center().child(ends).child(row_end(button)).min_w(22.0))
+        }
     } else {
         row.child(ends)
     };

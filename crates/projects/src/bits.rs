@@ -121,9 +121,14 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     row().key(key.to_owned()).role("radiogroup").gap(2.0).children(options)
 }
 
+/// A button with a picture that fits into a row.
+pub fn small(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
+    look::icon_button(look, key, says, glyph).size(22.0, 22.0)
+}
+
 /// A button with a picture that shows only while the row around it has the pointer or the keyboard.
 pub fn aside(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
-    look::icon_button(look, key, says, glyph).size(22.0, 22.0).group_opacity(0.0, 1.0)
+    small(look, key, says, glyph).group_opacity(0.0, 1.0)
 }
 
 pub fn glyph(look: &Look, which: &'static Icon, side: f32) -> El {
