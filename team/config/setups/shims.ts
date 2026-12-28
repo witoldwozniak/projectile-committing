@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
-import { HARMLESS, WHY as ITSELF } from "./itself.ts"
+import { HARMLESS, INSTEAD } from "./itself.ts"
 
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
@@ -73,7 +73,7 @@ export class Shims {
 		const real = Bun.which("opencode", { PATH: path })
 		const set = `never-${Bun.hash([real, ...tools].join("\n")).toString(36)}`
 		const passes = real && `case "$*" in ${HARMLESS.map((words) => `"${words}"`).join("|")}) exec ${quoted(real)} "$@";; esac\n`
-		this.#write(set, "opencode", `${passes ?? ""}echo ${quoted(ITSELF)} >&2\nexit 126`)
+		this.#write(set, "opencode", `${passes ?? ""}echo ${quoted(INSTEAD)} >&2\nexit 126`)
 		for (const tool of tools) this.#write(set, tool, `echo ${quoted(`${tool}: agents may not use this in this project. The user decides that on the page of the project's setup.`)} >&2\nexit 126`)
 		return join(this.#folder!, set)
 	}

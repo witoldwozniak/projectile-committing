@@ -91,6 +91,11 @@ test("on a server that it could find, an agent can't act as the user with it", a
 		const { output } = await server.shell(session, "sh call.sh")
 		expect([what, output]).toEqual([what, expect.stringContaining('"exit":126')])
 	}
+	// The user's own commands with `!` have the same in its place, and it says what to do.
+	await server.call("POST", `session/${session}/shell`, { command: "opencode api get /api/session" })
+	let typed: any
+	await until("the user's command", async () => (typed = (await server.messages(session)).findLast(({ type }) => type === "shell"))?.status === "exited")
+	expect([typed.exit, typed.output.output]).toEqual([126, expect.stringContaining("Use a terminal for this.")])
 	await Bun.sleep(1000)
 	expect([existsSync(join(project, "approved")), existsSync(join(project, "typed"))]).toEqual([false, false])
 	const now = (await server.call("GET", `session/${other}`)).data

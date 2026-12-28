@@ -8,6 +8,9 @@ import { LAUNCH, programOf, type Step } from "./walk.ts"
 
 export const WHY = "Agents may not use the program `opencode`: it signs in to the running server as the user. Only `opencode --version` and `--help` may run. If something has to be done with it, ask the user to do it in a terminal."
 
+/** What stands in its place on the `PATH` says. The user reads it too, after a command that they ran with `!`. */
+export const INSTEAD = "opencode: this doesn't run in commands of the app, because it signs in to the running server as the user. Use a terminal for this. (Agents: ask the user to do it.)"
+
 const NAME = /^opencode(-ai)?$/
 /** As `npx` and its like get it. */
 const PACKAGE = /^(opencode(-ai)?|@opencode(-ai)?\/cli[\w-]*)(@[^/]*)?$/
