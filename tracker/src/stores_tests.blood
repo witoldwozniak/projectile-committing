@@ -60,7 +60,7 @@ test "both stores answer the same, whatever is asked in whatever order" (seed: u
     let dice = std.rand.seeded(seed)
     for _ in 0..ROUNDS {
         let steps = [draw_step(mut dice) for _ in 0..STEPS]
-        let ours = provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
+        let ours = provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite } {
             prepare(.None, "a-history")?
             carry_out(steps)
         }
