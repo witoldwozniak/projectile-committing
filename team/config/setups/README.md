@@ -19,7 +19,7 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Runs commands for new worktrees | `worktree.ts` takes the place of OpenCode's `git` strategy. A worktree whose commands fail is taken away again |
 | Offers the project's commands | `commands.ts`: the recipes of the `justfile` and those of the setup, as slash commands |
 | Tells agents what they have | `brief.ts`, as an instruction of the session. It is told again when something changed |
-| Tells agents the user's rules, and lets them suggest one | `tracker.ts` and the tool `suggest_rule`. A project's rule that contradicts one for all projects is an exception: its agents are told only of theirs |
+| Tells agents the user's rules, and lets them suggest one | `tracker.ts` and the tool `suggest_rule`. The tracker proves itself before it gets the token (`line.ts`). A project's rule that contradicts one for all projects is an exception: its agents are told only of theirs |
 
 No agent may read or change anything in these folders, with any tool:
 

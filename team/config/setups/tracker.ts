@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { type Access, call } from "./line.ts"
 import { dataFolder, Problem } from "./setup.ts"
 
 export interface Rule {
@@ -19,8 +20,6 @@ interface Record<Fields> {
 	revision: number
 	fields: Fields
 }
-
-const LIMIT = 5000
 
 /** A rule that holds, as agents are told of it. */
 export interface Holding {
@@ -40,7 +39,8 @@ export class Tracker {
 	/** Its sign-ins, to hide them. */
 	tokens(): string[] {
 		try {
-			return Object.values((JSON.parse(readFileSync(this.path, "utf8")) as { tokens?: object }).tokens ?? {}).filter((one): one is string => typeof one === "string")
+			const { tokens = {}, proof } = JSON.parse(readFileSync(this.path, "utf8")) as { tokens?: object; proof?: unknown }
+			return [...Object.values(tokens), proof].filter((one): one is string => typeof one === "string")
 		} catch {
 			// It isn't running, or is just writing them. What asks it for something says so.
 			return []
@@ -81,15 +81,10 @@ export class Tracker {
 
 	async #call<Answer>(session: string, name: string, words: object): Promise<Answer> {
 		if (!existsSync(this.path)) throw new Problem("The tracker isn't running, so nothing can be kept there.")
-		const { url, tokens } = JSON.parse(readFileSync(this.path, "utf8")) as { url: string; tokens: { agents: string } }
-		const response = await fetch(`${url}/mcp`, {
-			method: "POST",
-			signal: AbortSignal.timeout(LIMIT),
-			headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
-			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }),
-		})
-		if (!response.ok) throw new Problem(`The tracker answered ${response.status}.`)
-		const { result, error } = (await response.json()) as { result?: { content: { text: string }[]; isError?: boolean }; error?: { message: string } }
+		const access = JSON.parse(readFileSync(this.path, "utf8")) as Access
+		const said = await call(access, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }))
+		if (said.status !== 200) throw new Problem(`The tracker answered ${said.status}.`)
+		const { result, error } = JSON.parse(said.text) as { result?: { content: { text: string }[]; isError?: boolean }; error?: { message: string } }
 		const text = result?.content[0]?.text
 		if (!result || text === undefined) throw new Problem(`The tracker doesn't understand this: ${error?.message ?? "it sent no answer"}`)
 		if (result.isError) throw new Problem(text)

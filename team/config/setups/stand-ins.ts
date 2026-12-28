@@ -1,6 +1,7 @@
 // A real OpenCode server with this plugin, a stand-in for the model, for the tracker and for every known tool. Nothing it
 // does leaves its temporary home.
 
+import { createHmac } from "node:crypto"
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,6 +11,8 @@ import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
 export const PASS_TOKEN = "pst_stand-in::KEY"
+/** That of the example, `format/tracker/access.json`. */
+export const PROOF = "proof-of-the-tracker-in-the-example"
 export const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
 
@@ -41,6 +44,7 @@ esac`,
 export class Server {
 	readonly #model
 	readonly #tracker
+	readonly #proved = new Set<number>()
 	#process: Bun.Subprocess | undefined
 	#url = ""
 	#said = 0
@@ -53,7 +57,18 @@ export class Server {
 		readonly answers: Answers[],
 	) {
 		this.#model = standIn({ rules: answers })
-		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => this.#track((await request.json()) as any, request.headers) })
+		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request, server) => {
+				// It proves itself, and takes a token only on the connection on which it did, once.
+				const from = server.requestIP(request)!.port
+				const { pathname, searchParams } = new URL(request.url)
+				if (pathname === "/v1/health") {
+					this.#proved.add(from)
+					return Response.json({ proof: createHmac("sha256", PROOF).update(`${server.port}:${searchParams.get("challenge")}`).digest("hex") })
+				}
+				if (!this.#proved.delete(from)) return new Response("no proof was asked for", { status: 403 })
+				return this.#track((await request.json()) as any, request.headers)
+			},
+		})
 	}
 
 	/** `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
@@ -72,7 +87,7 @@ export class Server {
 			writeFileSync(join(home, "config/plugins/setups.ts"), `export { default } from ${JSON.stringify(join(import.meta.dir, "index.ts"))}\n`)
 		}
 		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
-		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }))
+		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
 		await server.#serve(plugin)
 		return server
 	}
