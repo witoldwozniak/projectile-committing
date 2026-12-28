@@ -34,7 +34,7 @@ What goes wrong is written to standard error and said to every open window.
 A letter is a record of the tracker that an agent has to be told of.
 
 1. The record goes into `waiting` in `delivery.json`, together with the number of the change. The file is replaced as a
-   whole and is on the disk before anything else counts on it.
+   whole. Killed before that, the program hears of the change again from the tracker.
 2. The letter is sent with an id made from the record's id and its revision, so it is the same however often it is sent.
    OpenCode adds a message with an id that it has only once.
 3. The record leaves `waiting` when OpenCode said that it has the letter.
