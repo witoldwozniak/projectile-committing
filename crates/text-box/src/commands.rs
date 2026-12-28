@@ -237,7 +237,7 @@ fn run_own<H: TextBoxHost>(s: &mut H, session: &str, own: Own, tx: &mut Tx) {
             let ticket = s.send(Ask::Fork { session: here.clone(), before: None });
             s.text_box_mut().asked.insert(ticket, Asked::Fork { from: here });
         }
-        Own::Stop => _ = s.send(Ask::Stop { session: here }),
+        Own::Stop => _ = submit::stop(s, &here),
         Own::Task | Own::Remind | Own::Model | Own::Effort | Own::Open => unreachable!("{own:?} takes words"),
     }
 }
