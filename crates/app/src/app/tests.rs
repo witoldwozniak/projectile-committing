@@ -19,7 +19,14 @@ fn asking_in(directory: &str, start: bool) -> (App, Asked) {
     let (agents, asked) = opencode::testing::opencode();
     let conversation = Conversation::Open(ROOT.into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
-    let mut app = App::new(Launch { agents, directory: directory.into(), conversation, start, kept });
+    let mut app = App::new(Launch {
+        agents,
+        tracker: Box::new(tracker::Nowhere::default()),
+        directory: directory.into(),
+        conversation,
+        start,
+        kept,
+    });
     app.attach(std::sync::Arc::new(|| {}));
     app.focused = true;
     asked.take(&app.agents);
@@ -346,7 +353,8 @@ fn after_a_crash() -> App {
     text_box::save(&mut before);
     let (agents, _) = opencode::testing::opencode();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, directory: "/work".into(), conversation, start: false, kept: before.kept });
+    let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept: before.kept });
     app.attach(std::sync::Arc::new(|| {}));
     app
 }
@@ -683,4 +691,137 @@ fn an_old_canvas_that_could_not_be_read_again_is_said() {
     assert_eq!(app.chat_trouble(), ["The canvas may have changed since: no answer"]);
     canvas_event(&mut app, 2, "a.md");
     assert!(app.chat_trouble().is_empty());
+}
+
+/// The change as the window sends it and as it stands in the kept file.
+fn a_reaction() -> types::tracker::Change {
+    use types::tracker::{Change, Content, MessageRef, Reaction};
+    let on = MessageRef { session: ROOT.into(), message: "msg_1".into() };
+    let content = Content::Reaction(Reaction { on, emoji: "👍".into() });
+    Change::Save { id: "reaction_1".into(), content, revision: 0 }
+}
+
+#[test]
+fn what_could_not_be_saved_when_the_window_closed_is_sent_by_the_next_one() {
+    use types::tracker::{Change, Update};
+    let mut app = app();
+    app.quit();
+    assert_eq!(app.kept.part(UNSAVED), None, "nothing was left");
+    // `Nowhere` refuses all of it.
+    app.save(a_reaction());
+    app.save(Change::Remove { id: "issue_1".into(), revision: 1 });
+    app.quit();
+    let left = app.kept.part(UNSAVED).expect("it is kept").clone();
+    assert_eq!(unsaved::kept(&left).unwrap(), [a_reaction(), Change::Remove { id: "issue_1".into(), revision: 1 }]);
+
+    // The tracker isn't there yet when the next window starts, so nothing is sent and nothing lost.
+    let mut next = self::app();
+    let (tracker, told) = Told::new();
+    next.tracker = Box::new(tracker);
+    next.keep(UNSAVED, left.clone());
+    next.save_what_was_left();
+    next.listen(&mut Tx::default());
+    assert!(told.borrow().sent.is_empty());
+    assert_eq!(next.kept.part(UNSAVED), Some(&left));
+
+    // It is there, and goes away before it has answered.
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    next.listen(&mut Tx::default());
+    assert_eq!(told.borrow().sent.len(), 2);
+    assert_eq!(next.kept.part(UNSAVED), Some(&left), "until there is an answer");
+    let gone = types::Refusal::Failed("nobody".into());
+    told.borrow_mut().news.extend([
+        Update::Offline("gone".into()),
+        Update::Refused { ticket: Ticket(1), why: gone.clone() },
+        Update::Refused { ticket: Ticket(2), why: gone },
+    ]);
+    next.listen(&mut Tx::default());
+    assert_eq!(next.kept.part(UNSAVED), Some(&left));
+
+    // It is back, makes one and refuses the other for good.
+    told.borrow_mut().news.extend([
+        Update::All(Vec::new()),
+        Update::Done(Ticket(3)),
+        Update::Refused { ticket: Ticket(4), why: types::Refusal::Changed("issue_1 was changed since.".into()) },
+    ]);
+    next.listen(&mut Tx::default());
+    assert_eq!(told.borrow().sent[2..], [a_reaction(), Change::Remove { id: "issue_1".into(), revision: 1 }]);
+    assert!(next.kept.part(UNSAVED).unwrap().is_null() && !next.unsaved.waits());
+    assert_eq!(next.problem.as_deref(), Some("Not saved: the removal of an issue. issue_1 was changed since."));
+}
+
+/// Neither the drafts nor the changes for the tracker wait for the other, or are lost with it.
+#[test]
+fn a_window_that_closes_keeps_the_drafts_and_what_the_tracker_has_not_confirmed() {
+    for readable in [true, false] {
+        let mut app = app();
+        // One that never answers.
+        app.tracker = Box::new(Told::new().0);
+        if !readable {
+            app.keep("text-box", json!("?"));
+        }
+        app.writing_mut().edit = TextEdit::new("half a thought");
+        app.writing_mut().files.push(types::Attachment { name: "a.txt".into(), ..Default::default() }.into());
+        text_box::insert(&mut app, ROOT, host::Insert::Text("!".into()), &mut Tx::default());
+        app.save(a_reaction());
+        app.quit();
+        let left = app.kept.part(UNSAVED).expect("it is kept");
+        assert_eq!(unsaved::kept(left).unwrap(), [a_reaction()]);
+        let drafts = app.kept.part("text-box").unwrap();
+        assert_eq!(drafts.to_string().contains("half a thought"), readable, "{drafts}");
+        assert_eq!(*drafts == json!("?"), !readable, "what can't be read stays as it is");
+    }
+}
+
+/// A tracker that says what the test tells it to.
+struct Told(std::rc::Rc<std::cell::RefCell<Script>>);
+
+#[derive(Default)]
+struct Script {
+    sent: Vec<types::tracker::Change>,
+    news: Vec<types::tracker::Update>,
+}
+
+impl Told {
+    fn new() -> (Told, std::rc::Rc<std::cell::RefCell<Script>>) {
+        let script = std::rc::Rc::<std::cell::RefCell<Script>>::default();
+        (Told(script.clone()), script)
+    }
+}
+
+impl Tracker for Told {
+    fn connect(&mut self, _: types::Waker) {}
+    fn send(&mut self, change: types::tracker::Change) -> Ticket {
+        self.0.borrow_mut().sent.push(change);
+        Ticket(self.0.borrow().sent.len() as u64)
+    }
+    fn poll(&mut self) -> Vec<types::tracker::Update> {
+        std::mem::take(&mut self.0.borrow_mut().news)
+    }
+}
+
+#[test]
+fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
+    /// Saves everything after a while, or never.
+    struct Slow(Option<Instant>, Vec<Ticket>);
+    impl Tracker for Slow {
+        fn connect(&mut self, _: types::Waker) {}
+        fn send(&mut self, _: types::tracker::Change) -> Ticket {
+            self.1.push(Ticket(1));
+            Ticket(1)
+        }
+        fn poll(&mut self) -> Vec<types::tracker::Update> {
+            let done = self.0.is_some_and(|when| when <= Instant::now());
+            if done { self.1.drain(..).map(types::tracker::Update::Done).collect() } else { Vec::new() }
+        }
+    }
+    for (when, saved) in [(Some(Instant::now() + Duration::from_millis(100)), true), (None, false)] {
+        let mut app = app();
+        app.tracker = Box::new(Slow(when, Vec::new()));
+        app.save(a_reaction());
+        let start = Instant::now();
+        app.quit();
+        assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
+        assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+    }
 }

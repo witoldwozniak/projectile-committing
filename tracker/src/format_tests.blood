@@ -1,0 +1,147 @@
+/// The examples in `format/tracker/` are what this program is sent and what it answers. They follow each other here in
+/// the order of their numbers, on top of what `list.json` holds.
+namespace tracker
+
+const EXAMPLES: str = "../format/tracker"
+
+/// The same value, whatever the order of an object's fields and the way that a number is written.
+fn alike(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() { if !alike(a.at(i) ?? .Null, b.at(i) ?? .Null) { return false } }
+        return true
+    }
+    if a is .Object { keys, .. } && b.is_object() {
+        if a.len() != b.len() { return false }
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            let (x, y) = (at(a, name), at(b, name))
+            // What a tool answers is JSON written as a text.
+            let texts = name == "text" && (x.as_str() ?? "").starts_with("{")
+            let same = if texts { alike(json_of(x.as_str() ?? ""), json_of(y.as_str() ?? "")) } else { alike(x, y) }
+            if !same || b.get_view(name) is .None { return false }
+        }
+        return true
+    }
+    a == b
+}
+
+fn mark(given: std.json.Value) -> Mark { Mark { by: at(given, "by").encode(), at: at(given, "at").as_i64() ?? 0 } }
+
+/// Keeps the records of `list.json` with the authors and times that they have there.
+fn fill(samples: Vec<std.json.Value>) needs { Store } fails { Wrong, StoreError } {
+    for sample in samples {
+        let kind = kind_named(text_at(sample, "kind"))?
+        let _ = Store.write(Record {
+            id: text_at(sample, "id")
+            from: 0
+            made: mark(at(sample, "made"))
+            changed: mark(at(sample, "changed"))
+            kind: kind.name.clone()
+            fields: check(kind, at(sample, "fields"))?
+            about: about(kind, at(sample, "fields"))
+        })?
+    }
+}
+
+/// Sends the request of an example, and gives back what came and what should have.
+fn replay(server: http.TestServer, name: str, example: std.json.Value) -> (std.json.Value, std.json.Value) needs { http.Exchange } {
+    let asked = at(example, "request")
+    let wanted = at(example, "response")
+    let method = text_at(asked, "method")
+    let request = http.TestReq.new(
+        match method { "PUT" => .Put, "DELETE" => .Delete, "POST" => .Post, _ => .Get },
+        text_at(asked, "path"),
+    ).host("127.0.0.1:4098")
+    let headers = at(asked, "headers")
+    if headers is .Object { keys, .. } {
+        for i in 0..keys.len() { request = request.header(keys.get(i), text_at(headers, keys.get(i))) }
+    }
+    if !at(asked, "body").is_null() { request = request.body_text(at(asked, "body").encode()) }
+    let answer = server.call(request)
+    let came = std.json.object()
+    came.push("status", std.json.Value.from_u64(answer.status.to_u64()))
+    let text = answer.body_text() ?? ""
+    if !at(wanted, "body").is_null() { came.push("body", json_of(text)) }
+    if !at(wanted, "text").is_null() { came.push("text", .Str { value: text }) }
+    (move came.finish(), wanted)
+}
+
+/// What happens while somebody listens to the changes: the example's record is removed, and 15 quiet seconds later, which
+/// pass at once, the stream ends. A real one goes on for ever.
+layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestControl } {
+    let waits: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let step = http.Exchange.pull(meta, flight, mut out)
+        if step != .Wait { return step }
+        match waits.fetch_add(1, .AcqRel) {
+            0 => { assert (try remove("reaction_2", 15, .User)) is .Ok(_) }
+            1 => std.sys.Clock.TestControl.advance(std.time.millis(15_000))
+            _ => return .Done
+        }
+        .More
+    }
+
+    ..
+}
+
+test "every example is answered as the format says" {
+    let names = [
+        "health", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
+        "not-allowed", "create", "changes", "remove", "conflict-used", "conflict-removed", "change", "conflict", "conflict-remove", "tool-list", "tool-list-more", "tool-nobody",
+        "tool-rule", "tool-save", "tool-remove", "create-again", "create-against",
+    ]
+    let (samples, examples, files) = provide { std.sys.Host } {
+        let read: Vec<str> = [std.sys.Fs.read_text("$EXAMPLES/$name.json")? for name in names]
+        (samples()?, read, std.sys.Fs.list(EXAMPLES)?.len())
+    }
+    // `access.json` is the file with the tokens, and no call.
+    assert files == names.len() + 1
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Store.Sqlite, Server(tokens()), Meanwhile } {
+        prepare(.None, "history_1")?
+        fill(samples)?
+        let server = http.TestServer.new()?
+        let chosen = ""
+        for i in 0..names.len() {
+            let name = names[i]
+            // The tracker chose another id than the example has.
+            let example = json_of(if chosen == "" { examples[i].clone() } else { examples[i].replace("report_2", chosen) })
+            let answer = at(at(example, "response"), "body")
+            let told = text_at(at(at(answer, "result"), "content").at(0) ?? .Null, "text")
+            let record = if told.starts_with("{") { json_of(told) } else { answer }
+            if at(at(record, "changed"), "at").as_i64() is .Some(ms) {
+                let ahead = ms * 1_000_000 - std.time.wall_ns()
+                if ahead > 0 { std.sys.Clock.Test.advance(std.time.nanos(ahead.to_u64())) }
+            }
+            let (came, wanted) = replay(server, name, example)
+            if name == "tool-save" {
+                let saved = json_of(text_at(at(at(at(came, "body"), "result"), "content").at(0) ?? .Null, "text"))
+                chosen = text_at(saved, "id")
+                assert chosen.starts_with("report_")
+                came = json_of(came.encode().replace(chosen, "report_2"))
+            }
+            if name == "changes" {
+                assert text_at(came, "text") == text_at(wanted, "text")
+            } else if !alike(came, wanted) {
+                std.test.assert_eq(name, came.encode(), wanted.encode())
+            }
+        }
+    }
+}
+
+test "the file with the address and the tokens is read" {
+    let file = provide { std.sys.Host } { at(json_of(std.sys.Fs.read_text("$EXAMPLES/access.json")?), "file").encode() }
+    // The tokens in the example are shorter than real ones, to be read.
+    let real = file.replace("-token", "-token-0123456789")
+    let (port, tokens) = read_access(real)?
+    assert port == 4098
+    assert (tokens.window, tokens.agents, tokens.delivery)
+        == ("window-token-0123456789", "agents-token-0123456789", "delivery-token-0123456789")
+    for wrong in [
+        file, "{}", real.replace("127.0.0.1", "0.0.0.0"), real.replace(":4098", ""), real.replace("agents-token", "window-token"),
+    ] {
+        assert (try read_access(wrong)) is .Err(_)
+    }
+}
