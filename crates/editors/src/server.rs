@@ -215,6 +215,13 @@ impl Page {
         self.open.turned.notify_all();
     }
 
+    /// The earliest turn that a page can still send a change of.
+    pub fn oldest(&self) -> u64 {
+        let desk = self.open.desk();
+        let sent = desk.sent.iter().map(|(sent, _)| sent.turn);
+        desk.given.iter().map(|(turn, _)| *turn).chain(sent).min().unwrap_or(desk.turn)
+    }
+
     /// What pages sent since the last call, each with the text it was made from.
     pub fn sent(&self) -> Vec<(Sent, String)> {
         std::mem::take(&mut self.open.desk().sent)
@@ -356,6 +363,14 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
         }
         (false, "next") => {
             let (viewer, after) = (number("viewer"), number("after"));
+            let mut desk = open.desk();
+            if viewer == Some(desk.viewer)
+                && let Some(at) = desk.given.iter().position(|(turn, _)| Some(*turn) == after)
+            {
+                // The page shows this turn. A change of the one before can still be on its way.
+                desk.given.drain(..at.saturating_sub(1));
+            }
+            drop(desk);
             let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && after == Some(desk.turn);
             let (mut desk, too_long) = wait(&open, line, waits);
             if desk.gone || viewer != Some(desk.viewer) {

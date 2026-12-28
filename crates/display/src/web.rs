@@ -14,9 +14,11 @@
 use std::collections::{HashMap, HashSet};
 
 use browser_pane::prompts::PermissionDecision;
-use browser_pane::{BrowserHost, BrowserTab, ContextKind, EngineStatus, PreviewFetchRequest, PreviewSpec};
+use browser_pane::{
+    BrowserHost, BrowserTab, ContextKind, EmbedKeyOutcome, EngineStatus, PreviewFetchRequest, PreviewSpec,
+};
 use look::{Look, space, text};
-use rune::{El, FileDialogOptions, Ime, TextEdit, Tx, Waker, col, row};
+use rune::{El, FileDialogOptions, Ime, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use types::{Item, Profile};
@@ -578,6 +580,15 @@ fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
     Some(line.child(words))
 }
 
+/// Undo, redo and "select all" as keys that the page itself gets. The pane takes them for commands of the browser, which
+/// know only text fields: an editor with steps of its own would never hear of them. A text field in the page still does the
+/// same with the key. Written as text, the pane hands a key on.
+fn for_the_page(pressed: &KeyEvent) -> Option<KeyEvent> {
+    let Key::Command(letter) = pressed.key else { return None };
+    let ours = matches!(letter.to_ascii_lowercase(), 'z' | 'a') && !pressed.mods.alt;
+    ours.then(|| KeyEvent { key: Key::Text(letter.to_string()), ..pressed.clone() })
+}
+
 /// A page that another part of the app serves on this computer, drawn in its view of a file. It is one of
 /// [`DisplayHost::own_pages`]. `title` names it for a screen reader and when it doesn't load.
 pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
@@ -591,7 +602,13 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
         return frame::note(s.look(), "Another page took the place of the editor", "").child(back);
     }
     let area = col().key("own-page").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
-    let said = s.display().web.tab(&page).and_then(|tab| dialog(s, tab));
+    let area = area.on_key_preview(move |s: &mut H, pressed: &KeyEvent, tx: &mut Tx| {
+        let Some(key) = for_the_page(pressed) else { return false };
+        let web = &mut s.display_mut().web;
+        let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
+        host.embed_key(open.id, &key, true, tx) == EmbedKeyOutcome::Handled
+    });
+    let said = tab.and_then(|tab| dialog(s, tab));
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
 
@@ -689,6 +706,23 @@ pub fn ime<H: DisplayHost>(s: &mut H, ime: &Ime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::Mods;
+
+    #[test]
+    fn an_editor_gets_the_keys_that_the_pane_would_keep() {
+        let ctrl = Mods { ctrl: true, cmd: true, ..Mods::NONE };
+        let gets = |letter, mods| {
+            for_the_page(&KeyEvent { key: Key::Command(letter), mods }).map(|key| (key.key.clone(), key.mods))
+        };
+        let shift = Mods { shift: true, ..ctrl };
+        for (letter, mods) in [('z', ctrl), ('z', shift), ('a', ctrl)] {
+            assert_eq!(gets(letter, mods), Some((Key::Text(letter.to_string()), mods)));
+        }
+        // The pane has the clipboard for these, and hands on all others by itself.
+        for letter in ['c', 'x', 'v', 's', 'f'] {
+            assert_eq!(gets(letter, ctrl), None);
+        }
+    }
 
     #[test]
     fn only_the_user_gets_the_profile_with_sign_ins() {

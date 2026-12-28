@@ -36,12 +36,24 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
+An editor that does everything with its file, from reading it to saying why it can't be opened, has three other methods, and
+they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
+when its file is deleted:
+
+- `edits(path)` says that there is one for files with this name.
+- `edit(file)` is called before each frame while the file is on screen, and opens it.
+- `editor(session, file, over)` draws it. `over`: in the dialog.
+
+All editors of `crates/editors` are connected like that, in `crates/app/src/parts/display/editors.rs`.
+
 An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
 
 - `own_pages()` lists every address that lives, with the file it belongs to. A page opens when its file is first on screen.
   When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
   up to the part that serves it.
 - Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
+- Ctrl+Z, Ctrl+Shift+Z and Ctrl+A reach the page as keys. In every other page they are commands of the browser, which know
+  only text fields.
 - **It can't be left.** A plain link, a form or `location` that leads to another server is stopped, and its address goes
   where the user's links go, like that of `window.open`. Only the web and mail are followed. Its own server's pages may
   replace each other. If a page of another server gets there all the same, such as from a frame, the user sees a note with

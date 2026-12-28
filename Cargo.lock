@@ -1493,6 +1493,7 @@ dependencies = [
  "approvals",
  "conversation",
  "display",
+ "editors",
  "host",
  "look",
  "opencode",
