@@ -11,7 +11,7 @@ use types::agents::Since;
 use types::{Command, Item};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, changes, files, folder, term, web};
+use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -240,14 +240,16 @@ pub fn name_of(item: &Item) -> String {
 /// What a tab, or the dialog without one, shows.
 fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item) -> El {
     let directory = s.directory(session).unwrap_or_default();
-    match item {
+    let content = match item {
         Item::File { path, .. } => files::view(s, session, tab, &(directory, path.clone())),
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
         Item::Changes { since } => changes::view(s, session, &(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
-    }
+        Item::Asked { path, .. } => note(s.look(), "This change can't be shown here yet", path),
+    };
+    shown::placed::<H>(content, shown::key(session, tab))
 }
 
 /// What stands on the tab of `item`.
@@ -268,6 +270,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         }
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Asked { path, .. } => last(path),
     }
 }
 
