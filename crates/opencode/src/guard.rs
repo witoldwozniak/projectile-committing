@@ -346,10 +346,17 @@ pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &
     let Some(mode) = permissions::mode(created) else { return Ok(()) };
     let directory = created["location"]["directory"].as_str().unwrap_or_default();
     let place = (directory.to_owned(), created["agent"].as_str().map(str::to_owned));
-    let Some(known) = hold(&shared.known).get(&place).cloned() else { return Ok(()) };
-    let rules = Value::from(permissions::replaced_beside(created, mode, &known));
-    if rules != created["permissions"] {
-        server.write("PATCH", &format!("/api/session/{session}"), Some(json!({"permissions": rules}))).await?;
+    let known = hold(&shared.known).get(&place).cloned();
+    let rules = known.map(|known| Value::from(permissions::replaced_beside(created, mode, &known)));
+    let mut change = json!({});
+    if let Some(rules) = rules.filter(|rules| *rules != created["permissions"]) {
+        change["permissions"] = rules;
+    }
+    if permissions::is_adopted(created) {
+        change["metadata"] = created["metadata"].clone();
+    }
+    if change != json!({}) {
+        server.write("PATCH", &format!("/api/session/{session}"), Some(change)).await?;
     }
     Ok(())
 }

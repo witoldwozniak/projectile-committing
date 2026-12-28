@@ -51,6 +51,12 @@ pub enum Command {
         session: String,
         directory: String,
     },
+    /// Asks the harness for `session` when it hasn't named it: one that is archived or old isn't on its list. It arrives as
+    /// [`Update::Session`], and with its messages when it is open, or it is [`Update::Gone`]. Only for one that exists: a
+    /// new one, whose first message wasn't sent, would be gone too.
+    LookUp {
+        session: String,
+    },
     /// Its messages aren't needed any more.
     Close {
         session: String,
@@ -337,6 +343,12 @@ pub enum Refusal {
     /// The harness has no way to do it.
     NotSupported(String),
     Failed(String),
+    /// The harness says that there is no such file. For [`Command::Write`]: it was deleted since it was read, and nothing
+    /// was done. Any other reason, such as no connection or no right to see it, is another refusal.
+    NoFile {
+        why: String,
+        path: String,
+    },
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
     /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
@@ -585,6 +597,7 @@ impl Refusal {
             Refusal::NotSupported(why)
             | Refusal::Failed(why)
             | Refusal::Changed(why)
+            | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
             | Refusal::Unsure(why) => why,
         }

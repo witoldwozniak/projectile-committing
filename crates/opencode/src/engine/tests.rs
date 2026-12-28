@@ -910,19 +910,22 @@ fn an_old_look_at_a_session_changes_nothing() {
         metadata[crate::halts::NOTE] = note;
         crate::halts::Details::of(&ran_with(metadata))
     };
-    // Three looks: the first saw what was to go on, the last two came after the person's word.
+    // The first two saw what was to go on, the last two came after the person's word.
     let looks = [
         (1, details(FullAccess, later("msg_later"))),
-        (2, details(FullAccess, Value::Null)),
-        (3, details(AskFirst, Value::Null)),
+        (2, details(FullAccess, later("msg_later"))),
+        (3, details(FullAccess, Value::Null)),
+        (4, details(AskFirst, Value::Null)),
     ];
-    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
-        for stopped_after in 0..=3 {
+    let orders = (0..4_usize.pow(4)).map(|case| [0, 1, 2, 3].map(|at| case / 4_usize.pow(at) % 4));
+    let orders = orders.filter(|order| (0..4).all(|look| order.contains(&look)));
+    for order in orders {
+        for stopped_after in 0..=4 {
             let (mut code, asked) = asking();
             let mut window = Window::default();
             code.hear_info(theirs::parse_session(&ran_with(json!({}))));
             let mut begins = false;
-            for step in 0..=3 {
+            for step in 0..=4 {
                 if step == stopped_after {
                     code.send(Command::Stop { session: ROOT.into() });
                     asked.take(&code);
@@ -1055,6 +1058,28 @@ fn a_conversation_that_was_opened_too_early_is_read_once_the_server_names_it() {
     asked.take(&code);
     exists(&mut code);
     assert!(!asked.has(&code, "page ses_root"));
+}
+
+#[test]
+fn a_conversation_that_is_not_on_the_list_is_looked_up() {
+    let (mut code, asked) = asking();
+    open(&mut code, "ses_old", "/work");
+    asked.take(&code);
+    code.send(Command::LookUp { session: "ses_old".into() });
+    assert_eq!(asked.take(&code), ["lookup ses_old"]);
+    code.hear(Incoming::Info(session("ses_old", None, "/work", 1)));
+    assert!(asked.has(&code, "page ses_old"));
+    code.send(Command::LookUp { session: "ses_old".into() });
+    assert!(!asked.has(&code, "lookup ses_old"), "it's known");
+    code.send(Command::LookUp { session: "ses_gone".into() });
+    code.hear(Incoming::LookupMissing("ses_gone".into()));
+    assert!(code.poll().contains(&Update::Gone("ses_gone".into())));
+    // Without a connection it's asked once there is one.
+    code.hear(Incoming::StreamDown(refused()));
+    code.send(Command::LookUp { session: "ses_older".into() });
+    assert!(!asked.has(&code, "lookup ses_older"));
+    code.hear(Incoming::Reconnected);
+    assert!(asked.has(&code, "lookup ses_older"));
 }
 
 #[test]

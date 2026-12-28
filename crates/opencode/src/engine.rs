@@ -29,6 +29,7 @@ use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
 use crate::guard::{self, Looked, Stopped};
+use crate::permissions;
 use crate::requests::{GLOBAL, Requests};
 use crate::runs::Runs;
 use crate::server::address;
@@ -376,6 +377,17 @@ impl Opencode {
                 self.forget_talk(&session);
             }
             Command::Reload { session } => self.reload(&session, true),
+            Command::LookUp { session } => {
+                if self.sessions.get(&session).is_none() {
+                    if self.link.is_some() && !self.offline {
+                        self.refresh(&session);
+                    } else {
+                        // It's asked as soon as there is a connection.
+                        self.looked_up.insert(session, Instant::now());
+                    }
+                }
+                self.news.push(Update::Done(ticket));
+            }
             Command::Older { session } => self.read_older(ticket, session),
             Command::Catalog { directory } => self.read_catalog(directory),
             Command::Start(start) => self.start(*start),
@@ -995,6 +1007,11 @@ impl Opencode {
         }
     }
 
+    /// The permission modes of the sessions that work now.
+    fn modes_at_work(&self) -> Vec<PermissionMode> {
+        self.runs.iter().filter_map(|session| self.halts.details.get(session)?.permissions).collect()
+    }
+
     fn look_at_rules(&mut self, session: String, created: Option<Value>) {
         let directory = self.sessions.get(&session).map(|info| info.directory.to_string());
         let changed = directory.and_then(|directory| self.guards.since.get(&directory).copied());
@@ -1394,6 +1411,11 @@ impl Opencode {
         if ty == "session.agent.selected" || (ty == "session.created" && data["parentID"].is_string()) {
             let created = (ty == "session.created").then(|| data.clone());
             self.guard_now(session.to_owned(), created);
+        } else if ty == "session.created"
+            && let Some(mode) = permissions::inherited(data, &self.modes_at_work())
+        {
+            // An agent made it with OpenCode's tool for that, which hands on its rules and nothing else.
+            self.guard_now(session.to_owned(), Some(permissions::adopted(data, mode)));
         }
         self.halts_event(session, ty, data);
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {

@@ -94,7 +94,8 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
             let watched = format!("/api/experimental/fs/watch{}", location_query(Some(&directory)));
             let watched = server.write("POST", &watched, Some(json!({"path": path}))).await;
             // Nobody asked for it when it's only renewed.
-            watched.map(|_| ticket.map(Update::Done)).map_err(|e| refusal(&e))
+            let watched = watched.map(|_| ticket.map(Update::Done));
+            watched.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })
         }
         what => {
             let ticket = ticket.expect("only a command asks for this");
@@ -120,13 +121,13 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
         }
         What::List { directory, path } => {
             let query = if path.is_empty() { String::new() } else { format!("&path={}", encode(&path)) };
-            let listed =
-                get(format!("/api/fs/list{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
+            let listed = get(format!("/api/fs/list{}{query}", location_query(Some(&directory)))).await;
+            let listed = listed.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })?;
             Update::Listed { ticket, entries: entries(&listed)? }
         }
         What::Read { directory, path } => {
             let bytes = content(server, &directory, &path).await.map_err(failed)?;
-            let bytes = bytes.ok_or_else(|| Refusal::Failed(format!("There is no file {path}.")))?;
+            let bytes = bytes.ok_or_else(|| no_file(&path))?;
             let mime = mime(&path, &bytes);
             let data = data_url(mime, &bytes);
             let data = data.split_once("base64,").map(|(_, data)| data.to_owned());
@@ -138,8 +139,11 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             let before = content(server, &directory, &path).await.map_err(failed)?;
             let now = before.as_deref().map(version);
             if now != from {
-                let why = if now.is_none() { "was deleted" } else { "was changed" };
-                return Err(Refusal::Changed(format!("{path} {why} since you opened it.")));
+                if now.is_none() {
+                    let why = format!("{path} was deleted since you opened it.");
+                    return Err(Refusal::NoFile { why, path });
+                }
+                return Err(Refusal::Changed(format!("{path} was changed since you opened it.")));
             }
             if now.is_none() {
                 // One that leads out of the folder isn't there either, says the server, but it would write to it.
@@ -170,6 +174,10 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
         }
         _ => unreachable!("answered before"),
     })
+}
+
+fn no_file(path: &str) -> Refusal {
+    Refusal::NoFile { why: format!("There is no file {path}."), path: path.to_owned() }
 }
 
 fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
