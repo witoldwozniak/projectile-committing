@@ -116,9 +116,11 @@ pub fn main(look: &Look, button: El) -> El {
 
 /// A line of code in its box: what scrolls gets this low and no lower.
 const LEAST: f32 = 27.0;
+/// The same for the line that says who asks.
+const LEAST_HEAD: f32 = 21.0;
 
 /// How tall the line that says who asks gets before it scrolls: names can be long.
-pub const HEAD: f32 = 66.0;
+const HEAD: f32 = 66.0;
 
 /// The room under the buttons, down to the end of the foot.
 pub const UNDER: f32 = space::M + size::LINE + space::S;
@@ -130,18 +132,24 @@ impl Card<'_> {
     pub fn long<H: ApprovalsHost>(&mut self, s: &H, name: &str, most: f32, about: &str, what: El) {
         let key = format!("{name}-{}", self.id);
         // When all of the card scrolls, nothing in it does by itself.
-        let what = if self.low { what.key(key) } else { scrolls(s, key, most, about, what) };
+        let what = if self.low { what.key(key) } else { scrolls(s, key, (LEAST, most), about, what) };
         self.add(what);
+    }
+
+    /// Adds the line that says who asks.
+    pub fn head<H: ApprovalsHost>(&mut self, s: &H, what: El) {
+        let key = format!("asks-{}", self.id);
+        self.add(if self.low { what.key(key) } else { scrolls(s, key, (LEAST_HEAD, HEAD), "", what) });
     }
 }
 
-fn scrolls<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: El) -> El {
+fn scrolls<H: ApprovalsHost>(s: &H, key: String, (least, most): (f32, f32), about: &str, what: El) -> El {
     let look = s.look();
     let at_end = s.approvals().ends.get(&key).copied();
-    let area = col().key(key.clone()).w_full().max_h(most).min_h(LEAST).shrink().scroll(ScrollSpec::default());
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(least).shrink().scroll(ScrollSpec::default());
     let area = area.on_at_bottom(at_bottom::<H>(key)).child(what);
     let line = at_end.map(|end| more(look, end, if end { "The end" } else { "More below, scroll to read it" }, about));
-    let least = if line.is_some() { LEAST + space::XS + text::SMALL.line_px() } else { LEAST };
+    let least = if line.is_some() { least + space::XS + text::SMALL.line_px() } else { least };
     col().w_full().min_h(least).shrink().gap(space::XS).child(area).children(line)
 }
 

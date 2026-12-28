@@ -2,8 +2,11 @@ use super::*;
 use host::{Place, Stage};
 use look::Look;
 use rune::{Cx, spacer};
+use serde_json::{Value, json};
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR, Told};
-use types::{Approval, Catalog, Model, Provider, QuestionKind, Questions, Session};
+use types::{
+    Approval, Automation, Catalog, Change, ChangeKind, Model, Provider, QuestionKind, Questions, Runs, Session, Step,
+};
 
 type Window = Stage<State>;
 
@@ -25,17 +28,20 @@ impl ApprovalsHost for Window {
 pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
     vec![
-        scene("approvals/approval", "A tool that asks before it runs", (760.0, 280.0), approval),
-        scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 380.0), approval),
+        scene("approvals/approval", "A tool that asks before it runs", (760.0, 320.0), approval),
+        scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
-        scene("approvals/approval-unknown", "What it would always cover isn't known", (760.0, 280.0), unknown),
+        scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
+        scene("approvals/approval-elsewhere", "It runs in another folder than the thread's", (760.0, 300.0), elsewhere),
+        scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
+        scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
         scene("approvals/question-one", "A question with one answer", (760.0, 300.0), one_answer),
         scene("approvals/question-several", "A question with several answers", (760.0, 300.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
         scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
-        scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 340.0), two),
+        scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 360.0), two),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
         scene("approvals/used-up-narrow", "The same in a narrow column", (320.0, 680.0), used_up_each),
@@ -76,21 +82,82 @@ fn approval_as(look: Look, change: impl Fn(&mut Approval)) -> Window {
     )
 }
 
-fn approval(look: Look) -> Window {
-    // OpenCode's adapter doesn't tell it yet, so the recording has none.
-    approval_as(look, |approval| approval.always = vec!["ls *".into()])
+/// The call of a shell, as the adapter tells it.
+fn shell(approval: &mut Approval, input: Value) {
+    let step = Step { id: "call_1".into(), tool: "shell".into(), input, ..Step::default() };
+    (approval.step, approval.folder) = (Some(Box::new(step)), Some(FOLDER.into()));
 }
 
-fn unknown(look: Look) -> Window {
-    approval_as(look, |approval| approval.always.clear())
+fn approval(look: Look) -> Window {
+    // The recording is older than these fields.
+    approval_as(look, |approval| {
+        shell(approval, json!({"command": "ls docs"}));
+        approval.always = vec!["ls *".into()];
+    })
+}
+
+fn missing(look: Look) -> Window {
+    approval_as(look, |approval| {
+        (approval.step, approval.folder) = (None, None);
+        approval.always = vec!["ls *".into()];
+    })
 }
 
 fn long(look: Look) -> Window {
     approval_as(look, |approval| {
         let rooms = (1..=40).map(|room| format!("  cp plans/room-{room}.txt docs/rooms/{room}.txt"));
         let script: Vec<String> = ["set -e".into()].into_iter().chain(rooms).chain(["rm -r plans".into()]).collect();
-        approval.resources = vec![script.join("\n")];
+        shell(approval, json!({"command": script.join("\n")}));
+        approval.resources = Vec::new();
         approval.always = vec!["set *".into(), "cp *".into(), "rm *".into()];
+    })
+}
+
+/// The harness names only the last command of it.
+fn elsewhere(look: Look) -> Window {
+    approval_as(look, |approval| {
+        shell(approval, json!({"command": "cd drafts && ls | wc -l && rm -rf *", "workdir": "docs"}));
+        approval.folder = Some("/work/lighthouse/docs".into());
+        approval.resources = vec!["rm -rf *".into()];
+        approval.can_always = false;
+    })
+}
+
+fn file(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let patch = "Index: docs/guide.md\n=====\n--- docs/guide.md\n+++ docs/guide.md\n@@ -1,2 +1,2 @@\n # The first room\n-Bring a lamp.\n+Bring a small lamp.\n";
+        let change = Change {
+            path: "docs/guide.md".into(),
+            change: ChangeKind::Modified,
+            added: 1,
+            removed: 1,
+            patch: Some(patch.into()),
+        };
+        let input = json!({"path": "docs/guide.md", "oldString": "a lamp", "newString": "a small lamp"});
+        // OpenCode asks for "edit" whatever the tool is called.
+        let step = Step { tool: "write".into(), input, changes: vec![change], ..Step::default() };
+        *approval = Approval {
+            action: "edit".into(),
+            resources: vec!["docs/guide.md".into()],
+            can_always: true,
+            always: vec!["*".into()],
+            step: Some(Box::new(step)),
+            ..Approval::default()
+        };
+    })
+}
+
+fn automation(look: Look) -> Window {
+    approval_as(look, |approval| {
+        approval.automation = Some(Automation {
+            name: "Lamp check".into(),
+            when: Some("Every minute".into()),
+            unattended: true,
+            runs: Some(Runs::Command("./check-lamps.sh >> lamps.log".into())),
+        });
+        shell(approval, json!({"name": "Lamp check"}));
+        approval.resources = vec!["./check-lamps.sh".into()];
+        approval.can_always = false;
     })
 }
 

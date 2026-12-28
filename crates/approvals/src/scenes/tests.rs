@@ -73,7 +73,7 @@ fn an_approval_says_what_where_and_for_how_long() {
         FOLDER,
         "this one time",
         "ls *",
-        "For every agent in the project Lighthouse and in other clones of it, from now on",
+        "For every agent in the project Lighthouse and its clones, from now on",
     ];
     // The recording's project has its folder's name.
     for wanted in wanted {
@@ -86,12 +86,114 @@ fn an_approval_says_what_where_and_for_how_long() {
 
 #[test]
 fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
-    let mut drawn = drawn(unknown(Look::dark()));
-    let request = first(&drawn.state);
-    assert!(drawn.find(&format!("always-{request}")).is_none());
-    assert!(host::words(&mut drawn).contains("it isn't known what it would cover"));
-    host::click(&mut drawn, &format!("reject-{request}"));
-    assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+    let without_patterns = |look| {
+        approval_as(look, |approval| {
+            shell(approval, json!({"command": "ls docs"}));
+            approval.always.clear();
+        })
+    };
+    for (make, says) in [
+        (without_patterns as fn(Look) -> Window, "it isn't known what it would cover"),
+        (missing, "the whole call isn't known"),
+    ] {
+        let mut drawn = drawn(make(Look::dark()));
+        let request = first(&drawn.state);
+        assert!(drawn.find(&format!("always-{request}")).is_none());
+        let words = host::words(&mut drawn);
+        assert!(words.contains(says), "{words}");
+        host::click(&mut drawn, &format!("reject-{request}"));
+        assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+    }
+}
+
+#[test]
+fn a_call_that_did_not_load_is_not_said_to_be_all() {
+    let mut drawn = drawn(missing(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["something may be missing", "ls docs", "Thread's folder", "also what is missing above"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Starts in") && !words.contains("Only what stands above"), "{words}");
+}
+
+#[test]
+fn a_command_stands_there_whole_with_the_folder_it_runs_in() {
+    let words = host::words(&mut drawn(elsewhere(Look::dark())));
+    let has = |line: &str| words.lines().any(|known| known == line);
+    assert!(has("cd drafts && ls | wc -l && rm -rf *") && has("Starts in") && has("/work/lighthouse/docs"), "{words}");
+    assert!(!has(FOLDER) && !has("rm -rf *"), "{words}");
+}
+
+#[test]
+fn another_folder_that_a_command_reaches_is_named() {
+    let words = host::words(&mut drawn(approval_as(Look::dark(), |approval| {
+        shell(approval, json!({"command": "ls /tmp/lamps"}));
+        (approval.action, approval.resources) = ("external_directory".into(), vec!["/tmp/lamps".into()]);
+    })));
+    assert!(words.contains("It asks for:") && words.lines().any(|line| line == "/tmp/lamps"), "{words}");
+}
+
+#[test]
+fn the_commands_in_a_long_line_are_listed() {
+    let make = |length: usize| {
+        let mut stage = approval_as(Look::dark(), |approval| {
+            shell(approval, json!({"command": format!("echo {} && rm -rf docs", "a".repeat(length))}));
+            approval.resources = vec!["rm -rf docs".into()];
+        });
+        stage.part.grow_old();
+        let words = host::words(&mut drawn(stage));
+        words.lines().any(|line| line == "rm -rf docs")
+    };
+    assert!(!make(10) && make(300));
+}
+
+#[test]
+fn a_file_shows_what_would_change() {
+    let words = host::words(&mut drawn(file(Look::dark())));
+    assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
+    assert!(!words.contains("newString") && !words.contains("It asks for"), "the change says it already");
+    assert!(words.contains("+++ docs/guide.md") && !words.contains("Index:") && !words.contains("==="), "{words}");
+    assert!(words.contains("Every use of edit, whatever it is given"));
+}
+
+#[test]
+fn whatever_else_a_tool_is_given_stands_there() {
+    let words = host::words(&mut drawn(approval_as(Look::dark(), |approval| {
+        let input = json!({"to": "harbor", "loud": true, "times": [1, 2]});
+        let step = Step { tool: "horn".into(), input, ..Step::default() };
+        (approval.action, approval.step) = ("outside".into(), Some(Box::new(step)));
+        approval.resources = vec!["/tmp/*".into()];
+        approval.input = vec![("where".into(), "the pier".into())];
+    })));
+    for wanted in ["to: harbor", "loud: true", "times: [1,2]", "/tmp/*", "where: the pier"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+}
+
+#[test]
+fn what_runs_by_itself_is_not_allowed_once() {
+    let mut drawn = drawn(automation(Look::dark()));
+    let words = host::words(&mut drawn);
+    let wanted =
+        ["runs by itself", "Every minute", "./check-lamps.sh >> lamps.log", "Allow every run", "nobody watches"];
+    for wanted in wanted {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("Allow once") && !words.contains("this one time"), "{words}");
+    assert!(!words.lines().any(|line| line == "./check-lamps.sh"), "the command says it already");
+}
+
+#[test]
+fn what_would_run_by_itself_has_to_be_known() {
+    let mut stage = automation(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    stage.hear(Update::Answered(request.id.clone()));
+    let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+    approval.automation.as_mut().unwrap().runs = None;
+    stage.hear(Update::Asked(request.clone()));
+    let mut drawn = drawn(ready(stage));
+    assert!(drawn.find(&format!("once-{}", request.id)).is_none());
+    assert!(host::words(&mut drawn).contains("it isn't known what it would run"));
 }
 
 #[test]
@@ -364,7 +466,8 @@ fn nothing_hides_in_the_card() {
     let mut stage = approval_as(Look::dark(), |approval| {
         approval.action = "sh\u{200b}ell".into();
         approval.message = "me\u{202e}ssage".into();
-        approval.resources = vec!["rm \u{202e}a".into()];
+        shell(approval, json!({"command": "rm \u{202e}a"}));
+        approval.folder = None;
         approval.input = vec![("na\u{2066}me".into(), "val\u{feff}ue".into())];
         approval.always = vec!["rm\u{a0}*".into()];
     });
