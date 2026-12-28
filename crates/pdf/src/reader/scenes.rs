@@ -24,6 +24,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("pdf/search", "Its search, with the third match marked", |look| window(look, searched())),
         scene("pdf/scan", "A scanned PDF, and what its search says", |look| window(look, scan())),
         scene("pdf/link", "A link whose text names another address, after a click", |look| window(look, link())),
+        scene("pdf/strip", "Where a link leads whose host is very long, under the pointer", |look| {
+            window(look, strip())
+        }),
         scene("pdf/given-up", "A page that ended its process, among others", |look| window(look, given_up())),
         scene("pdf/ended", "A file that took too long to open", |look| window(look, ended_early())),
         scene("pdf/unprotected", "A system that can't shut in what reads a PDF", |look| window(look, unprotected())),
@@ -91,6 +94,15 @@ fn link() -> Pdf {
     let link = pdf.viewer_mut().expect("it opens").links_of(0)[0].clone();
     pdf.settle((SIZE.0, inside(false).1 - QUESTION), SCALE);
     pdf.doubt = doubt_about(&link, KEY);
+    pdf
+}
+
+fn strip() -> Pdf {
+    let host = format!("bank.example.{}.evil.example", ["w".repeat(60), "m".repeat(60)].join("."));
+    let mut pdf = opened(samples::letters(&[("The tide tables", &format!("https://{host}/tides"))]));
+    let viewer = pdf.viewer_mut().expect("it opens");
+    let link = viewer.links_of(0)[0].clone();
+    viewer.point_at(link);
     pdf
 }
 

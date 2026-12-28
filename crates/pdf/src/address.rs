@@ -144,7 +144,13 @@ pub fn wants(what: Wants) -> &'static str {
 
 /// Where a link leads, in words: the host first, because the rest of an address can be made to look like one.
 pub fn target(to: &To) -> String {
-    match to {
+    let (host, address) = parts(to);
+    [Some(host), address].into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+}
+
+/// The same in two: what has to be seen whole, or else its end, and the address when that says more.
+pub fn parts(to: &To) -> (String, Option<String>) {
+    let words = match to {
         To::Page { page, .. } => format!("Page {}", page.saturating_add(1)),
         To::Before => "The page before".into(),
         To::Next => "The next page".into(),
@@ -153,12 +159,13 @@ pub fn target(to: &To) -> String {
         To::Back => "Back".into(),
         To::Forward => "Forward".into(),
         To::Address(address) => match leads(address, "") {
-            Some(Leads::Web { host, .. }) => format!("{}  ·  {address}", end(&host)),
+            Some(Leads::Web { host, .. }) => return (end(&host), Some(address.clone())),
             // What it is made of can't be seen otherwise.
             _ => address.escape_debug().to_string(),
         },
         To::Other(what) => format!("Wants to {}, which isn't done here", wants(*what)),
-    }
+    };
+    (words, None)
 }
 
 /// What a screen reader says about a link.

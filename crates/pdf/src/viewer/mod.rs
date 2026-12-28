@@ -325,6 +325,11 @@ impl Viewer {
         self.sync();
     }
 
+    /// As if the pointer were over this link, for a picture.
+    pub fn point_at(&mut self, link: Link) {
+        self.over_link = Some(link);
+    }
+
     pub fn links_of(&self, page: usize) -> &[Link] {
         self.read.get(&page).map_or(&[], |read| read.links.as_slice())
     }
@@ -979,6 +984,11 @@ impl Viewer {
         self.process.id.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// As if the process said that the page has these links. One that was taken over can say how many it likes.
+    pub fn lie(&mut self, page: usize, links: Vec<Link>) {
+        self.read.insert(page, Read { links, cut: false });
+    }
+
     pub fn is_careful(&self) -> bool {
         self.careful
     }
@@ -1026,6 +1036,9 @@ mod tests {
         let (say, bytes) = drawn(wanted, (w, h));
         assert!(good.take(say, bytes).is_some());
         assert!(good.tiles.contains_key(&wanted));
+        let another = Say::Tile { tile: wanted, size: (w, h), color: Some([0; 4]), cut: false };
+        assert!(good.take(another, Vec::new()).is_some());
+        assert!(matches!(good.tiles[&wanted].colors, Colors::All(_)), "it was asked for once");
         for size in [(w + 1, h), (w, h + 1), (4000, 4000), (0, h)] {
             let mut viewer = viewer();
             let (say, bytes) = drawn(wanted, size);

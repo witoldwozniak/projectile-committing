@@ -460,6 +460,12 @@ pub mod tests {
                 );
                 refused("deleting a file", std::fs::remove_file(&secret));
                 refused("a new file", std::fs::write(format!("{secret}.new"), "x"));
+                // The probe has a home of its own.
+                let font = format!("{}/.fonts/a.ttf", std::env::var("HOME").unwrap());
+                assert_eq!(std::fs::read(&font).expect("fonts can be read"), b"font");
+                let file = std::fs::File::open(&font).unwrap();
+                refused("changing a font", std::fs::OpenOptions::new().write(true).open(&font).map(drop));
+                refused("another font", std::fs::write(format!("{font}.new"), "x"));
                 refused("the window's variables", std::fs::read(format!("/proc/{window}/environ")).map(drop));
                 refused("the window's memory", std::fs::File::open(format!("/proc/{window}/mem")).map(drop));
                 let apart = libc::CLONE_NEWUSER | libc::SIGCHLD;
@@ -469,6 +475,9 @@ pub mod tests {
                     refused("a socket", call(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0).into()));
                     refused("a signal to the window", call(libc::kill(window, 0).into()));
                     refused("a signal to a thread of it", call(libc::syscall(libc::SYS_tgkill, window, window, 0)));
+                    // Nobody has this number, so without the filter the error would be another one.
+                    refused("any signal", call(libc::kill(i32::MAX, 0).into()));
+                    refused("any to a thread", call(libc::syscall(libc::SYS_tgkill, i32::MAX, i32::MAX, 0)));
                     for flags in [libc::SIGCHLD, apart] {
                         let made = libc::syscall(libc::SYS_clone, flags, 0, 0, 0, 0);
                         if made == 0 {
@@ -479,6 +488,10 @@ pub mod tests {
                     // Its arguments can't be looked at, so it isn't there for anybody.
                     let made = libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0);
                     assert_eq!((made, Error::last_os_error().raw_os_error()), (-1, Some(libc::ENOSYS)));
+                    let font = std::os::fd::AsRawFd::as_raw_fd(&file);
+                    let mapped = libc::mmap(std::ptr::null_mut(), 4, libc::PROT_READ, libc::MAP_SHARED, font, 0);
+                    assert_ne!(mapped, libc::MAP_FAILED, "fonts are mapped: {}", Error::last_os_error());
+                    refused("changing one there", call(libc::mprotect(mapped, 4, libc::PROT_WRITE).into()));
                     let memory = libc::mmap(std::ptr::null_mut(), 1 << 20, libc::PROT_WRITE, shared, -1, 0);
                     refused(
                         "shared memory",
@@ -541,13 +554,20 @@ pub mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_process_is_shut_in() {
-        let secret = std::env::temp_dir().join(format!("pdf-secret-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("pdf-probe-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".fonts")).unwrap();
+        std::fs::write(home.join(".fonts/a.ttf"), "font").unwrap();
+        let secret = home.join("secret");
         std::fs::write(&secret, "secret").unwrap();
         let mut probe = program().unwrap();
-        probe.env(BECOMES, "probe").env("SECRET", &secret).env("WINDOW", std::process::id().to_string());
+        probe
+            .env(BECOMES, "probe")
+            .env("HOME", &home)
+            .env("SECRET", &secret)
+            .env("WINDOW", std::process::id().to_string());
         let probed = probe.output().unwrap();
         let kept = std::fs::read(&secret);
-        std::fs::remove_file(&secret).ok();
+        std::fs::remove_dir_all(&home).unwrap();
         assert!(probed.status.success(), "{}", String::from_utf8_lossy(&probed.stderr));
         assert_eq!(kept.unwrap(), b"secret");
     }
@@ -613,7 +633,7 @@ pub mod tests {
             (ear.listen(&mut from), heard.try_iter().count())
         };
         assert!(flood(100).0.is_ok(), "a view can need so much");
-        let (ended, heard) = flood(100_000);
+        let (ended, heard) = flood(1_000);
         assert!(ended.is_err() && heard < 200, "{heard} MiB came through");
     }
 

@@ -39,7 +39,7 @@ pub mod linux {
     use std::path::PathBuf;
 
     use landlock::{
-        ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+        ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
         RulesetStatus, Scope, path_beneath_rules,
     };
     use seccompiler::{
@@ -99,7 +99,7 @@ pub mod linux {
                 .scope(Scope::from_all(ABI::V6))?
                 .create()?
                 // It leaves out what isn't there.
-                .add_rules(path_beneath_rules(readable, BitFlags::from(read)))?
+                .add_rules(path_beneath_rules(readable, read))?
                 .restrict_self()
         };
         let ruled = rules().map_err(|problem| problem.to_string())?;
@@ -205,12 +205,19 @@ pub mod linux {
             | libc::CLONE_NEWUTS
             | libc::CLONE_NEWCGROUP;
         let kinds = (libc::MAP_SHARED | libc::MAP_PRIVATE) as u64;
+        let nameless = libc::MAP_ANONYMOUS as u64;
         let name = |what: i32| only(vec![when(0, SeccompCmpOp::Eq, what as u64)]);
         let mut rules: BTreeMap<i64, Vec<SeccompRule>> = CALLS.iter().map(|call| (*call, Vec::new())).collect();
         rules.extend([
             (libc::SYS_clone, vec![only(vec![when(0, SeccompCmpOp::MaskedEq(thread | apart as u64), thread)])?]),
-            // Memory of its own. Shared memory wouldn't count for the limit.
-            (libc::SYS_mmap, vec![only(vec![when(3, SeccompCmpOp::MaskedEq(kinds), libc::MAP_PRIVATE as u64)])?]),
+            // Memory of its own, and files, which fonts are read as. Other shared memory wouldn't count for the limit.
+            (
+                libc::SYS_mmap,
+                vec![
+                    only(vec![when(3, SeccompCmpOp::MaskedEq(kinds), libc::MAP_PRIVATE as u64)])?,
+                    only(vec![when(3, SeccompCmpOp::MaskedEq(kinds | nameless), libc::MAP_SHARED as u64)])?,
+                ],
+            ),
             // How Rust gives up.
             (libc::SYS_tgkill, vec![only(vec![when(0, SeccompCmpOp::Eq, own)])?]),
             // Names for threads and for memory.

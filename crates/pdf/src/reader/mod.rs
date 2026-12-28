@@ -320,10 +320,21 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
                 .children(question::<H>(look, pdf, key))
                 .child(pages)
                 .children(viewer.over_link().map(|link| {
-                    let words = rune::text(address::target(&link.to)).font(text::SMALL).color(look.text).truncate();
+                    let words = |words: String, color| rune::text(words).font(text::SMALL).color(color).min_w(0.0);
+                    let (host, address) = address::parts(&link.to);
+                    // The end of a host says whose it is. The address gives way first.
+                    let host = words(host, look.text).truncate_head().shrink();
+                    let address = address.map(|address| words(address, look.muted).truncate().shrink_by(1e6));
                     // Over the pages, so that they don't move.
-                    let strip =
-                        row().key("link").px(space::S).py(space::XS).max_w(640.0).fill(look.raised).child(words);
+                    let strip = row()
+                        .key("link")
+                        .px(space::S)
+                        .py(space::XS)
+                        .max_w(640.0)
+                        .gap(space::S)
+                        .fill(look.raised)
+                        .child(host)
+                        .children(address);
                     strip.pin(None, None, Some(0.0), Some(0.0))
                 }))
         }

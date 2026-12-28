@@ -560,7 +560,7 @@ fn it_is_plain_where_a_link_leads() {
     let first = at(&drawn, 0);
     drawn.pointer_move(first.0, first.1);
     frames(&mut drawn, 2);
-    assert!(host::words(&mut drawn).contains(&format!("evil.example  ·  {bank}")));
+    assert!(host::words(&mut drawn).lines().any(|line| line == "evil.example"), "{}", host::words(&mut drawn));
 
     click_at(&mut drawn, first);
     assert!(drawn.state.done.is_empty(), "it asks first");
@@ -721,9 +721,9 @@ fn very_many_matches_places_and_links_do_not_hold_the_window_up() {
     assert_eq!(viewer(&drawn).matches(), (Some(0), all));
     assert!(host::words(&mut drawn).contains(&all.to_string()), "the count is shown: {}", host::words(&mut drawn));
     let [matches, selected, links] = viewer(&drawn).knows();
-    assert!(matches <= 2 * crate::wire::MARKS && matches > 0, "{matches}");
-    assert!(selected <= 2 * crate::wire::MARKS && selected > 500, "{selected}");
-    assert!(links <= crate::wire::LINKS && links > 500, "{links}");
+    assert!((1..=2000).contains(&matches), "{matches}");
+    assert!((501..=2000).contains(&selected), "{selected}");
+    assert!((501..=2000).contains(&links), "{links}");
     // Far from the first ones, and back.
     for (mods, at) in [(Mods::SHIFT, all - 1), (Mods::SHIFT, all - 2), (Mods::NONE, all - 1), (Mods::NONE, 0)] {
         go_on(&mut drawn, &|drawn| press(drawn, Key::Enter, mods));
@@ -731,6 +731,26 @@ fn very_many_matches_places_and_links_do_not_hold_the_window_up() {
         assert!(viewer(&drawn).is_marked(), "match {at}");
     }
     let longest = longest.get();
+    assert!(longest < STILL, "the window stood still for {longest:?}");
+}
+
+#[test]
+fn a_process_that_says_more_than_it_may_does_not_hold_the_window_up() {
+    let mut drawn = shown(samples::long(2));
+    read(&mut drawn);
+    let links = |nth: usize| {
+        let (x, y) = ((nth % 200) as f32 * 2.0, (nth / 200) as f32);
+        Link { place: [x, y, x + 1.0, y + 1.0], to: To::Next, words: String::new() }
+    };
+    let longest = stands(&mut drawn, |drawn| {
+        let links = (0..60_000).map(links).collect();
+        drawn.update(|s, _| s.pdf_mut(KEY).and_then(Pdf::viewer_mut).unwrap().lie(0, links));
+    });
+    let longest = longest.max(stands(&mut drawn, |drawn| drawn.pointer_move(400.0, 500.0)));
+    let tree = drawn.accessibility_tree();
+    let there =
+        tree.nodes.iter().filter(|(_, node)| node.label().is_some_and(|label| label.contains("The next page"))).count();
+    assert!((1000..=2010).contains(&there), "{there} of them are drawn");
     assert!(longest < STILL, "the window stood still for {longest:?}");
 }
 
