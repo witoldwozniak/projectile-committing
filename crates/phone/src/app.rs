@@ -743,10 +743,12 @@ impl text_box::TextBoxHost for App {
         }
         Ok(taken)
     }
-    fn sent(&mut self, _: &str, _: &str, from_field: bool, _: &mut Tx) {
-        // When one goes out that waited, nobody has read what went wrong before.
+    fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
+        // When one goes out that waited, nobody did anything just now, so an error stays and nothing moves.
         if from_field {
             self.problem = None;
+            // It flies to its place, and the messages scroll to their end.
+            conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
         }
     }
 }
