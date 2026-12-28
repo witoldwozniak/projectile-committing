@@ -84,6 +84,8 @@ plugin's folder in the server's `opencode.json`:
   description.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
+  still open to it (WebRTC through a relay), so don't type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same

@@ -5,7 +5,8 @@
 //!
 //! - **The user's** have the sign-ins that the user made here, and keep them.
 //! - **The agents'** each run in a private profile that is gone with the tab. They never see the user's.
-//! - **A page of the project**, which an agent wrote, runs alone: it gets no network, no sign-ins and no file but itself.
+//! - **A page of the project**, which an agent wrote, runs alone: it gets no sign-ins, no file but itself, and no network
+//!   but for one way that the engine leaves open (`crates/display/README.md`, "The browser").
 //!   Everything it asks for comes to [`answer`], and only the page itself is handed out.
 
 use std::collections::{HashMap, HashSet};

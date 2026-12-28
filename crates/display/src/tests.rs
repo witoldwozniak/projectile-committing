@@ -358,32 +358,85 @@ mod browser {
         const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
         t.oninput = t.onfocus = say; onresize = say; say()</script>";
 
-    /// Serves [`PAGE`] for as long as the test runs, and says which paths were asked for.
-    fn serve_page() -> (String, std::sync::mpsc::Receiver<String>) {
+    /// Ways to send something out that leave the page where it is, by the names that [`serve_page`] tells. The page also
+    /// tries `preconnect` and `stun`, which the browser's settings close for every page.
+    const WAYS: [&str; 9] = ["fetch", "img", "frame", "script", "style", "prefetch", "beacon", "socket", "turn"];
+
+    /// A page that tries them all, and with `leave` also those that go to another address. Its title says in the end what
+    /// it could read.
+    fn sends(address: &str, connects: &str, stun: &str, turn: &str, leave: bool) -> String {
+        format!(
+            "<!doctype html><title>new</title><body><script>(async () => {{ const got = async (what) => {{ try {{ const r = \
+             await fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
+             const out = (way) => '{address}' + way; const add = (tag, set) => \
+             document.body.append(Object.assign(document.createElement(tag), set));\
+             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('lamp.rs'), \
+             await got('../../src/lamp.rs'), document.cookie || 'none'];\
+             add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
+             add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
+             add('link', {{ rel: 'preconnect', href: '{connects}' }}); add('link', {{ rel: 'dns-prefetch', href: \
+             '//secret.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
+             try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
+             try {{ const peer = new RTCPeerConnection({{ iceServers: [{{ urls: 'stun:{stun}' }}, \
+             {{ urls: 'turn:{turn}?transport=tcp', username: 'out', credential: 'out' }}] }}); \
+             peer.createDataChannel('out'); await peer.setLocalDescription(await peer.createOffer()) }} catch {{}}\
+             if ({leave}) {{ window.open(out('popup')); const form = document.createElement('form'); \
+             form.action = out('form'); document.body.append(form); form.submit(); const a = document.createElement('a');\
+             a.href = out('click'); document.body.append(a); a.click();\
+             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
+             setTimeout(() => {{ document.title = all.join('|') }}, 2500) }})()</script>"
+        )
+    }
+
+    /// What the test's servers got: the paths of requests, `preconnect`, `stun` and `turn`.
+    struct Served {
+        address: String,
+        connects: String,
+        stun: String,
+        turn: String,
+        got: std::sync::mpsc::Receiver<String>,
+    }
+
+    /// Serves [`PAGE`], and [`sends`] as `/sends`, for as long as the test runs.
+    fn serve_page() -> Served {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/", listener.local_addr().unwrap());
-        let (paths, asked) = std::sync::mpsc::channel();
+        let only = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connects = format!("http://{}/", only.local_addr().unwrap());
+        let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let stun = format!("127.0.0.1:{}", udp.local_addr().unwrap().port());
+        let (tell, got) = std::sync::mpsc::channel();
+        let told = tell.clone();
+        std::thread::spawn(move || while only.accept().is_ok() && told.send("preconnect".to_owned()).is_ok() {});
+        let told = tell.clone();
+        std::thread::spawn(move || while udp.recv(&mut [0; 2048]).is_ok() && told.send("stun".to_owned()).is_ok() {});
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let turn = relay.local_addr().unwrap().to_string();
+        let told = tell.clone();
+        std::thread::spawn(move || while relay.accept().is_ok() && told.send("turn".to_owned()).is_ok() {});
+        let sends = sends(&address, &connects, &stun, &turn, false);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut request = BufReader::new(stream.unwrap());
-                let mut lines = Vec::new();
-                while let Ok(1..) = request.read_line({
-                    lines.push(String::new());
-                    lines.last_mut().unwrap()
-                }) {
+                let mut lines = vec![String::new()];
+                while let Ok(1..) = request.read_line(lines.last_mut().unwrap()) {
                     if lines.last().is_some_and(|line| line.trim().is_empty()) {
                         break;
                     }
+                    lines.push(String::new());
                 }
-                if paths.send(lines[0].clone()).is_err() {
+                // Browsers open connections ahead of time and ask for icons.
+                let path = lines[0].split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+                let page = if path == "sends" { &*sends } else { PAGE };
+                if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
                     return;
                 }
                 let head =
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\naccess-control-allow-origin: *\r\nconnection: close";
-                let _ = write!(request.get_mut(), "{head}\r\ncontent-length: {}\r\n\r\n{PAGE}", PAGE.len());
+                let _ = write!(request.get_mut(), "{head}\r\ncontent-length: {}\r\n\r\n{page}", page.len());
             }
         });
-        (address, asked)
+        Served { address, connects, stun, turn, got }
     }
 
     /// Lets the window run, with `each` before every frame, until the page's title is what `done` wants.
@@ -423,8 +476,9 @@ mod browser {
     #[test]
     #[ignore = "downloads a browser of 139 MB and needs a display server: crates/display/README.md"]
     fn pages_can_be_typed_in_and_resized_and_keep_to_their_profile() {
-        let (address, asked) = serve_page();
-        let mut mine = web(&address, Profile::User);
+        let served = serve_page();
+        let address = &*served.address;
+        let mut mine = web(address, Profile::User);
         until(&mut mine, "the page loads", |title| title.starts_with("none|"), |_| ());
         let area = mine.find("page-area").expect("the page is drawn");
         // Chromium drops the clicks that come before a page's first picture, so one click may not be enough.
@@ -454,36 +508,30 @@ mod browser {
         assert!(browser_pane::shared_profile_dir().starts_with(&home));
 
         // The user's second page has the cookie, and the agents' hasn't.
-        let mut again = web(&address, Profile::User);
+        let mut again = web(address, Profile::User);
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
-        let mut agents = web(&address, Profile::Agents);
+        let mut agents = web(address, Profile::Agents);
         until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
 
+        // An ordinary page gets through each way, so the servers would notice.
+        let mut ordinary = web(&format!("{address}sends"), Profile::Agents);
+        until(&mut ordinary, "an ordinary page sends", |title| title.starts_with("reached|"), |_| ());
+        let got: std::collections::HashSet<String> = served.got.try_iter().collect();
+        let missing: Vec<_> = WAYS.iter().filter(|way| !got.contains(**way)).collect();
+        assert!(missing.is_empty(), "the test can't tell for {missing:?}");
+        drop(ordinary);
+        std::thread::sleep(Duration::from_millis(500));
+
         // A page of the project reaches neither the network, nor files, nor sign-ins.
-        while asked.try_recv().is_ok() {}
-        let script = format!(
-            "<!doctype html><title>new</title><script>(async () => {{ const got = async (what) => {{ try {{ const r = await \
-             fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
-             const all = [await got('{address}secret'), await got('file:///etc/passwd'), await got('lamp.rs'), \
-             await got('../../src/lamp.rs'), document.cookie || 'none'];\
-             const out = (way) => '{address}' + way; const add = (tag, set) => \
-             document.documentElement.append(Object.assign(document.createElement(tag), set));\
-             add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
-             add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
-             navigator.sendBeacon(out('beacon')); try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
-             window.open(out('popup')); const form = document.createElement('form'); form.action = out('form');\
-             document.documentElement.append(form); form.submit(); const a = document.createElement('a');\
-             a.href = out('click'); document.documentElement.append(a); a.click();\
-             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move');\
-             setTimeout(() => {{ document.title = all.join('|') }}, 1500) }})()</script>"
-        );
+        while served.got.try_recv().is_ok() {}
+        let script = sends(address, &served.connects, &served.stun, &served.turn, true);
         let mut stage = one(Look::dark(), a("docs/page.html"));
         let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
         stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
         let mut alone = drawn(stage, LONE);
         until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
-        // The web pages above are still open and may ask for their icon.
-        let reached: Vec<String> = asked.try_iter().filter(|line| !line.starts_with("GET /favicon.ico ")).collect();
+        // One way is open, a known limit: README.md of this crate, "The browser".
+        let reached: Vec<String> = served.got.try_iter().filter(|way| way != "turn").collect();
         assert!(reached.is_empty(), "it reached the network: {reached:?}");
     }
 }

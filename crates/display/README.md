@@ -73,6 +73,11 @@ curl -s https://opencode.ai/update/api/latest/browser-engine/opencode |
 Then run the test below. Three kinds of pages never mix: the user's own keep their sign-ins, each page of an agent has an
 empty profile that goes with its tab, and a page of the project gets nothing but itself, neither the network nor files.
 
+**One way out of a page of the project is open:** WebRTC through a relay over TCP (TURN). The engine means to close it with
+the header `Connection-Allowlist`, and switches off the part of Chromium that reads it. Until it is closed, such a page can
+send out what is in it and what the user types into it. It must not get other files of the project before that. Looking up
+names (`dns-prefetch`, `stun:`) was tried by hand with a name server that wrote down what it was asked, and nothing came.
+
 One test runs the real engine: it types, resizes the page, and checks the three profiles. It needs a display server, and
 any will do:
 
