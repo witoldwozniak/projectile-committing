@@ -171,6 +171,10 @@ impl App {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
+        match delivery::files::data() {
+            Ok(folder) => self.projects.delivery.connect(folder, projects::delivery::PATIENCE, waker.clone()),
+            Err(problem) => self.say(problem),
+        }
         self.attach(waker);
         pointing::connect(self);
     }
@@ -198,7 +202,7 @@ impl App {
                 told
             }
         };
-        if let Some(told) = told {
+        if let Some(told) = told.filter(|_| !projects::records::says_itself(self, update)) {
             self.problem = Some(told);
         }
     }
@@ -376,6 +380,9 @@ impl App {
             }
             Update::Session(_) | Update::Gone(_) => self.arrange(),
             _ => {}
+        }
+        if projects::is_ours(self, update) {
+            return projects::hear(self, update, tx);
         }
         conversation::hear(self, update, tx);
         text_box_part::hear(self, update, tx);
@@ -663,14 +670,9 @@ impl App {
     pub fn trouble(&self) -> Vec<String> {
         let missed = self.tracker_there == Tracked::Missed;
         let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
-        self.store
-            .offline
-            .iter()
-            .chain(&self.store.trouble)
-            .cloned()
-            .chain(tracker)
-            .chain(self.tools.trouble())
-            .collect()
+        let delivery = projects::delivery::trouble(self, tracker.is_some());
+        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
+        harness.chain(tracker).chain(delivery).chain(self.tools.trouble()).collect()
     }
 
     /// Everything to say above the text box.

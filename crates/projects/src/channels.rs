@@ -15,7 +15,7 @@ use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, home_open, keep, usage};
 
 /// The agent whose conversation stands on top.
-const COORDINATOR: &str = "coordinator";
+pub const COORDINATOR: &str = "coordinator";
 const WORKERS: &str = "workers";
 const OTHERS: &str = "others";
 const AWAY: &str = "away";

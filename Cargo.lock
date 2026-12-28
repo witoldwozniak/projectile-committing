@@ -2016,6 +2016,7 @@ version = "0.1.0"
 dependencies = [
  "approvals",
  "conversation",
+ "delivery",
  "display",
  "editors",
  "host",
@@ -2026,6 +2027,7 @@ dependencies = [
  "pdf",
  "pointing",
  "projects",
+ "ring",
  "rune",
  "rune-core",
  "rune-kit-core",

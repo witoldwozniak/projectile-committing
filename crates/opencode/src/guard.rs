@@ -410,7 +410,13 @@ pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Insta
     // The mode and what its own agent may not do in one: whoever sees the mode may rely on both.
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
     let facts = facts(server, shared, directory, since).await?;
-    let agents = permissions::of_agent(&facts.agents, info["agent"].as_str()).map_err(Stopped::Rules)?;
+    let agent = info["agent"].as_str();
+    let mut agents = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
+    if !facts.unreadable.is_empty() {
+        // What stands in the file that can't be read may be known from before.
+        let place = (directory.to_owned(), agent.map(str::to_owned));
+        agents = hold(&shared.known).get(&place).cloned().unwrap_or(agents);
+    }
     let adopted = permissions::adopted(&info, mode);
     let rules = permissions::replaced_beside(&adopted, mode, &agents);
     server.write("PATCH", &path, Some(json!({"metadata": adopted["metadata"], "permissions": rules}))).await?;
