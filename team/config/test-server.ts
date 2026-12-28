@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { testPort } from "../test-port.ts"
 
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups"]
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.tasks"]
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
 
 export class TestServer {
