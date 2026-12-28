@@ -52,14 +52,15 @@ What to know about the rest:
   the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show only
   when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show twice
   until that part of the reply ends.
-- **Who wrote a message** (`UserMessage::by`, `authors.rs`): OpenCode gives an agent everything as a message of the user.
-  What this app sends carries a mark in the message's metadata (`projectile-committing-by`), which the agent doesn't see
-  and can't write with its tools. A program that prompts an agent by itself can name itself there:
-  `{"projectile-committing-by": {"program": "its name"}}`. OpenCode marks what an agent sends with its tool for other
-  sessions. Everything else is `Unknown`: what was written in another app of OpenCode, what an agent writes to its thread
-  after the first message, and the text of a shortcut. OpenCode's own tools for sessions don't pass on a mark that
-  an agent gives them. It isn't a proof, though: whoever has the server's password can set it, also an agent that finds
-  it, and so can a plugin of OpenCode.
+- **Who wrote a message** (`UserMessage::by`, `authors.rs`): OpenCode gives an agent everything as a message of the
+  user. What this app sends carries a mark in the message's metadata (`projectile-committing-by`), which the agent
+  doesn't see and can't write with OpenCode's tools for sessions. A program that prompts an agent by itself can name
+  itself there: `{"projectile-committing-by": {"program": "its name"}}`. OpenCode marks what an agent sends with its
+  tool for other sessions. Everything else is `Unknown`: what was written in another app of OpenCode, what an agent
+  writes to its thread after the first message, and the text of a shortcut. **The mark is good for showing who wrote
+  something, never for deciding what is allowed.** An agent that may run commands can set it: `opencode api post
+  /api/session/<id>/prompt` finds a server that runs as a service and signs in by itself, and a skill that comes with
+  OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
 - **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
   `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
   conversations, so many threads push no conversation off the list.
@@ -101,15 +102,17 @@ What to know about the rest:
   else added to the session stay when the mode or the settings change.
 - **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched, and
   shows no mode.
-- **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What doesn't:**
-  a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its own agent. The
-  adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be faster: **a
-  first call can slip through, and with no window open an agent that may only read can write for its whole run.** While
-  no window is open, nothing brings the rules of any session up to date either. The same goes for a session that an agent
-  makes with OpenCode's own tool `opencode.session.create`. It gets the rules of who made it and nothing that says so, so
-  the adapter gives it the mode of a session that works at that moment and whose rules it has. The plugin asks for each
-  action what the acting agent may not do, so it holds both, by its code; nobody has tried it for a session made this way.
-  While a session has full access on a server without the plugin, `Trouble` says so.
+- **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What
+  doesn't:** a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its
+  own agent. The adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be
+  faster: **a first call can slip through, and with no window open an agent that may only read can write for its whole
+  run.** While no window is open, nothing brings the rules of any session up to date either. The same goes for a session
+  that an agent makes with OpenCode's own tool `opencode.session.create`. It gets the rules of who made it and nothing
+  that says so, so the adapter gives it the mode of a session that works at that moment and whose rules it has. A
+  session that an agent made while no window listened, or in the moment before a new window knows its maker's mode,
+  never gets a mode later. The plugin asks for each action what the acting agent may not do, so it holds both, by its
+  code; nobody has tried it for a session made this way. While a session has full access on a server without the plugin,
+  `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
   adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
   that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,
