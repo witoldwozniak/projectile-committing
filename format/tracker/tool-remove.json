@@ -1,5 +1,5 @@
 {
-  "about": "An agent removes a record.",
+  "about": "An agent removes a record that it made.",
   "request": {
     "method": "POST",
     "path": "/mcp",
@@ -13,9 +13,10 @@
       "id": 3,
       "method": "tools/call",
       "params": {
-        "name": "tracker_remove",
+        "name": "remove",
         "arguments": {
-          "id": "report_2"
+          "id": "report_2",
+          "revision": 18
         },
         "_meta": {
           "ai.opencode/sessionID": "ses_first_room"
