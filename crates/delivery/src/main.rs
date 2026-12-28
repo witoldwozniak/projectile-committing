@@ -37,11 +37,6 @@ const LOOK: Duration = Duration::from_secs(2);
 /// The longest wait. A computer that slept doesn't count that time as waited, and a reminder may be due since.
 const WAIT: Duration = Duration::from_secs(30);
 
-enum Next {
-    Heard(Heard),
-    Stop,
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -72,7 +67,8 @@ fn variable(name: &str) -> Option<std::ffi::OsString> {
 }
 
 fn run() -> Result<(), String> {
-    let (next, all) = channel();
+    // `None` is the end.
+    let (next, all) = channel::<Option<Heard>>();
     // Before any other thread starts, because each takes over which signals it hears.
     stop_on_signals(next.clone());
     let folder = files::data()?;
@@ -83,7 +79,7 @@ fn run() -> Result<(), String> {
 
     let heard = next.clone();
     // At the end nobody listens any more.
-    let hear = move |what: Heard| drop(heard.send(Next::Heard(what)));
+    let hear = move |what: Heard| drop(heard.send(Some(what)));
     let program = variable("PROJECTILE_COMMITTING_TRACKER").unwrap_or_else(|| TRACKER.into());
     let _keeper = keeper::keep(program, folder.clone(), {
         let hear = hear.clone();
@@ -126,8 +122,8 @@ fn run() -> Result<(), String> {
     loop {
         let wait = service.next(now()).map_or(WAIT, |at| Duration::from_millis((at - now()).max(0).cast_unsigned()));
         match all.recv_timeout(wait.min(WAIT)) {
-            Ok(Next::Heard(heard)) => service.hear(heard, now()),
-            Ok(Next::Stop) => return Ok(()),
+            Ok(Some(heard)) => service.hear(heard, now()),
+            Ok(None) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => service.tick(now()),
             Err(RecvTimeoutError::Disconnected) => unreachable!("this function holds a sender"),
         }
@@ -162,7 +158,7 @@ fn watch(file: PathBuf, hear: impl Fn(Heard) + Send + 'static) {
 }
 
 /// SIGTERM, Ctrl+C and signing out end this program in order: the tracker finishes first.
-fn stop_on_signals(next: Sender<Next>) {
+fn stop_on_signals(next: Sender<Option<Heard>>) {
     // SAFETY: the set is filled in before it is read, and all of these only read or write that set and a number.
     let signals = unsafe {
         let mut signals = std::mem::zeroed::<libc::sigset_t>();
@@ -178,7 +174,7 @@ fn stop_on_signals(next: Sender<Next>) {
         // SAFETY: as above.
         let waited = unsafe { libc::sigwait(&raw const signals, &raw mut signal) };
         assert_eq!(waited, 0, "these are signals");
-        next.send(Next::Stop).ok();
+        next.send(None).ok();
     });
 }
 

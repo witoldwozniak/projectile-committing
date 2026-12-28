@@ -263,111 +263,20 @@ fn power(tell: &dyn Fn(News)) -> rune_dbus::Result<std::convert::Infallible> {
 }
 
 #[cfg(test)]
+#[path = "../tests/stand_in/desktop.rs"]
+mod stand_in;
+
+#[cfg(test)]
 mod tests {
-    use std::io::{BufRead as _, BufReader};
-    use std::process::{Child, Command, Stdio};
-    use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::channel;
 
-    use rune_dbus::{CallContext, DbusDecode as _, Decoder, EncodedBody, Interface, MethodError};
-
+    use super::stand_in::{Daemon, Got, LONG, serve_on};
     use super::*;
-
-    const LONG: Duration = Duration::from_secs(10);
-
-    /// A bus of our own.
-    struct Daemon(Child, String);
-
-    impl Daemon {
-        fn start() -> Daemon {
-            let mut daemon = Command::new("dbus-daemon");
-            daemon.args(["--session", "--nofork", "--nopidfile", "--print-address"]).stdout(Stdio::piped());
-            let mut daemon = daemon.spawn().expect("dbus-daemon is installed");
-            let mut address = String::new();
-            BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
-            Daemon(daemon, address.trim().to_owned())
-        }
-    }
-
-    impl Drop for Daemon {
-        fn drop(&mut self) {
-            self.0.kill().unwrap();
-            self.0.wait().unwrap();
-        }
-    }
-
-    #[derive(Debug, PartialEq)]
-    enum Got {
-        Shown { replaces: u32, title: String, text: String, actions: Vec<String> },
-        Closed(u32),
-    }
-
-    /// Stands in for the desktop's notifications.
-    struct Server {
-        got: Mutex<Sender<Got>>,
-        next: Mutex<u32>,
-    }
-
-    impl Interface for Server {
-        fn name(&self) -> &'static str {
-            NOTIFICATIONS
-        }
-
-        fn call(&self, _: &CallContext, member: &str, args: &mut Decoder) -> Result<EncodedBody, MethodError> {
-            let wrong = |problem: rune_dbus::Error| MethodError::invalid_args(problem.to_string());
-            let got = self.got.lock().unwrap();
-            match member {
-                "GetCapabilities" => EncodedBody::encode(&(vec!["body", "body-markup", "actions"],)).map_err(wrong),
-                "Notify" => {
-                    String::decode(args).map_err(wrong)?;
-                    let replaces = u32::decode(args).map_err(wrong)?;
-                    String::decode(args).map_err(wrong)?;
-                    let (title, text) = (String::decode(args).map_err(wrong)?, String::decode(args).map_err(wrong)?);
-                    let actions = Vec::<String>::decode(args).map_err(wrong)?;
-                    let hints = VarDict::decode(args).map_err(wrong)?;
-                    assert_eq!(hints["suppress-sound"], Value::Bool(true));
-                    assert_eq!(i32::decode(args).map_err(wrong)?, -1);
-                    got.send(Got::Shown { replaces, title, text, actions }).unwrap();
-                    let mut next = self.next.lock().unwrap();
-                    *next += 1;
-                    EncodedBody::encode(&(if replaces == 0 { *next } else { replaces },)).map_err(wrong)
-                }
-                "CloseNotification" => {
-                    let number = u32::decode(args).map_err(wrong)?;
-                    got.send(Got::Closed(number)).unwrap();
-                    Ok(EncodedBody::empty())
-                }
-                other => Err(MethodError::unknown_method(other)),
-            }
-        }
-
-        fn get_property(&self, name: &str) -> Option<Result<Value, MethodError>> {
-            (name == "Inhibited").then_some(Ok(Value::Bool(true)))
-        }
-    }
-
-    /// The stand-in's connection answers in a thread of its own.
-    fn serve_on(address: &str) -> (Connection, Receiver<Got>) {
-        let bus = Connection::connect_address(address, LONG).unwrap();
-        let (got, all) = channel();
-        bus.serve_at(NOTIFICATIONS_PATH, Server { got: Mutex::new(got), next: Mutex::new(0) });
-        bus.request_name(NOTIFICATIONS, 0, LONG).unwrap();
-        let answers = bus.clone();
-        thread::spawn(move || {
-            loop {
-                let mut sources = [PollSource::read(answers.as_fd())];
-                if poll_until(&mut sources, None).is_err() || answers.pump_incoming().is_err() {
-                    return;
-                }
-            }
-        });
-        (bus, all)
-    }
 
     #[test]
     fn a_notification_is_shown_replaced_clicked_and_taken_back() {
         let daemon = Daemon::start();
-        let (server, got) = serve_on(&daemon.1);
+        let (server, got) = serve_on(&daemon.1, true);
         let (tell, news) = channel();
         let mut desktop = connect(Some(daemon.1.clone()), move |what| {
             // Whether this computer saves power is none of this test's business.

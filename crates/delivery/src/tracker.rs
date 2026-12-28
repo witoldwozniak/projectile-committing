@@ -176,3 +176,105 @@ fn put(folder: &Path, id: &str, save: &Save) -> Result<(), String> {
         status => Err(format!("The tracker answered {status}: {}", answer.text().unwrap_or_default())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    use types::tracker::{Author, Reminder};
+
+    use super::*;
+    use crate::files::tests::nowhere;
+
+    fn example(name: &str) -> Value {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../format/tracker").join(name);
+        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    /// Answers as the examples in `format/tracker/` do. The list has a record of a kind that nobody knows yet, and a change
+    /// needs the right body. `asked` gets each call: its first line, its sign-in and its body.
+    fn stand_in(listener: TcpListener, asked: mpsc::Sender<(String, String, String)>) {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                match line.trim_end() {
+                    "" => break,
+                    line => lines.push(line.to_owned()),
+                }
+            }
+            let header = |name: &str| lines.iter().find_map(|line| line.strip_prefix(name)).unwrap_or("").to_owned();
+            let mut body = vec![0; header("content-length: ").parse().unwrap_or(0)];
+            reader.read_exact(&mut body).unwrap();
+            let call = lines[0].trim_end_matches(" HTTP/1.1").to_owned();
+            asked.send((call.clone(), header("authorization: "), String::from_utf8(body).unwrap())).unwrap();
+            let (status, answer) = match &*call {
+                "GET /v1/records" => {
+                    let mut list = example("list.json")["response"]["body"].take();
+                    let mut unknown = list["records"][0].clone();
+                    (unknown["id"], unknown["kind"]) = ("dance_1".into(), "dance".into());
+                    list["records"].as_array_mut().unwrap().insert(1, unknown);
+                    (200, list.to_string())
+                }
+                call if call.starts_with("GET /v1/changes") => {
+                    (200, example("changes.json")["response"]["text"].as_str().unwrap().to_owned())
+                }
+                "PUT /v1/records/reminder_1" => (200, "{}".into()),
+                _ => (409, example("conflict.json")["response"]["body"].to_string()),
+            };
+            write!(stream, "HTTP/1.1 {status} X\r\n\r\n{answer}").unwrap();
+        }
+    }
+
+    #[test]
+    fn the_records_and_every_change_after_them_come_and_changes_go_out() {
+        const LONG: Duration = Duration::from_secs(10);
+        let folder = nowhere();
+        let (tell, told) = mpsc::channel();
+        let mut tracker = connect(folder.clone(), move |news| drop(tell.send(news)));
+        assert_eq!(told.recv_timeout(LONG), Ok(News::Offline("The tracker isn't there yet.".into())));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut access = example("access.json")["file"].take();
+        access["url"] = format!("http://{}", listener.local_addr().unwrap()).into();
+        let (ask, asked) = mpsc::channel();
+        thread::spawn(move || stand_in(listener, ask));
+        crate::files::write(&folder.join(ACCESS), &access).unwrap();
+
+        let next = || told.recv_timeout(LONG).unwrap();
+        let mut news = next();
+        while matches!(news, News::Offline(_)) {
+            news = next();
+        }
+        assert!(matches!(&news, News::Unreadable(why) if why.contains("dance_1")), "{news:?}");
+        let list = example("list.json")["response"]["body"].take();
+        let revision = list["revision"].as_u64().unwrap();
+        let News::All { revision: at, records } = next() else { panic!("not the list") };
+        assert_eq!((at, records.len()), (revision, list["records"].as_array().unwrap().len()));
+        let News::Changed { id, record: Some(record), .. } = next() else { panic!("not a change") };
+        assert_eq!((&*id, record.changed.by), ("reaction_2", Author::User));
+        assert!(matches!(next(), News::Changed { id, record: None, .. } if id == "reaction_2"));
+        assert!(matches!(next(), News::Offline(_)), "the end is said");
+        let bearer = "Bearer delivery-token".to_owned();
+        assert_eq!(asked.recv().unwrap(), ("GET /v1/records".into(), bearer.clone(), String::new()));
+        let changes = format!("GET /v1/changes?after={revision}");
+        assert_eq!(asked.recv().unwrap(), (changes, bearer.clone(), String::new()));
+
+        let on = types::tracker::MessageRef { session: "ses_1".into(), message: "msg_1".into() };
+        let done = Content::Reminder(Reminder { on, at: 1, note: "Look".into(), done: true });
+        tracker.save("reminder_1", 7, done.clone());
+        tracker.save("reminder_2", 7, done.clone());
+        let mut saves = std::iter::from_fn(|| told.recv_timeout(LONG).ok())
+            .filter(|news| matches!(news, News::Saved(_) | News::NotSaved { .. }));
+        assert_eq!(saves.next(), Some(News::Saved("reminder_1".into())));
+        assert!(matches!(saves.next(), Some(News::NotSaved { id, why }) if id == "reminder_2" && why.contains("409")));
+        let (_, sign_in, body) = asked.iter().find(|(call, ..)| call.starts_with("PUT")).unwrap();
+        assert_eq!(sign_in, bearer);
+        assert_eq!(serde_json::from_str::<Save>(&body).unwrap(), Save { revision: 7, content: done });
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

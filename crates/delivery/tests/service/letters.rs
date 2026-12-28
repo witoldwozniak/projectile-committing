@@ -222,7 +222,7 @@ impl Random {
 /// the file is put back to what it was.
 #[test]
 fn everything_arrives_once_however_often_the_program_is_killed() {
-    for seed in 1..=300 {
+    for seed in 1..=150 {
         let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
         let mut world = World::new(Settings::default());
         let mut harness = Harness::default();

@@ -2,6 +2,9 @@
 //! (`tests/tracker.ts`). They need `bun` and `bun install` in `team/`:
 //! `cargo test -p delivery --features live --test live`.
 
+#[path = "../stand_in/desktop.rs"]
+mod desktop;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -9,6 +12,7 @@ use std::process::{Child, Command as Program, Stdio};
 use std::time::{Duration, Instant};
 
 use delivery::http::{self, Call};
+use delivery::windows::{Connection, Said, Told};
 use delivery::{letters, tracker};
 use opencode::testing::live::Live;
 use serde_json::{Value, json};
@@ -38,6 +42,8 @@ struct Team {
     live: Live,
     home: PathBuf,
     server: String,
+    /// The address of the desktop's bus, when the test has one.
+    bus: String,
 }
 
 impl Team {
@@ -54,14 +60,25 @@ impl Team {
         let program = home.join("tracker");
         fs::write(&program, format!("#!/bin/sh\nexec bun '{}' \"$1\"\n", stand_in.display())).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        Team { live, home, server }
+        // The programs of the system: what plays a sound, and what keeps the computer awake.
+        for (name, does) in [
+            ("pw-play", "echo \"$1\" >> \"$HOME/played\""),
+            ("systemd-inhibit", "echo held >> \"$HOME/held\"; cat; echo let go >> \"$HOME/held\""),
+        ] {
+            let program = home.join("bin").join(name);
+            fs::create_dir_all(home.join("bin")).unwrap();
+            fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Team { live, home, server, bus: String::new() }
     }
 
     fn deliver(&self) -> Delivery {
         let log = fs::OpenOptions::new().create(true).append(true).open(self.home.join("delivery.log")).unwrap();
         let program = Program::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"))
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("PATH", format!("{}:{}", self.home.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus)
             .env("HOME", &self.home)
             .env("OPENCODE_SERVER_URL", &self.server)
             .env("OPENCODE_SERVER_PASSWORD", "test")
@@ -283,6 +300,73 @@ fn an_agent_can_stay_quiet_react_and_name_the_message_it_means() {
     assert_eq!(by_agent("reply"), [json!({ "on": target, "message": answer })]);
     // What an agent does itself isn't told to it.
     assert_eq!(team.letters(&session).len(), 3);
+}
+
+/// An agent asks for an approval: with the window closed, in the background, in front, and with the thread on screen.
+#[test]
+fn the_user_is_told_once_by_the_desktop_or_the_window_and_it_is_taken_back() {
+    let shell = json!([{ "tools": [{ "name": "shell", "input": { "command": "echo lit", "description": "Light" } }] }, { "text": "Lit." }]);
+    let mut team = Team::start(
+        json!([{ "said": "Light", "turns": [shell[0], shell[1], shell[0], shell[1], shell[0], shell[1], shell[0], shell[1]] }]),
+    );
+    let daemon = desktop::Daemon::start();
+    team.bus.clone_from(&daemon.1);
+    let (_server, shown) = desktop::serve_on(&daemon.1, false);
+    let _delivery = team.deliver();
+    until("the socket", || team.data().join("delivery.sock").exists());
+
+    let mut window = None;
+    for (at, place) in ["closed", "background", "front", "on screen"].into_iter().enumerate() {
+        let session = team.live.opencode.session_id();
+        let (tell, told) = std::sync::mpsc::channel();
+        let mut opened = Connection::open(&team.data(), move |what| drop(tell.send(what))).unwrap();
+        let shows = if place == "on screen" { vec![session.clone()] } else { vec!["ses_other".into()] };
+        let focused = ["front", "on screen"].contains(&place);
+        opened.say(&Said::Window { focused, shows }).unwrap();
+        window = (place != "closed").then_some(opened);
+        // Until the program has heard of it.
+        std::thread::sleep(Duration::from_millis(200));
+
+        let directory = team.live.folder();
+        team.live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        let prompt = Prompt { id: format!("msg_{at}"), text: "Light".into(), ..Prompt::default() };
+        let (place_of_work, parent, permissions) = (Place::Folder(directory), None, None);
+        let start = Start { session: session.clone(), place: place_of_work, parent, permissions, prompt };
+        team.live.send(Command::Start(Box::new(start)));
+        team.live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = team.live.store.requests()[0].id.clone();
+        // Long enough for a second one to come.
+        std::thread::sleep(Duration::from_secs(2));
+        let by_desktop: Vec<_> = shown.try_iter().collect();
+        let mut notes: Vec<_> = told.try_iter().flatten().filter(|what| matches!(what, Told::Note(_))).collect();
+        match place {
+            "closed" | "background" => {
+                let [desktop::Got::Shown { title, text, .. }] = &by_desktop[..] else {
+                    panic!("{place}: {by_desktop:?}")
+                };
+                assert_eq!(title, "Waits for you in project");
+                assert!(text.contains("shell: echo lit"), "{text}");
+                assert_eq!(notes, [], "{place}");
+            }
+            "front" => {
+                assert_eq!(by_desktop, [], "{place}");
+                let Some(Told::Note(note)) = notes.pop() else { panic!("no note") };
+                assert_eq!((note.session, notes.len()), (Some(session.clone()), 0));
+            }
+            _ => assert_eq!((by_desktop.len(), notes.len()), (0, 0), "{place}"),
+        }
+        let answer = types::Answer::Once;
+        team.live.send(Command::Answer { request, answer });
+        team.live.until_quiet(&session);
+        if ["closed", "background"].contains(&place) {
+            assert!(matches!(shown.recv_timeout(PATIENCE), Ok(desktop::Got::Closed(_))), "{place}");
+        }
+    }
+    drop(window);
+    let played = fs::read_to_string(team.home.join("played")).unwrap();
+    assert_eq!(played.lines().filter(|file| file.ends_with("question.wav")).count(), 3, "{played}");
+    assert_eq!(played.lines().count(), 3, "{played}");
+    assert!(fs::read_to_string(team.home.join("held")).unwrap().starts_with("held\n"));
 }
 
 #[test]

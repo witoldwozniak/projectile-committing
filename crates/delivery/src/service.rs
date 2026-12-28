@@ -210,8 +210,6 @@ impl Service {
 
     /// Does what is due. To be called whenever [`Self::next`] says.
     pub fn tick(&mut self, now: Time) {
-        // Written down before anybody is told, so that a letter isn't lost.
-        self.keep();
         self.see_what_lasted(now);
         self.give_up_looking(now);
         self.deliver(now);
