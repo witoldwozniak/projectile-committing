@@ -33,11 +33,11 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
-    fn sent(&mut self, session: &str, message: &str, tx: &mut Tx) {
+    fn sent(&mut self, session: &str, message: &str, _: &mut Tx) {
         self.problem = None;
         self.arrange();
         // The message flies to its place, and the messages scroll to their end.
-        composer::land(self, session, message, &format!("text-box-{session}/prompt"), tx);
+        super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
     }
 }
 

@@ -44,6 +44,8 @@ pub struct State {
     unwanted: HashSet<String>,
     /// Steps back and forth on their way to the harness.
     steps: HashMap<Ticket, Step>,
+    /// What left the text box since the last [`poll`]: the session, the message, and the key of the field it left.
+    sent: Option<(String, String, String)>,
 }
 
 /// One session, as it is drawn.
@@ -642,6 +644,29 @@ fn live(store: &Store, session: &str) -> Option<String> {
     Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 
+/// The message `message` of `session` left the field with the key `field` just now. Nothing happens to it here: [`poll`]
+/// shows it on its way, if it stands in the conversation by then.
+pub fn sent<H: ConversationHost>(s: &mut H, session: &str, message: &str, field: &str) {
+    s.conversation_mut().sent = Some((session.into(), message.into(), field.into()));
+}
+
+/// Lets a message that was just sent fly from its field to its place. Rune runs [`poll`] between the click that sent it
+/// and the next frame, so it is the same change that empties the field and brings the message. One that waits for the
+/// agent, or was refused, isn't in the conversation and stays where it is.
+fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
+    let Some((session, message, field)) = s.conversation_mut().sent.take() else { return };
+    let talk = s.store().talk(&session);
+    let said = talk.and_then(|talk| talk.messages.iter().rfind(|known| known.id() == message));
+    let Some(Message::User(said)) = said else { return };
+    if s.conversation().room(&session).behind {
+        // Its place is out of sight, so the messages scroll there instead.
+        tx.scroll_to_bottom(crate::view::list_key(&session));
+    } else if !said.text.trim().is_empty() {
+        tx.motion(motion::SEND);
+        tx.launch(field, crate::view::sent_key(&message));
+    }
+}
+
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
     let place = s.place();
@@ -649,6 +674,7 @@ pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
     if came {
         enter(s, place);
     }
+    fly(s, tx);
     let sessions: Vec<String> = s.conversation().rooms.keys().cloned().collect();
     sessions.iter().fold(came, |changed, session| tend(s, session, tx) | changed)
 }
