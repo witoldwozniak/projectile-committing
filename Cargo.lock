@@ -3314,7 +3314,10 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-theme-opencode",
+ "serde_json",
  "types",
+ "voice-wire",
 ]
 
 [[package]]

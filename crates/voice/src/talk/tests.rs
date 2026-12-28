@@ -336,15 +336,15 @@ fn what_the_agent_does_is_said_now_and_then() {
     let mut room = room();
     room.user_talks(0.5);
     room.silence(1.0);
-    for step in ["I read.", "I write.", "I test."] {
-        room.talk.doing(step.into());
+    for step in [Doing::Reading, Doing::Changing, Doing::Running] {
+        room.talk.doing(step);
         room.silence(5.0);
     }
     assert_eq!(room.played(), "");
     room.silence(15.0);
-    assert_eq!(room.played(), "I test.");
+    assert_eq!(room.played(), "I'm running a command.");
     room.silence(60.0);
-    assert_eq!(room.played(), "I test.", "the same thing isn't said twice");
+    assert_eq!(room.played(), "I'm running a command.", "the same thing isn't said twice");
 }
 
 #[test]
@@ -353,9 +353,9 @@ fn an_approval_is_read_first_and_the_answer_goes_on() {
     room.answer("a", "One two. Three four. Five six.");
     room.done("a");
     room.silence(0.1);
-    room.talk.read("May I publish?".into());
+    room.talk.read(&Reading::Approval { of: "publish".into() });
     room.silence(3.0);
-    assert_eq!(room.played(), "One two. May I publish? Three four. Five six.");
+    assert_eq!(room.played(), "One two. I need your approval on the screen: publish Three four. Five six.");
 }
 
 #[test]
@@ -407,6 +407,17 @@ fn an_answer_without_words_leaves_nothing_waiting() {
     room.silence(3.0);
     assert_eq!(room.played(), "The answer is on the screen.");
     assert_eq!(room.states().last(), Some(&State::Listening));
+}
+
+#[test]
+fn an_agent_that_ends_without_a_word_is_not_waited_for() {
+    let mut room = room();
+    room.user_talks(0.5);
+    room.silence(1.0);
+    room.talk.doing(Doing::Running);
+    room.talk.idle();
+    room.silence(30.0);
+    assert_eq!((room.played().as_str(), room.states().last()), ("", Some(&State::Listening)));
 }
 
 #[test]

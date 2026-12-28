@@ -32,13 +32,15 @@ pub enum Ask {
     AnswerDone {
         id: String,
     },
+    /// The agent has finished its work, so nothing more comes that was waited for.
+    Idle,
     /// What the agent is doing. It is said only when nothing was heard for a while.
     Doing {
-        text: String,
+        what: Doing,
     },
-    /// Reads something out before anything else, such as an approval. The user can't answer it by voice.
+    /// Reads out, before anything else, what the agent waits for. The user can't answer it by voice.
     Read {
-        text: String,
+        what: Reading,
     },
     /// Says nothing more of what is waiting to be said.
     Quiet,
@@ -62,6 +64,37 @@ pub enum Ask {
     /// Says a sentence in that voice, and measures how long it takes.
     Sample {
         voice: String,
+    },
+}
+
+/// What an agent is doing, as roughly as one wants to hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    Running,
+    Reading,
+    Changing,
+    /// In the web or elsewhere outside.
+    Searching,
+    /// Another agent does it.
+    Delegating,
+    Working,
+}
+
+impl Doing {
+    pub const ALL: [Doing; 6] =
+        [Doing::Running, Doing::Reading, Doing::Changing, Doing::Searching, Doing::Delegating, Doing::Working];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reading {
+    Approval {
+        /// Such as the command that wants to run.
+        of: String,
+    },
+    Question {
+        text: String,
     },
 }
 
@@ -238,7 +271,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (13, 7));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 7));
     }
 
     #[test]

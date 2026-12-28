@@ -5,8 +5,9 @@
     { "ask": "hold", "down": true },
     { "ask": "answer", "id": "msg_1", "text": "The tests pass. " },
     { "ask": "answer_done", "id": "msg_1" },
-    { "ask": "doing", "text": "I'm running the tests." },
-    { "ask": "read", "text": "I need your approval on the screen: run cargo publish." },
+    { "ask": "idle" },
+    { "ask": "doing", "what": "running" },
+    { "ask": "read", "what": { "approval": { "of": "cargo publish" } } },
     { "ask": "quiet" },
     {
       "ask": "choose",

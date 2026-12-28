@@ -353,6 +353,17 @@ mod tests {
     }
 
     #[test]
+    fn the_example_in_the_readme_can_be_added() {
+        let readme = include_str!("../README.md");
+        let example = readme.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+        let mut catalog = Catalog::read();
+        catalog.add(serde_json::from_str(example).unwrap()).unwrap();
+        let (new, known) = (catalog.pack("kokoro-m").unwrap(), catalog.pack("kokoro").unwrap());
+        let sums = |pack: &Pack| pack.files.iter().map(|file| file.sha256.clone()).collect::<Vec<_>>();
+        assert_eq!(sums(&new), sums(&known), "it is Kokoro with another voice");
+    }
+
+    #[test]
     fn removing_a_voice_keeps_what_another_one_uses() {
         let root = std::env::temp_dir().join(format!("voice-store-{}", std::process::id()));
         let store = Store { root: root.clone() };

@@ -5,11 +5,11 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::mem::take;
 
-use voice_wire::{Choices, Heard, State, Tell};
+use voice_wire::{Choices, Doing, Heard, Reading, State, Tell};
 
-use crate::language;
 use crate::policy::Policy;
 use crate::spoken::Sentences;
+use crate::{language, phrases};
 
 /// Frames in a second.
 pub const FRAMES: usize = 100;
@@ -92,7 +92,7 @@ pub struct Talk {
     /// The last sample that was played, to end a sound without a click.
     last: f32,
     /// What the agent does, until it is said.
-    doing: Option<String>,
+    doing: Option<Doing>,
     /// Frames since anybody said something.
     quiet: usize,
 }
@@ -260,9 +260,8 @@ impl Talk {
         self.say(rest);
         let answer = self.writing.take().expect("it was there");
         if answer.sentences.only_on_screen() {
-            let language = self.fallback();
-            let text = if language == "pl" { "Odpowiedź jest na ekranie." } else { "The answer is on the screen." };
-            self.push(Kind::Aside, text.into(), language, None, self.lines.len());
+            let (language, text) = phrases::on_screen(&self.fallback());
+            self.push(Kind::Aside, text, language.into(), None, self.lines.len());
         }
         self.over.insert(answer.id);
         // An answer without a word, such as one that failed, leaves nothing to wait for.
@@ -270,19 +269,30 @@ impl Talk {
         self.tell_state();
     }
 
-    /// What the agent does. Only the newest is of interest.
-    pub fn doing(&mut self, text: String) {
-        self.doing = Some(text);
+    /// The agent has finished, whether it said something or not.
+    pub fn idle(&mut self) {
+        self.waits = false;
+        self.doing = None;
+        self.tell_state();
     }
 
-    /// Says something before anything else that waits.
-    pub fn read(&mut self, text: String) {
+    /// What the agent does. Only the newest is of interest.
+    pub fn doing(&mut self, what: Doing) {
+        self.doing = Some(what);
+    }
+
+    /// Says what the agent waits for, before anything else.
+    pub fn read(&mut self, what: &Reading) {
         if !self.open {
             return;
         }
-        let language = language::of(&text).map_or_else(|| self.fallback(), str::to_owned);
+        let known = match what {
+            Reading::Question { text } => language::of(text).map(str::to_owned),
+            Reading::Approval { .. } => None,
+        };
+        let (language, text) = phrases::reading(&known.unwrap_or_else(|| self.fallback()), what);
         let next = usize::from(self.lines.front().is_some_and(|line| line.played > 0));
-        self.push(Kind::Aside, text, language, None, next);
+        self.push(Kind::Aside, text, language.into(), None, next);
     }
 
     /// One sentence in one voice, also while the microphone is closed.
@@ -375,8 +385,9 @@ impl Talk {
         self.quiet = if calm { self.quiet + 1 } else { 0 };
         if self.open && calm && self.quiet >= frames(self.policy.doing_after) {
             self.quiet = 0;
-            if let Some(text) = self.doing.take() {
-                self.read(text);
+            if let Some(what) = self.doing.take() {
+                let (language, text) = phrases::doing(&self.fallback(), what);
+                self.push(Kind::Aside, text, language.into(), None, 0);
             }
         }
         self.tell_state();

@@ -1,0 +1,125 @@
+//! What stands in the place of the text box while a thread is switched to voice.
+
+use look::{Look, corner, motion, size, space, text};
+use rune::{El, Tx, col, el, row};
+use rune_theme_opencode::icons;
+use voice_wire::{Ask, State as Now};
+
+use crate::{VoiceHost, hold, settings, switch};
+
+/// Switches `session` to voice. The text box has it beside its other buttons.
+pub fn button<H: VoiceHost>(s: &H, session: &str) -> El {
+    let to = session.to_owned();
+    look::icon_button(s.look(), &format!("talk-{session}"), "Talk with the agent", &icons::OUTLINE_WAVE_AUDIO)
+        .on_press(move |s: &mut H, _: &mut Tx| switch(s, &to))
+}
+
+/// The bar of `session`. `None`: it isn't switched to voice, so the text box is drawn.
+pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
+    let voice = s.voice();
+    if voice.session.as_deref() != Some(session) {
+        return None;
+    }
+    let look = s.look();
+    let (says, more) = words(s);
+    let title = rune::text(says).font(text::NAME).color(look.text);
+    let more = rune::text(more).font(text::SMALL).color(look.muted).max_lines(2);
+    let words =
+        col().key(format!("voice-words-{session}")).role("status").grow(1.0).min_w(0.0).child(title).child(more);
+
+    let mut buttons = Vec::new();
+    if voice.setup.as_ref().is_some_and(|setup| setup.choices.hold) && voice.now != Now::Off {
+        let holds = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
+            .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| hold(s, down))
+            .on_press(|_: &mut H, _: &mut Tx| {});
+        buttons.push(if voice.held { holds.fill(look.accent) } else { holds });
+    }
+    if voice.now == Now::Speaking {
+        let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
+        buttons.push(quiet.on_press(|s: &mut H, _: &mut Tx| s.ask_voice(Ask::Quiet)));
+    }
+    let set = look::icon_button(look, &format!("voice-settings-{session}"), "Voices", &icons::SETTINGS_GEAR);
+    buttons.push(set.on_press(|s: &mut H, _: &mut Tx| {
+        let voice = s.voice_mut();
+        voice.open = !voice.open;
+        voice.agreeing = None;
+    }));
+    let to = session.to_owned();
+    let write = look::icon_button(look, &format!("voice-off-{session}"), "Write instead", &icons::KEYBOARD);
+    buttons.push(write.on_press(move |s: &mut H, _: &mut Tx| switch(s, &to)));
+
+    let bar = row()
+        .key(format!("voice-{session}"))
+        .w_full()
+        .min_h(56.0)
+        .items_center()
+        .gap(space::M)
+        .px(space::M)
+        .py(space::S)
+        .radius(corner::ROW)
+        .border(size::LINE, if voice.now == Now::Hearing { look.done } else { look.line })
+        .fill(look.raised)
+        .child(face(look, voice.now, session))
+        .child(words)
+        .children(buttons);
+    let panel = voice.open.then(|| {
+        let panel = col().key(format!("voice-panel-{session}")).w_full().padding(space::L).gap(space::L);
+        panel.radius(corner::MENU).border(size::LINE, look.line).fill(look.sunken).child(settings(s))
+    });
+    Some(col().w_full().padding(space::S).gap(space::S).fill(look.chat).children(panel).child(bar))
+}
+
+/// What goes on, and below it what helps at this moment.
+fn words<H: VoiceHost>(s: &H) -> (String, String) {
+    let voice = s.voice();
+    let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
+    let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
+    let (says, more) = match voice.now {
+        Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.listening.installed) => {
+            ("Not ready yet", "Voice needs a few files first. They are listed above.".into())
+        }
+        Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
+        Now::Starting => ("Getting ready", String::new()),
+        Now::Listening if holds => ("Ready", "Hold the button or F9 while you talk.".into()),
+        Now::Listening => ("Listening", "Just talk. A pause to think is fine.".into()),
+        Now::Hearing => {
+            let more = match &voice.heard {
+                Some(heard) if heard.text.is_empty() => {
+                    "The agent will know that you heard nothing of its answer.".into()
+                }
+                Some(heard) => format!("The agent will know that you heard: “{}”", heard.text),
+                None => String::new(),
+            };
+            ("You're talking", more)
+        }
+        Now::Thinking => ("Thinking", said()),
+        Now::Speaking => ("Speaking", "Talk to interrupt.".into()),
+    };
+    (says.to_owned(), more)
+}
+
+/// Moves in a way of its own for each thing that goes on. While nobody talks it is still.
+fn face(look: &Look, now: Now, session: &str) -> El {
+    let dot = |color| el().shrink_by(0.0).fill(color);
+    let inside = match now {
+        Now::Off | Now::Starting => vec![dot(look.muted).size(10.0, 10.0).radius(5.0)],
+        Now::Listening => vec![dot(look.done).size(10.0, 10.0).radius(5.0)],
+        Now::Hearing => vec![dot(look.done).size(20.0, 20.0).radius(10.0).looping(motion::THINKS)],
+        Now::Thinking => (0..3).map(|at| dot(look.text).size(5.0, 5.0).radius(2.5).looping(motion::runs(at))).collect(),
+        Now::Speaking => [10.0, 20.0, 14.0]
+            .into_iter()
+            .zip(0..)
+            .map(|(height, at)| dot(look.link).size(4.0, height).radius(2.0).looping(motion::runs(at)))
+            .collect(),
+    };
+    row()
+        .key(format!("voice-face-{session}-{now:?}"))
+        .size(size::PICTURE, size::PICTURE)
+        .shrink_by(0.0)
+        .items_center()
+        .justify_center()
+        .gap(3.0)
+        .radius(size::PICTURE / 2.0)
+        .fill(look.selected)
+        .children(inside)
+}
