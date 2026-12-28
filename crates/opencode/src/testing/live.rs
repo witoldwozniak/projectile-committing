@@ -139,6 +139,10 @@ impl Live {
         std::fs::create_dir_all(&settings).expect("a folder for the settings");
         std::fs::write(settings.join("opencode.json"), config.to_string()).expect("the settings");
 
+        // For a server that runs as a service, which doesn't read its password from the environment.
+        let service = json!({"password": PASSWORD});
+        std::fs::write(settings.join("service.json"), service.to_string()).expect("the settings of the service");
+
         let port = free_port();
         let server = serve(&home, &project, port, false);
         let opencode = Opencode::new(address(port)).on_computer(Arc::new(Recorded::default()));

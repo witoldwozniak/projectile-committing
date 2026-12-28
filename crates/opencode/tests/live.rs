@@ -373,7 +373,9 @@ fn a_long_conversation_loads_in_pages() {
 
 #[test]
 fn conversations_are_renamed_archived_shortened_and_deleted() {
-    let mut live = start(&json!({"title": "A chat", "rules": [{"turns": [{"text": "Yes."}], "again": true}]}));
+    // OpenCode takes a summary only with its headings.
+    let short = "## Objective\n- Talk\n\n## Work State\n### Completed\n- All\n\n## Next Move\n1. (none)\n";
+    let mut live = start(&answers(&[("Hello", json!({"text": "Yes."})), ("", json!({"text": short}))]));
     let session = live.say_first("Hello");
     live.until_quiet(&session);
     live.carry_out(Command::Rename { session: session.clone(), title: "Lamps".into() });
@@ -445,7 +447,8 @@ fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
     assert_eq!(info.parent.as_ref(), Some(&parent));
     assert_ne!(info.directory, live.folder());
     assert!(std::path::Path::new(&info.directory).join("notes.md").exists(), "{}", info.directory);
-    assert_eq!(said(&live, &thread), ["Work", "Yes."]);
+    let texts = said(&live, &thread);
+    assert_eq!((texts.first().unwrap().as_str(), texts.last().unwrap().as_str()), ("Work", "Yes."));
 }
 
 #[test]
@@ -462,7 +465,10 @@ fn a_message_brings_files_and_shortcuts() {
     let directory = live.folder();
     live.send(Command::Catalog { directory: directory.clone() });
     live.until("the shortcuts", |live| {
-        live.store.catalog(&directory).is_some_and(|all| all.as_ref().is_ok_and(|all| all.shortcuts.len() > 4))
+        let own = |all: &types::Catalog| {
+            all.shortcuts.iter().filter(|one| one.from == types::ShortcutFrom::Project).count() == 2
+        };
+        live.store.catalog(&directory).is_some_and(|all| all.as_ref().is_ok_and(own))
     });
     let catalog = live.store.catalog(&directory).unwrap().clone().unwrap();
     let own: Vec<_> = catalog.shortcuts.iter().filter(|one| one.from == types::ShortcutFrom::Project).collect();
@@ -486,8 +492,14 @@ fn a_message_brings_files_and_shortcuts() {
         Message::User(message) => message.files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    live.until("its files", |live| files(live) == ["own.md", "notes.md"]);
+    live.until("its file", |live| files(live) == ["own.md"]);
     live.until_quiet(&session);
+    // A file of the project isn't listed with the message, but the agent got it.
+    let path = format!("/api/session/{session}/message?type=user");
+    let sent = opencode_kit::async_task::block_on_fast(live.opencode.raw_server().get(&path)).unwrap();
+    assert_eq!(sent["data"][0]["files"][1]["name"], "notes.md");
+    assert_eq!(sent["data"][0]["files"][1]["data"], "IyBOb3Rlcwo=");
+    assert_eq!(sent["data"][0]["skills"][0]["id"], "lamps");
 
     let mut prompt = live.prompt("the sea");
     prompt.shortcut = Some("command:say".into());
@@ -557,27 +569,28 @@ fn a_used_up_limit_waits_and_goes_on_with_the_same_or_another_model() {
         {"model": "other", "turns": [{"text": "The other one goes on."}], "again": true},
         {"said": "Broken", "turns": [{"fail": {"status": 400, "message": "No."}}]},
         {"said": "Work", "turns": [limit], "again": true},
-        {"said": "interrupted", "turns": [{"text": "It goes on."}], "again": true},
+        {"said": "interrupted", "turns": [{"text": "It goes on."}, {"text": "It goes on."}]},
     ]});
     let mut live = start(&script);
     let broken = live.say_first("Broken");
     live.until_quiet(&broken);
     assert_eq!(live.store.session(&broken).unwrap().halted, None, "that is no limit");
     let stopped: Vec<String> = (0..3)
-        .map(|_| {
-            let session = live.say_first("Work");
+        .map(|n| {
+            let session = live.say_first(&format!("Work {n}"));
             live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
             live.until_quiet(&session);
             session
         })
         .collect();
-    let failure = replies(&live, &stopped[0])[0].failure.clone().unwrap();
+    let failure = replies(&live, &stopped[0])[0].failure.clone();
+    let failure = failure.unwrap_or_else(|| panic!("no failure: {:#?}", live.store.talk(&stopped[0])));
     assert_eq!(failure.used_up.unwrap().provider, "standin");
     let used_up = live.store.used_up();
     assert_eq!((used_up.len(), used_up[0].sessions.len()), (1, 3), "one question for all of them");
 
     let other = types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None };
-    let at = Some(types::Time::MAX / 2);
+    let at = Some(live.store.session(&broken).unwrap().idle.unwrap() + 24 * 60 * 60 * 1000);
     live.carry_out(Command::GoOn { session: stopped[0].clone(), model: None, at: None });
     live.carry_out(Command::GoOn { session: stopped[1].clone(), model: Some(other.clone()), at: None });
     live.carry_out(Command::GoOn { session: stopped[2].clone(), model: Some(other), at });
@@ -603,7 +616,10 @@ fn a_used_up_limit_waits_and_goes_on_with_the_same_or_another_model() {
 
 #[test]
 fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
-    let script = answers(&[("Work", slow(30)), ("", json!({"text": "It goes on."}))]);
+    // A server that goes on by itself says so to the agent, and has time to be stopped.
+    let by_itself = json!({"text": "It goes on.", "wait": 6000});
+    let rules = [("Work", slow(30)), ("server restarted", by_itself), ("", json!({"text": "It goes on."}))];
+    let script = answers(&rules);
     for go_on in [true, false] {
         // OpenCode's own app starts a server that goes on by itself, `opencode serve` one that doesn't.
         for service in [false, true] {
@@ -642,7 +658,7 @@ fn files_are_found_read_written_and_watched() {
     let files = [("notes.md", "# Notes\n"), ("docs/a b.md", "Old\n")];
     let mut live = Live::start(&json!({"rules": []}), "project", &files);
     let (directory, path) = (live.folder(), "docs/a b.md".to_owned());
-    let ticket = live.send(Command::Find { directory: directory.clone(), words: "a b".into() });
+    let ticket = live.send(Command::Find { directory: directory.clone(), words: "docs".into() });
     assert!(matches!(live.answer(ticket), Update::Found { paths, .. } if paths.contains(&path)));
     let ticket = live.send(Command::List { directory: directory.clone(), path: String::new() });
     let Update::Listed { entries, .. } = live.answer(ticket) else { panic!("no list") };

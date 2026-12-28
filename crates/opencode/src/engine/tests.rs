@@ -542,7 +542,7 @@ fn older_messages_come_before_the_others_and_stay() {
     exists(&mut code);
     let newest = |code: &mut Opencode, ids, cursor: &str| {
         let (messages, cursor) = (page(ids), Some(cursor.to_owned()));
-        code.hear_call(Heard::Page { session: ROOT.into(), messages, cursor });
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages, cursor });
     };
     newest(&mut code, 100..180, "c1");
     assert!(window.hear(&mut code).talk(ROOT).unwrap().older);
@@ -723,4 +723,27 @@ fn a_step_is_told_with_its_state() {
     let states = |store: &Store| reply(store).steps().map(|step| (step.tool.clone(), step.state)).collect::<Vec<_>>();
     assert_eq!(states(window.hear(&mut code)), [("shell".to_owned(), StepState::Waiting)]);
     assert_eq!(window.0.state(ROOT, None), State::Idle, "the server didn't say that anything runs");
+}
+
+/// The messages were read while a reply was being written, and the answer lands after its end.
+#[test]
+fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.send(Command::Reload { session: ROOT.into() });
+    step(&mut code, "msg_2");
+    let error = json!({"type": "provider.quota", "message": "Usage limit reached"});
+    event(&mut code, "session.step.failed", json!({"assistantMessageID": "msg_2", "error": error}));
+    assert!(reply(window.hear(&mut code)).failure.is_some());
+    let model = json!({"id": "m", "providerID": "p"});
+    let open = json!({"id": "msg_2", "type": "assistant", "agent": "build", "model": model, "content": [],
+        "time": {"created": 1}});
+    let page = |asked| {
+        let messages = vec![theirs::parse_message(&open).unwrap()];
+        Heard::Page { session: ROOT.into(), asked, messages, cursor: None }
+    };
+    code.hear_call(page(1));
+    assert!(reply(window.hear(&mut code)).failure.is_some());
+    code.hear_call(page(2));
+    assert!(reply(window.hear(&mut code)).failure.is_none(), "one that was asked for later knows better");
 }

@@ -24,6 +24,9 @@ pub(crate) struct Halts {
     pub details: HashMap<String, Details>,
     /// The limits that stopped a session, or that OpenCode tries again and again.
     used_up: HashMap<String, types::UsedUp>,
+    /// Through whom each session reached its model the last time. The session itself names nobody when that is the one of
+    /// the settings.
+    providers: HashMap<String, String>,
     /// Runs that began and never ended, though the server doesn't work on them. It may be about to go on by itself, so
     /// they are looked at once more after a while.
     suspects: HashMap<String, Time>,
@@ -84,7 +87,8 @@ impl Opencode {
     /// `error` ended a run of `session`, or OpenCode tries again after it.
     pub(super) fn failed_with(&mut self, session: &str, error: Option<&StepError>, at: Time) {
         let model = self.sessions.get(session).and_then(|info| info.model.as_deref());
-        let provider = model.map(|model| model.provider.clone()).unwrap_or_default();
+        let provider = self.halts.providers.get(session).or(model.map(|model| &model.provider));
+        let provider = provider.cloned().unwrap_or_default();
         let limit = error.and_then(|error| used_up(error, &provider, at));
         let changed = self.halts.used_up.get(session) != limit.as_ref();
         match limit {
@@ -97,12 +101,13 @@ impl Opencode {
     }
 
     /// The server was asked why the last run of `session` failed.
-    pub(super) fn learn_failure(&mut self, session: &str, failure: Option<(StepError, Time)>) {
+    pub(super) fn learn_failure(&mut self, session: &str, provider: String, failure: Option<(StepError, Time)>) {
         let still = |info: &SessionInfo| info.outcome == theirs::SessionOutcome::Failed;
         if self.sessions.get(session).is_some_and(still)
             && !self.runs.on(session)
             && let Some((error, at)) = failure
         {
+            self.halts.providers.insert(session.to_owned(), provider);
             self.failed_with(session, Some(&error), at);
         }
     }
@@ -234,6 +239,10 @@ impl Opencode {
             }
             "session.execution.failed" | "session.retry.scheduled" => {
                 self.failed_with(session, StepError::parse(&data["error"]).as_ref(), now());
+            }
+            "session.step.started" => {
+                let provider = data["model"]["providerID"].as_str().unwrap_or_default();
+                self.halts.providers.insert(session.to_owned(), provider.to_owned());
             }
             "session.step.ended" => self.failed_with(session, None, 0),
             "session.permissions" | "session.metadata.updated" => {

@@ -32,9 +32,11 @@ pub struct Talk {
     posted: Vec<Posted>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
     direct: HashSet<String>,
-    /// How many lists of those that wait were asked for, and the number of the last that arrived.
+    /// How often the server was asked, and the number of the last list of those that wait that arrived.
     asked: u64,
     answered: u64,
+    /// The replies that ended, each with the number of the last page that was asked for before that.
+    ended: HashMap<String, u64>,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -60,6 +62,7 @@ impl Talk {
             direct: HashSet::new(),
             asked: 0,
             answered: 0,
+            ended: HashMap::new(),
             load_problem: None,
             expected: None,
             outbox: HashMap::new(),
@@ -102,8 +105,14 @@ impl Talk {
         self.gapped = if exists { self.talk.open_steps() } else { HashSet::new() };
     }
 
-    /// The newest messages arrived. `older` is where those before them begin.
-    pub fn messages(&mut self, messages: Vec<Message>, older: Option<String>) {
+    /// The newest messages arrived, asked for with the number `asked`. `older` is where those before them begin.
+    pub fn messages(&mut self, mut messages: Vec<Message>, older: Option<String>, asked: u64) {
+        // A reply that was still being written when the server was asked may have ended since. The end counts.
+        messages.retain(|message| {
+            let open = matches!(message, Message::Assistant(reply) if reply.completed.is_none() && !reply.has_error());
+            !(open && self.ended.get(message.id()).is_some_and(|before| asked <= *before))
+        });
+        self.ended.retain(|_, before| asked <= *before);
         let known = |message: &Message| self.talk.contains_id(message.id());
         let sent = |message: &Message| self.outbox.contains_key(message.id());
         let had_some = self.talk.messages.iter().any(|message| !sent(message));
@@ -130,7 +139,7 @@ impl Talk {
         messages
     }
 
-    /// The number to ask the server for its list of the messages that wait with.
+    /// The number to ask the server for its messages, or the list of those that wait, with.
     pub fn ask(&mut self) -> u64 {
         self.asked += 1;
         self.asked
@@ -204,6 +213,18 @@ impl Talk {
 
     /// Takes in an event about this session. Returns whether the messages have to be read again.
     pub fn event(&mut self, ty: &str, data: &Value, now: i64) -> bool {
+        if let Some(reply) = data["assistantMessageID"].as_str() {
+            match ty {
+                "session.step.ended" | "session.step.failed" => {
+                    self.ended.insert(reply.to_owned(), self.asked);
+                }
+                // It is tried again.
+                "session.step.started" => {
+                    self.ended.remove(reply);
+                }
+                _ => {}
+            }
+        }
         self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1
     }
 
@@ -364,12 +385,12 @@ mod tests {
     fn pages_that_were_read_stay_and_a_gap_drops_them() {
         let mut talk = talk().0;
         let ids = |talk: &Talk| (talk.talk.messages.first().unwrap().id().to_owned(), talk.talk.messages.len());
-        talk.messages(page(80..160), Some("before 80".into()));
+        talk.messages(page(80..160), Some("before 80".into()), 1);
         assert_eq!(talk.earlier(page(40..81), Some("before 40".into())).len(), 40, "one was here already");
         assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_040".into(), 120), Some("before 40")));
-        talk.messages(page(100..180), Some("before 100".into()));
+        talk.messages(page(100..180), Some("before 100".into()), 1);
         assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_040".into(), 140), Some("before 40")));
-        talk.messages(page(300..380), Some("before 300".into()));
+        talk.messages(page(300..380), Some("before 300".into()), 1);
         assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_300".into(), 80), Some("before 300")));
     }
 }

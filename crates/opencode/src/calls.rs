@@ -178,6 +178,7 @@ pub(crate) enum Heard {
     Incoming(Incoming),
     Page {
         session: String,
+        asked: u64,
         messages: Vec<Message>,
         cursor: Option<String>,
     },
@@ -205,6 +206,7 @@ pub(crate) enum Heard {
     },
     Failure {
         session: String,
+        provider: String,
         failure: Option<(StepError, Time)>,
     },
     Resumed {
@@ -329,11 +331,16 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             vec![Heard::AllDetails { asked, sessions }]
         }
         What::Failure { session } => {
-            let last = server.get(&at(&session, "/message?type=idle&order=desc&limit=1")).await;
+            let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
             // It's asked about again with the next connection.
             let Ok(last) = last else { return Vec::new() };
-            let (error, time) = (&last["data"][0]["error"], last["data"][0]["time"]["created"].as_i64().unwrap_or(0));
-            vec![Heard::Failure { session, failure: StepError::parse(error).map(|error| (error, time)) }]
+            let rows = last["data"].as_array().map_or(&[][..], Vec::as_slice);
+            let of = |kind: &str| rows.iter().find(|row| row["type"] == *kind).unwrap_or(&Value::Null);
+            let (end, reply) = (of("idle"), of("assistant"));
+            let provider = reply["model"]["providerID"].as_str().unwrap_or_default().to_owned();
+            let time = end["time"]["created"].as_i64().unwrap_or(0);
+            let failure = StepError::parse(&end["error"]).map(|error| (error, time));
+            vec![Heard::Failure { session, provider, failure }]
         }
         What::Resumed { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
@@ -425,7 +432,7 @@ async fn page(server: &Server, session: String, asked: u64, whole: bool) -> Vec<
     let details = if whole { details(server, session.clone()).await } else { None };
     let path = at(&session, &format!("/message?limit={PAGE}&order=desc"));
     let page = match messages(server, &path).await {
-        Ok((messages, cursor)) => Heard::Page { session: session.clone(), messages, cursor },
+        Ok((messages, cursor)) => Heard::Page { session: session.clone(), asked, messages, cursor },
         Err(error) => Heard::Incoming(Incoming::Failed(error)),
     };
     let queue = Heard::Queue { session: session.clone(), asked, waiting };
@@ -700,7 +707,8 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
     body["id"] = row["id"].clone();
     body["delivery"] = row["delivery"].clone();
     body["resume"] = runs.into();
-    for file in body["files"].as_array_mut().into_iter().flatten() {
+    // Not by `[]`, which would add an empty entry.
+    for file in body.get_mut("files").and_then(Value::as_array_mut).into_iter().flatten() {
         let (mime, data) = (file["mime"].take(), file["data"].take());
         let uri = format!("data:{};base64,{}", mime.as_str().unwrap_or_default(), data.as_str().unwrap_or_default());
         let file = file.as_object_mut().expect("a file is an object");
@@ -749,6 +757,7 @@ mod tests {
         message["payload"]["files"] = json!([{"data": "aGk=", "mime": "text/plain", "name": "a.txt"}]);
         let body = prompt_again(&message, false);
         assert_eq!(body["files"], json!([{"uri": "data:text/plain;base64,aGk=", "name": "a.txt"}]));
+        assert_eq!(prompt_again(&row("b"), true).get("files"), None);
         assert_eq!((body["delivery"].as_str(), body["resume"].as_bool()), (Some("queue"), Some(false)));
     }
 

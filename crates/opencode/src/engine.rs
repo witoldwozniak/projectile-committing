@@ -741,7 +741,7 @@ impl Opencode {
         match message {
             Incoming::Messages { session, messages } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.messages(messages, None);
+                    talk.messages(messages, None, u64::MAX);
                     self.touch(&session);
                 }
                 self.page_landed(&session);
@@ -866,9 +866,9 @@ impl Opencode {
                 self.news.push(update);
             }
             Heard::Incoming(message) => self.take(message),
-            Heard::Page { session, messages, cursor } => {
+            Heard::Page { session, asked, messages, cursor } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.messages(messages, cursor);
+                    talk.messages(messages, cursor, asked);
                     self.touch(&session);
                 }
                 self.page_landed(&session);
@@ -899,7 +899,7 @@ impl Opencode {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
                 self.news.push(Update::Problem(why));
             }
-            Heard::Failure { session, failure } => self.learn_failure(&session, failure),
+            Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, failed, asked_for } => self.went_on(&session, failed, asked_for),
         }
