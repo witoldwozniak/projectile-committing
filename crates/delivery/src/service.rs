@@ -839,8 +839,8 @@ impl Service {
         let last = match why {
             Refusal::Unsure(_) => false,
             Refusal::NotSupported(_) => true,
-            // Only a rewind can overwrite files.
-            Refusal::Failed(_) | Refusal::Changed(_) | Refusal::Overwrites { .. } => {
+            // Only a rewind can overwrite files, and a letter names none.
+            Refusal::Failed(_) | Refusal::NoFile { .. } | Refusal::Changed(_) | Refusal::Overwrites { .. } => {
                 *refusals += 1;
                 *refusals >= policy::TRIES
             }

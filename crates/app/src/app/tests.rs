@@ -553,7 +553,7 @@ fn a_message_of_another_session_is_opened_and_scrolled_to() {
     knows(&mut app, session("ses_other", None, "/work", 2));
     let said = |at: i64| {
         let (id, text) = (format!("msg_{at:03}"), format!("Lamp {at} is lit."));
-        types::Message::User(types::UserMessage { id, created: Some(at), text, files: Vec::new() })
+        types::Message::User(types::UserMessage { id, created: Some(at), text, ..Default::default() })
     };
     let messages = (0..100).map(said).collect();
     app.store.apply(Update::Messages { session: "ses_other".into(), messages, older: false });

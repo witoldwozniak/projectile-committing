@@ -112,7 +112,7 @@ pub(crate) fn with(look: Look, messages: Vec<Message>, records: Vec<tracker::Rec
 
 pub(crate) fn user(id: &str, minute: i64, text: &str) -> Message {
     let created = Some(START + minute * MINUTE);
-    Message::User(UserMessage { id: id.into(), created, text: text.into(), files: Vec::new() })
+    Message::User(UserMessage { id: id.into(), created, text: text.into(), ..Default::default() })
 }
 
 pub(crate) fn reply(id: &str, minute: i64, seconds: i64, parts: Vec<Part>) -> Message {

@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Answer, Attachment, Catalog, Change, Context, Message, ModelChoice, Part, Plan, Project, Request, Session, Spent,
-    ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
+    Answer, Attachment, Catalog, Change, Context, Ended, Message, ModelChoice, Part, Plan, Project, Request, Session,
+    Spent, ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
 };
 
 /// Called from any thread when [`Agents::poll`] has something.
@@ -50,6 +50,12 @@ pub enum Command {
     Open {
         session: String,
         directory: String,
+    },
+    /// Asks the harness for `session` when it hasn't named it: one that is archived or old isn't on its list. It arrives as
+    /// [`Update::Session`], and with its messages when it is open, or it is [`Update::Gone`]. Only for one that exists: a
+    /// new one, whose first message wasn't sent, would be gone too.
+    LookUp {
+        session: String,
     },
     /// Its messages aren't needed any more.
     Close {
@@ -337,6 +343,12 @@ pub enum Refusal {
     /// The harness has no way to do it.
     NotSupported(String),
     Failed(String),
+    /// The harness says that there is no such file. For [`Command::Write`]: it was deleted since it was read, and nothing
+    /// was done. Any other reason, such as no connection or no right to see it, is another refusal.
+    NoFile {
+        why: String,
+        path: String,
+    },
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
     /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
@@ -475,6 +487,11 @@ pub enum Update {
         request: String,
         sent: bool,
     },
+    /// How a request ended. It comes right before its [`Update::Answered`].
+    Ended {
+        request: String,
+        how: Ended,
+    },
     /// It was answered here or elsewhere, or isn't asked any more.
     Answered(String),
     /// Whether everything that waits is known.
@@ -580,6 +597,7 @@ impl Refusal {
             Refusal::NotSupported(why)
             | Refusal::Failed(why)
             | Refusal::Changed(why)
+            | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
             | Refusal::Unsure(why) => why,
         }

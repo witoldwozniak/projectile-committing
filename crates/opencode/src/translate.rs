@@ -16,6 +16,7 @@ use types::{
 };
 
 use crate::approvals::Rest;
+use crate::authors;
 use crate::catalog::Answers;
 use crate::halts;
 use crate::requests::GLOBAL;
@@ -53,7 +54,8 @@ pub fn waiting(row: &Value) -> Option<Waiting> {
     let item = theirs::parse_inbox_item(row)?;
     let when = if item.delivery == Delivery::Queue { When::Queued } else { When::Now };
     let (created, files) = (row["time"]["created"].as_i64(), item.files.iter().map(attachment).collect());
-    Some(Waiting { message: UserMessage { id: item.id, created, text: item.text, files }, when })
+    let by = authors::named(&row["payload"]["metadata"]);
+    Some(Waiting { message: UserMessage { id: item.id, created, text: item.text, files, by }, when })
 }
 
 /// What a person sends, for a session that works in `directory`.
@@ -211,6 +213,7 @@ pub fn message(message: &theirs::Message) -> Message {
             created: theirs::message_created(message),
             text: text.to_string(),
             files: theirs::user_files(id).iter().map(attachment).collect(),
+            by: types::Author::Unknown,
         }),
         theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant))),
         // A command that a person ran, as the step that it is.
