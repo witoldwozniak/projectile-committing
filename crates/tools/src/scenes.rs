@@ -8,7 +8,7 @@ use crate::rules::section_of;
 use crate::{Block, Differs, Found, Run, State, ToolsHost, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
-const SIZE: (f32, f32) = (1100.0, 2440.0);
+const SIZE: (f32, f32) = (1100.0, 2490.0);
 
 /// What the pages asked of the window beyond [`host::Done`].
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl ToolsHost for Window {
 pub(crate) fn scenes() -> Vec<Scene> {
     vec![
         Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
-        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2560.0), stage, project),
+        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2610.0), stage, project),
         Scene::new(
             "tools/signed-out",
             "A sign-in that is missing, a tool that is too old and a secret that can't be read",
