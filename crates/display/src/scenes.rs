@@ -277,6 +277,25 @@ fn deleted_over(look: Look) -> Window {
     stage
 }
 
+/// A change in two parts, with characters that turn the direction of writing.
+fn asked_in_parts(look: Look) -> Window {
+    let mut stage = asked_change(look);
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    let second = "@@ -5,2 +5,2 @@\n /// How long one turn takes.\n-const TURN: Duration = Duration::from_secs(12);\n\
+        +const TURN: Duration = Duration::from_secs(\u{202e}51\u{202c});\n";
+    let patch = format!("{HUNKS}--- src/lamp.rs\n+++ src/lamp.rs\n{second}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    stage
+}
+
+fn asked_change(look: Look) -> Window {
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    let mut stage = one(look, item);
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    hear(&mut stage, &Update::AskedChange { request, path, patch: HUNKS.into() }, &mut Tx::default());
+    stage
+}
+
 /// Code of 200 lines.
 fn long(look: Look) -> Window {
     let path = "src/steps.rs";
@@ -365,6 +384,8 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
+        Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),
         Scene::new(
             "display/terminal",
             "A terminal",

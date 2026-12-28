@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use look::{Look, space, text};
+use look::{Look, space, text, unseen};
 use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
@@ -397,7 +397,7 @@ impl Words {
     }
 
     fn format(&mut self, kind: Kind) {
-        self.hidden = kind::hidden(self.shared.text());
+        self.hidden = unseen::hidden(self.shared.text());
         if let Kind::Table(between) = kind {
             self.rows = kind::rows(self.shared.text(), between);
         }
