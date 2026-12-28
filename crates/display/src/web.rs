@@ -915,14 +915,14 @@ mod tests {
         let example: Value = serde_json::from_str(example).unwrap();
         let (reply, content) = std::sync::mpsc::channel();
         let page = ("/work/lighthouse".to_owned(), "docs/page.html".to_owned());
-        let beside = Beside { page, path: "docs/guide.md".to_owned(), reply };
+        let beside = Beside { page, path: "docs/map.svg".to_owned(), reply };
         let Command::Display { method, input, .. } = beside.command(String::new()) else { unreachable!() };
         assert_eq!((method.as_str(), &input), ("beside", &example["request"]["body"]["input"]));
         let mut web = Web::default();
         web.beside.insert(Ticket(1), beside);
         assert!(!web.brought(Ticket(2), &Ok(json!({}))), "that is about something else");
         assert!(web.brought(Ticket(1), &Ok(example["response"]["body"]["output"].clone())));
-        assert!(matches!(content.recv(), Ok(Content::Base64(data)) if data == "IyBndWlkZQ=="));
+        assert!(matches!(content.recv(), Ok(Content::Base64(data)) if data == "PHN2Zy8+"));
     }
 
     #[test]
