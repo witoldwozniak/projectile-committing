@@ -62,10 +62,11 @@ fn what_narrows_a_list_down_is_what_the_format_says() {
 fn changes_and_their_answers_are_read() {
     let some: List = same("list-some", &example("tracker/list-some.json")["response"]["body"]);
     assert!(some.records.iter().all(|record| record.content.project() == Some("project_1")));
-    for name in ["get", "create", "create-again", "change"] {
+    for name in ["get", "create", "create-again", "create-against", "change"] {
         same::<Record>(name, &example(&format!("tracker/{name}.json"))["response"]["body"]);
     }
-    for name in ["create", "create-again", "change", "conflict", "conflict-removed"] {
+    for name in ["create", "create-again", "create-against", "change", "conflict", "conflict-removed", "conflict-used"]
+    {
         same::<Save>(name, &example(&format!("tracker/{name}.json"))["request"]["body"]);
     }
     let invalid = example("tracker/invalid.json")["request"]["body"].clone();
@@ -74,7 +75,16 @@ fn changes_and_their_answers_are_read() {
 
 #[test]
 fn every_problem_has_its_status() {
-    for name in ["conflict", "conflict-removed", "signed-out", "not-allowed", "unknown", "invalid"] {
+    for name in [
+        "conflict",
+        "conflict-removed",
+        "conflict-used",
+        "conflict-remove",
+        "signed-out",
+        "not-allowed",
+        "unknown",
+        "invalid",
+    ] {
         let example = example(&format!("tracker/{name}.json"));
         let mut body = example["response"]["body"].clone();
         // A record that is `null` and one that isn't there mean the same.

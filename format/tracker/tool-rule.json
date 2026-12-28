@@ -13,7 +13,7 @@
       "id": 3,
       "method": "tools/call",
       "params": {
-        "name": "tracker_save",
+        "name": "save",
         "arguments": {
           "kind": "rule",
           "fields": {
