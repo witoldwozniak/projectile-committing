@@ -88,7 +88,7 @@ export function draw(root, answer, names, width, height) {
 function notes(answer, names) {
   if (answer.rest) return `The ${answer.bars.length} largest of ${whole.format(answer.bars.length + answer.rest.count)}.`;
   if (answer.joined) return "Rows that lie close to each other are drawn as one point.";
-  if (answer.left_out) return `${whole.format(answer.left_out)} rows have no number or date in "${names.x}".`;
+  if (answer.left_out) return `Rows without a number or date in "${names.x}": ${whole.format(answer.left_out)}.`;
   if (answer.seen > answer.points?.length) {
     return `${whole.format(answer.points.length)} of ${whole.format(answer.seen)} rows, picked at random.`;
   }

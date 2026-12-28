@@ -67,6 +67,8 @@ export function connect(editor: Editor): () => void {
       if (after === sent) continue
       try {
         await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
+        // The file is gone, and that has just been said.
+        if (over) return
         sent = after
         say("")
       } catch (why) {

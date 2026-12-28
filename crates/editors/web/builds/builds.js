@@ -233,7 +233,7 @@ export function builds(root, port) {
 
   // Changing
 
-  const round = (value) => Number(value.toFixed(4));
+  const round = (value) => Number(value.toFixed(3));
 
   function pick(name) {
     picked = objects.some((one) => one.name === name) ? name : undefined;
@@ -294,11 +294,17 @@ export function builds(root, port) {
     change({ name });
   };
   form.querySelectorAll("fieldset").forEach((set) => {
-    set.onchange = () => {
+    set.onchange = (event) => {
       const by = set.dataset.of === "rotation" ? RAD : 1;
-      const values = [...set.querySelectorAll("input")].map((field) => field.valueAsNumber * by);
-      if (values.every(Number.isFinite)) change({ [set.dataset.of]: values });
-      else fill();
+      const axis = [...set.querySelectorAll("input")].indexOf(event.target);
+      if (!Number.isFinite(event.target.valueAsNumber)) return fill();
+      // The others keep what they are, which can have more digits than their fields show.
+      const one = objects.find((one) => one.name === picked);
+      const values = [...one[set.dataset.of]];
+      values[axis] = event.target.valueAsNumber * by;
+      // The next change can come before this one is saved, and has to have it too.
+      one[set.dataset.of] = values;
+      change({ [set.dataset.of]: values });
     };
   });
   form.onsubmit = (event) => {

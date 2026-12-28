@@ -20,6 +20,12 @@ test("a new build is made, changed by both, and opens again as it was", async ()
   await it.page.fill("[name=name]", "Plinth")
   await it.page.keyboard.press("Enter")
   await until(() => it.text().includes("Plinth"), "the change is on disk")
+  // One after the other, faster than they are saved.
+  for (const [axis, value] of [[1, "0.123456"], [2, "2"], [3, "3"]]) {
+    await it.page.fill(`[data-of=location] input:nth-of-type(${axis})`, String(value))
+    await it.page.keyboard.press("Tab")
+  }
+  await until(() => String(it.json()[0].location) === "0.123456,2,3", "all three are on disk")
   // The agent saves it with its own Baku.
   it.write(it.text().replace("Sun", "Moon"))
   await it.page.locator("li", { hasText: "Moon" }).waitFor()

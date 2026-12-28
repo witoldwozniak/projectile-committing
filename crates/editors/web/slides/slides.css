@@ -7,7 +7,8 @@
 .slides nav { width: 200px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); padding: 12px;
   background: var(--side); scrollbar-width: thin; scrollbar-color: var(--selected) transparent; }
 .slides .all { position: relative; margin-left: 4px; }
-.slides nav iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+/* Where the page of another color scheme is see-through, browsers paint it white. */
+.slides nav iframe { color-scheme: light; position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
 .slides ol { position: relative; list-style: none; margin: 0; padding: 0; }
 .slides li { height: 94.5px; margin-bottom: 10px; }
 .slides li button { width: 168px; height: 94.5px; border-radius: 4px; background: none; position: relative; padding: 0;
