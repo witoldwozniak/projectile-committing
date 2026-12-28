@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::rc::Rc;
 
 use host::Beside;
@@ -287,27 +288,37 @@ fn changed(patch: &str) -> impl Iterator<Item = (char, &str)> {
 /// `patch` with the blanks counted that nobody sees: those at the end of a line that it adds or removes, and all in two
 /// lines that differ only in them.
 fn with_blanks(patch: &str) -> String {
-    let bare = |line: &str| -> String { line.chars().filter(|letter| !letter.is_whitespace()).collect() };
-    let lines = |wanted: char| -> HashSet<(String, &str)> {
-        changed(patch).filter(|(sign, _)| *sign == wanted).map(|(_, line)| (bare(line), line)).collect()
+    let lines = |wanted: char| -> HashMap<u64, HashSet<&str>> {
+        let mut lines: HashMap<u64, HashSet<&str>> = HashMap::new();
+        for (_, line) in changed(patch).filter(|(sign, _)| *sign == wanted) {
+            lines.entry(without_blanks(line)).or_default().insert(line);
+        }
+        lines
     };
-    let (removed, added) = (lines('-'), lines('+'));
-    let words =
-        |lines: &HashSet<(String, &str)>| -> HashSet<String> { lines.iter().map(|(bare, _)| bare.clone()).collect() };
-    let both: HashSet<String> = &words(&removed) & &words(&added);
+    // Most new files have nothing to compare with.
+    let has = |wanted: char| changed(patch).any(|(sign, _)| sign == wanted);
+    let (removed, added) = if has('-') && has('+') { (lines('-'), lines('+')) } else { Default::default() };
     let mut body = false;
     let line = |line: &str| {
         body |= line.starts_with("@@");
         let Some(text) = line.strip_prefix(['+', '-']).filter(|_| body) else { return line.to_owned() };
-        let (sign, bare) = (&line[..1], bare(text));
+        let sign = &line[..1];
         // The same line on both sides was only moved.
         let other = if sign == "+" { &removed } else { &added };
-        let differs = !bare.is_empty() && both.contains(&bare) && !other.contains(&(bare, text));
+        let same = Some(text).filter(|text| !other.is_empty() && !text.trim().is_empty()).map(without_blanks);
+        let differs = same.and_then(|same| other.get(&same)).is_some_and(|other| !other.contains(text));
         let end = text.trim_end_matches([' ', '\t', '\r']);
         let start = if differs { named_blanks(end) } else { end.to_owned() };
         format!("{sign}{start}{}", if end.len() < text.len() { named(&text[end.len()..]) } else { String::new() })
     };
     patch.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// The same number for lines that differ only in blanks.
+fn without_blanks(line: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    line.split_whitespace().for_each(|word| hasher.write(word.as_bytes()));
+    hasher.finish()
 }
 
 /// `text` with a name for all blanks but a single space.
