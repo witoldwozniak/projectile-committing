@@ -97,6 +97,9 @@ export function connect(editor: Editor): () => void {
   let sending: Promise<void> | undefined
   let over = false
   let told = false
+  // The window has asked this page to finish, so it waits by itself and may end it.
+  let finishing = false
+  let closing = false
 
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
@@ -137,6 +140,8 @@ export function connect(editor: Editor): () => void {
 
   function changed() {
     if (shows) return
+    // The file was opened again, and somebody goes on.
+    if (!finishing) closing = false
     tellBusy()
     touched = true
     sending ??= send().finally(() => {
@@ -189,9 +194,11 @@ export function connect(editor: Editor): () => void {
         if (asked?.status !== 204) await wait(1000)
         continue
       }
+      finishing = closing = true
       await editor.finish?.()
       changed()
       while ((touched || sending) && !over) await wait(10)
+      finishing = false
       await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
     }
   }
@@ -209,7 +216,7 @@ export function connect(editor: Editor): () => void {
   globalThis.window?.addEventListener("beforeunload", (event) => {
     // Too much to be sent on the way out, so the browser asks the person to stay.
     const waits = editor.busy() || touched || sending
-    if (!over && waits && editor.text().length * 2 > SMALL) event.preventDefault()
+    if (!over && !closing && waits && editor.text().length * 2 > SMALL) event.preventDefault()
   })
 
   /** `undefined` when there is nothing to say. */

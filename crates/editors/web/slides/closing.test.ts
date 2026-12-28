@@ -123,3 +123,29 @@ test("a change that is refused while the file closes is said with what was typed
   expect(it.text()).toBe("a,b\n8,9\n1,2\n")
   await it.close()
 })
+
+test("the browser asks to stay only when something large would be lost, and never once the window closes the file", async () => {
+  const text = `<section><h1>Hi</h1><p>${"many words ".repeat(8000)}</p></section>`
+  for (const closes of [false, true]) {
+    const it = await open("a.slides.html", text)
+    await turned(it.page, 1)
+    let asked = 0
+    it.page.on("dialog", (dialog) => {
+      asked++
+      dialog.accept()
+    })
+    await heading(it.page).dblclick()
+    await it.page.keyboard.type("Typed")
+    if (closes) {
+      // The page can't send it, so the window still waits when the page is ended.
+      await it.page.route("**/change?*", () => {})
+      it.say("close a.slides.html")
+      await it.page.waitForRequest(/change/)
+    }
+    const gone = it.page.waitForEvent("close")
+    await it.page.close({ runBeforeUnload: true })
+    await gone
+    expect(asked).toBe(closes ? 0 : 1)
+    await it.close()
+  }
+})
