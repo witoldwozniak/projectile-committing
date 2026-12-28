@@ -1350,13 +1350,12 @@ fn what_a_look_for_versions_found_lasts_into_the_next_window() {
     assert!(said.contains("1.0.9, 1.0.10 is out") && said.contains("Looked 1 h ago"), "{said}");
     assert!(said.contains("9.1.0, higher than 2.1.358") && !said.contains("2.1.358 is out"), "{said}");
     assert!(said.contains("p/a/new"), "{said}");
-    // It stays while the user looks, and is no news after that.
-    assert!(shown(&mut second).contains("p/a/new"));
+    // Whoever opens the page for something else may not have seen it, so it stays.
     second.place = Place::Home;
     poll(&mut second, tx);
-    assert!(!shown(&mut next_window(&second, bits::HOUR)).contains("p/a/new"));
+    assert!(shown(&mut next_window(&second, bits::HOUR)).contains("p/a/new"));
     assert!(looked(&next_window(&second, bits::DAY)), "a day later it looks again");
-    // Whoever never opens the page isn't told of it for ever.
+    // After a week it is no news any more.
     assert!(shown(&mut next_window(&first, 6 * bits::DAY)).contains("p/a/new"));
     assert!(!shown(&mut next_window(&first, 8 * bits::DAY)).contains("p/a/new"));
     // A clock that was wrong once must not keep the app from looking.

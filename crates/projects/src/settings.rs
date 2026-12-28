@@ -1,8 +1,7 @@
 //! The page with everything that the user chooses for the whole app, and for each project.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use host::Place;
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
@@ -60,13 +59,11 @@ pub struct Versions {
     came: Option<types::Versions>,
     /// Why the last look failed.
     refused: Option<String>,
-    /// The new models that the user sees on the page. Once they leave it, these aren't news any more.
-    seen: BTreeSet<String>,
 }
 
 /// How often the app looks for updates by itself.
 const LOOKS: Time = bits::DAY;
-/// How long a new model is news to a user who doesn't open the page.
+/// How long a new model is news. Opening the page doesn't end that: it stands at the very bottom.
 const NEWS: Time = 7 * bits::DAY;
 
 impl Versions {
@@ -122,15 +119,6 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
                 updates.models.entry(format!("{}/{}", model.provider, model.id)).or_insert(now);
             }
         });
-    }
-    if s.place() == Place::Settings {
-        if s.focused() {
-            let shown: Vec<String> = s.projects().kept().updates.models.keys().cloned().collect();
-            s.projects_mut().versions.seen.extend(shown);
-        }
-    } else if !s.projects().versions.seen.is_empty() {
-        let seen = std::mem::take(&mut s.projects_mut().versions.seen);
-        keep(s, |kept| kept.updates.models.retain(|model, _| !seen.contains(model)));
     }
     if !(s.projects().versions.connected && s.settings().look_for_updates && s.focused()) {
         return changed;

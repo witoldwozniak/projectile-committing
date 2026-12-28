@@ -60,7 +60,7 @@ pub struct Updates {
     /// When it was.
     pub at: Time,
     pub programs: BTreeMap<String, Program>,
-    /// New models that the user hasn't seen, as `provider/id`, by when they were found.
+    /// New models, as `provider/id`, by when they were found.
     pub models: BTreeMap<String, Time>,
 }
 
