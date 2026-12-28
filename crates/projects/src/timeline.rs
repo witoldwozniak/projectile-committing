@@ -295,7 +295,7 @@ fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
     let words_el = rune::text(words.to_owned()).font(text::SMALL).color(if on { look.text } else { look.muted });
     let chip = bits::pressable(look, key, words)
         .a11y_selected(on)
-        .h(24.0)
+        .h(bits::low(look, 24.0))
         .px(space::S)
         .radius(corner::ROW)
         .child(words_el.nowrap());
@@ -313,7 +313,7 @@ fn filters<H: ProjectsHost>(s: &H, all: &[Entry]) -> El {
         .color(look.text)
         .caret(look.text, look.accent)
         .w(220.0)
-        .h(24.0)
+        .h(bits::low(look, 24.0))
         .align_y(Align::Center)
         .px(space::S)
         .radius(corner::ROW)

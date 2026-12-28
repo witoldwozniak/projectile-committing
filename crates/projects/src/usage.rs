@@ -231,7 +231,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
         let name = bits::body(look, limit.name.clone()).truncate().w(150.0).shrink_by(0.0);
         row()
             .w_full()
-            .h(26.0)
+            .h(bits::low(look, 26.0))
             .items_center()
             .gap(space::M)
             .child(name)
@@ -250,11 +250,17 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     };
     let dates = resets.iter().enumerate().map(|(at, reset)| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
-        let chip = row().h(24.0).items_center().gap(space::XS).px(space::S).radius(corner::ROW).fill(look.selected);
+        let chip = row()
+            .h(bits::low(look, 24.0))
+            .items_center()
+            .gap(space::XS)
+            .px(space::S)
+            .radius(corner::ROW)
+            .fill(look.selected);
         let provider = plan.provider.clone();
         let remove = ours.then(|| {
             look::icon_button(look, &format!("drop-reset-{}-{at}", plan.provider), "Remove", &bits::CLOSE)
-                .size(18.0, 18.0)
+                .size(bits::low(look, 18.0), bits::low(look, 18.0))
                 .on_press(move |s: &mut H, _: &mut Tx| {
                     let mut settings = s.settings().clone();
                     if let Some(resets) = settings.resets.get_mut(&provider) {
@@ -277,7 +283,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .color(look.text)
             .caret(look.text, look.accent)
             .w(110.0)
-            .h(24.0)
+            .h(bits::low(look, 24.0))
             .align_y(Align::Center)
             .px(space::S)
             .radius(corner::ROW)
@@ -290,7 +296,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             })
             .on_submit(|s: &mut H, _: &mut Tx| enter(s));
         let save = look::button(look, "save-reset", "Save")
-            .h(24.0)
+            .h(bits::low(look, 24.0))
             .fill(look.selected)
             .on_press(|s: &mut H, _: &mut Tx| enter(s));
         row().items_center().gap(space::S).child(field).child(save).children(wrong)
@@ -298,7 +304,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     let provider = plan.provider.clone();
     let add = (ours && field.is_none()).then(|| {
         look::button(look, &format!("add-reset-{provider}"), "Enter a banked reset")
-            .h(24.0)
+            .h(bits::low(look, 24.0))
             .fill(look.selected)
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 s.projects_mut().usage.entering = Some((provider.clone(), TextEdit::new("")));
@@ -429,7 +435,7 @@ fn amount<H: ProjectsHost>(s: &H, key: String, name: &str, told: Told, inset: f3
     };
     bits::pressable(look, key, format!("{name}: {tokens}, {money}"))
         .w_full()
-        .h(size::ROW)
+        .h(look.row)
         .gap(space::M)
         .pl(space::S + inset)
         .pr(space::S)
@@ -462,7 +468,7 @@ fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
         let bar = el().h(6.0).w_frac(share.max(0.004)).radius(3.0).fill(look.accent);
         row()
             .w_full()
-            .h(size::ROW)
+            .h(look.row)
             .items_center()
             .gap(space::M)
             .px(space::S)

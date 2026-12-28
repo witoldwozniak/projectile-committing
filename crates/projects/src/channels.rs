@@ -172,7 +172,7 @@ fn section<H: ProjectsHost>(
     let news = !open && sessions.iter().any(|id| fresh(s, id));
     let heading = bits::pressable(look, format!("section-{name}"), words.clone())
         .expanded(open)
-        .h(size::ROW)
+        .h(look.row)
         .mt(space::S)
         .px(space::S)
         .gap(space::XS)
@@ -209,14 +209,14 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
         .a11y_selected(here)
         .hover_group()
         .w_full()
-        .h(size::ROW)
+        .h(look.row)
         .shrink_by(0.0)
         .gap(space::S)
         .pl(if inner { space::XL } else { space::S })
         .pr(space::S)
         .children(news.then(|| {
             let dot = el().w(3.0).h(space::S).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text);
-            dot.absolute(-space::S, (size::ROW - space::S) / 2.0)
+            dot.absolute(-space::S, (look.row - space::S) / 2.0)
         }))
         .child(sign(s, id, doing, color))
         .child(rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0));

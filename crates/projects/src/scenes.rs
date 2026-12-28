@@ -141,7 +141,7 @@ pub(crate) fn usage(look: Look) -> Window {
     stage
 }
 
-fn settings(look: Look) -> Window {
+pub(crate) fn settings(look: Look) -> Window {
     let mut stage = project(look);
     recordings::usage().into_iter().for_each(|told| {
         if let update @ Update::Versions(_) = told.update {
@@ -154,7 +154,7 @@ fn settings(look: Look) -> Window {
     stage
 }
 
-fn palette(look: Look) -> Window {
+pub(crate) fn palette(look: Look) -> Window {
     let mut stage = project(look);
     finder::open(&mut stage, Mode::Commands, &mut Tx::default());
     stage

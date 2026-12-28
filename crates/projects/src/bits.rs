@@ -49,6 +49,11 @@ pub fn body(look: &Look, words: impl Into<String>) -> El {
     rune::text(words.into()).font(text::BODY).color(look.text)
 }
 
+/// The height of something lower than a row. A finger needs as much as for a row.
+pub fn low(look: &Look, height: f32) -> f32 {
+    if look.row >= size::TOUCH { look.row } else { height }
+}
+
 /// A row that can be pressed, with the keyboard too. Add `on_press`.
 pub fn pressable(look: &Look, key: impl Into<String>, says: impl Into<String>) -> El {
     row()
@@ -57,6 +62,7 @@ pub fn pressable(look: &Look, key: impl Into<String>, says: impl Into<String>) -
         .label(says.into())
         .focusable(true)
         .items_center()
+        .min_h(low(look, 0.0))
         .radius(corner::ROW)
         .hover(look.hover)
         .focus_ring(2.0, -2.0, look.accent)
@@ -69,7 +75,7 @@ pub fn title(look: &Look, words: &str) -> El {
 
 /// The small heading above a group of rows.
 pub fn group(look: &Look, words: impl Into<String>) -> El {
-    row().h(size::ROW).items_center().px(space::S).child(note(look, words))
+    row().h(look.row).items_center().px(space::S).child(note(look, words))
 }
 
 /// A page that scrolls and keeps its lines readable in a wide window.
@@ -113,7 +119,7 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
     let options = options.iter().enumerate().map(|(at, (value, words))| {
         let (value, here) = (*value, *value == picked);
         let words = body(look, *words).color(if here { look.text } else { look.muted }).nowrap();
-        let option = pressable(look, format!("{key}-{at}"), "").h(size::ROW).px(space::M).child(words);
+        let option = pressable(look, format!("{key}-{at}"), "").h(look.row).px(space::M).child(words);
         let option = option.role("radio").checked(here).label(options[at].1.to_owned());
         let option = if here { option.fill(look.selected) } else { option.fill(look.raised) };
         option.on_press(move |s: &mut S, tx: &mut Tx| pick(s, value, tx))
@@ -123,7 +129,7 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
 
 /// A button with a picture that fits into a row.
 pub fn small(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
-    look::icon_button(look, key, says, glyph).size(22.0, 22.0)
+    look::icon_button(look, key, says, glyph).size(low(look, 22.0), low(look, 22.0))
 }
 
 /// A button with a picture that shows only while the row around it has the pointer or the keyboard.

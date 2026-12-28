@@ -609,6 +609,8 @@ impl Host for App {
                 self.open(&session, tx)
             }
             Place::Request(request) => self.open_request(&request, tx),
+            // "Tools and project setups" makes it.
+            Place::Setup(_) => self.say("This page isn't there yet.".into()),
         }
     }
     fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {

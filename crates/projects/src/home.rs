@@ -144,7 +144,7 @@ fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {
         let (name, session) = (s.name(id), id.to_owned());
         bits::pressable(look, format!("on-card-{id}"), format!("{name}, {said}"))
             .w_full()
-            .h(26.0)
+            .h(bits::low(look, 26.0))
             .gap(space::S)
             .px(space::S)
             .child(rune::text("#").font(text::SMALL).color(look.muted))
@@ -191,7 +191,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let rows = found.into_iter().take(TASKS).map(|(_, _, record, task, words, color): (_, _, _, _, _, Color)| {
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
             .w_full()
-            .h(size::ROW)
+            .h(look.row)
             .gap(space::S)
             .px(space::S)
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())

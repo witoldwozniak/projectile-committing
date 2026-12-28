@@ -264,7 +264,7 @@ fn model<H: ProjectsHost>(s: &H, home: Option<&String>) -> El {
     };
     let words = choice.map_or_else(|| none.to_owned(), |choice| name(s, choice));
     let button = bits::pressable(look, key.clone(), format!("Model: {words}"))
-        .h(size::ROW)
+        .h(look.row)
         .px(space::M)
         .gap(space::XS)
         .radius(corner::ROW)

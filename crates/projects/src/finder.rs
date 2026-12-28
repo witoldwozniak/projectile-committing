@@ -3,7 +3,7 @@
 
 use host::{Beside, Insert, Place};
 use look::{corner, motion, size, space, text};
-use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{Align, Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use types::agents::Since;
 use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, ShortcutFrom};
@@ -265,7 +265,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Terminal(session) => {
             let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
             let name = format!("Terminal {}", taken + 1);
-            s.send(Command::StartTerminal { session, name: name.clone() });
+            s.send(Command::StartTerminal { session, name: name.clone(), command: None });
             s.show(Item::Terminal { name }, Beside::Tab, tx);
         }
         Act::Write(session, words) => {
@@ -329,6 +329,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .color(look.text)
         .caret(look.text, look.accent)
         .autofocus()
+        .h(look.row)
+        .align_y(Align::Center)
         .grow(1.0)
         .min_w(0.0)
         .on_edit(|s: &mut H| {
@@ -361,7 +363,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .role("option")
             .a11y_selected(here)
             .w_full()
-            .h(size::ROW)
+            .h(look.row)
             .shrink_by(0.0)
             .px(space::S)
             .gap(space::M)

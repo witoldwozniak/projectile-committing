@@ -95,7 +95,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         let name = s.name(&root);
         let words = bits::note(look, format!("from #{name}")).truncate();
         bits::pressable(look, "to-conversation", format!("Open {name}"))
-            .h(24.0)
+            .h(bits::low(look, 24.0))
             .px(space::XS)
             .min_w(0.0)
             .child(words)
@@ -110,7 +110,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
             .on_press(|s: &mut H, _: &mut Tx| swap(s))
     });
     let search = bits::pressable(look, "search", "Search (Ctrl+F)")
-        .h(26.0)
+        .h(bits::low(look, 26.0))
         .w(if alone { 26.0 } else { 130.0 })
         .shrink_by(0.0)
         .px(6.0)

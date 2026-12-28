@@ -584,3 +584,36 @@ fn a_window_in_which_nobody_works_is_still() {
     settle(&mut drawn);
     assert!((0..60).all(|_| !drawn.frame(1.0 / 60.0)));
 }
+
+#[test]
+fn a_finger_can_hit_everything_that_can_be_pressed() {
+    let look = || Look::dark().for_touch();
+    let stages = [
+        project(look()),
+        start(look()),
+        usage(look()),
+        crate::scenes::settings(look()),
+        crate::scenes::palette(look()),
+    ];
+    for stage in stages {
+        let place = stage.place.clone();
+        let drawn = drawn_in(stage, (1300.0, 4000.0));
+        let tree = drawn.accessibility_tree();
+        let mut found = 0;
+        for (_, node) in &tree.nodes {
+            let says = node.label().unwrap_or_default().to_owned();
+            // The line between chat and display isn't on the phone, which shows one column.
+            if !node.supports_action(rune::a11y::Action::Click) || says.starts_with("Resize") {
+                continue;
+            }
+            let Some(at) = node.bounds() else { continue };
+            found += 1;
+            assert!(
+                at.y1 - at.y0 >= f64::from(look::size::TOUCH) - 0.5,
+                "{says} is {} tall on {place:?}",
+                at.y1 - at.y0
+            );
+        }
+        assert!(found > 5, "{found} on {place:?}");
+    }
+}
