@@ -6,19 +6,19 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use types::tracker::{
-    Content, Event, Happened, LeadsTo, MessageRef, Record, Records, Reminder, RuleState, Update as Written,
+    Author, Content, Event, Happened, LeadsTo, MessageRef, Record, Records, Reminder, RuleState, Update as Written,
 };
 use types::{
-    Agents, BankedReset, Command, Halt, Message, Outcome, Refusal, Session, Settings, Sound, Store, Ticket, Time,
-    Update, UsedUp, Versions, Waits,
+    Agents, BankedReset, Command, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step, StepState,
+    Store, Ticket, Time, Update, UsedUp, Versions, Waits,
 };
 
 use crate::awake::Awake;
 use crate::desktop::{self, Desktop};
 use crate::files;
-use crate::letters::{self, Quote, To, shorten};
-use crate::memory::{Known, Memory};
-use crate::notices::{self, Kind, Looking, Notice, Opens, Way};
+use crate::letters::{self, Quote, To, line, shorten};
+use crate::memory::{Held, Known, Lost, Memory, Shown, Talk, Waiting};
+use crate::notices::{self, Choice, Kind, Looking, Notice, Opens, Way};
 use crate::policy;
 use crate::sounds::{self, Speaker};
 use crate::tracker::{self, Tracker};
@@ -45,6 +45,17 @@ pub enum Heard {
     Windows(windows::News),
     /// What is wrong with one of the parts, by its name. `None` when it is well again.
     Problem(&'static str, Option<String>),
+    /// Something that is over already and that the user can't do anything about.
+    Log(String),
+}
+
+/// Two clocks, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    /// It only goes forward, also while the computer sleeps. All waiting is counted with it.
+    pub steady: Time,
+    /// The time of day. It can be set to anything at any moment.
+    pub wall: Time,
 }
 
 /// The part of [`Heard::Problem`] whose problem the user is told of also when no window is open: without the tracker,
@@ -72,6 +83,8 @@ enum Why {
     Letter(Key),
     /// To say how the run that ended at this time went.
     Run(Time),
+    /// To know when the user wrote something there.
+    User,
 }
 
 struct Look {
@@ -115,29 +128,42 @@ struct Rule {
 
 pub struct Service {
     outside: Outside,
+    /// The time of day, as it was told last. All functions here get the steady clock as `now`.
+    wall: Time,
     memory: Memory,
     settings: Settings,
     store: Store,
     records: Records,
     /// The file with the rules that hold, and what it says. `None`: that isn't known yet.
     rules: (PathBuf, Option<Vec<Rule>>),
+    /// When to write them again, because that didn't work.
+    rules_again: Option<Time>,
 
+    /// The tracker is there.
+    tracked: bool,
     /// The harness is there.
     connected: bool,
     /// It told of all conversations at least once.
     listed: bool,
     letters: HashMap<Key, Letter>,
-    /// How many times a letter was refused.
-    tries: HashMap<Key, u32>,
+    /// How many times a letter was sent in vain, and how many times of these it was refused.
+    tries: HashMap<Key, (u32, u32)>,
     looks: HashMap<String, Look>,
-    /// When each session's last run ended, as far as it is known.
-    idle: HashMap<String, Time>,
+    /// Sessions that are open because one that works may only wait for a thread that waits for the user, and whether their
+    /// messages arrived.
+    watched: HashMap<String, bool>,
+    /// When the user wrote or answered something in a session the last time, as far as it is known.
+    acted: HashMap<String, Time>,
+    /// When a session was looked at for that. It goes when a run ends there.
+    asked_for_user: HashMap<String, Time>,
+    /// When the last run of each session that was heard of ended.
+    idle: HashMap<String, Option<Time>>,
     maybe: Vec<(Time, Maybe)>,
     /// When the user was told that a session failed.
     failed: HashMap<String, Time>,
 
-    /// The notices that may still be on the screen.
-    shown: HashMap<String, Notice>,
+    /// Requests that the user has only seen in a window. When it closes, they are news.
+    in_window: HashSet<String>,
     windows: BTreeMap<Who, Window>,
     /// A click that waits for its window.
     opening: Option<(Opens, Time)>,
@@ -157,34 +183,44 @@ pub struct Service {
     looked_for_versions: Option<Time>,
     /// What the harness was asked for beside letters, to say what it refused.
     asked: HashMap<Ticket, &'static str>,
-    /// Reminders whose record is being changed.
-    marking: HashSet<String>,
+    /// Records that are being saved. With a time, that didn't work and is tried again then.
+    saving: HashMap<String, Option<Time>>,
     versions: Option<Versions>,
 
     problems: BTreeMap<&'static str, String>,
+    /// Records that can't be read, and why.
+    unreadable: BTreeMap<String, String>,
+    /// What the windows were told of all that is wrong.
+    told_problems: Vec<String>,
     /// What was said already and needn't be said again.
     logged: HashSet<String>,
 }
 
 impl Service {
     /// `file` is where it keeps what it has to know after it was killed.
-    pub fn new(outside: Outside, file: PathBuf, settings: Settings, now: Time) -> Result<Service, String> {
+    pub fn new(outside: Outside, file: PathBuf, settings: Settings, now: Now) -> Result<Service, String> {
         Ok(Service {
             rules: (file.with_file_name(RULES), None),
+            rules_again: None,
             outside,
-            memory: Memory::read(file, now)?,
+            wall: now.wall,
+            memory: Memory::read(file, now.wall)?,
             settings,
             store: Store::default(),
             records: Records::default(),
+            tracked: false,
             connected: false,
             listed: false,
             letters: HashMap::new(),
             tries: HashMap::new(),
             looks: HashMap::new(),
+            watched: HashMap::new(),
+            acted: HashMap::new(),
+            asked_for_user: HashMap::new(),
             idle: HashMap::new(),
             maybe: Vec::new(),
             failed: HashMap::new(),
-            shown: HashMap::new(),
+            in_window: HashSet::new(),
             windows: BTreeMap::new(),
             opening: None,
             sound: None,
@@ -198,14 +234,18 @@ impl Service {
             looked_for_limits: None,
             looked_for_versions: None,
             asked: HashMap::new(),
-            marking: HashSet::new(),
+            saving: HashMap::new(),
             versions: None,
             problems: BTreeMap::new(),
+            unreadable: BTreeMap::new(),
+            told_problems: Vec::new(),
             logged: HashSet::new(),
         })
     }
 
-    pub fn hear(&mut self, heard: Heard, now: Time) {
+    pub fn hear(&mut self, heard: Heard, at: Now) {
+        self.set_clock(at);
+        let now = at.steady;
         match heard {
             Heard::Agents => {
                 for update in self.outside.agents.poll() {
@@ -231,26 +271,45 @@ impl Service {
                 }
                 self.problem(part, why);
             }
+            Heard::Log(what) => self.log(what),
         }
-        self.tick(now);
+        self.tick(at);
+    }
+
+    fn set_clock(&mut self, now: Now) {
+        self.wall = now.wall;
+        self.known().no_later_than(now.wall);
+        self.acted.values_mut().for_each(|at| *at = (*at).min(now.wall));
     }
 
     /// Does what is due. To be called whenever [`Self::next`] says.
-    pub fn tick(&mut self, now: Time) {
+    pub fn tick(&mut self, at: Now) {
+        self.set_clock(at);
+        let now = at.steady;
         self.see_what_lasted(now);
         self.give_up_looking(now);
         self.deliver(now);
+        self.save_events(now);
         self.remind(now);
         self.watch_limits(now);
+        self.watch_working();
         self.stay_awake(now);
+        if self.rules_again.is_some_and(|at| at <= now) {
+            self.write_rules(now);
+        }
         self.rest();
         self.look_for_news(now);
         self.play(now);
+        self.forget_old();
         self.keep();
+        self.say_problems();
     }
 
     /// When something is due next.
-    pub fn next(&self, now: Time) -> Option<Time> {
+    pub fn next(&self, at: Now) -> Option<Time> {
+        let now = at.steady;
+        // What is due at a time of day, by the steady clock.
+        let steady = |time: Time| time - at.wall + at.steady;
         let mut due: Vec<Time> = self.maybe.iter().map(|(at, _)| *at).collect();
         due.extend(self.looks.values().map(|look| look.asked + policy::LOOK));
         if self.connected {
@@ -265,10 +324,15 @@ impl Service {
                 due.extend(versions.map(|at| at + policy::VERSIONS_EVERY));
             }
         }
-        due.extend(self.reminders().map(|(_, _, reminder)| reminder.at).filter(|at| *at > now));
+        due.extend(self.saving.values().flatten().filter(|at| **at > now));
+        due.extend(self.rules_again);
+        due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
         for (_, reset) in self.resets() {
             due.extend(
-                policy::BEFORE_A_RESET_ENDS.map(|(before, _)| reset.until - before).iter().filter(|at| **at > now),
+                policy::BEFORE_A_RESET_ENDS
+                    .map(|(before, _)| steady(reset.until - before))
+                    .iter()
+                    .filter(|at| **at > now),
             );
         }
         if self.awake {
@@ -287,10 +351,9 @@ impl Service {
         &mut self.memory.now
     }
 
-    /// Says what is wrong with `part` to whoever can show it, once.
+    /// Remembers what is wrong with `part`. The windows are told at the end of each [`Self::tick`].
     fn problem(&mut self, part: &'static str, why: Option<String>) {
-        let known = self.problems.get(part);
-        if known == why.as_ref() {
+        if self.problems.get(part) == why.as_ref() {
             return;
         }
         match why {
@@ -298,12 +361,33 @@ impl Service {
                 eprintln!("{why}");
                 self.problems.insert(part, why);
             }
-            None => {
-                self.problems.remove(part);
-            }
+            None => drop(self.problems.remove(part)),
         }
-        let problems = Told::Problems(self.problems.values().cloned().collect());
-        self.tell_windows(&problems);
+    }
+
+    /// All that is wrong now, in words for the user.
+    fn all_problems(&self) -> Vec<String> {
+        let known = &self.memory.now;
+        let asked = known.held.values().filter(|held| !held.stopped).map(|held| &held.notice.text);
+        let lost = known.lost.iter().map(|lost| &lost.what);
+        self.problems.values().chain(asked).chain(lost).cloned().collect()
+    }
+
+    fn say_problems(&mut self) {
+        let problems = self.all_problems();
+        if problems != self.told_problems {
+            self.told_problems.clone_from(&problems);
+            self.tell_windows(&Told::Problems(problems));
+        }
+    }
+
+    /// Lets go of what nobody needs any more.
+    fn forget_old(&mut self) {
+        let wall = self.wall;
+        let known = self.known();
+        known.lost.retain(|lost| wall - lost.at < policy::LOST);
+        known.talks.retain(|talk| wall - talk.at < policy::TALK_WITHIN);
+        known.shown.retain(|_, shown| wall - shown.at < policy::REMEMBER);
     }
 
     /// For what a person can't do anything about.
@@ -317,16 +401,27 @@ impl Service {
 
     fn hear_tracker(&mut self, news: tracker::News, now: Time) {
         match news {
-            tracker::News::All { revision, mut records } => {
+            tracker::News::All { history, revision, mut records } => {
                 self.problem("tracker", None);
+                self.tracked = true;
+                self.problem("record", self.unreadable.values().next().cloned());
                 self.records.apply(Written::All(records.clone()));
-                if revision < self.memory.now.seen {
+                // What is gone was removed while nobody listened.
+                let there: HashSet<&str> = records.iter().map(|record| &*record.id).collect();
+                let waiting = self.memory.now.waiting.iter().map(|waiting| waiting.record.id.clone());
+                let gone: Vec<String> = waiting.filter(|id| !there.contains(&**id)).collect();
+                gone.iter().for_each(|id| self.forget(id));
+                let known = self.memory.now.clone();
+                let replaced = !known.history.is_empty() && known.history != history;
+                if replaced || revision < known.seen {
                     self.log(format!(
-                        "The tracker is at change {revision}, but {} was seen. It was put back to an older state.",
-                        self.memory.now.seen
+                        "The tracker's records were replaced. They are at change {revision}, and {} was seen before.",
+                        known.seen
                     ));
+                    // Its records are old, so none of them is news.
                     self.known().seen = revision;
                 }
+                self.known().history = history;
                 records.sort_by_key(|record| record.revision);
                 for record in records {
                     self.take_record(record, now);
@@ -335,11 +430,15 @@ impl Service {
                 // Those that were done elsewhere, or are gone.
                 let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
                 self.known().reminders.retain(|id, _| open.contains(id));
-                self.marking.clear();
-                self.write_rules();
+                self.saving.clear();
+                self.write_rules(now);
             }
             tracker::News::Changed { revision, id, record } => {
-                self.marking.remove(&id);
+                self.saving.remove(&id);
+                self.known().unsaved.remove(&id);
+                if self.unreadable.remove(&id).is_some() {
+                    self.problem("record", self.unreadable.values().next().cloned());
+                }
                 match record {
                     Some(record) => {
                         self.records.apply(Written::Record(record.clone()));
@@ -352,14 +451,29 @@ impl Service {
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
-                self.write_rules();
+                self.write_rules(now);
             }
-            tracker::News::Offline(why) => self.problem("tracker", Some(why)),
-            tracker::News::Unreadable(why) => self.problem("record", Some(why)),
+            tracker::News::Offline(why) => {
+                // The next list tells of them again.
+                self.unreadable.clear();
+                self.tracked = false;
+                self.problem("tracker", Some(why));
+            }
+            tracker::News::Unreadable { id, why } => {
+                self.problem("record", Some(why.clone()));
+                self.unreadable.insert(id, why);
+            }
             // The change itself comes too.
-            tracker::News::Saved(_) => {}
-            // It is tried again when the tracker says something new of it, or after a break.
-            tracker::News::NotSaved { id, why } => self.log(format!("{id} couldn't be changed: {why}")),
+            tracker::News::Saved(id) => drop(self.known().unsaved.remove(&id)),
+            tracker::News::NotSaved { id, why, again } => {
+                self.log(format!("{id} couldn't be saved: {why}"));
+                if again {
+                    self.saving.insert(id, Some(now + policy::SAVE_AGAIN));
+                } else {
+                    // A reminder waits until the tracker says something new of it, or for the next list.
+                    self.known().unsaved.remove(&id);
+                }
+            }
         }
     }
 
@@ -374,12 +488,22 @@ impl Service {
             return;
         }
         self.known().seen = record.revision;
-        if letters::to(&record).is_some() {
+        if let Some(to) = letters::to(&record) {
             // What it said before needn't be told any more.
             self.forget(&record.id);
-            self.known().waiting.push(record);
+            if let (To::Session(session), Author::User) = (to, &record.made.by) {
+                self.acted.insert(session.to_owned(), self.wall);
+            }
+            let history = self.memory.now.history.clone();
+            match letters::wrong(&record) {
+                None => self.known().waiting.push(Waiting { record, history, to: None }),
+                Some(why) if record.made.by == Author::User => self.lose(&record, None, why, now),
+                Some(why) => self.log(format!("The {} {} isn't told: {why}.", record.content.kind(), record.id)),
+            }
         } else if let Content::Event(event) = &record.content
-            && now - event.at < policy::STALE
+            && self.wall - event.at < policy::STALE
+            // Of its own the user was told already.
+            && record.made.by != Author::Program(NAME.into())
         {
             self.tell_event(&record.id, event, now);
         }
@@ -387,7 +511,7 @@ impl Service {
 
     /// Writes the rules down when they changed, in the order that they were made. From then on every agent that they are for
     /// gets them with its next request.
-    fn write_rules(&mut self) {
+    fn write_rules(&mut self, now: Time) {
         let rules = self.records.iter().filter_map(|record| {
             let Content::Rule(rule) = &record.content else { return None };
             let project = match &rule.project {
@@ -406,13 +530,14 @@ impl Service {
         }
         let done = files::write(file, &rules);
         *written = done.is_ok().then_some(rules);
+        self.rules_again = done.is_err().then_some(now + policy::SAVE_AGAIN);
         self.problem("rules", done.err());
     }
 
     fn tell_tracker(&mut self, why: Option<&str>, now: Time) {
         const KEY: &str = "tracker";
         let Some(why) = why else { return self.take_back(|notice| notice.key == KEY) };
-        if self.shown.contains_key(KEY) {
+        if self.memory.now.shown.contains_key(KEY) {
             return;
         }
         let notice = Notice {
@@ -420,9 +545,11 @@ impl Service {
             kind: Kind::Failure,
             title: "The tracker doesn't run".into(),
             text: why.to_owned(),
+            text_when_locked: String::new(),
             opens: Opens::Home,
             session: None,
             home: None,
+            choices: Vec::new(),
         };
         self.notify(notice, now);
     }
@@ -435,7 +562,7 @@ impl Service {
             .filter(|(_, letter)| matches!(letter, Letter::Sent { .. }))
             .map(|(key, _)| key.clone())
             .collect();
-        self.known().waiting.retain(|record| record.id != id || sent.contains(&key(record)));
+        self.known().waiting.retain(|waiting| waiting.record.id != id || sent.contains(&key(&waiting.record)));
         self.letters.retain(|key, letter| key.0 != id || matches!(letter, Letter::Sent { .. }));
     }
 
@@ -455,21 +582,30 @@ impl Service {
             return;
         }
         let mut busy = HashSet::new();
-        for record in self.memory.now.waiting.clone() {
-            let Some(to) = self.address(&record) else {
-                let what = record.content.kind();
-                self.log(format!("The {what} {} waits until its project has a coordinator.", record.id));
+        for waiting in self.memory.now.waiting.clone() {
+            let record = &waiting.record;
+            let Some(to) = self.address(&waiting) else {
+                // Until all conversations are known, the right one may be missing.
+                if self.listed {
+                    let what = record.content.kind();
+                    self.log(format!("The {what} {} waits until its project has a coordinator.", record.id));
+                }
                 continue;
             };
-            if record.changed.by == types::tracker::Author::Agent(to.clone()) {
+            if record.made.by == Author::Agent(to.clone()) {
                 // The coordinator wrote to its own channel.
-                self.known().waiting.retain(|waiting| key(waiting) != key(&record));
+                self.known().waiting.retain(|waiting| key(&waiting.record) != key(record));
+                continue;
+            }
+            let state = self.letters.get(&key(record));
+            // One that was sent counts already. Those that are held back don't hold up others.
+            if state.is_none() && waiting.to.is_none() && !self.may_talk(record, &to, now) {
                 continue;
             }
             if !busy.insert(to.clone()) {
                 continue;
             }
-            let ready = match self.letters.get(&key(&record)) {
+            let ready = match self.letters.get(&key(record)) {
                 None => true,
                 Some(Letter::Looks) => false,
                 Some(Letter::Sent { at, .. }) => now - at >= policy::TELL,
@@ -478,38 +614,189 @@ impl Service {
             if !ready {
                 continue;
             }
-            match letters::about(&record).cloned() {
+            match letters::about(record).cloned() {
                 Some(on) if self.store.session(&on.session).is_some() => {
-                    self.letters.insert(key(&record), Letter::Looks);
-                    self.look(&on.session, Why::Letter(key(&record)), now);
+                    self.letters.insert(key(record), Letter::Looks);
+                    self.look(&on.session, Why::Letter(key(record)), now);
                 }
-                _ => self.send(&record, to, None, now),
+                _ => self.send(&waiting, to, None, now),
             }
         }
     }
 
-    /// The session that gets it. `None` while a project has no main channel.
-    fn address(&self, record: &Record) -> Option<String> {
-        match letters::to(record).expect("only records for an agent wait") {
+    /// The session that gets it. `None` while a project has no main channel, or while that isn't known.
+    fn address(&self, waiting: &Waiting) -> Option<String> {
+        if waiting.to.is_some() {
+            return waiting.to.clone();
+        }
+        match letters::to(&waiting.record).expect("only records for an agent wait") {
             To::Session(session) => Some(session.to_owned()),
             To::Project(project) => {
                 let Content::Project(project) = &self.records.get(project)?.content else { return None };
                 let conversations = self.store.conversations(&project.directory);
                 let coordinates = |session: &&&Session| session.agent.as_deref() == Some(policy::COORDINATOR);
-                conversations.iter().find(coordinates).map(|session| session.id.clone())
+                conversations.iter().filter(|_| self.listed).find(coordinates).map(|session| session.id.clone())
             }
         }
     }
 
-    fn send(&mut self, record: &Record, to: String, quote: Option<&Quote>, now: Time) {
-        let author = match &record.changed.by {
-            types::tracker::Author::Agent(id) => {
-                let title = self.store.session(id).map(|session| session.title.as_str()).unwrap_or("without a name");
-                format!("The agent \"{title}\" ({id})")
+    // Agents that write to each other
+
+    /// Whether the agent that wrote `record` may start `to` with it now. When it wrote too much, the user is asked, and the
+    /// letter waits.
+    fn may_talk(&mut self, record: &Record, to: &str, now: Time) -> bool {
+        let Author::Agent(from) = record.made.by.clone() else { return true };
+        if matches!(record.content, Content::Reply(_)) {
+            // It starts nobody.
+            return true;
+        }
+        let mut two = [from.clone(), to.to_owned()];
+        two.sort();
+        let between = (format!("between {} {}", two[0], two[1]), policy::TALK_BETWEEN_TWO, two.to_vec());
+        let one = (format!("from {from}"), policy::TALK_FROM_ONE, vec![from.clone()]);
+        [between, one].into_iter().all(|(name, most, sessions)| self.may_go_on(&name, most, &sessions, record, now))
+    }
+
+    fn may_go_on(&mut self, name: &str, most: usize, sessions: &[String], record: &Record, now: Time) -> bool {
+        let held = self.memory.now.held.get(name).cloned();
+        if held.is_none() && self.count(sessions) < most {
+            return true;
+        }
+        // The user may have written something there. That is known once the messages were read, after the last run ended
+        // for one that is held already, and just now for one that would be.
+        let mut unknown = false;
+        for session in sessions {
+            let looked = self.asked_for_user.get(session).is_some_and(|at| held.is_some() || now - at < policy::LOOKED);
+            if looked || self.store.session(session).is_none() {
+                continue;
             }
-            _ => String::new(),
+            unknown = true;
+            if !self.looks.get(session).is_some_and(|look| look.whys.contains(&Why::User)) {
+                self.look(session, Why::User, now);
+            }
+        }
+        if unknown {
+            return false;
+        }
+        let acted = sessions.iter().filter_map(|session| self.acted.get(session)).max().copied();
+        match held {
+            None if self.count(sessions) < most => true,
+            None => {
+                self.hold(name, most, sessions, now);
+                false
+            }
+            Some(held) if acted.is_some_and(|at| at > held.since) => {
+                self.let_go(name);
+                true
+            }
+            Some(held) if held.stopped => {
+                self.log(format!(
+                    "The {} {} isn't told, because the user stopped these agents.",
+                    record.content.kind(),
+                    record.id
+                ));
+                let gone = key(record);
+                self.known().waiting.retain(|waiting| key(&waiting.record) != gone);
+                false
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// How many letters these agents started each other with, or the one agent any other, since the user did something there.
+    fn count(&self, sessions: &[String]) -> usize {
+        let since = sessions.iter().filter_map(|session| self.acted.get(session)).max().copied().unwrap_or(Time::MIN);
+        let ours = |talk: &&Talk| match sessions {
+            [from] => talk.from == *from,
+            both => both.contains(&talk.from) && both.contains(&talk.to),
         };
-        let letters::Letter { id, text, label, wake } = letters::write(record, quote, &author);
+        let recent = |talk: &&Talk| talk.at >= since && self.wall - talk.at < policy::TALK_WITHIN;
+        self.memory.now.talks.iter().filter(ours).filter(recent).count()
+    }
+
+    fn hold(&mut self, name: &str, most: usize, sessions: &[String], now: Time) {
+        let title = |session: &String| match self.store.session(session) {
+            Some(session) if !session.title.is_empty() => format!("\"{}\"", title(session)),
+            _ => session.clone(),
+        };
+        let text = match sessions {
+            [from] => {
+                format!("{} started other agents {most} times within an hour, without anything from you.", title(from))
+            }
+            both => {
+                let both = both.iter().map(title).collect::<Vec<_>>().join(" and ");
+                format!("{both} started each other {most} times within an hour, without anything from you.")
+            }
+        };
+        let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
+        let notice = Notice {
+            key: format!("talk {name}"),
+            kind: Kind::Question,
+            title: "Agents write to each other a lot".into(),
+            text_when_locked: text.clone(),
+            text,
+            opens: Opens::Session(sessions[0].clone()),
+            session: None,
+            home: self.home(&sessions[0]),
+            choices: vec![choice(GO_ON, "Let them go on"), choice(STOP, "Stop")],
+        };
+        eprintln!("{} Their next letters wait for the user.", notice.text);
+        let held = Held { since: self.wall, stopped: false, notice: notice.clone() };
+        self.known().held.insert(name.to_owned(), held);
+        self.notify(notice, now);
+    }
+
+    fn let_go(&mut self, name: &str) {
+        let Some(held) = self.known().held.remove(name) else { return };
+        self.take_back(|notice| notice.key == held.notice.key);
+    }
+
+    /// The user answered a notice that offered choices.
+    fn chosen(&mut self, key: &str, choice: &str) {
+        let Some((name, held)) = self.memory.now.held.iter().find(|(_, held)| held.notice.key == key) else { return };
+        let (name, mut held) = (name.clone(), held.clone());
+        match choice {
+            GO_ON => {
+                // The answer is something from the user: from here on it is counted anew.
+                let sessions: Vec<String> = name.split(' ').skip(1).map(str::to_owned).collect();
+                for session in sessions {
+                    self.acted.insert(session, self.wall);
+                }
+                self.let_go(&name);
+            }
+            STOP => {
+                self.let_go(&name);
+                (held.stopped, held.since) = (true, self.wall);
+                self.known().held.insert(name, held);
+            }
+            other => self.log(format!("There is no choice {other} for {key}.")),
+        }
+    }
+
+    // Sending
+
+    fn send(&mut self, waiting: &Waiting, to: String, quote: Option<&Quote>, now: Time) {
+        let record = &waiting.record;
+        let title = match &record.made.by {
+            Author::Agent(id) => self.store.session(id).map(|session| session.title.clone()),
+            _ => None,
+        };
+        let letters::Letter { id, text, label, wake } =
+            letters::write(record, &waiting.history, quote, title.as_deref());
+        for known in self.known().waiting.iter_mut().filter(|known| key(&known.record) == key(record)) {
+            known.to = Some(to.clone());
+        }
+        if let Author::Agent(from) = &record.made.by
+            && wake
+            && !self.memory.now.talks.iter().any(|talk| talk.letter == id)
+        {
+            let talk = Talk { letter: id.clone(), from: from.clone(), to: to.clone(), at: self.wall };
+            self.known().talks.push(talk);
+        }
+        if waiting.to.is_none() && matches!(letters::to(record), Some(To::Project(_))) {
+            // Killed after this, the next try has to go to the same conversation, also when another one is the latest then.
+            self.keep();
+        }
         let ticket = self.outside.agents.send(Command::Tell { session: to, id, text, label: Some(label), wake });
         self.letters.insert(key(record), Letter::Sent { ticket, at: now });
     }
@@ -518,28 +805,37 @@ impl Service {
     fn done(&mut self, letter: &Key) {
         self.letters.remove(letter);
         self.tries.remove(letter);
-        self.known().waiting.retain(|record| key(record) != *letter);
+        self.known().waiting.retain(|waiting| key(&waiting.record) != *letter);
     }
 
     fn refused(&mut self, letter: Key, why: &Refusal, now: Time) {
-        let tries = self.tries.entry(letter.clone()).or_default();
+        let (tries, refusals) = self.tries.entry(letter.clone()).or_default();
         *tries += 1;
-        let tries = *tries;
         // Without an answer it may have arrived. Sending it again is safe, because its id is the same.
         let last = match why {
             Refusal::Unsure(_) => false,
             Refusal::NotSupported(_) => true,
-            Refusal::Failed(_) | Refusal::Changed(_) => tries >= policy::TRIES,
+            Refusal::Failed(_) | Refusal::Changed(_) => {
+                *refusals += 1;
+                *refusals >= policy::TRIES
+            }
         };
         if !last {
             let (first, most) = policy::AGAIN;
-            let wait = (first << (tries - 1).min(16)).min(most);
+            let wait = (first << (*tries - 1).min(16)).min(most);
             self.letters.insert(letter, Letter::Waits { until: now + wait });
             return;
         }
-        let record = self.memory.now.waiting.iter().find(|record| key(record) == letter).cloned();
+        let waiting = self.memory.now.waiting.iter().find(|waiting| key(&waiting.record) == letter).cloned();
         self.done(&letter);
-        let Some(record) = record else { return };
+        if let Some(waiting) = waiting {
+            let to = self.address(&waiting);
+            self.lose(&waiting.record, to, why.words(), now);
+        }
+    }
+
+    /// Gives up a letter. That is always said, whatever the settings are: to every window, in the timeline and in the log.
+    fn lose(&mut self, record: &Record, to: Option<String>, why: &str, now: Time) {
         let what = match record.content {
             Content::Reaction(_) => "A reaction",
             Content::Reply(_) => "What a reply belongs to",
@@ -547,22 +843,66 @@ impl Service {
             Content::Forward(_) => "A forwarded message",
             _ => "A message between agents",
         };
-        let session = self.address(&record);
+        let session = to.or_else(|| match letters::to(record) {
+            Some(To::Session(session)) => Some(session.to_owned()),
+            _ => None,
+        });
+        let title_of = session.as_deref().and_then(|session| self.store.session(session)).map(title);
+        let place = title_of.map_or_else(String::new, |title| format!(" of \"{title}\""));
+        let (title, why) = (format!("{what} didn't reach the agent"), shorten(&line(why), policy::BODY));
+        let said = format!("{what} didn't reach the agent{place}: {why}");
+        eprintln!("{said} ({})", record.id);
+        let home = session.as_deref().and_then(|session| self.home(session));
+        let project = match letters::to(record) {
+            Some(To::Project(project)) => self.records.get(project),
+            _ => home.as_deref().and_then(|home| self.records.project_at(home)),
+        };
         let opens = match (record.content.on(), &session) {
             (Some(on), _) => Opens::Message(on.clone()),
             (None, Some(session)) => Opens::Session(session.clone()),
             (None, None) => Opens::Home,
         };
+        if let Some(project) = project.map(|project| project.id.clone()) {
+            let leads_to = match &opens {
+                Opens::Message(message) => Some(LeadsTo::Message(message.clone())),
+                Opens::Session(session) => Some(LeadsTo::Session(session.clone())),
+                Opens::Home | Opens::Usage => None,
+            };
+            let (who, what, at) = (Author::Program(NAME.into()), Happened::Failed, self.wall);
+            let event = Event { project, task: None, who, what, text: said.clone(), why: None, leads_to, at };
+            // The same after a kill.
+            let id: String = letters::id(record, "").chars().filter(char::is_ascii_alphanumeric).collect();
+            self.known().unsaved.insert(format!("event_{id}"), Content::Event(event));
+        }
+        let at = self.wall;
+        self.known().lost.push(Lost { what: said, at });
         let notice = Notice {
             key: format!("letter {}", record.id),
             kind: Kind::Failure,
-            title: format!("{what} didn't reach the agent"),
-            text: shorten(why.words(), policy::BODY),
+            title,
+            text: why,
+            text_when_locked: String::new(),
             opens,
-            home: session.as_deref().and_then(|session| self.home(session)),
+            home,
             session: None,
+            choices: Vec::new(),
         };
         self.notify(notice, now);
+    }
+
+    fn save_events(&mut self, now: Time) {
+        for (id, event) in self.memory.now.unsaved.clone() {
+            self.save(&id, 0, event, now);
+        }
+    }
+
+    /// Saves it, unless it is on its way or has to wait.
+    fn save(&mut self, id: &str, revision: u64, content: Content, now: Time) {
+        let waits = self.saving.get(id).is_some_and(|again| again.is_none_or(|at| at > now));
+        if !waits && self.tracked {
+            self.saving.insert(id.to_owned(), None);
+            self.outside.tracker.save(id, revision, content);
+        }
     }
 
     // Looking up messages
@@ -574,7 +914,12 @@ impl Service {
         }
         let directory = self.store.session(session).expect("it was asked before").directory.clone();
         self.looks.insert(session.to_owned(), Look { asked: now, pages: 0, older: None, whys: vec![why] });
-        self.outside.agents.send(Command::Open { session: session.to_owned(), directory });
+        match self.watched.get(session) {
+            None => drop(self.outside.agents.send(Command::Open { session: session.to_owned(), directory })),
+            // Its messages are here and current.
+            Some(true) => self.found(session, false, now),
+            Some(false) => {}
+        }
     }
 
     /// The messages of `session` arrived, or `failed` to. Whoever can go on with them does.
@@ -584,28 +929,45 @@ impl Service {
         for why in std::mem::take(&mut look.whys) {
             match &why {
                 Why::Letter(letter) => {
-                    let Some(record) = self.memory.now.waiting.iter().find(|record| key(record) == *letter).cloned()
-                    else {
-                        continue;
-                    };
-                    let on = letters::about(&record).expect("looked up for that").message.clone();
+                    let waiting = self.memory.now.waiting.iter().find(|waiting| key(&waiting.record) == *letter);
+                    let Some(waiting) = waiting.cloned() else { continue };
+                    let on = letters::about(&waiting.record).expect("looked up for that").message.clone();
                     let talk = self.store.talk(session);
                     let quote =
                         talk.and_then(|talk| talk.messages.iter().find(|message| message.id() == on)).and_then(quote);
                     let more = talk.is_some_and(|talk| talk.older) && look.pages < policy::PAGES;
+                    let others = matches!(waiting.record.content, Content::Edit(_))
+                        && quote.as_ref().is_some_and(|quote| !quote.users);
                     if quote.is_none() && more && !failed {
                         look.whys.push(why);
-                    } else if let Some(to) = self.address(&record) {
-                        self.send(&record, to, quote.as_ref(), now);
+                    } else if others {
+                        self.done(letter);
+                        self.lose(&waiting.record, None, "only the author of a message can correct or delete it", now);
+                    } else if let Some(to) = self.address(&waiting) {
+                        self.send(&waiting, to, quote.as_ref(), now);
                     } else {
                         self.letters.remove(letter);
                     }
                 }
                 Why::Run(idle) => self.tell_run(session, *idle, now),
+                Why::User => {
+                    let messages = self.store.talk(session).map_or(&[][..], |talk| &talk.messages);
+                    let written = messages.iter().rev().find_map(|message| match message {
+                        Message::User(message) => message.created,
+                        _ => None,
+                    });
+                    if let Some(at) = written {
+                        let known = self.acted.entry(session.to_owned()).or_insert(at);
+                        *known = at.min(self.wall).max(*known);
+                    }
+                    self.asked_for_user.insert(session.to_owned(), now);
+                }
             }
         }
         if look.whys.is_empty() {
-            self.outside.agents.send(Command::Close { session: session.to_owned() });
+            if !self.watched.contains_key(session) {
+                self.outside.agents.send(Command::Close { session: session.to_owned() });
+            }
         } else {
             look.pages += 1;
             look.asked = now;
@@ -642,6 +1004,12 @@ impl Service {
                 }
                 return;
             }
+            // An answer is something from the user.
+            Update::Answered(request) => {
+                if let Some(session) = self.store.request(request).and_then(|request| request.session.clone()) {
+                    self.acted.insert(session, self.wall);
+                }
+            }
             _ => {}
         }
         self.store.apply(update.clone());
@@ -676,13 +1044,23 @@ impl Service {
             Update::Answering { request, sent: true } => self.take_back(|notice| notice.key == request_key(&request)),
             Update::Answered(request) => {
                 self.known().requests.remove(&request);
+                self.in_window.remove(&request);
                 self.take_back(|notice| notice.key == request_key(&request));
             }
             Update::Waits(Waits::Known) => {
                 let waits: HashSet<String> = self.store.requests().iter().map(|request| request.id.clone()).collect();
                 self.known().requests.retain(|request| waits.contains(request));
+                self.take_back(|notice| {
+                    notice.key.strip_prefix("request ").is_some_and(|request| !waits.contains(request))
+                });
             }
-            Update::Messages { session, .. } | Update::Older { session, .. } => self.found(&session, false, now),
+            Update::Messages { session, .. } => {
+                if let Some(arrived) = self.watched.get_mut(&session) {
+                    *arrived = true;
+                }
+                self.found(&session, false, now);
+            }
+            Update::Older { session, .. } => self.found(&session, false, now),
             Update::MessagesFailed { session, .. } => self.found(&session, true, now),
             Update::Limits(plans) => self.tell_windows(&Told::Limits(plans)),
             Update::Versions(versions) => {
@@ -712,8 +1090,13 @@ impl Service {
         } else if self.memory.now.halted.remove(id) {
             self.take_back(|notice| notice.key == halted_key(id));
         }
+        let known = self.idle.insert(id.clone(), session.idle);
         let Some(idle) = session.idle else { return };
-        if self.idle.insert(id.clone(), idle) != Some(idle) && idle > self.memory.now.runs {
+        // Of one that is new here, only its time says whether the user knows. One that was here without it just ended,
+        // whatever the clock says.
+        let news = known.map_or(idle > self.memory.now.runs, |known| known != Some(idle));
+        if news {
+            self.asked_for_user.remove(id);
             self.maybe(Maybe::Run { session: id.clone(), idle }, now + policy::SETTLE);
         }
         if !session.unread() {
@@ -746,12 +1129,12 @@ impl Service {
         });
         let looked_at = self.looks.values().flat_map(|look| &look.whys).filter_map(|why| match why {
             Why::Run(idle) => Some(*idle),
-            Why::Letter(_) => None,
+            Why::Letter(_) | Why::User => None,
         });
         if self.listed {
             let first_open = open.chain(looked_at).min();
-            let last = self.idle.values().copied().max().unwrap_or(0);
-            let line = first_open.map_or(last, |first| last.min(first - 1));
+            let last = self.idle.values().copied().flatten().max().unwrap_or(0);
+            let line = first_open.map_or(last, |first| last.min(first - 1)).min(self.wall);
             self.known().runs = self.memory.now.runs.max(line);
         }
     }
@@ -768,19 +1151,25 @@ impl Service {
     fn tell_request(&mut self, id: &str, now: Time) {
         let Some(request) = self.store.request(id).filter(|_| !self.store.answering(id)) else { return };
         let home = self.store.home_of_request(request).map(str::to_owned);
-        let title = request.session.as_deref().and_then(|session| self.store.session(session));
-        let title = title.map_or_else(String::new, |session| format!("{}\n", session.title));
+        let of = request.session.as_deref().and_then(|session| self.store.session(session)).map(title);
+        let of = of.unwrap_or_default();
         let notice = Notice {
             key: request_key(id),
             kind: Kind::Question,
             title: format!("Waits for you{}", self.place(home.as_deref())),
-            text: format!("{title}{}", shorten(&request.words(), policy::BODY)),
+            text: format!("{of}\n{}", shorten(&line(&request.words()), policy::BODY)).trim().to_owned(),
+            text_when_locked: of,
             opens: request.session.clone().map_or(Opens::Home, Opens::Session),
             session: request.session.clone(),
             home,
+            choices: Vec::new(),
         };
-        self.known().requests.insert(id.to_owned());
-        self.notify(notice, now);
+        let wanted = notices::wanted(&notice, &self.settings);
+        if self.notify(notice, now) == Some(Way::System) {
+            self.known().requests.insert(id.to_owned());
+        } else if wanted {
+            self.in_window.insert(id.to_owned());
+        }
     }
 
     /// A run ended and nothing went on. Reads its last message when there is something to tell.
@@ -814,7 +1203,7 @@ impl Service {
     }
 
     fn run_notice(&self, id: &str, kind: Kind, text: String) -> Notice {
-        let title = self.store.session(id).map(|session| session.title.clone()).unwrap_or_default();
+        let title = self.store.session(id).map(title).unwrap_or_default();
         let what = match kind {
             Kind::Failure => "failed",
             Kind::Finished => "finished",
@@ -825,10 +1214,12 @@ impl Service {
             key: run_key(id),
             kind,
             title: format!("{title} {what}{}", self.place(home.as_deref())),
-            text: shorten(&text, policy::BODY),
+            text: shorten(&line(&text), policy::BODY),
+            text_when_locked: String::new(),
             opens: Opens::Session(id.to_owned()),
             session: Some(id.to_owned()),
             home,
+            choices: Vec::new(),
         }
     }
 
@@ -869,7 +1260,7 @@ impl Service {
     fn tell_halted(&mut self, id: &str, now: Time) {
         let Some(session) = self.store.session(id).filter(|session| halted(session)) else { return };
         let why = session.halted.as_ref().expect("asked above").why.clone();
-        let title = session.title.clone();
+        let title = title(session);
         self.known().halted.insert(id.to_owned());
         match why {
             Halt::Restart => {
@@ -878,10 +1269,12 @@ impl Service {
                     key: halted_key(id),
                     kind: Kind::Question,
                     title: format!("Stands still after a restart{}", self.place(home.as_deref())),
+                    text_when_locked: title.clone(),
                     text: title,
                     opens: Opens::Session(id.to_owned()),
                     session: Some(id.to_owned()),
                     home,
+                    choices: Vec::new(),
                 };
                 self.notify(notice, now);
             }
@@ -922,34 +1315,54 @@ impl Service {
         if kind == Kind::Failure && session.as_ref().is_some_and(|session| self.failed_before(session, now)) {
             return;
         }
-        let (key, text) = (format!("event {id}"), shorten(&event.text, policy::BODY));
-        self.notify(Notice { key, kind, title: format!("{what}{place}"), text, opens, session, home }, now);
+        let notice = Notice {
+            key: format!("event {id}"),
+            kind,
+            title: format!("{what}{place}"),
+            text: shorten(&line(&event.text), policy::BODY),
+            text_when_locked: String::new(),
+            opens,
+            session,
+            home,
+            choices: Vec::new(),
+        };
+        self.notify(notice, now);
     }
 
-    /// Tells the user in the way that the settings and the windows ask for.
-    fn notify(&mut self, notice: Notice, now: Time) {
-        let focused = self.windows.values().filter(|window| window.focused);
-        let shows: Vec<String> = focused.clone().flat_map(|window| window.shows.clone()).collect();
-        let looking = Looking { at_window: focused.count() > 0, shows: &shows };
+    /// Tells the user in the way that the settings and the windows ask for, and returns which one that was.
+    fn notify(&mut self, notice: Notice, now: Time) -> Option<Way> {
+        // Behind a locked screen nobody looks at a window, whatever it says.
+        let focused = |window: &&Window| window.focused && !self.locked;
+        let shows: Vec<String> =
+            self.windows.values().filter(focused).flat_map(|window| window.shows.clone()).collect();
+        let looking = Looking { at_window: self.windows.values().any(|window| focused(&window)), shows: &shows };
         if let Some(sound) = notices::sound(&notice, &self.settings, looking) {
             self.cue(sound, now);
         }
-        match notices::way(&notice, &self.settings, looking) {
-            Some(Way::System) => self.outside.desktop.show(&notice.key, &notice.title, &notice.text),
-            Some(Way::Window) => {
+        let way = notices::way(&notice, &self.settings, looking)?;
+        match way {
+            Way::System => {
+                let hides = self.locked && !self.settings.words_when_locked;
+                let text = if hides { &notice.text_when_locked } else { &notice.text };
+                self.outside.desktop.show(&notice.key, &notice.title, text, &notice.choices);
+            }
+            Way::Window => {
                 let focused = self.windows.iter().filter(|(_, window)| window.focused).map(|(who, _)| *who);
                 for who in focused.collect::<Vec<_>>() {
                     self.outside.windows.tell(who, &Told::Note(notice.clone()));
                 }
             }
-            None => return,
         }
-        self.shown.insert(notice.key.clone(), notice);
+        let at = self.wall;
+        self.known().shown.insert(notice.key.clone(), Shown { notice, at });
+        Some(way)
     }
 
     /// Takes the notices back that were dealt with.
     fn take_back(&mut self, which: impl Fn(&Notice) -> bool) {
-        for (key, _) in self.shown.extract_if(|_, notice| which(notice)).collect::<Vec<_>>() {
+        let shown = self.memory.now.shown.iter().filter(|(_, shown)| which(&shown.notice));
+        for key in shown.map(|(key, _)| key.clone()).collect::<Vec<_>>() {
+            self.known().shown.remove(&key);
             self.outside.desktop.close(&key);
             for who in self.windows.keys().copied().collect::<Vec<_>>() {
                 self.outside.windows.tell(who, &Told::NoteGone(key.clone()));
@@ -960,21 +1373,23 @@ impl Service {
     // Reminders and limits
 
     fn remind(&mut self, now: Time) {
-        let due = self.reminders().filter(|(_, _, reminder)| reminder.at <= now);
+        let due = self.reminders().filter(|(_, _, reminder)| reminder.at <= self.wall);
         let due: Vec<_> = due.map(|(id, revision, reminder)| (id.to_owned(), revision, reminder.clone())).collect();
         for (id, revision, reminder) in due {
             if !self.memory.now.reminders.contains_key(&id) {
                 let home = self.home(&reminder.on.session);
-                let title = self.store.session(&reminder.on.session).map(|session| session.title.clone());
+                let title = self.store.session(&reminder.on.session).map(title);
                 let text = Some(reminder.note.clone()).filter(|note| !note.trim().is_empty()).or(title);
                 let notice = Notice {
                     key: format!("reminder {id}"),
                     kind: Kind::Reminder,
                     title: format!("Reminder{}", self.place(home.as_deref())),
-                    text: shorten(&text.unwrap_or_default(), policy::BODY),
+                    text: shorten(&line(&text.unwrap_or_default()), policy::BODY),
+                    text_when_locked: String::new(),
                     opens: Opens::Message(reminder.on.clone()),
                     session: Some(reminder.on.session.clone()),
                     home,
+                    choices: Vec::new(),
                 };
                 if !notices::wanted(&notice, &self.settings) {
                     // It stays open, because the user wasn't told.
@@ -984,9 +1399,7 @@ impl Service {
                 self.known().reminders.insert(id.clone(), reminder.at);
             }
             // Also when it was told before this program was killed.
-            if !self.problems.contains_key("tracker") && self.marking.insert(id.clone()) {
-                self.outside.tracker.save(&id, revision, Content::Reminder(Reminder { done: true, ..reminder }));
-            }
+            self.save(&id, revision, Content::Reminder(Reminder { done: true, ..reminder }), now);
         }
     }
 
@@ -1009,7 +1422,11 @@ impl Service {
     }
 
     fn usage(&mut self, key: String, kind: Kind, title: String, text: String, now: Time) {
-        self.notify(Notice { key, kind, title, text, opens: Opens::Usage, session: None, home: None }, now);
+        let (text_when_locked, opens, choices) = (text.clone(), Opens::Usage, Vec::new());
+        self.notify(
+            Notice { key, kind, title, text, text_when_locked, opens, session: None, home: None, choices },
+            now,
+        );
     }
 
     fn watch_limits(&mut self, now: Time) {
@@ -1028,7 +1445,8 @@ impl Service {
                 continue;
             }
             let waits = if sessions == 1 { "One thread waits".into() } else { format!("{sessions} threads wait") };
-            let banked = self.resets().iter().any(|(provider, reset)| *provider == limit.provider && reset.until > now);
+            let banked =
+                self.resets().iter().any(|(provider, reset)| *provider == limit.provider && reset.until > self.wall);
             let banked = if banked { " A banked reset could be used." } else { "" };
             let title = match &limit.limit {
                 Some(name) => format!("{}: the limit \"{name}\" is used up", self.plan_name(&limit.provider)),
@@ -1052,21 +1470,22 @@ impl Service {
             }
         }
 
+        let wall = self.wall;
         // Banked resets. Several that end at the same time are announced together.
-        self.known().resets.retain(|_, until| *until > now);
+        self.known().resets.retain(|_, until| *until > wall);
         let mut ends: BTreeMap<(String, Time), usize> = BTreeMap::new();
         for (provider, reset) in self.resets() {
             *ends.entry((provider, reset.until)).or_default() += 1;
         }
         for ((provider, until), count) in ends {
-            if until <= now {
+            if until <= wall {
                 continue;
             }
             // Of two that are due only the shorter one is said, such as after a week with the computer off.
             let mut say = None;
             for (before, name) in policy::BEFORE_A_RESET_ENDS {
                 let key = format!("{provider} {until} {name}");
-                if now >= until - before && self.known().resets.insert(key, until).is_none() {
+                if wall >= until - before && self.known().resets.insert(key, until).is_none() {
                     say = Some(name);
                 }
             }
@@ -1075,20 +1494,81 @@ impl Service {
             }
             let plan = self.plan_name(&provider);
             let what = if count == 1 { "a banked reset ends".into() } else { format!("{count} banked resets end") };
-            let text = format!("{} left to use it. The app never uses one by itself.", left(until - now));
+            let text = format!("{} left to use it. The app never uses one by itself.", left(until - wall));
             self.usage(format!("reset {provider} {until}"), Kind::Usage, format!("{plan}: {what} soon"), text, now);
         }
     }
 
     // While agents work
 
+    /// The sessions that wait for the user, themselves or through a thread that they started.
+    fn waiting_ones(&self) -> HashSet<String> {
+        let askers = self.store.requests().iter().filter_map(|request| request.session.clone());
+        let mut waits: HashSet<String> = askers.collect();
+        let mut above: Vec<String> = waits.iter().cloned().collect();
+        while let Some(session) = above.pop() {
+            let Some(parent) = self.store.family.parent(&session).map(str::to_owned) else { continue };
+            if !waits.contains(&parent) && self.only_waits(&parent, &waits) {
+                waits.insert(parent.clone());
+                above.push(parent);
+            }
+        }
+        waits
+    }
+
+    /// Whether all that `session` does now is waiting for threads that wait themselves. It can also go on beside a thread.
+    fn only_waits(&self, session: &str, waits: &HashSet<String>) -> bool {
+        match self.watched.get(session) {
+            // Until its messages are here it counts as one that works.
+            Some(false) => return false,
+            // It isn't known here, so it can't be looked at.
+            None if self.store.session(session).is_none() => return true,
+            None => return false,
+            Some(true) => {}
+        }
+        let messages = self.store.talk(session).map_or(&[][..], |talk| &talk.messages);
+        let Some(Message::Reply(last)) = messages.last() else { return false };
+        let mut running = last.parts.iter().filter_map(|part| match part {
+            Part::Step(step) if matches!(step.state, StepState::Waiting | StepState::Running) => Some(step),
+            _ => None,
+        });
+        let waits_for = |step: &Step| step.thread.as_ref().is_some_and(|thread| waits.contains(thread));
+        running.next().is_some_and(|step| waits_for(step)) && running.all(|step| waits_for(step))
+    }
+
+    /// Opens the sessions that work while a thread of theirs waits for the user, to see whether they do more than wait.
+    fn watch_working(&mut self) {
+        let asks = |session: &str| {
+            let askers = self.store.requests().iter().filter_map(|request| request.session.as_deref());
+            askers.filter(|asker| *asker != session).any(|asker| self.store.family.descends(asker, session))
+        };
+        let wanted = self.store.working().filter(|session| self.connected && asks(session));
+        let wanted: HashSet<String> =
+            wanted.filter(|session| self.store.session(session).is_some()).map(str::to_owned).collect();
+        for (session, _) in self.watched.extract_if(|session, _| !wanted.contains(session)).collect::<Vec<_>>() {
+            if !self.looks.contains_key(&session) {
+                self.outside.agents.send(Command::Close { session });
+            }
+        }
+        for session in wanted {
+            if self.watched.contains_key(&session) {
+                continue;
+            }
+            if !self.looks.contains_key(&session) {
+                let directory = self.store.session(&session).expect("asked above").directory.clone();
+                self.outside.agents.send(Command::Open { session: session.clone(), directory });
+            }
+            self.watched.insert(session, false);
+        }
+    }
+
     fn stay_awake(&mut self, now: Time) {
-        let waits: HashSet<&str> =
-            self.store.requests().iter().filter_map(|request| request.session.as_deref()).collect();
-        // One that waits for the user, itself or through a thread that it started, doesn't work.
-        let stuck = |session: &str| waits.iter().any(|asker| self.store.family.descends(asker, session));
-        if self.connected && self.store.working().any(|session| !stuck(session)) {
+        let waits = self.waiting_ones();
+        if self.connected && self.store.working().any(|session| !waits.contains(session)) {
             self.worked = Some(now);
+        }
+        if !self.settings.stay_awake {
+            self.problem("awake", None);
         }
         let awake = self.settings.stay_awake && self.worked.is_some_and(|at| now - at < policy::AWAKE_AFTER);
         if awake != self.awake {
@@ -1153,8 +1633,10 @@ impl Service {
             desktop::News::Locked(locked) => self.locked = locked,
             desktop::News::SavesPower(saves) => self.saves_power = saves,
             desktop::News::Problem(why) => self.problem("desktop", why),
+            desktop::News::Chose { key, choice } => self.chosen(&key, &choice),
+            desktop::News::Gone(key) => drop(self.known().shown.remove(&key)),
             desktop::News::Clicked { key, token } => {
-                let opens = self.shown.remove(&key).map_or(Opens::Home, |notice| notice.opens);
+                let opens = self.known().shown.remove(&key).map_or(Opens::Home, |shown| shown.notice.opens);
                 let last = self.windows.iter().max_by_key(|(who, window)| (window.focused_at, **who));
                 if let Some((who, _)) = last {
                     self.outside.windows.tell(*who, &Told::Open { opens, token });
@@ -1171,11 +1653,15 @@ impl Service {
         match news {
             windows::News::Came(who) => {
                 self.windows.insert(who, Window::default());
+                self.problem("window", None);
                 self.outside.windows.tell(who, &Told::Rests(self.rests));
                 let versions = self.versions.clone().map(Told::Versions);
                 let limits = self.store.plans.clone().map(Told::Limits);
-                let problems = Told::Problems(self.problems.values().cloned().collect());
-                for told in versions.into_iter().chain(limits).chain([problems]) {
+                let problems = Told::Problems(self.all_problems());
+                // Also when notifications are off, this is where the user can answer.
+                let held = self.memory.now.held.values().filter(|held| !held.stopped);
+                let asked: Vec<Told> = held.map(|held| Told::Note(held.notice.clone())).collect();
+                for told in versions.into_iter().chain(limits).chain([problems]).chain(asked) {
                     self.outside.windows.tell(who, &told);
                 }
             }
@@ -1193,8 +1679,15 @@ impl Service {
                 }
             }
             windows::News::Said(who, Said::Talks(talks)) => self.windows.entry(who).or_default().talks = talks,
+            windows::News::Said(_, Said::Chose { key, choice }) => self.chosen(&key, &choice),
             windows::News::Left(who) => {
-                self.windows.remove(&who);
+                let left = self.windows.remove(&who);
+                // What still waits there was seen, but now nothing shows it any more.
+                if left.is_some_and(|window| !window.shows.is_empty() || window.focused) {
+                    for request in std::mem::take(&mut self.in_window) {
+                        self.maybe(Maybe::Request(request), now + policy::ASKED);
+                    }
+                }
             }
         }
     }
@@ -1204,6 +1697,17 @@ impl Service {
             self.outside.windows.tell(who, what);
         }
     }
+}
+
+/// The name under which the tracker knows this program.
+const NAME: &str = "delivery";
+/// The choices about agents that write to each other.
+const GO_ON: &str = "go_on";
+const STOP: &str = "stop";
+
+/// A session's title as it can stand in a sentence. An agent may have chosen it.
+fn title(session: &Session) -> String {
+    shorten(&line(&session.title), policy::TITLE)
 }
 
 fn key(record: &Record) -> Key {

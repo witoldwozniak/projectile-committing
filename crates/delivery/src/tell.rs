@@ -44,15 +44,19 @@ impl<A: Agents> Agents for Telling<A> {
         let wake = waker.clone();
         thread::spawn(move || {
             for letter in to_send {
-                let ticket = letter.ticket;
-                let update = match post(&url, &sign_in, &letter) {
-                    Ok(()) => Update::Done(ticket),
-                    Err(why) => Update::Refused { ticket, why },
-                };
-                if answer.send(update).is_err() {
-                    return;
-                }
-                wake();
+                let (url, sign_in, answer, wake) = (url.clone(), sign_in.clone(), answer.clone(), wake.clone());
+                // One that hangs doesn't hold up the others.
+                thread::spawn(move || {
+                    let ticket = letter.ticket;
+                    let update = match post(&url, &sign_in, &letter) {
+                        Ok(()) => Update::Done(ticket),
+                        Err(why) => Update::Refused { ticket, why },
+                    };
+                    // At the end nobody listens any more.
+                    if answer.send(update).is_ok() {
+                        wake();
+                    }
+                });
             }
         });
         self.adapter.connect(waker);

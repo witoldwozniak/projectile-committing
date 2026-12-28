@@ -5,7 +5,8 @@
 //! - `org.freedesktop.ScreenSaver`, or GNOME's own, says whether the screen is locked.
 //! - `org.freedesktop.UPower.PowerProfiles` on the system's bus says whether the computer saves power.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +15,10 @@ use rune_dbus::{
     Connection, MatchRule, Message, PollSource, SubscriptionId, TryRecv, Value, VarDict, WakeReceiver, WakeSender,
     poll_until, wake_channel,
 };
+use serde::{Deserialize, Serialize};
+
+use crate::files;
+use crate::notices::Choice;
 
 /// How long a call may take. The first one can start the program that answers.
 const CALL: Duration = Duration::from_secs(10);
@@ -37,8 +42,8 @@ const POWER_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SAVES: &str = "power-saver";
 
 pub trait Desktop {
-    /// Shows a notification. One with the same key takes the place of the last.
-    fn show(&mut self, key: &str, title: &str, text: &str);
+    /// Shows a notification, with a button for each choice. One with the same key takes the place of the last.
+    fn show(&mut self, key: &str, title: &str, text: &str, choices: &[Choice]);
     /// Takes it back, if it is still there.
     fn close(&mut self, key: &str);
 }
@@ -50,6 +55,13 @@ pub enum News {
         /// Lets a window come to the front.
         token: Option<String>,
     },
+    /// One of its buttons was clicked, by [`Choice::id`].
+    Chose {
+        key: String,
+        choice: String,
+    },
+    /// It isn't there any more.
+    Gone(String),
     /// Whether the user doesn't want to be disturbed.
     Quiet(bool),
     Locked(bool),
@@ -59,7 +71,7 @@ pub enum News {
 }
 
 enum Asked {
-    Show { key: String, title: String, text: String },
+    Show { key: String, title: String, text: String, choices: Vec<Choice> },
     Close(String),
 }
 
@@ -69,8 +81,9 @@ pub struct Bus {
 }
 
 impl Desktop for Bus {
-    fn show(&mut self, key: &str, title: &str, text: &str) {
-        self.ask(Asked::Show { key: key.to_owned(), title: title.to_owned(), text: text.to_owned() });
+    fn show(&mut self, key: &str, title: &str, text: &str, choices: &[Choice]) {
+        let (title, text) = (title.to_owned(), text.to_owned());
+        self.ask(Asked::Show { key: key.to_owned(), title, text, choices: choices.to_vec() });
     }
 
     fn close(&mut self, key: &str) {
@@ -85,14 +98,18 @@ impl Bus {
 }
 
 /// Connects to both buses. `address` is that of the session's bus, `None` for the one of this desktop. `tell` gets what
-/// they say, from other threads.
-pub fn connect(address: Option<String>, tell: impl Fn(News) + Send + Sync + 'static) -> Result<Bus, String> {
+/// they say, from other threads. `file` keeps which notifications are there, so that the next start can take them back.
+pub fn connect(
+    address: Option<String>,
+    file: PathBuf,
+    tell: impl Fn(News) + Send + Sync + 'static,
+) -> Result<Bus, String> {
     let (asked, asks) = wake_channel().map_err(|problem| format!("The system has no room for a channel: {problem}"))?;
     let tell: Arc<dyn Fn(News) + Send + Sync> = Arc::new(tell);
     let teller = tell.clone();
     thread::spawn(move || {
         // What is shown outlives a break in the connection.
-        let mut shown = Shown::default();
+        let mut shown = Shown::read(file);
         loop {
             let connected = match &address {
                 Some(address) => Connection::connect_address(address, CALL),
@@ -112,18 +129,53 @@ pub fn connect(address: Option<String>, tell: impl Fn(News) + Send + Sync + 'sta
 }
 
 /// The notifications that are there.
-#[derive(Default)]
 struct Shown {
-    /// The desktop's number of each, by its key.
-    numbers: HashMap<String, u32>,
+    file: PathBuf,
+    kept: Kept,
     /// Comes right before the click that it belongs to.
     token: Option<(u32, String)>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    /// Who gave the numbers. Another one uses them for something else.
+    server: String,
+    /// The desktop's number of each, by its key.
+    numbers: BTreeMap<String, u32>,
+}
+
 impl Shown {
-    fn key(&self, number: u32) -> Option<String> {
-        self.numbers.iter().find(|(_, known)| **known == number).map(|(key, _)| key.clone())
+    fn read(file: PathBuf) -> Shown {
+        let kept = files::read(&file).unwrap_or_else(|why| {
+            // All that is lost is taking a few of them back.
+            eprintln!("{why}");
+            None
+        });
+        Shown { file, kept: kept.unwrap_or_default(), token: None }
     }
+
+    fn key(&self, number: u32) -> Option<String> {
+        self.kept.numbers.iter().find(|(_, known)| **known == number).map(|(key, _)| key.clone())
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Kept)) {
+        let before = self.kept.clone();
+        change(&mut self.kept);
+        if self.kept != before
+            && let Err(why) = files::write(&self.file, &self.kept)
+        {
+            eprintln!("{why}");
+        }
+    }
+}
+
+/// Names the program that shows notifications now, as long as it runs.
+fn server(bus: &Connection) -> rune_dbus::Result<String> {
+    const BUS: &str = "org.freedesktop.DBus";
+    let ask = |member: &str| bus.call::<_, String>(Some(BUS), "/org/freedesktop/DBus", Some(BUS), member, &(), CALL);
+    let owner: String =
+        bus.call(Some(BUS), "/org/freedesktop/DBus", Some(BUS), "GetNameOwner", &(NOTIFICATIONS,), CALL)?;
+    Ok(format!("{} {owner}", ask("GetId")?))
 }
 
 fn changed(name: &str, path: &str) -> MatchRule {
@@ -148,6 +200,10 @@ fn serve(
     let quiet = bus.subscribe(changed(NOTIFICATIONS, NOTIFICATIONS_PATH), CALL)?;
     let can: Vec<String> =
         bus.call(Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), "GetCapabilities", &(), CALL)?;
+    let server = server(bus)?;
+    if shown.kept.server != server {
+        shown.change(|kept| *kept = Kept { server, numbers: BTreeMap::new() });
+    }
     let marks_up = can.iter().any(|can| can == "body-markup");
     // Not every desktop has it. Without it, nobody asks for quiet.
     let inhibited = bus.get_property::<bool>(NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Inhibited", CALL);
@@ -196,28 +252,36 @@ fn serve(
 fn carry_out(bus: &Connection, asked: Asked, shown: &mut Shown, marks_up: bool, tell: &dyn Fn(News)) {
     let call = |member: &str| (Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), member.to_owned());
     match asked {
-        Asked::Show { key, title, text } => {
+        Asked::Show { key, title, text, choices } => {
             // What an agent wrote may hold a link or a picture.
             let text = if marks_up { escape(&text) } else { text };
             let hints: BTreeMap<&str, Value> = BTreeMap::from([
                 ("desktop-entry", Value::Str(APP.into())),
                 // The sounds are our own.
                 ("suppress-sound", Value::Bool(true)),
+                // GNOME hides it on the lock screen then.
+                ("x-gnome-privacy-scope", Value::Str("user".into())),
             ]);
-            let old = shown.numbers.get(&key).copied().unwrap_or(0);
-            let actions = vec!["default", "Open"];
+            let old = shown.kept.numbers.get(&key).copied().unwrap_or(0);
+            let mut actions = vec!["default", "Open"];
+            actions.extend(choices.iter().flat_map(|choice| [&*choice.id, &*choice.label]));
             let body = (NAME, old, APP, title.as_str(), text.as_str(), actions, hints, -1_i32);
             let (to, path, interface, member) = call("Notify");
             match bus.call::<_, u32>(to, path, interface, &member, &body, CALL) {
                 Ok(number) => {
-                    shown.numbers.insert(key, number);
+                    shown.change(|kept| {
+                        kept.numbers.insert(key, number);
+                    });
                     tell(News::Problem(None));
                 }
                 Err(why) => tell(News::Problem(Some(format!("The desktop didn't show \"{title}\": {why}")))),
             }
         }
         Asked::Close(key) => {
-            if let Some(number) = shown.numbers.remove(&key) {
+            if let Some(number) = shown.kept.numbers.get(&key).copied() {
+                shown.change(|kept| {
+                    kept.numbers.remove(&key);
+                });
                 let (to, path, interface, member) = call("CloseNotification");
                 // The desktop may have forgotten it already.
                 bus.call::<_, ()>(to, path, interface, &member, &(number,), CALL).ok();
@@ -230,15 +294,19 @@ fn take(message: &Message, shown: &mut Shown, tell: &dyn Fn(News)) {
     match message.header.member.as_deref() {
         Some("ActivationToken") => shown.token = message.decode_body::<(u32, String)>().ok(),
         Some("ActionInvoked") => {
-            let Ok((number, _)) = message.decode_body::<(u32, String)>() else { return };
+            let Ok((number, action)) = message.decode_body::<(u32, String)>() else { return };
             // Every program hears of every click.
             let Some(key) = shown.key(number) else { return };
             let token = shown.token.take().filter(|(of, _)| *of == number).map(|(_, token)| token);
-            tell(News::Clicked { key, token });
+            tell(if action == "default" { News::Clicked { key, token } } else { News::Chose { key, choice: action } });
         }
         Some("NotificationClosed") => {
             let Ok((number, _)) = message.decode_body::<(u32, u32)>() else { return };
-            shown.numbers.retain(|_, known| *known != number);
+            let Some(key) = shown.key(number) else { return };
+            shown.change(|kept| {
+                kept.numbers.remove(&key);
+            });
+            tell(News::Gone(key));
         }
         _ => {}
     }
@@ -272,13 +340,14 @@ mod tests {
 
     use super::stand_in::{Daemon, Got, LONG, serve_on};
     use super::*;
+    use crate::files::tests::nowhere;
 
     #[test]
     fn a_notification_is_shown_replaced_clicked_and_taken_back() {
-        let daemon = Daemon::start();
+        let (daemon, folder) = (Daemon::start(), nowhere());
         let (server, got) = serve_on(&daemon.1, true);
         let (tell, news) = channel();
-        let mut desktop = connect(Some(daemon.1.clone()), move |what| {
+        let mut desktop = connect(Some(daemon.1.clone()), folder.join("shown.json"), move |what| {
             // Whether this computer saves power is none of this test's business.
             if !matches!(what, News::SavesPower(_)) {
                 tell.send(what).ok();
@@ -288,13 +357,13 @@ mod tests {
         let next = || news.recv_timeout(LONG).unwrap();
         assert_eq!([next(), next(), next()], [News::Quiet(true), News::Locked(false), News::Problem(None)]);
 
-        desktop.show("a", "Waits", "<a href=\"https://example.com\">Look</a> & see");
+        desktop.show("a", "Waits", "<a href=\"https://example.com\">Look</a> & see", &[]);
         let actions = vec!["default".to_owned(), "Open".to_owned()];
         let text = "&lt;a href=\"https://example.com\"&gt;Look&lt;/a&gt; &amp; see".to_owned();
         let first = Got::Shown { replaces: 0, title: "Waits".into(), text, actions: actions.clone() };
         assert_eq!(got.recv_timeout(LONG), Ok(first));
         assert_eq!(next(), News::Problem(None));
-        desktop.show("a", "Still waits", "");
+        desktop.show("a", "Still waits", "", &[]);
         let second = Got::Shown { replaces: 1, title: "Still waits".into(), text: String::new(), actions };
         assert_eq!(got.recv_timeout(LONG), Ok(second));
         assert_eq!(next(), News::Problem(None));
@@ -317,15 +386,37 @@ mod tests {
         desktop.close("a");
         assert_eq!(got.recv_timeout(LONG), Ok(Got::Closed(1)));
         desktop.close("a");
-        desktop.show("b", "Next", "");
-        assert!(matches!(got.recv_timeout(LONG), Ok(Got::Shown { replaces: 0, .. })), "closed once");
+        let stop = Choice { id: "stop".into(), label: "Stop".into() };
+        desktop.show("b", "Next", "", &[stop]);
+        let Ok(Got::Shown { replaces: 0, actions, .. }) = got.recv_timeout(LONG) else { panic!("closed once") };
+        assert_eq!(actions, ["default", "Open", "stop", "Stop"]);
+        assert_eq!(next(), News::Problem(None));
+        emit("ActionInvoked", 3, "stop");
+        assert_eq!(next(), News::Chose { key: "b".into(), choice: "stop".into() });
+
+        // The next start knows what is there, and takes it back.
+        let mut later = connect(Some(daemon.1.clone()), folder.join("shown.json"), |_| {}).unwrap();
+        later.close("b");
+        assert_eq!(got.recv_timeout(LONG), Ok(Got::Closed(3)));
+        // The numbers of another desktop are somebody else's.
+        let other = Daemon::start();
+        let (_bus, closed) = serve_on(&other.1, true);
+        desktop.show("c", "One more", "", &[]);
+        assert!(matches!(got.recv_timeout(LONG), Ok(Got::Shown { .. })));
+        assert_eq!(next(), News::Problem(None));
+        let mut elsewhere = connect(Some(other.1.clone()), folder.join("shown.json"), |_| {}).unwrap();
+        elsewhere.close("c");
+        elsewhere.show("d", "Here", "", &[]);
+        assert!(matches!(closed.recv_timeout(LONG), Ok(Got::Shown { replaces: 0, .. })), "nothing was closed there");
+        // The threads of the three go on until the test ends, and may write there.
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]
     fn a_desktop_without_notifications_is_said() {
-        let daemon = Daemon::start();
+        let (daemon, folder) = (Daemon::start(), nowhere());
         let (tell, news) = channel();
-        let _desktop = connect(Some(daemon.1.clone()), move |what| {
+        let _desktop = connect(Some(daemon.1.clone()), folder.join("shown.json"), move |what| {
             tell.send(what).ok();
         });
         let said = std::iter::from_fn(|| news.recv_timeout(LONG).ok());

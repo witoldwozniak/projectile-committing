@@ -12,6 +12,9 @@ pub struct Notice {
     pub kind: Kind,
     pub title: String,
     pub text: String,
+    /// What stands in place of `text` while the screen is locked: no command, and nothing that was said.
+    #[serde(skip)]
+    pub text_when_locked: String,
     /// What a click opens.
     pub opens: Opens,
     /// The session that it is about.
@@ -20,6 +23,15 @@ pub struct Notice {
     /// The folder of its project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// The answers that it offers as buttons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,9 +129,10 @@ mod tests {
         [Kind::Question, Kind::Failure, Kind::Merge, Kind::Finished, Kind::Message, Kind::Reminder, Kind::Usage];
 
     fn notice(kind: Kind) -> Notice {
-        let (title, text) = (String::new(), String::new());
+        let [title, text, text_when_locked] = [const { String::new() }; 3];
         let (session, home) = (Some("ses_1".into()), Some("/work/a".into()));
-        Notice { key: "a".into(), kind, title, text, opens: Opens::Home, session, home }
+        let (opens, choices) = (Opens::Home, Vec::new());
+        Notice { key: "a".into(), kind, title, text, text_when_locked, opens, session, home, choices }
     }
 
     fn settings(notifications: Notifications) -> Settings {

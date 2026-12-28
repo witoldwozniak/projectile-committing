@@ -192,6 +192,16 @@ impl Team {
         list.map(|mut list| serde_json::from_value(list["records"].take()).unwrap()).unwrap_or_default()
     }
 
+    /// The id of the letter about it.
+    fn id(&self, record: &Record) -> String {
+        let mut history = None;
+        until("the tracker's history", || {
+            history = self.track("GET", "/v1/records", None).map(|list| list["history"].as_str().unwrap().to_owned());
+            history.is_some()
+        });
+        letters::id(record, &history.unwrap())
+    }
+
     fn quiet(&self, session: &str) -> bool {
         self.ask("/api/session/active").get(session).is_none()
     }
@@ -222,7 +232,7 @@ fn each_thing_that_is_done_with_a_message_reaches_the_right_agent_once_without_a
     ]));
     let (a, b) = (team.say("msg_first", "First words"), team.say("msg_other", "Other words"));
     let _delivery = team.deliver();
-    let user = |content| letters::id(&team.save(content));
+    let user = |content| team.id(&team.save(content));
 
     let reaction = user(Content::Reaction(Reaction { on: on(&a, "msg_first"), emoji: "👍".into() }));
     until("the answer to a reaction", || team.last_answer(&a) == "Thanks for the thumb.");
@@ -261,7 +271,7 @@ fn killing_the_program_never_makes_anything_arrive_twice_or_not_at_all() {
         let end = Instant::now() + Duration::from_millis(life);
         if round % 2 == 1 {
             let emoji = ["👍", "👀", "🎉"][round % 3].into();
-            wanted.push(letters::id(&team.save(Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji }))));
+            wanted.push(team.id(&team.save(Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji }))));
         }
         std::thread::sleep(end.saturating_duration_since(Instant::now()));
         drop(delivery);
@@ -302,8 +312,13 @@ fn a_kill_right_before_and_right_after_a_letter_arrives_changes_nothing() {
                 assert!(Program::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
             }),
         );
-        wanted.push(letters::id(&team.save(reaction)));
+        wanted.push(team.id(&team.save(reaction)));
         until("the kill", || proxy.killed() && delivery.0.try_wait().unwrap().is_some());
+        // Nobody is left to end it, and the next one would find its address taken.
+        let address = team.access().expect("a crash leaves the file").url;
+        until("the end of the tracker", || {
+            std::net::TcpStream::connect(address.trim_start_matches("http://")).is_err()
+        });
         let has = team.letters(&session);
         let arrived = if moment == Moment::BeforeItArrives { wanted.len() - 1 } else { wanted.len() };
         assert_eq!(has, wanted[..arrived], "{moment:?}: the kill came at another moment");
@@ -362,6 +377,46 @@ fn an_accepted_rule_is_told_to_the_agents_that_it_is_for_from_their_next_message
     });
 }
 
+/// Letters by which agents start each other, against what the server really keeps of them and of the user's own messages.
+#[test]
+fn agents_that_only_start_each_other_are_held_until_the_user_writes_there() {
+    let answer = |said: &str| json!({ "said": said, "turns": [{ "text": "Seen." }], "again": true });
+    let mut team = Team::start(json!([answer("words"), answer("writes to you")]));
+    let (a, b) = (team.say("msg_first", "First words"), team.say("msg_other", "Other words"));
+    // What the user wrote before doesn't count for what comes.
+    std::thread::sleep(Duration::from_millis(1100));
+    let _delivery = team.deliver();
+    until("the tracker", || team.track("GET", "/v1/records", None).is_some());
+    let access = team.access().unwrap();
+    let post = |from: &str, to: &str| {
+        let fields = json!({ "to": { "session": to }, "text": "Hi" });
+        let meta = json!({ "ai.opencode/sessionID": from });
+        let params = json!({ "name": "save", "arguments": { "kind": "post", "fields": fields }, "_meta": meta });
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }).to_string();
+        let sign_in = format!("Bearer {}", access.tokens.agents);
+        let (method, path, body) = ("POST", "/mcp", Some(&*body));
+        let call = Call { method, base: &access.url, path, sign_in: &sign_in, body, silence: PATIENCE };
+        let text = http::send(&call).unwrap().text().unwrap();
+        assert!(!text.contains("isError\":true"), "{text}");
+    };
+    for _ in 0..11 {
+        post(&a, &b);
+        post(&b, &a);
+    }
+    let count = || team.letters(&a).len() + team.letters(&b).len();
+    let kept = team.data().join("delivery.json");
+    let asked = || fs::read_to_string(&kept).is_ok_and(|kept| kept.contains("without anything from you"));
+    until("the question", asked);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(count(), 20);
+    let prompt = Prompt { id: "msg_more".into(), text: "More words".into(), ..Prompt::default() };
+    team.live.send(Command::Send { session: b.clone(), prompt, when: types::agents::When::Now });
+    until("the rest", || {
+        team.live.listen();
+        team.letters(&a).len() + team.letters(&b).len() == 22
+    });
+}
+
 #[test]
 fn an_agent_can_stay_quiet_react_and_name_the_message_it_means() {
     let react = json!({ "name": "message_react", "input": { "message": "msg_first", "emoji": "👀" } });
@@ -378,7 +433,7 @@ fn an_agent_can_stay_quiet_react_and_name_the_message_it_means() {
     assert_eq!(team.last_answer(&session), "Yes.");
     let done = |emoji: &str| {
         let content = Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji: emoji.into() });
-        let id = letters::id(&team.save(content));
+        let id = team.id(&team.save(content));
         until("the end of the run", || {
             let messages = team.messages(&session);
             let at = messages.iter().position(|message| message["id"] == *id);

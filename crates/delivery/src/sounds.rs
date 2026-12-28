@@ -105,7 +105,7 @@ pub trait Speaker {
 /// Plays through one of the players that come with the sound system.
 pub struct Player {
     folder: PathBuf,
-    tell: Arc<dyn Fn(String) + Send + Sync>,
+    tell: Arc<dyn Fn(Option<String>) + Send + Sync>,
 }
 
 /// With what each has to be started, the first that is installed is taken: PipeWire's, PulseAudio's and ALSA's own.
@@ -113,7 +113,7 @@ const PLAYERS: [(&str, &[&str]); 3] = [("pw-play", &[]), ("paplay", &[]), ("apla
 
 impl Player {
     /// Writes the files into `folder`. `tell` gets what goes wrong.
-    pub fn new(folder: &Path, tell: impl Fn(String) + Send + Sync + 'static) -> Result<Player, String> {
+    pub fn new(folder: &Path, tell: impl Fn(Option<String>) + Send + Sync + 'static) -> Result<Player, String> {
         let failed = |problem| format!("The sounds can't be written to {}: {problem}", folder.display());
         fs::create_dir_all(folder).map_err(failed)?;
         for sound in ALL {
@@ -135,7 +135,7 @@ impl Player {
 impl Speaker for Player {
     fn play(&mut self, sound: Sound) {
         let (file, tell) = (self.file(sound), self.tell.clone());
-        thread::spawn(move || play(&file).unwrap_or_else(|why| tell(why)));
+        thread::spawn(move || tell(play(&file).err()));
     }
 }
 

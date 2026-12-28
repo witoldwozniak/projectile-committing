@@ -2,9 +2,9 @@
 
 use delivery::desktop::News;
 use delivery::windows::Told;
-use types::{Command, Session, Settings, Ticket, Update, Versions};
+use types::{Command, Message, Part, Reply, Session, Settings, Step, StepState, Ticket, Update, Versions};
 
-use crate::world::{Did, World, asks, session};
+use crate::world::{Did, World, all, asks, session};
 
 fn works(session: &str, works: bool) -> Update {
     Update::Works { session: session.into(), works }
@@ -33,6 +33,19 @@ fn the_computer_stays_awake_while_an_agent_works_and_for_a_minute() {
     assert_eq!(awake(&mut world), [false]);
 }
 
+/// What an agent does now: a tool that runs, by the thread that it started, or by itself.
+fn runs(threads: &[Option<&str>]) -> Message {
+    let step = |thread: &Option<&str>| {
+        let thread = thread.map(str::to_owned);
+        Part::Step(Box::new(Step { state: StepState::Running, thread, ..Step::default() }))
+    };
+    Message::Reply(Box::new(Reply {
+        id: "msg_2".into(),
+        parts: threads.iter().map(step).collect(),
+        ..Reply::default()
+    }))
+}
+
 #[test]
 fn an_agent_that_waits_for_the_user_does_not_keep_it_awake() {
     let mut world = World::new(Settings::default());
@@ -40,10 +53,25 @@ fn an_agent_that_waits_for_the_user_does_not_keep_it_awake() {
     world.agents(vec![Update::Session(Box::new(thread)), works("ses_a", true), works("ses_t", true)]);
     assert_eq!(awake(&mut world), [true]);
     world.agents(vec![Update::Asked(asks("per_1", Some("ses_t")))]);
+    assert!(
+        commands(&mut world)
+            .iter()
+            .any(|command| matches!(command, Command::Open { session, .. } if session == "ses_a"))
+    );
+    world.messages("ses_a", vec![runs(&[Some("ses_t")])]);
     world.pass(61_000);
     assert_eq!(awake(&mut world), [false], "neither the thread nor the one that waits for it");
-    world.agents(vec![Update::Answered("per_1".into())]);
+    // It goes on with something else beside the thread.
+    world.messages("ses_a", vec![runs(&[Some("ses_t"), None])]);
+    world.pass(600_000);
     assert_eq!(awake(&mut world), [true]);
+    world.messages("ses_a", vec![runs(&[Some("ses_t")])]);
+    world.pass(61_000);
+    assert_eq!(awake(&mut world), [false]);
+    world.agents(vec![Update::Answered("per_1".into())]);
+    let did = world.done();
+    assert!(did.contains(&Did::Awake(true)));
+    assert!(did.iter().any(|did| matches!(did, Did::Sent(_, Command::Close { session }) if session == "ses_a")));
     world.agents(vec![Update::Offline("gone".into())]);
     world.pass(61_000);
     assert_eq!(awake(&mut world), [false], "nobody knows whether it still works");
@@ -143,6 +171,23 @@ fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
     assert!(world.done().contains(&Did::Told(2, Told::Problems(vec!["a mistake".into()]))));
     world.set(Settings::default());
     assert!(world.done().contains(&Did::Told(1, Told::Problems(vec![]))));
+    let unreadable = delivery::tracker::News::Unreadable { id: "post_1".into(), why: "broken".into() };
+    let last = |world: &mut World| -> Option<Vec<String>> {
+        let told = world.done().into_iter().filter_map(|did| match did {
+            Did::Told(1, Told::Problems(problems)) => Some(problems),
+            _ => None,
+        });
+        told.last()
+    };
+    world.tracker(unreadable.clone());
+    assert_eq!(last(&mut world), Some(vec!["broken".into()]));
+    world.tracker(delivery::tracker::News::Offline("gone".into()));
+    world.tracker(unreadable);
+    world.tracker(all(1, vec![]));
+    assert_eq!(last(&mut world), Some(vec!["broken".into()]), "it is still there");
+    world.tracker(delivery::tracker::News::Offline("gone".into()));
+    world.tracker(all(1, vec![]));
+    assert_eq!(last(&mut world), Some(vec![]));
     // A refusal that a person can't do anything about is no problem.
     let why = types::Refusal::NotSupported("not yet".into());
     world.agents(vec![Update::Refused { ticket: Ticket(1), why }]);

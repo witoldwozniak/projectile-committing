@@ -52,7 +52,7 @@ Bun.serve({
 	async fetch(request) {
 		const { pathname, searchParams } = new URL(request.url)
 		const token = request.headers.get("authorization")?.replace("Bearer ", "")
-		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1 })
+		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1, history: "history_1" })
 		if (pathname === "/mcp") {
 			if (token !== tokens.agents) return new Response("no", { status: 401 })
 			const call: any = await request.json()
@@ -63,7 +63,7 @@ Bun.serve({
 		}
 		const by = token === tokens.window ? "user" : token === tokens.delivery ? { program: "delivery" } : undefined
 		if (!by) return Response.json({ error: "signed_out", message: "no" }, { status: 401 })
-		if (pathname === "/v1/records") return Response.json({ revision: changes.at(-1)?.revision ?? 0, records: records() })
+		if (pathname === "/v1/records") return Response.json({ history: "history_1", revision: changes.at(-1)?.revision ?? 0, records: records() })
 		if (pathname === "/v1/changes") {
 			const after = Number(searchParams.get("after"))
 			let reader: (change: Change) => void
@@ -79,7 +79,9 @@ Bun.serve({
 		}
 		const id = pathname.slice("/v1/records/".length)
 		if (request.method === "PUT") return save(id, by, await request.json())
-		add(id, () => null)
+		const known = records().find((record) => record.id === id)
+		if (known && known.revision !== Number(searchParams.get("revision"))) return Response.json({ error: "conflict", message: "changed", record: known }, { status: 409 })
+		if (known) add(id, () => null)
 		return new Response(null, { status: 204 })
 	},
 })

@@ -38,13 +38,30 @@ pub const PAGES: u32 = 20;
 /// How much of a message is repeated to an agent or in a notification, in characters.
 pub const QUOTE: usize = 300;
 pub const BODY: usize = 200;
+/// The same for the title of a conversation.
+pub const TITLE: usize = 80;
 
 /// How long the harness may take to say that it has a letter.
 pub const TELL: Time = MINUTE;
 /// The wait before a letter that didn't get through is sent again. It doubles each time, up to the second one.
 pub const AGAIN: (Time, Time) = (SECOND, MINUTE);
-/// How often a letter that the harness refuses is tried. One that it didn't answer for is tried until it does.
+/// How often a letter that the harness refuses is tried. No answer isn't a refusal: then it is tried until there is one.
 pub const TRIES: u32 = 5;
+
+/// How many letters may start an agent within [`TALK_WITHIN`] without anything from the user: between the same two
+/// conversations, and from one agent to all others. More are held back until the user decides.
+pub const TALK_BETWEEN_TWO: usize = 20;
+pub const TALK_FROM_ONE: usize = 60;
+pub const TALK_WITHIN: Time = HOUR;
+/// How long it is taken for known when the user wrote something in a conversation.
+pub const LOOKED: Time = 10 * SECOND;
+
+/// How long the windows are told of a letter that was given up.
+pub const LOST: Time = DAY;
+/// The wait before something that couldn't be saved is saved again.
+pub const SAVE_AGAIN: Time = 10 * SECOND;
+/// How long a notification is remembered, to take it back or to open what it is about.
+pub const REMEMBER: Time = 7 * DAY;
 
 /// How long a window may take to open after a click on a notification.
 pub const OPENING: Time = MINUTE;

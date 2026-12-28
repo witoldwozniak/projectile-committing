@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use delivery::awake::{Awake as _, Inhibit};
 use delivery::desktop::{self, Desktop as _};
 use delivery::harness::Harness;
-use delivery::service::{self, Heard, Outside, Service};
+use delivery::service::{self, Heard, Now, Outside, Service};
 use delivery::sounds::{self, Player};
 use delivery::windows::{self, Starter};
 use delivery::{files, keeper, memory, tracker};
@@ -57,9 +57,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn now() -> Time {
+fn now() -> Now {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is before 1970");
-    since.as_millis() as Time
+    let mut booted = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only writes the time into `booted`. Unlike `Instant`, this clock also counts while the computer sleeps.
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut booted) }, 0, "Linux has this clock");
+    Now { steady: booted.tv_sec * 1000 + booted.tv_nsec / 1_000_000, wall: since.as_millis() as Time }
 }
 
 fn variable(name: &str) -> Option<std::ffi::OsString> {
@@ -87,7 +90,7 @@ fn run() -> Result<(), String> {
     });
     let problem = |part: &'static str| {
         let hear = hear.clone();
-        move |why: String| hear(Heard::Problem(part, Some(why)))
+        move |why: Option<String>| hear(Heard::Problem(part, why))
     };
     let starter = variable("PROJECTILE_COMMITTING_CONTROL");
     let starter = starter.map_or(Starter::Program, |control| Starter::Team(PathBuf::from(control)));
@@ -100,7 +103,7 @@ fn run() -> Result<(), String> {
             let hear = hear.clone();
             move |news| hear(Heard::Tracker(news))
         })),
-        desktop: Box::new(desktop::connect(None, {
+        desktop: Box::new(desktop::connect(None, folder.join("notifications.json"), {
             let hear = hear.clone();
             move |news| hear(Heard::Desktop(news))
         })?),
@@ -111,7 +114,10 @@ fn run() -> Result<(), String> {
                 let hear = hear.clone();
                 move |news| hear(Heard::Windows(news))
             },
-            problem("windows"),
+            {
+                let hear = hear.clone();
+                move |what| hear(Heard::Log(what))
+            },
         )?),
         speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))?),
         awake: Box::new(Inhibit::new(problem("awake"))),
@@ -120,7 +126,8 @@ fn run() -> Result<(), String> {
     watch(file, hear);
 
     loop {
-        let wait = running.next(now()).map_or(WAIT, |at| Duration::from_millis((at - now()).max(0).cast_unsigned()));
+        let at = now();
+        let wait = running.next(at).map_or(WAIT, |due| Duration::from_millis((due - at.steady).max(0).cast_unsigned()));
         match all.recv_timeout(wait.min(WAIT)) {
             Ok(Some(heard)) => running.hear(heard, now()),
             Ok(None) => return Ok(()),
@@ -181,14 +188,14 @@ fn stop_on_signals(next: Sender<Option<Heard>>) {
 /// For a person to see and hear that it works on this computer.
 fn try_out() -> Result<(), String> {
     let (tell, news) = channel();
-    let mut desktop = desktop::connect(None, move |what| drop(tell.send(what)))?;
-    desktop.show("try", "Projectile Committing", "This is how a notification looks. Click on it.");
+    let folder = std::env::temp_dir().join(format!("projectile-committing-try-{}", std::process::id()));
+    let mut desktop = desktop::connect(None, folder.join("notifications.json"), move |what| drop(tell.send(what)))?;
+    desktop.show("try", "Projectile Committing", "This is how a notification looks. Click on it.", &[]);
     println!("One notification is on the screen. A click on it is said here.");
     let (say, said) = channel();
     let mut awake = Inhibit::new(move |why| drop(say.send(why)));
     awake.stay(true);
     println!("The computer stays awake: `systemd-inhibit --list` names Projectile Committing.");
-    let folder = std::env::temp_dir().join(format!("projectile-committing-sounds-{}", std::process::id()));
     let player = Player::new(&folder, |_| {})?;
     let mut wrong = None;
     for sound in sounds::ALL {
@@ -199,11 +206,11 @@ fn try_out() -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(700));
     }
-    fs::remove_dir_all(&folder).ok();
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while let Ok(what) = news.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
         println!("The desktop says: {what:?}");
     }
     awake.stay(false);
-    wrong.into_iter().chain(said.try_iter()).reduce(|all, why| format!("{all}\n{why}")).map_or(Ok(()), Err)
+    fs::remove_dir_all(&folder).ok();
+    wrong.into_iter().chain(said.try_iter().flatten()).reduce(|all, why| format!("{all}\n{why}")).map_or(Ok(()), Err)
 }

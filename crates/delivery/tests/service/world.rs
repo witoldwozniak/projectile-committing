@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use delivery::awake::Awake;
 use delivery::desktop::{self, Desktop};
-use delivery::service::{Heard, Outside, Service};
+use delivery::notices::Choice;
+use delivery::service::{Heard, Now, Outside, Service};
 use delivery::sounds::Speaker;
 use delivery::tracker::{self, Tracker};
 use delivery::windows::{self, Said, Told, Who, Windows};
@@ -20,13 +21,14 @@ use types::{
 
 /// A Monday in the year that the examples are from.
 pub const START: Time = 1_798_468_545_000;
+pub const HISTORY: &str = "history_1";
 pub const HOME: &str = "/work/lighthouse";
 
 /// What the service did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
     Sent(Ticket, Command),
-    Shown { key: String, title: String, text: String },
+    Shown { key: String, title: String, text: String, choices: Vec<String> },
     Closed(String),
     Played(Sound),
     Awake(bool),
@@ -82,8 +84,9 @@ impl Tracker for Outer {
 }
 
 impl Desktop for Outer {
-    fn show(&mut self, key: &str, title: &str, text: &str) {
-        self.did(Did::Shown { key: key.into(), title: title.into(), text: text.into() });
+    fn show(&mut self, key: &str, title: &str, text: &str, choices: &[Choice]) {
+        let choices = choices.iter().map(|choice| choice.id.clone()).collect();
+        self.did(Did::Shown { key: key.into(), title: title.into(), text: text.into(), choices });
     }
 
     fn close(&mut self, key: &str) {
@@ -118,6 +121,8 @@ pub struct World {
     outer: Outer,
     pub service: Service,
     pub now: Time,
+    /// How much the time of day is wrong.
+    pub off: Time,
     pub folder: PathBuf,
     settings: Settings,
 }
@@ -131,15 +136,15 @@ impl World {
         std::fs::remove_dir_all(&folder).ok();
         std::fs::create_dir_all(&folder).unwrap();
         let outer = Outer::default();
-        let service = start(&outer, folder.join("delivery.json"), &settings, START);
-        World { outer, service, now: START, folder, settings }
+        let service = start(&outer, folder.join("delivery.json"), &settings, clocks(START, 0));
+        World { outer, service, now: START, off: 0, folder, settings }
     }
 
     /// The harness and an empty tracker are there, and the conversation `ses_a` of the project in [`HOME`].
     pub fn new(settings: Settings) -> World {
         let mut world = World::silent(settings);
         world.arrive(vec![session("ses_a")]);
-        world.tracker(tracker::News::All { revision: 0, records: Vec::new() });
+        world.tracker(tracker::News::All { history: HISTORY.into(), revision: 0, records: Vec::new() });
         world.done();
         world
     }
@@ -157,11 +162,15 @@ impl World {
     /// Kills the program and starts it again. Nothing is known then but its file.
     pub fn kill(&mut self) {
         self.outer.0.borrow_mut().updates.clear();
-        self.service = start(&self.outer, self.folder.join("delivery.json"), &self.settings, self.now);
+        self.service = start(&self.outer, self.folder.join("delivery.json"), &self.settings, self.clocks());
+    }
+
+    fn clocks(&self) -> Now {
+        clocks(self.now, self.off)
     }
 
     pub fn hear(&mut self, heard: Heard) {
-        self.service.hear(heard, self.now);
+        self.service.hear(heard, self.clocks());
     }
 
     pub fn agents(&mut self, updates: Vec<Update>) {
@@ -204,15 +213,16 @@ impl World {
     /// Lets the time pass, and wakes the service whenever it asked for that.
     pub fn pass(&mut self, time: Time) {
         let end = self.now + time;
-        while let Some(next) = self.service.next(self.now).filter(|next| *next <= end) {
+        // The two clocks have nothing to do with each other.
+        let next = |world: &World| world.service.next(world.clocks()).map(|due| due - SINCE_BOOT + START);
+        while let Some(due) = next(self).filter(|due| *due <= end) {
             let before = self.now;
-            self.now = self.now.max(next);
-            self.service.tick(self.now);
-            let after = self.service.next(self.now);
-            assert!(self.now > before || after.is_none_or(|after| after > self.now), "it never sleeps");
+            self.now = self.now.max(due);
+            self.service.tick(self.clocks());
+            assert!(self.now > before || next(self).is_none_or(|after| after > self.now), "it never sleeps");
         }
         self.now = end;
-        self.service.tick(end);
+        self.service.tick(self.clocks());
     }
 
     /// What it did since the last call.
@@ -257,7 +267,13 @@ impl Drop for World {
     }
 }
 
-fn start(outer: &Outer, file: PathBuf, settings: &Settings, now: Time) -> Service {
+const SINCE_BOOT: Time = 5_000_000;
+
+fn clocks(now: Time, off: Time) -> Now {
+    Now { steady: now - START + SINCE_BOOT, wall: now + off }
+}
+
+fn start(outer: &Outer, file: PathBuf, settings: &Settings, now: Now) -> Service {
     let outside = Outside {
         agents: Box::new(outer.clone()),
         tracker: Box::new(outer.clone()),
@@ -308,4 +324,9 @@ pub fn record(revision: u64, id: &str, by: Author, content: Content) -> Record {
 
 pub fn unsure() -> Refusal {
     Refusal::Unsure("the connection broke".into())
+}
+
+/// The list of a tracker that is there again.
+pub fn all(revision: u64, records: Vec<Record>) -> tracker::News {
+    tracker::News::All { history: HISTORY.into(), revision, records }
 }

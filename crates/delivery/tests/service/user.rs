@@ -9,7 +9,7 @@ use types::agents::Place;
 use types::tracker::{Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Reminder, Task, TaskState};
 use types::{Halt, Halted, Notifications, Outcome, Session, Settings, Sound, Update};
 
-use crate::world::{Did, HOME, START, World, answered, asks, ended, on, record, said, session};
+use crate::world::{Did, HOME, START, World, all, answered, asks, ended, on, record, said, session};
 
 fn everything() -> Settings {
     Settings { notifications: Notifications::Everything, ..Settings::default() }
@@ -177,8 +177,9 @@ fn a_tracker_that_comes_back_tells_nothing_new() {
     let on = on("ses_far", "msg_1");
     let reaction = Content::Reaction(types::tracker::Reaction { on, emoji: "👍".into() });
     let now = world.now;
-    let all = vec![project(), event(2, Happened::Merged, None, now), record(3, "reaction_1", Author::User, reaction)];
-    let news = News::All { revision: 3, records: all };
+    let records =
+        vec![project(), event(2, Happened::Merged, None, now), record(3, "reaction_1", Author::User, reaction)];
+    let news = all(3, records);
     world.tracker(news.clone());
     let sent = world.sent();
     assert_eq!(sent.len(), 1);
@@ -321,13 +322,13 @@ fn a_reminder_comes_when_it_is_due_and_once() {
     world.kill();
     world.arrive(vec![session("ses_a")]);
     world.done();
-    world.tracker(News::All { revision: 1, records: vec![reminder(1, due, false)] });
+    world.tracker(all(1, vec![reminder(1, due, false)]));
     world.pass(1000);
     let did = world.done();
     assert_eq!(titles(&did), [] as [&str; 0]);
     assert!(did.contains(&Did::Saved("reminder_1".into(), done)));
     // It is asked for once, also when the tracker refuses it.
-    world.tracker(News::NotSaved { id: "reminder_1".into(), why: "no".into() });
+    world.tracker(News::NotSaved { id: "reminder_1".into(), why: "no".into(), again: false });
     world.pass(60_000);
     assert_eq!(world.done(), []);
 
@@ -463,4 +464,78 @@ fn a_tracker_that_does_not_run_is_said_also_without_a_window() {
     assert_eq!(world.shown(), ["The tracker doesn't run"]);
     world.hear(problem(None));
     assert_eq!(world.done(), [Did::Closed("tracker".into())]);
+}
+
+#[test]
+fn behind_a_locked_screen_nobody_looks_at_a_window_and_no_words_are_shown() {
+    let shown = |did: Vec<Did>| -> Vec<(String, String)> {
+        let shown = did.into_iter().filter_map(|did| match did {
+            Did::Shown { title, text, .. } => Some((title, text)),
+            _ => None,
+        });
+        shown.collect()
+    };
+    let title = || "Waits for you in lighthouse".to_owned();
+    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nAsks to use shell: ls")] {
+        let mut world = World::new(Settings { words_when_locked, ..everything() });
+        // The approval's own thread is on screen.
+        world.window(1, true, &["ses_a"]);
+        world.desktop(desktop::News::Locked(true));
+        world.agents(vec![Update::Asked(asks("per_1", Some("ses_a")))]);
+        world.pass(5000);
+        assert_eq!(shown(world.done()), [(title(), text.to_owned())]);
+        let now = world.now;
+        world.run_ends(ended("ses_m", now, Outcome::Succeeded), vec![said("msg_1", "Go"), answered("msg_2", "Secret")]);
+        let words = shown(world.done()).remove(0).1;
+        assert_eq!(words, if words_when_locked { "Secret" } else { "" });
+        world.desktop(desktop::News::Locked(false));
+        world.agents(vec![Update::Asked(asks("per_2", Some("ses_a")))]);
+        world.pass(5000);
+        assert_eq!(shown(world.done()), [], "it is on screen again");
+    }
+}
+
+#[test]
+fn a_question_in_a_window_that_closes_without_an_answer_is_told_then() {
+    for shows in ["ses_a", "ses_other"] {
+        let mut world = World::new(everything());
+        world.window(1, true, &[shows]);
+        world.agents(vec![Update::Asked(asks("per_1", Some("ses_a"))), Update::Asked(asks("per_2", Some("ses_a")))]);
+        world.pass(5000);
+        world.agents(vec![Update::Answered("per_2".into())]);
+        assert_eq!(world.shown(), [] as [&str; 0]);
+        world.hear(Heard::Windows(windows::News::Left(1)));
+        world.pass(5000);
+        assert_eq!(world.shown(), ["Waits for you in lighthouse"], "one of them still waits");
+    }
+}
+
+#[test]
+fn a_question_whose_answer_is_on_its_way_is_not_told() {
+    let mut world = World::new(everything());
+    world.agents(vec![
+        Update::Asked(asks("per_1", Some("ses_a"))),
+        Update::Answering { request: "per_1".into(), sent: true },
+    ]);
+    world.pass(5000);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+}
+
+#[test]
+fn what_was_shown_before_a_restart_is_taken_back() {
+    let mut world = World::new(everything());
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_a"))), Update::Asked(asks("per_2", Some("ses_a")))]);
+    world.pass(1000);
+    assert_eq!(world.shown().len(), 2);
+    world.kill();
+    world.arrive(vec![session("ses_a")]);
+    world.agents(vec![Update::Asked(asks("per_2", Some("ses_a"))), Update::Waits(types::Waits::Known)]);
+    let did = world.done();
+    let closed: Vec<_> = did.iter().filter(|did| matches!(did, Did::Closed(_))).collect();
+    assert_eq!(closed, [&Did::Closed("request per_1".into())]);
+    // A click on the other one still opens what it is about.
+    world.window(1, false, &[]);
+    world.done();
+    world.desktop(desktop::News::Clicked { key: "request per_2".into(), token: None });
+    assert_eq!(world.done(), [Did::Told(1, Told::Open { opens: Opens::Session("ses_a".into()), token: None })]);
 }

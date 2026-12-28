@@ -14,7 +14,7 @@ pub trait Awake {
 /// ends when nobody holds the other end of its input any more. So the lock goes with this program, however it ends.
 pub struct Inhibit {
     held: Option<ChildStdin>,
-    tell: Arc<dyn Fn(String) + Send + Sync>,
+    tell: Arc<dyn Fn(Option<String>) + Send + Sync>,
 }
 
 /// `--what=sleep` lets the screen turn off, and closing the lid still puts the computer to sleep.
@@ -28,7 +28,7 @@ const INHIBIT: [&str; 6] = [
 ];
 
 impl Inhibit {
-    pub fn new(tell: impl Fn(String) + Send + Sync + 'static) -> Inhibit {
+    pub fn new(tell: impl Fn(Option<String>) + Send + Sync + 'static) -> Inhibit {
         Inhibit { held: None, tell: Arc::new(tell) }
     }
 }
@@ -39,14 +39,16 @@ impl Awake for Inhibit {
     }
 }
 
-fn hold(command: &[&str], tell: Arc<dyn Fn(String) + Send + Sync>) -> Option<ChildStdin> {
+fn hold(command: &[&str], tell: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Option<ChildStdin> {
     let (program, args) = command.split_first().expect("a program");
     let mut held = Command::new(program);
     held.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut held = match held.spawn() {
         Ok(held) => held,
         Err(problem) => {
-            tell(format!("The computer may fall asleep while an agent works: `{program}` doesn't start: {problem}"));
+            let why =
+                format!("The computer may fall asleep while an agent works: `{program}` doesn't start: {problem}");
+            tell(Some(why));
             return None;
         }
     };
@@ -55,9 +57,8 @@ fn hold(command: &[&str], tell: Arc<dyn Fn(String) + Send + Sync>) -> Option<Chi
         let mut why = String::new();
         held.stderr.take().expect("piped").read_to_string(&mut why).ok();
         let ended = held.wait();
-        if !ended.is_ok_and(|ended| ended.success()) {
-            tell(format!("The computer may fall asleep while an agent works: {}", why.trim()));
-        }
+        let well = ended.is_ok_and(|ended| ended.success());
+        tell((!well).then(|| format!("The computer may fall asleep while an agent works: {}", why.trim())));
     });
     input
 }
@@ -73,17 +74,20 @@ mod tests {
     fn the_program_that_holds_it_ends_when_it_is_let_go() {
         // `sh` stands in for `systemd-inhibit`, which runs the program behind it in the same way.
         let (tell, told) = channel();
-        let tell = move |what: String| tell.send(what).unwrap();
+        let tell = move |what: Option<String>| tell.send(what).unwrap();
         let held = hold(&["sh", "-c", "cat; echo let go >&2; exit 1"], Arc::new(tell));
         assert!(told.recv_timeout(Duration::from_millis(300)).is_err(), "it holds on");
         drop(held);
-        assert!(told.recv_timeout(Duration::from_secs(10)).unwrap().ends_with("let go"));
+        assert!(told.recv_timeout(Duration::from_secs(10)).unwrap().unwrap().ends_with("let go"));
+        let (tell, told) = channel();
+        drop(hold(&["cat"], Arc::new(move |what| tell.send(what).unwrap())));
+        assert_eq!(told.recv_timeout(Duration::from_secs(10)), Ok(None), "then nothing is wrong any more");
     }
 
     #[test]
     fn a_system_without_it_is_said() {
         let (tell, told) = channel();
         assert!(hold(&["/nowhere/inhibit"], Arc::new(move |what| tell.send(what).unwrap())).is_none());
-        assert!(told.recv().unwrap().contains("/nowhere/inhibit"));
+        assert!(told.recv().unwrap().unwrap().contains("/nowhere/inhibit"));
     }
 }

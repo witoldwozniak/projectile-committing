@@ -1,4 +1,5 @@
 [
   { "window": { "focused": true, "shows": ["ses_lighthouse"] } },
-  { "talks": true }
+  { "talks": true },
+  { "chose": { "key": "talk between ses_harbor ses_lighthouse", "choice": "stop" } }
 ]

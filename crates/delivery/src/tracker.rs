@@ -32,6 +32,9 @@ pub trait Tracker {
 pub enum News {
     /// Every record, at the start and after a break, and the number of the last change.
     All {
+        /// Names the row of changes that the revisions count. It is another one when an older file took the place of the
+        /// records.
+        history: String,
         revision: u64,
         records: Vec<Record>,
     },
@@ -43,11 +46,16 @@ pub enum News {
     },
     Offline(String),
     /// A record of a kind that this program knows, and that it can't read.
-    Unreadable(String),
+    Unreadable {
+        id: String,
+        why: String,
+    },
     Saved(String),
     NotSaved {
         id: String,
         why: String,
+        /// The same may work later. Sending it again is safe, also when it was saved after all.
+        again: bool,
     },
 }
 
@@ -58,6 +66,9 @@ struct Health {
 
 #[derive(Deserialize)]
 struct List {
+    /// A tracker from before it had this has only one.
+    #[serde(default)]
+    history: String,
     revision: u64,
     records: Vec<Value>,
 }
@@ -138,7 +149,7 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
     let list: List =
         serde_json::from_str(&text).map_err(|problem| format!("The tracker's list can't be read: {problem}"))?;
     let records = list.records.into_iter().filter_map(|record| read(record, tell)).collect();
-    tell(News::All { revision: list.revision, records });
+    tell(News::All { history: list.history, revision: list.revision, records });
 
     let mut changes = get(&format!("/v1/changes?after={}", list.revision))?.body;
     loop {
@@ -163,7 +174,7 @@ fn read(record: Value, tell: &impl Fn(News)) -> Option<Record> {
     match serde_json::from_value(record) {
         Ok(record) => Some(record),
         Err(problem) => {
-            tell(News::Unreadable(format!("The tracker's record {id} can't be read: {problem}")));
+            tell(News::Unreadable { why: format!("The tracker's record {id} can't be read: {problem}"), id });
             None
         }
     }
@@ -173,22 +184,24 @@ fn save_all(folder: &Path, to_save: &Receiver<(String, Save)>, tell: &impl Fn(Ne
     for (id, save) in to_save {
         tell(match put(folder, &id, &save) {
             Ok(()) => News::Saved(id),
-            Err(why) => News::NotSaved { id, why },
+            Err((why, again)) => News::NotSaved { id, why, again },
         });
     }
 }
 
-fn put(folder: &Path, id: &str, save: &Save) -> Result<(), String> {
-    let access = found(folder)?;
+/// When it fails, why, and whether the same may work later.
+fn put(folder: &Path, id: &str, save: &Save) -> Result<(), (String, bool)> {
+    let access = found(folder).map_err(|why| (why, true))?;
     let body = serde_json::to_string(save).expect("a record is JSON");
     let path = format!("/v1/records/{id}");
     let sign_in = format!("Bearer {}", access.tokens.delivery);
     let call =
         Call { method: "PUT", base: &access.url, path: &path, sign_in: &sign_in, body: Some(&body), silence: SILENCE };
-    let answer = http::send(&call).map_err(|problem| problem.words().to_owned())?;
+    let answer = http::send(&call).map_err(|problem| (problem.words().to_owned(), true))?;
     match answer.status {
         200 => Ok(()),
-        status => Err(format!("The tracker answered {status}: {}", answer.text().unwrap_or_default())),
+        // `failed` or `unsure`: not saved, or not known to be safe on the disk.
+        status => Err((format!("The tracker answered {status}: {}", answer.text().unwrap_or_default()), status >= 500)),
     }
 }
 
@@ -244,6 +257,7 @@ mod tests {
                     (200, example("changes.json")["response"]["text"].as_str().unwrap().to_owned())
                 }
                 "PUT /v1/records/reminder_1" => (200, "{}".into()),
+                "PUT /v1/records/reminder_3" => (500, "{\"error\": \"unsure\"}".into()),
                 _ => (409, example("conflict.json")["response"]["body"].to_string()),
             };
             write!(stream, "HTTP/1.1 {status} X\r\n\r\n{answer}").unwrap();
@@ -292,10 +306,10 @@ mod tests {
         while matches!(news, News::Offline(_)) {
             news = next();
         }
-        assert!(matches!(&news, News::Unreadable(why) if why.contains("project_9")), "{news:?}");
+        assert!(matches!(&news, News::Unreadable { id, .. } if id == "project_9"), "{news:?}");
         let list = example("list.json")["response"]["body"].take();
         let revision = list["revision"].as_u64().unwrap();
-        let News::All { revision: at, records } = next() else { panic!("not the list") };
+        let News::All { revision: at, records, .. } = next() else { panic!("not the list") };
         assert_eq!((at, records.len()), (revision, list["records"].as_array().unwrap().len()));
         let News::Changed { id, record: Some(record), .. } = next() else { panic!("not a change") };
         assert_eq!((&*id, record.changed.by), ("reaction_2", Author::User));
@@ -311,10 +325,16 @@ mod tests {
         let done = Content::Reminder(Reminder { on, at: 1, note: "Look".into(), done: true });
         tracker.save("reminder_1", 7, done.clone());
         tracker.save("reminder_2", 7, done.clone());
+        tracker.save("reminder_3", 7, done.clone());
         let mut saves = std::iter::from_fn(|| told.recv_timeout(LONG).ok())
             .filter(|news| matches!(news, News::Saved(_) | News::NotSaved { .. }));
         assert_eq!(saves.next(), Some(News::Saved("reminder_1".into())));
-        assert!(matches!(saves.next(), Some(News::NotSaved { id, why }) if id == "reminder_2" && why.contains("409")));
+        let mut refused = || match saves.next() {
+            Some(News::NotSaved { id, why, again }) => (id, why.contains("409"), again),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refused(), ("reminder_2".into(), true, false));
+        assert_eq!(refused(), ("reminder_3".into(), false, true), "it may be saved, so it is sent again");
         let (_, sign_in, body) = asked.iter().find(|(call, ..)| call.starts_with("PUT")).unwrap();
         assert_eq!(sign_in, bearer);
         assert_eq!(serde_json::from_str::<Save>(&body).unwrap(), Save { revision: 7, content: done });

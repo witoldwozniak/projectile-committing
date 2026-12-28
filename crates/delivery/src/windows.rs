@@ -29,6 +29,8 @@ pub enum Said {
     Window { focused: bool, shows: Vec<String> },
     /// Whether the user or an agent talks. The program for voice says it.
     Talks(bool),
+    /// The user chose one of a note's `choices`.
+    Chose { key: String, choice: String },
 }
 
 /// What it is told.
@@ -275,7 +277,7 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 2);
-        assert_eq!(same::<Told>(include_str!("../format/told.json")), 7);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 3);
+        assert_eq!(same::<Told>(include_str!("../format/told.json")), 8);
     }
 }
