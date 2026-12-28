@@ -464,15 +464,31 @@ fn a_yes_to_words_that_made_no_sound_asks_again() {
 }
 
 #[test]
+fn a_yes_to_words_that_are_too_long_to_read_sends_nothing() {
+    let mut room = room();
+    room.talk.open = 0;
+    room.says = Ok("Run the tests and then ".repeat(20));
+    room.user_talks(1.0);
+    room.silence(8.0);
+    assert!(
+        room.played().ends_with("it is too long to read.") && !room.played().contains("Run the"),
+        "{}",
+        room.played()
+    );
+    room.told.clear();
+    assert!(matches!(answers(&mut room, "Yes.")[..], [Tell::Turn { check: false, .. }]));
+}
+
+#[test]
 fn a_yes_that_comes_late_or_may_be_incomplete_sends_nothing() {
-    for (after, check) in [(25.0, false), (40.0, false), (5.0, true)] {
+    for (after, check) in [(18.0, false), (30.0, false), (5.0, true)] {
         let mut room = asked(after);
         if check {
             // As if the voice had only just begun, so it could be the end of "No, don't say yes."
             room.talk.unclear = Some((0, 0));
         }
         let answers = answers(&mut room, "Yes.");
-        if after == 25.0 {
+        if after == 18.0 {
             assert_eq!(answers, [Tell::Checked { send: true }]);
         } else {
             assert!(matches!(answers[..], [Tell::Turn { check: told, .. }] if told == check), "{after}: {answers:?}");

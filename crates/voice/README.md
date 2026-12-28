@@ -73,7 +73,8 @@ speaks like that recording of its own. No voice is copied from a person.
   word or two alone stays without effect.
 - What the user began to say in that time is never sent by itself, because the canceller can have taken away a "don't". It
   stands in the bar, with "Send" and "Change". The voice reads it back once and asks whether to send it. "Yes, send it" or
-  "no" answers that question for half a minute, unless something else is said in between. An approval is never given by voice. When it isn't clear when they began, the
+  "no" answers that question for 20 seconds, unless something else is said in between. Words of more than 300 letters aren't
+  read back, so only the screen can send them. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
 
 ## When something doesn't answer

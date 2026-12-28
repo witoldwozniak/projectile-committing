@@ -290,6 +290,11 @@ impl Talk {
     /// Reads the user's words back to them, and asks whether to send them.
     fn ask_about(&mut self, words: String) {
         let known = language::of(&words).map_or_else(|| self.fallback(), str::to_owned);
+        if words.chars().count() > self.policy.longest_read_back {
+            let (language, text) = phrases::too_long(&known);
+            self.push(Kind::Aside, text, language.into(), None, 0);
+            return;
+        }
         let (language, back, question) = phrases::check(&known, &words);
         self.push(Kind::Words, back, language.into(), None, 0);
         self.push(Kind::Question, question, language.into(), None, 1);

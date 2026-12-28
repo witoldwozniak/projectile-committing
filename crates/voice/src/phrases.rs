@@ -12,6 +12,7 @@ struct Phrases {
     on_screen: String,
     more: String,
     check: String,
+    too_long: String,
     send: String,
     not_sent: String,
     /// All that counts as an answer to "Should I send it?". Whatever else is said is a message of its own.
@@ -42,6 +43,11 @@ pub fn on_screen(language: &str) -> (&'static str, String) {
 pub fn check(language: &str, words: &str) -> (&'static str, String, String) {
     let (language, phrases) = phrases(language);
     (language, phrases.check.replace("{}", words), phrases.send.clone())
+}
+
+pub fn too_long(language: &str) -> (&'static str, String) {
+    let (language, phrases) = phrases(language);
+    (language, phrases.too_long.clone())
 }
 
 pub fn not_sent(language: &str) -> (&'static str, String) {
