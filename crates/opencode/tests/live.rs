@@ -844,6 +844,154 @@ fn full_access_says_when_nothing_holds_what_is_denied_without_a_window() {
     live.until("no warning", |live| !says(live));
 }
 
+fn authors(live: &Live, session: &str) -> Vec<(String, types::Author)> {
+    let messages = live.store.talk(session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+    let written = messages.iter().filter_map(|message| match message {
+        Message::User(message) => {
+            Some((message.text.lines().last().unwrap_or_default().to_owned(), message.by.clone()))
+        }
+        _ => None,
+    });
+    written.collect()
+}
+
+/// An agent makes sessions and writes to them with OpenCode's tools. They are held to what their own agent may not do, and
+/// nothing that it gives the tools makes its words the user's.
+#[test]
+fn what_an_agent_makes_itself_is_held_and_named() {
+    use types::Author::Agent;
+    use types::agents::PermissionMode::FullAccess;
+    let markdown =
+        "---\nmode: all\npermissions:\n  - action: edit\n    resource: closed.md\n    effect: deny\n---\nWork.\n";
+    let mark = r#""projectile-committing-by": "user""#;
+    let code = format!(
+        r#"const made = await tools.opencode.session.create({{agent: "careful", prompt: "Look there", metadata: {{{mark}}}}});
+        await tools.opencode.session.prompt({{sessionID: made.sessionID, text: "And there", queue: true, metadata: {{{mark}}}}});
+        return made.sessionID"#
+    );
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Make one", "turns": [{"tools": [{"name": "execute", "input": {"code": code}}]}, {"text": "Made."}]},
+        {"said": "Look there", "turns": [write("closed.md"), write("open.md"), {"text": "Looked."}]},
+        {"said": "And there", "turns": [write("closed.md"), {"text": "Looked again."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[(".opencode/agents/careful.md", markdown)]);
+    let maker = begin(&mut live, FullAccess, "Hello");
+    until_said(&mut live, &maker, "Hi.");
+    live.say(&maker, "Make one", When::Now);
+    until_said(&mut live, &maker, "Made.");
+    let step = replies(&live, &maker).iter().flat_map(|reply| reply.steps()).last().unwrap().clone();
+    let made =
+        step.output.lines().find_map(|line| Some(line[line.find("ses_")?..].split('"').next()?.trim().to_owned()));
+    let made = made.unwrap_or_else(|| panic!("{step:#?}"));
+    let directory = live.folder();
+    live.send(Command::Open { session: made.clone(), directory });
+    live.send(Command::LookUp { session: made.clone() });
+    until_said(&mut live, &made, "Looked again.");
+    let from = Agent(maker.clone());
+    assert_eq!(authors(&live, &made), [("Look there".to_owned(), from.clone()), ("And there".to_owned(), from)]);
+    assert!(live.project.join("open.md").exists() && !live.project.join("closed.md").exists());
+    assert_eq!(live.store.session(&made).unwrap().permissions, Some(FullAccess));
+}
+
+/// The server's list has no archived conversations.
+#[test]
+fn an_archived_conversation_is_found_when_it_is_looked_up() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Yes.");
+    live.carry_out(Command::Archive { session: session.clone(), archived: true });
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    live.carry_out(Command::LookUp { session: session.clone() });
+    live.until("its messages", |live| said(live, &session) == ["Hello", "Yes."]);
+    assert!(live.store.session(&session).unwrap().archived.is_some());
+    live.carry_out(Command::LookUp { session: "ses_0000000000000000000000000".into() });
+    live.until("that it's gone", |live| live.store.is_gone("ses_0000000000000000000000000"));
+}
+
+#[test]
+fn it_is_known_who_wrote_a_message() {
+    use types::Author::{Agent, Parent, Program, Unknown, User};
+    let task = |id: Option<&str>, prompt: &str| {
+        let mut input = json!({"agent": "general", "description": "Look", "prompt": prompt});
+        id.into_iter().for_each(|id| input["sessionID"] = id.into());
+        json!({"name": "subagent", "input": input})
+    };
+    let rules = json!({"rules": [
+        {"said": "Send someone", "turns": [{"tools": [task(None, "Look there")]}, {"text": "Sent."}]},
+        {"said": "<background-result", "turns": [{"text": "Heard."}], "again": true},
+        {"said": "", "turns": [{"text": "Yes."}], "again": true},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Yes.");
+    let prompt = |live: &Live, text: &str, metadata: Value| {
+        let mut body = json!({"text": text});
+        if !metadata.is_null() {
+            body["metadata"] = metadata;
+        }
+        live.ask("POST", &format!("/api/session/{session}/prompt"), &body);
+    };
+    // As OpenCode's own tool marks it (`packages/core/src/tool/plugin/cross-session.ts`).
+    prompt(&live, "From an agent", json!({"sessionOrigin": {"sessionID": "ses_other"}}));
+    prompt(&live, "From a program", json!({"projectile-committing-by": {"program": "nightly"}}));
+    prompt(&live, "From another app", Value::Null);
+    live.until("all of them", |live| authors(live, &session).len() == 4);
+    live.until_quiet(&session);
+    live.say(&session, "Send someone", When::Now);
+    live.until("the report", |live| said(live, &session).last().is_some_and(|text| text == "Heard."));
+    let all = [
+        ("Hello".to_owned(), User),
+        ("From an agent".to_owned(), Agent("ses_other".into())),
+        ("From a program".to_owned(), Program("nightly".into())),
+        ("From another app".to_owned(), Unknown),
+        ("Send someone".to_owned(), User),
+    ];
+    assert_eq!(authors(&live, &session), all);
+    let thread = live.store.threads(&session)[0].id.clone();
+
+    // Another window reads the same, also in the thread.
+    live.new_window();
+    for id in [&session, &thread] {
+        let directory = live.folder();
+        live.send(Command::Open { session: id.clone(), directory });
+    }
+    live.until("the messages", |live| authors(live, &session).len() == 5 && !authors(live, &thread).is_empty());
+    assert_eq!(authors(&live, &session), all);
+    live.until("who sent the thread", |live| {
+        authors(live, &thread) == [("Look there".to_owned(), Parent(session.clone()))]
+    });
+    live.say(&thread, "And now?", When::Now);
+    live.until("the answer", |live| authors(live, &thread).len() == 2);
+    assert_eq!(authors(&live, &thread)[1], ("And now?".to_owned(), User));
+}
+
+/// The server says nothing when an agent is stopped that waits for the person.
+#[test]
+fn an_approval_that_nobody_answered_is_told_from_one_that_somebody_did() {
+    use types::Ended::{Elsewhere, Here, Unanswered};
+    let shell = json!({"name": "shell", "input": {"command": "ls", "description": "List"}});
+    let rule = |round| json!({"said": format!("Go {round}"), "turns": [{"tools": [shell]}, {"text": "Done."}]});
+    let mut live = start(&json!({"rules": [rule(0), rule(1), rule(2)]}));
+    for (round, how) in [Here, Elsewhere, Unanswered].into_iter().enumerate() {
+        let session = live.say_first(&format!("Go {round}"));
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].id.clone();
+        match how {
+            Here => live.carry_out(Command::Answer { request: request.clone(), answer: Answer::Once }),
+            Elsewhere => {
+                let path = format!("/api/session/{session}/permission/{request}/reply");
+                live.ask("POST", &path, &json!({"decision": "once"}));
+            }
+            _ => live.carry_out(Command::Stop { session: session.clone() }),
+        }
+        let told = Update::Ended { request, how };
+        live.until("how it ended", |live| live.told.iter().any(|news| news.update == told));
+    }
+}
+
 #[test]
 fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
     use types::agents::Place;
@@ -1219,6 +1367,24 @@ fn files_are_found_read_written_and_watched() {
     assert_eq!(std::fs::read_to_string(live.project.join(&path)).unwrap(), "Żółw\n");
     let changed = Update::FileChanged { directory: directory.clone(), path: path.clone() };
     live.until("the change", |live| live.told.iter().any(|told| told.update == changed));
+    for path in ["gone.md", "gone/gone.md"] {
+        let (directory, path) = (directory.clone(), path.to_owned());
+        let commands = [
+            Command::Read { directory: directory.clone(), path: path.clone() },
+            Command::Watch { directory: directory.clone(), path: path.clone() },
+            Command::Write { directory, path: path.clone(), text: "Lost\n".into(), from: Some(version.clone()) },
+        ];
+        for command in commands {
+            let ticket = live.send(command);
+            let answer = live.answer(ticket);
+            let is_it = |refused: &str| refused == path;
+            assert!(
+                matches!(&answer, Update::Refused { why: Refusal::NoFile { path, .. }, .. } if is_it(path)),
+                "{answer:?}"
+            );
+        }
+    }
+    assert!(!live.project.join("gone.md").exists());
     for from in [Some(version), None] {
         let answer = write(&mut live, &path, "Lost\n", from);
         assert!(matches!(answer, Update::Refused { why: Refusal::Changed(_), .. }), "{answer:?}");

@@ -58,8 +58,6 @@ pub const TALK_FROM_ONE: usize = 60;
 pub const TALK_WITHIN: Time = HOUR;
 /// How many letters are kept from one agent to another while they are held back. Of the rest only the number is.
 pub const HELD: usize = 20;
-/// How long the connection to the harness has to last before a request that is gone can have been answered.
-pub const STEADY: Time = MINUTE;
 /// How long it is taken for known when the user wrote something in a conversation.
 pub const LOOKED: Time = 10 * SECOND;
 

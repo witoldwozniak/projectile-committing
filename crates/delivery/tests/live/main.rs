@@ -288,6 +288,24 @@ fn each_thing_that_is_done_with_a_message_reaches_the_right_agent_once_without_a
     assert_eq!(team.last_answer(&a), "Then both.", "the last two didn't start it");
 }
 
+/// It isn't on OpenCode's list of conversations, so it is looked up.
+#[test]
+fn a_letter_to_an_archived_conversation_says_what_it_is_about() {
+    let mut team = Team::start(json!([
+        { "said": "First words", "turns": [{ "text": "Yes." }] },
+        { "said": "reacted with 👍 to the user's message msg_first, which says:\n> First words", "turns": [{ "text": "Seen." }] },
+    ]));
+    let session = team.say("msg_first", "First words");
+    team.live.send(Command::Archive { session: session.clone(), archived: true });
+    let archived = |team: &Team| team.ask(&format!("/api/session/{session}"))["time"]["archived"].is_number();
+    until("the archive", || archived(&team));
+    let _delivery = team.deliver();
+    let reaction = Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji: "👍".into() });
+    let letter = team.id(&team.save(reaction));
+    until("the answer", || team.last_answer(&session) == "Seen.");
+    assert_eq!(team.letters(&session), [letter]);
+}
+
 /// The program is killed again and again, at moments that nobody chose, while the user reacts. The tracker goes down with
 /// it each time.
 #[test]

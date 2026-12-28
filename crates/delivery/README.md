@@ -45,6 +45,8 @@ A letter is a record of the tracker that an agent has to be told of.
 A kill between any two of these leads to the same letter being sent again. Letters to one session go one after the other,
 those to others don't wait for them. One without an answer is sent until there is one. One that is refused five times is
 given up. That is always said, whatever the settings are: to every window for a day, in the timeline and on standard error.
+A letter about a message waits until that can be looked up: for the list of conversations, and for one that isn't on it,
+such as an archived one, up to 20 seconds each. Then it goes without the message's text.
 One that has had no clear answer for ten minutes is among the `problems` in every window until it has one.
 
 When the tracker has another `history`, an older file took the place of its records. Then none of them is news, and only
@@ -63,10 +65,10 @@ At most 20 letters within an hour may start an agent between the same two conver
 (`policy.rs`). Anything from the user in one of the conversations starts the count again: a message, an answer, or
 something done with a message. That is in `delivery.json` too, so a restart doesn't forget it.
 
-- In a thread, which an agent started, a written message doesn't count, because it comes from that agent and can't be told
-  from the user's. So the user may be asked although they wrote there.
-- OpenCode only says that a request is gone. That counts as an answer when the agent goes on afterwards, not when its run
-  was stopped, and not in the first minute of a connection, when it may have gone at any time before.
+- The harness says who wrote a message. One without a name counts too, because the user may have written it in another app.
+  In a thread it doesn't: there it can come from the agent that started the thread.
+- A request that only goes away, because its run was stopped or while nobody listened, is no answer.
+- Nothing is decided before the harness told of its conversations, because what the user did there isn't known until then.
 
 Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
 `choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and

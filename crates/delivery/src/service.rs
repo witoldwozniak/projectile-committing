@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::Serialize;
+use types::Author as By;
 use types::tracker::{
     Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
     Update as Written,
 };
 use types::{
-    Agents, BankedReset, Command, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step, StepState,
-    Store, Ticket, Time, Update, UsedUp, Versions, Waits,
+    Agents, BankedReset, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
+    StepState, Store, Ticket, Time, Update, UsedUp, Versions, Waits,
 };
 
 use crate::awake::Awake;
@@ -99,20 +100,20 @@ struct Look {
 /// A record at one revision.
 type Key = (String, u64);
 
+/// Whether the harness told of a conversation.
+enum Found {
+    Yes,
+    /// It may still do it.
+    Soon,
+    No,
+}
+
 /// What may be worth telling once it has lasted for a moment.
 #[derive(Clone, PartialEq, Eq)]
 enum Maybe {
     Request(String),
-    Run {
-        session: String,
-        idle: Time,
-    },
+    Run { session: String, idle: Time },
     Halted(String),
-    /// A request of this session was answered then, unless it only went away.
-    Answer {
-        session: String,
-        at: Time,
-    },
 }
 
 #[derive(Default)]
@@ -154,14 +155,14 @@ pub struct Service {
     out_of_reach: Option<(Time, String)>,
     /// The harness is there.
     connected: bool,
-    /// Since when, by the steady clock.
-    since: Option<Time>,
     /// It told of all conversations at least once.
     listed: bool,
     /// When it was connected for the first time, by the steady clock. That list is waited for from then on.
     first: Option<Time>,
     /// It should be here by now.
     list_is_late: bool,
+    /// When the harness was asked for a conversation that isn't on that list, such as an archived one.
+    looked_up: HashMap<String, Time>,
     letters: HashMap<Key, Letter>,
     /// How many times a letter was sent in vain, and how many times of these it was refused.
     tries: HashMap<Key, (u32, u32)>,
@@ -229,7 +230,7 @@ impl Service {
             listed: false,
             first: None,
             list_is_late: false,
-            since: None,
+            looked_up: HashMap::new(),
             letters: HashMap::new(),
             tries: HashMap::new(),
             looks: HashMap::new(),
@@ -321,7 +322,7 @@ impl Service {
         self.rest();
         self.look_for_news(now);
         self.play(now);
-        self.forget_old();
+        self.forget_old(now);
         self.keep();
         self.say_problems();
     }
@@ -348,6 +349,7 @@ impl Service {
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
         due.extend(self.list_comes_until().filter(|until| *until > now));
+        due.extend(self.looked_up.values().map(|at| at + policy::LOOK).filter(|until| *until > now));
         due.extend(self.out_of_reach.as_ref().map(|(since, _)| since + policy::OUT_OF_REACH));
         due.extend(self.unclear().map(|at| steady(at + policy::UNCLEAR)).filter(|at| *at > now));
         due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
@@ -428,8 +430,10 @@ impl Service {
     }
 
     /// Lets go of what nobody needs any more.
-    fn forget_old(&mut self) {
+    fn forget_old(&mut self, now: Time) {
         let wall = self.wall;
+        // One that couldn't be found may be there another time.
+        self.looked_up.retain(|_, at| now - *at < policy::UNCLEAR);
         let known = self.known();
         known.lost.retain(|lost| wall - lost.at < policy::LOST);
         known.talks.retain(|talk| wall - talk.at < policy::TALK_WITHIN);
@@ -672,16 +676,35 @@ impl Service {
                 continue;
             }
             let untried = !self.letters.contains_key(&key(record));
-            match letters::about(record).cloned() {
-                Some(on) if self.store.session(&on.session).is_some() => {
+            let on = letters::about(record).cloned();
+            match on.map(|on| (self.is_there(&on.session, now), on)) {
+                Some((Found::Yes, on)) => {
                     self.letters.insert(key(record), Letter::Looks);
                     self.look(&on.session, Why::Letter(key(record)), now);
                 }
-                // The list of conversations is still on its way, and without it the message can't be looked up.
-                Some(_) if untried && self.list_comes_until().is_some_and(|until| now < until) => {}
+                // Without the conversation the message can't be looked up.
+                Some((Found::Soon, _)) if untried => {}
                 _ => self.send(&waiting, to, None, now),
             }
         }
+    }
+
+    /// Whether the harness told of `session`. One that isn't on its list is asked for once.
+    fn is_there(&mut self, session: &str, now: Time) -> Found {
+        if self.store.session(session).is_some() {
+            return Found::Yes;
+        }
+        let until = match (self.list_comes_until(), self.looked_up.get(session)) {
+            (Some(until), _) => until,
+            _ if self.store.is_gone(session) => return Found::No,
+            (None, Some(at)) => at + policy::LOOK,
+            (None, None) => {
+                self.outside.agents.send(Command::LookUp { session: session.to_owned() });
+                self.looked_up.insert(session.to_owned(), now);
+                now + policy::LOOK
+            }
+        };
+        if now < until { Found::Soon } else { Found::No }
     }
 
     /// Until when the first list of conversations is waited for. `None` when it is here.
@@ -736,12 +759,17 @@ impl Service {
         let mut unknown = false;
         for session in sessions {
             let looked = self.asked_for_user.get(session).is_some_and(|at| held.is_some() || now - at < policy::LOOKED);
-            // What is written to a thread comes from the agent that started it, and looks like the user's words.
-            let thread = self.store.family.parent(session).is_some();
-            if looked || thread || self.store.session(session).is_none() {
+            if looked {
                 continue;
             }
-            unknown = true;
+            match self.is_there(session, now) {
+                Found::No => continue,
+                Found::Soon => {
+                    unknown = true;
+                    continue;
+                }
+                Found::Yes => unknown = true,
+            }
             if !self.looks.get(session).is_some_and(|look| look.whys.contains(&Why::User)) {
                 self.look(session, Why::User, now);
             }
@@ -957,8 +985,8 @@ impl Service {
         let last = match why {
             Refusal::Unsure(_) => false,
             Refusal::NotSupported(_) => true,
-            // Only a rewind can overwrite files.
-            Refusal::Failed(_) | Refusal::Changed(_) | Refusal::Overwrites { .. } => {
+            // The last two are never about a letter.
+            Refusal::Failed(_) | Refusal::Changed(_) | Refusal::NoFile { .. } | Refusal::Overwrites { .. } => {
                 *refusals += 1;
                 *refusals >= policy::TRIES
             }
@@ -1095,8 +1123,11 @@ impl Service {
                 Why::Run(idle) => self.tell_run(session, *idle, now),
                 Why::User => {
                     let messages = self.store.talk(session).map_or(&[][..], |talk| &talk.messages);
+                    // Without a name it may be the user in another app. In a thread it can also be the agent that started it.
+                    let thread = self.store.family.parent(session).is_some();
+                    let users = |by: &By| *by == By::User || (*by == By::Unknown && !thread);
                     let written = messages.iter().rev().find_map(|message| match message {
-                        Message::User(message) => message.created,
+                        Message::User(message) if users(&message.by) => message.created,
                         _ => None,
                     });
                     if let Some(at) = written {
@@ -1146,14 +1177,11 @@ impl Service {
                 }
                 return;
             }
-            // An answer is something from the user. Whether it was one is seen in a moment.
-            Update::Answered(request) => {
-                // Requests that went while nobody listened are told of after a new connection.
-                let lasts = self.since.is_some_and(|since| now - since >= policy::STEADY);
-                if let Some(session) = self.store.request(request).and_then(|request| request.session.clone())
-                    && lasts
-                {
-                    self.maybe(Maybe::Answer { session, at: self.wall }, now + policy::SETTLE);
+            // An answer is something from the user. A request that only went away isn't.
+            Update::Ended { request, how: Ended::Here | Ended::Elsewhere } => {
+                let session = self.store.request(request).and_then(|request| request.session.clone());
+                if let Some(session) = session {
+                    self.acts(&session, self.wall);
                 }
             }
             _ => {}
@@ -1162,7 +1190,6 @@ impl Service {
         match update {
             Update::Connected => {
                 self.connected = true;
-                self.since = Some(now);
                 self.first.get_or_insert(now);
                 self.problem("harness", None);
                 self.say_go_on();
@@ -1267,14 +1294,6 @@ impl Service {
                 Maybe::Request(request) => self.tell_request(&request, now),
                 Maybe::Run { session, idle } => self.run_ended(&session, idle, now),
                 Maybe::Halted(session) => self.tell_halted(&session, now),
-                Maybe::Answer { session, at } => {
-                    // With an answer the agent goes on. A request also goes when its run is stopped, by another agent too.
-                    let info = self.store.session(&session);
-                    let stopped = info.is_none_or(|info| info.outcome == Some(Outcome::Stopped));
-                    if self.store.works(&session) || !stopped {
-                        self.acts(&session, at);
-                    }
-                }
             }
         }
         // Up to here the user knows of all runs, so after a restart they aren't told again. One that is still looked at

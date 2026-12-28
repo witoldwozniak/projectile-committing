@@ -585,3 +585,32 @@ fn a_connection_that_breaks_again_and_again_does_not_hold_letters_back_in_silenc
     let words = "One message to an agent waits, because OpenCode hasn't told yet which conversations there are.";
     assert!(said.iter().any(|problem| problem == words), "{said:?}");
 }
+
+#[test]
+fn a_conversation_that_is_not_on_the_list_is_looked_up_before_a_letter_about_it_goes() {
+    // It is archived, or it is gone, or nobody says anything.
+    for told in ["archived", "gone", "nothing"] {
+        let mut world = World::new(Settings::default());
+        world.looks_up();
+        world.record(reaction(1, "ses_far", "👍"));
+        world.record(reaction(2, "ses_far", "🎉"));
+        let sent = world.sent();
+        let asks: Vec<_> = sent.iter().map(|(_, command)| command.clone()).collect();
+        assert_eq!(asks, [Command::LookUp { session: "ses_far".into() }], "once, and no letter yet");
+        match told {
+            "archived" => {
+                world.agents(vec![Update::Session(Box::new(session("ses_far")))]);
+                world.messages("ses_far", vec![said("msg_1", "Light the lamp")]);
+            }
+            "gone" => world.agents(vec![Update::Gone("ses_far".into())]),
+            _ => {
+                world.pass(19_000);
+                assert_eq!(world.sent(), []);
+                world.pass(1000);
+            }
+        }
+        let first = letters(world.sent());
+        assert_eq!(first.len(), 1, "{told}");
+        assert_eq!(first[0].text.contains("> Light the lamp"), told == "archived", "{told}: {first:?}");
+    }
+}
