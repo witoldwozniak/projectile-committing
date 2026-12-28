@@ -241,6 +241,12 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     with_layers(s, side)
 }
 
+/// Whether one of those is there, so that something of the window can be behind it.
+pub fn covers<H: ProjectsHost>(s: &H) -> bool {
+    let state = s.projects();
+    state.finder.is_some() || state.menu.is_some() || !state.notes.is_empty()
+}
+
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     let over = [menu::view(s), finder::view(s), notes::view(s)];
@@ -367,8 +373,8 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
     // What is behind the palette or a menu doesn't move.
-    let covered = s.projects().finder.is_some() || s.projects().menu.is_some();
-    if covered && !ev.is_command('k') && !ev.is_command('f') {
+    let open = s.projects().finder.is_some() || s.projects().menu.is_some();
+    if open && !ev.is_command('k') && !ev.is_command('f') {
         return false;
     }
     if ev.is_command('k') {
