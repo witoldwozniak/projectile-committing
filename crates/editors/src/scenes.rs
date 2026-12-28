@@ -15,6 +15,9 @@ impl EditorsHost for Window {
     fn editors_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn waker(&self) -> types::agents::Waker {
+        std::sync::Arc::new(|| ())
+    }
 }
 
 const FOLDER: &str = "/work/lighthouse";
