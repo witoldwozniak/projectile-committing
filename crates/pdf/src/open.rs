@@ -17,18 +17,25 @@ const SPOTS: usize = 200;
 
 /// A file to draw.
 pub struct File<'a> {
-    /// Nothing else on screen has this key.
+    /// Where it is on screen. Files of other conversations and projects may have the same key.
     pub key: &'a str,
     pub session: &'a str,
+    /// The folder that `path` is in.
+    pub folder: &'a str,
     pub path: &'a str,
     pub bytes: &'a [u8],
-    /// Another one for each content of the file.
+    /// Another one for each content of the file while it is open, and from the beginning when it is opened again.
     pub version: u64,
+    /// The harness's name for this content.
+    pub from: &'a str,
 }
+
+/// Which content of a file it is.
+type Version = (u64, String);
 
 struct Open {
     key: String,
-    version: u64,
+    version: Version,
     pdf: Pdf,
 }
 
@@ -38,7 +45,7 @@ struct Wanted {
     session: String,
     path: String,
     bytes: Vec<u8>,
-    version: u64,
+    version: Version,
 }
 
 /// Keeps the PDFs that are on screen, and for a while some that were.
@@ -49,6 +56,12 @@ pub struct Pdfs {
     spots: HashMap<String, Spot>,
     // What `draw` found. It can only look at the window, so `poll` does the rest.
     wanted: RefCell<Vec<Wanted>>,
+    /// What other programs read of closed ones.
+    #[cfg(not(target_arch = "wasm32"))]
+    copies: Vec<crate::reader::elsewhere::Copy>,
+    /// What earlier windows left was looked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    cleaned: bool,
 }
 
 impl Pdfs {
@@ -70,8 +83,24 @@ impl Pdfs {
         self.wanted.borrow().is_empty()
     }
 
+    /// Removes what other programs read of the documents. The window closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn quit(&mut self) {
+        self.copies.clear();
+        self.open.iter_mut().for_each(|open| drop(open.pdf.take_copies()));
+    }
+
     /// Runs before each frame. Returns whether something changed that is drawn.
     pub fn poll(&mut self, waker: &Waker, tx: &mut Tx) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !std::mem::replace(&mut self.cleaned, true) {
+            // Nobody waits for it, and the next window tries again.
+            std::thread::spawn(|| {
+                if let Err(problem) = crate::reader::elsewhere::clean(&std::env::temp_dir()) {
+                    eprintln!("Old copies of PDFs weren't looked for: {problem}");
+                }
+            });
+        }
         let mut changed = false;
         for Wanted { key, session, path, bytes, version } in self.wanted.take() {
             let before = self.open.iter().position(|open| open.key == key).map(|at| self.open.remove(at).pdf);
@@ -99,7 +128,10 @@ impl Pdfs {
         if self.spots.len() > SPOTS {
             self.spots.clear();
         }
-        for closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        for mut closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.copies.extend(closed.pdf.take_copies());
             self.spots.extend(closed.pdf.spot().map(|spot| (closed.key, spot)));
         }
         let next = self.open.iter().filter_map(|open| open.pdf.unseen()).max();
@@ -107,15 +139,24 @@ impl Pdfs {
     }
 }
 
+/// The key of a document. The numbers of tabs and versions begin anew in every conversation and for every file, and a
+/// document stays here for a while after it was closed, so only all of this together says which one it is.
+pub fn key_of(key: &str, session: &str, folder: &str, path: &str) -> String {
+    format!("{key} in {session}: {folder}/{path}")
+}
+
 /// Draws a file, and opens it when it isn't open in this version. The one before stays on screen until then.
 pub fn draw<H: PdfHost>(s: &H, pdfs: &Pdfs, file: File, waker: &Waker) -> El {
-    let File { key, session, path, bytes, version } = file;
-    let here = pdfs.open.iter().any(|open| open.key == key && open.version == version);
+    let File { key, session, folder, path, bytes, version, from } = file;
+    let key = &key_of(key, session, folder, path);
+    let is_it = |(number, name): &Version| *number == version && name == from;
+    let here = pdfs.open.iter().any(|open| open.key == *key && is_it(&open.version));
     let mut wanted = pdfs.wanted.borrow_mut();
-    if !here && !wanted.iter().any(|wanted| wanted.key == key && wanted.version == version) {
+    if !here && !wanted.iter().any(|wanted| wanted.key == *key && is_it(&wanted.version)) {
         // A version that nobody opened yet is old already.
-        wanted.retain(|wanted| wanted.key != key);
+        wanted.retain(|wanted| wanted.key != *key);
         let [key, session, path] = [key, session, path].map(str::to_owned);
+        let version = (version, from.to_owned());
         wanted.push(Wanted { key, session, path, bytes: bytes.to_owned(), version });
         waker();
     }

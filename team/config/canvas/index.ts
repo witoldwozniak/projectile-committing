@@ -4,6 +4,8 @@
 // in typing.ts.
 
 import type { Plugin } from "@opencode/plugin"
+import type { Rule } from "../setups/denied.ts"
+import { beside } from "./beside.ts"
 import { inside } from "./files.ts"
 import { type Canvas, close, describe, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
@@ -29,6 +31,7 @@ const RPC = {
 			output: layout,
 			errors: refused,
 		},
+		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
 		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
@@ -67,7 +70,7 @@ const plugin: Plugin.Plugin = {
 
 		// A caller hears why it was refused. Anything else is a defect here, and OpenCode logs it.
 		type Failures = { error: (type: "refused", message: string, data: object) => unknown }
-		const told = async (work: Promise<Canvas>, { error }: Failures): Promise<any> => {
+		const told = async (work: Promise<object>, { error }: Failures): Promise<any> => {
 			try {
 				return await work
 			} catch (problem) {
@@ -96,6 +99,17 @@ const plugin: Plugin.Plugin = {
 			resize: (input, failures) => {
 				const { session, ratio } = input as { session: string; ratio: number }
 				return told(store.change(session, (canvas) => resize(canvas, ratio)), failures)
+			},
+			beside: (input, failures) => {
+				const { path } = input as { path: string }
+				const rules = async () => {
+					const agents = (await ctx.agent.list()) as unknown as { data: { permissions: Rule[] }[] }
+					return agents.data.map((agent) => agent.permissions)
+				}
+				return told(
+					beside(directory, path, rules).then((content) => ({ data: Buffer.from(content).toString("base64") })),
+					failures,
+				)
 			},
 			typing: (input, failures) => {
 				const { session, path, until } = input as { session: string; path: string; until: number }

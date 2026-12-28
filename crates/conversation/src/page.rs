@@ -80,8 +80,6 @@ impl Marks {
 pub(crate) struct Source<'a> {
     pub store: &'a Store,
     pub session: &'a str,
-    /// The messages of the thread that this app sent for the user.
-    pub sent: &'a HashSet<String>,
 }
 
 impl Source<'_> {
@@ -89,10 +87,14 @@ impl Source<'_> {
     /// what the user sends there from another program, as the same kind of message.
     pub fn author(&self, message: &Message) -> Option<Author> {
         match message {
-            Message::User(message) => match self.store.family.parent(self.session) {
-                None => Some(Author::User),
-                Some(_) if message.created.is_none() || self.sent.contains(&message.id) => Some(Author::User),
-                Some(parent) => {
+            Message::User(message) => match (&message.by, self.store.family.parent(self.session)) {
+                (types::Author::User, _) => Some(Author::User),
+                (types::Author::Parent(session) | types::Author::Agent(session), _) => {
+                    Some(Author::Agent(session.clone()))
+                }
+                (types::Author::Program(name), _) => Some(Author::Program(name.clone())),
+                (types::Author::Unknown, None) => Some(Author::User),
+                (types::Author::Unknown, Some(parent)) => {
                     // The first one started the thread.
                     let talk = self.store.talk(self.session).filter(|talk| !talk.older)?;
                     let first = talk.messages.first().is_some_and(|first| first.id() == message.id);
