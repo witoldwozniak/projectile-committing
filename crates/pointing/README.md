@@ -7,7 +7,7 @@ goes to an agent before the user sends it.
 
 | File | What it does |
 |---|---|
-| `lib.rs` | `State`, `PointingHost`, and what the window calls: `poll`, `view`, `forget`. `take_in` takes a recording from any source |
+| `lib.rs` | `State`, `PointingHost`, and what the window calls: `connect`, `poll`, `view`, `forget`. `take_in` takes a recording from any source |
 | `pointed.rs` | A recording, whoever made it: words, marks, pictures, and what the picture shows |
 | `shown.rs` | The record of what the display showed, where and when. The display writes it (`crates/display/src/shown.rs`) |
 | `place.rs` | From a mark and the record to a place, or to why there is none |
@@ -71,17 +71,21 @@ out and counted.
 - Two windows of this app both offer a capture.
 - When Hex sends the capture to an agent itself after the card came up, the card says so only once Hex has written it down.
 - At most 4 pictures and 40 marks of a capture are taken. The message says when there were more.
+- Menus of the desktop and small explanations beside the pointer aren't known to lie over the display. What the window draws
+  itself over it is.
+- In a file that another part draws, such as a PDF or a document, a mark names the file and not the page.
 - A web page or a terminal scrolls without the display knowing, so a mark on one names only the page or the terminal.
 - The phone has none of this.
 
 ## The captures for the scenes
 
 `captures/` has two packages with invented content. The picture in the first is the scene `display/split`, with red ink
-added by hand, and the second puts it onto an empty desktop. `src/scenes.rs` has the rows that the display would have written
+drawn by a script, and the second puts it onto an empty desktop. `src/scenes.rs` has the rows that the display would have written
 down for it.
 
 ```sh
 cargo run -p gallery -- pointing/window
 cargo run -p gallery -- pointing/screen
 cargo test -p pointing
+cargo test -p pointing --features live --test live   # with a real server: needs bun, and `bun install` in team/
 ```
