@@ -29,7 +29,7 @@ impl ConversationHost for Window {
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 15] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 17] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -43,6 +43,8 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 15] = [
     ("conversation/menu", "The bar over a message and all that can be done", (760.0, 640.0), menu),
     ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
     ("conversation/failed", "What failed on the way, broke off, or leads somewhere else", (760.0, 640.0), failed),
+    ("conversation/leads", "Where a link leads, before it opens", (360.0, 560.0), leads),
+    ("conversation/meanwhile", "The user writes while a step runs", (760.0, 320.0), meanwhile),
     ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
 ];
@@ -230,6 +232,24 @@ fn failed(look: Look) -> Window {
         Message::Notice(ended),
     ];
     with(look, messages, Vec::new())
+}
+
+/// The address is long, names another host before its own, and has a letter that only looks like a Latin one.
+fn leads(look: Look) -> Window {
+    let address = format!("https://harbor.example@b\u{430}nk.example/{}", "sign-in/".repeat(300));
+    let messages = vec![user("m01", 1, "Where do I pay?"), reply("m02", 1, 9, vec![text("At the harbor.")])];
+    let mut s = with(look, messages, Vec::new());
+    s.part.room_mut(ROOM).leads_to = Some(address);
+    s
+}
+
+fn meanwhile(look: Look) -> Window {
+    let runs = step("c1", "shell", "Run the tests", StepState::Running);
+    let mut s = with(look, vec![user("m01", 1, "Is it tested?")], Vec::new());
+    write_on(&mut s, "m02", vec![does(runs)]);
+    let wrote = Box::new(user("m03", 3, "Mind the wind."));
+    s.hear(Update::Message { session: ROOM.into(), message: wrote });
+    s
 }
 
 fn phone(look: Look) -> Window {

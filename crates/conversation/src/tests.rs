@@ -331,6 +331,42 @@ fn a_message_in_the_middle_of_the_work_ends_the_turn_before_it() {
 }
 
 #[test]
+fn work_goes_on_when_the_user_writes_meanwhile() {
+    let message = |message| Update::Message { session: ROOM.into(), message: Box::new(message) };
+    let runs = |state| vec![Part::Step(Box::new(step("c", "bash", "Run the tests", state)))];
+    let messages = vec![
+        user("m1", 1, "Begin."),
+        unfinished(reply("m2", 1, 1, runs(StepState::Running))),
+        user("m3", 2, "Mind the wind."),
+    ];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.hear(Update::Works { session: ROOM.into(), works: true });
+    let mut drawn = open(s);
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Run the tests") && shown.contains("Mind the wind."), "{shown}");
+    for wrong in ["Worked for", "failed", "broke off", "Thinking"] {
+        assert!(!shown.contains(wrong), "{wrong}: {shown}");
+    }
+    // The reply ends, and the agent reads what the user wrote.
+    let done = message(reply("m2", 1, 1, runs(StepState::Done)));
+    drawn.update(|s, tx| tell(s, done, tx));
+    assert!(drawn.state.part.room(ROOM).draws("turn-m1"), "it folds, and doesn't just vanish");
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Worked for") && shown.contains("Thinking") && !shown.contains("failed"), "{shown}");
+    // What stands still when nothing works any more did break off.
+    drawn.update(|s, tx| {
+        tell(s, message(unfinished(reply("m2", 1, 1, runs(StepState::Running)))), tx);
+        tell(s, Update::Works { session: ROOM.into(), works: false }, tx);
+    });
+    run(&mut drawn, 60);
+    assert!(words(&mut drawn).contains("broke off"));
+}
+
+#[test]
 fn nothing_sticks_out_of_a_narrow_column() {
     for (name, make) in made() {
         let drawn = drawn_as(make(Look::dark()), (320.0, 900.0), draw);
@@ -560,6 +596,10 @@ fn a_reply_that_a_stop_overtakes_comes_back_until_the_agent_has_read_it() {
         let (session, message) = (ROOM.to_owned(), "msg_0".to_owned());
         let tx = &mut Tx::default();
         tell(&mut s, Update::Sent { session: session.clone(), message: message.clone() }, tx);
+        if answered {
+            let read = Box::new(user("msg_0", 16, "Which map?"));
+            tell(&mut s, Update::Message { session: session.clone(), message: read }, tx);
+        }
         let id = if answered { "msg_1" } else { "m12" };
         let answer = Box::new(reply(id, 16, 1, vec![text("The old one.")]));
         tell(&mut s, Update::Message { session: session.clone(), message: answer }, tx);
@@ -569,6 +609,23 @@ fn a_reply_that_a_stop_overtakes_comes_back_until_the_agent_has_read_it() {
     };
     assert_eq!(sent(false), "Which map?", "what the agent said was older");
     assert_eq!(sent(true), "");
+}
+
+#[test]
+fn a_queued_reply_comes_back_although_the_agent_goes_on_before_it_reads_it() {
+    let mut s = chat(Look::dark());
+    crate::actions::begin_reply(&mut s, &On::new(ROOM, "m08"));
+    crate::state::tests_reply(&mut s, ROOM, "Which map?");
+    crate::actions::send_reply(&mut s, ROOM, "m08", true);
+    let (session, message) = (ROOM.to_owned(), "msg_0".to_owned());
+    let tx = &mut Tx::default();
+    tell(&mut s, Update::Sent { session: session.clone(), message: message.clone() }, tx);
+    // The turn that runs has more to say, in a message with a later id.
+    let more = Box::new(reply("msg_1", 16, 1, vec![text("The old one is done.")]));
+    tell(&mut s, Update::Message { session: session.clone(), message: more }, tx);
+    let why = Refusal::Failed("it was stopped".into());
+    tell(&mut s, Update::NotSent { session, message, text: "Which map?".into(), why }, tx);
+    assert_eq!(draft(&s, "m08"), "Which map?");
 }
 
 #[test]
@@ -655,6 +712,53 @@ fn rewinding_says_how_much_goes() {
     assert!(shown.contains("6 messages go: everything after this one, in the main chat and in all reply"), "{shown}");
 }
 
+/// The third message waited while the agent said the fifth, so it stands after it.
+fn queued() -> Vec<Message> {
+    let says = |id: &str, minute, words: &str| reply(id, minute, 1, vec![text(words)]);
+    vec![
+        user("m1", 1, "Begin."),
+        says("m2", 1, "I began."),
+        says("m5", 2, "It is lit."),
+        user("m3", 3, "Then the harbor."),
+        says("m6", 4, "The harbor too."),
+    ]
+}
+
+#[test]
+fn going_back_to_a_message_that_waited_keeps_what_stands_before_it() {
+    let mut s = with(Look::dark(), queued(), Vec::new());
+    crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+    let mut drawn = open(s);
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("2 messages go: this one and everything after it. "), "{shown}");
+    let mut s = with(Look::dark(), queued(), Vec::new());
+    let known = s.store.session(ROOM).cloned().unwrap();
+    s.hear(Update::Session(Box::new(types::Session { rewound_to: Some("m3".into()), ..known })));
+    let shown = words(&mut open(s));
+    assert!(shown.contains("It is lit.") && !shown.contains("harbor"), "{shown}");
+    assert!(shown.contains("2 messages are hidden"), "{shown}");
+}
+
+#[test]
+fn places_decide_what_is_new_and_older() {
+    use crate::page::{is_after, is_older, place};
+    let mut s = with(Look::dark(), Vec::new(), Vec::new());
+    s.hear(Update::Messages { session: ROOM.into(), messages: queued(), older: true });
+    let talk = s.store.talk(ROOM).unwrap();
+    assert!(is_after(talk, "m3", "m5") && is_after(talk, "m6", "m3") && !is_after(talk, "m2", "m3"));
+    assert!(!is_older(talk, "m1") && is_older(talk, "m0") && !is_older(talk, "m7"));
+    assert_eq!(["m0", "m1", "m3", "m6", "m7"].map(|id| place(talk, id)), [0, 0, 3, 4, 5]);
+    // The answer to the message that waited is new, although the one before it has a later id than the message.
+    let page = Page::new(&source(&s, ROOM), Some("m6"), 0);
+    let news: Vec<&str> = page.rows.iter().filter(|row| row.news).map(|row| row.key.as_str()).collect();
+    assert_eq!(news, ["turn-m3"]);
+    // The first message that is loaded can be one that waited. What stands before it is still older.
+    let rest = queued().split_off(3);
+    s.hear(Update::Messages { session: ROOM.into(), messages: rest, older: true });
+    assert!(is_older(s.store.talk(ROOM).unwrap(), "m5"));
+}
+
 #[test]
 fn what_is_hidden_and_not_loaded_is_said_and_loaded() {
     let mut s = with(Look::dark(), Vec::new(), Vec::new());
@@ -690,7 +794,12 @@ fn a_link_that_names_another_address_is_shown_and_asks_first() {
     drawn.pointer_up(x, y);
     run(&mut drawn, 60);
     assert_eq!(drawn.state.done, [], "it doesn't open by itself");
-    assert!(words(&mut drawn).contains("This link leads to https://evil.example/x"));
+    let shown = words(&mut drawn);
+    // Each stands there once more for a screen reader.
+    let mut lines: Vec<&str> = shown.lines().collect();
+    lines.dedup();
+    let asks = ["This link leads to", "evil.example", "https://evil.example/x"];
+    assert!(lines.windows(3).any(|lines| lines == asks), "{shown}");
     click(&mut drawn, &format!("open-link-{ROOM}"));
     assert_eq!(drawn.state.done, [Done::Followed("https://evil.example/x".into(), false)]);
 }
@@ -705,11 +814,40 @@ fn a_finger_sees_where_a_link_leads_and_a_pointer_too() {
     assert!(words(&mut drawn).contains("Leads to https://example.com/a"), "{}", words(&mut drawn));
     touch(&mut drawn, x, y, 1);
     assert_eq!(drawn.state.done, []);
-    assert!(words(&mut drawn).contains("This link leads to https://example.com/a"));
+    assert!(words(&mut drawn).contains("This link leads to"));
     click(&mut drawn, &format!("leave-link-{ROOM}"));
     run(&mut drawn, 60);
     assert_eq!(drawn.state.done, []);
     assert!(!words(&mut drawn).contains("This link leads"));
+}
+
+#[test]
+fn a_long_address_does_not_push_its_host_out_of_sight() {
+    for size in [(760.0, 600.0), (320.0, 480.0)] {
+        // The host is long too, and looks like another one.
+        let long = format!("https://bank.example@{}.b\u{430}nk.example/{}", "a".repeat(3000), "a".repeat(3000));
+        let mut s = with(Look::dark(), vec![user("m1", 1, "Where?")], Vec::new());
+        s.part.room_mut(ROOM).leads_to = Some(long);
+        let mut drawn = drawn_as(s, size, draw);
+        run(&mut drawn, 60);
+        let ([_, y, _, h], _) = drawn.presented(&format!("leads-to-{ROOM}")).unwrap();
+        assert!(y >= 0.0 && h < 400.0, "{size:?}: {y} {h}");
+        let host = top(&drawn, &format!("host-{ROOM}"));
+        let opens = top(&drawn, &format!("open-link-{ROOM}"));
+        assert!(host > y && host < opens && opens < y + h, "{size:?}: {host} {opens}");
+    }
+}
+
+#[test]
+fn a_host_in_look_alike_letters_asks_first() {
+    let messages = vec![reply("m2", 1, 1, vec![text("On [the web](https://b\u{430}nk.example/a).")])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    let (x, y) = drawn.find("https://b\u{430}nk.example/a").expect("the link is drawn");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    run(&mut drawn, 60);
+    assert_eq!(drawn.state.done, []);
+    assert!(words(&mut drawn).contains("it looks like bank.example, but"), "{}", words(&mut drawn));
 }
 
 // Long conversations
@@ -907,6 +1045,29 @@ fn a_second_click_does_not_store_a_second_record() {
     click(&mut drawn, "reaction-🎉-m03");
     let gone = |id: &str| Done::Saved(Change::Remove { id: id.into() });
     assert_eq!(drawn.state.done, [gone("r2"), gone("r9")]);
+}
+
+#[test]
+fn what_another_window_took_back_can_be_given_again() {
+    let mut drawn = scene("conversation/chat");
+    let mut given = 0;
+    for button in ["yes-m08", "bookmark-m08"] {
+        press(&mut drawn, "m08", button);
+        let Some(Done::Saved(Change::Save { id, content, .. })) = drawn.state.done.last().cloned() else { panic!() };
+        given += 1;
+        assert_eq!(drawn.state.done.len(), given);
+        let made = Record { content, ..record(&id, Author::User, answers("a", Author::User, "a", "b").content) };
+        for update in [tracker::Update::Record(Box::new(made)), tracker::Update::Removed(id)] {
+            drawn.update(|s, tx| {
+                s.hear_tracker(update.clone());
+                hear_tracker(s, &update, tx);
+            });
+            run(&mut drawn, 60);
+        }
+        press(&mut drawn, "m08", button);
+        given += 1;
+        assert_eq!(drawn.state.done.len(), given, "{button}");
+    }
 }
 
 #[test]

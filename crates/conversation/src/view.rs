@@ -179,12 +179,23 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
     button.transition(motion::arrive())
 }
 
+/// How high an address can be before it scrolls.
+const ADDRESS: f32 = 96.0;
+
 /// Where a link leads, before it opens: for a finger, which can't rest on it, and for one that names another address.
 fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
     let look = s.look();
     let (stays, opens, stay) = (session.to_owned(), session.to_owned(), address.to_owned());
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).leads_to = None;
-    let words = rune::text(format!("This link leads to {address}")).font(text::BODY).color(look.text);
+    let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
+    // The host decides whose page it is, so it stands alone and can't be pushed out of sight.
+    let host = links::host(address)
+        .map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
+    let seems = links::seems(address).map(|seems| {
+        let words = format!("Careful: it looks like {}, but other letters are in it.", links::end(&seems));
+        line(words).font(text::BODY).color(look.waits)
+    });
+    let whole = line(address.to_owned()).font(text::SMALL).color(look.muted);
     let open =
         look::button(look, &format!("open-link-{session}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
             s.conversation_mut().room_mut(&opens).leads_to = None;
@@ -204,7 +215,17 @@ fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
         .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.4))
         .transition(motion::arrive())
         .on_escape(close)
-        .child(words.selectable(true).wrap_anywhere())
+        .child(line("This link leads to".to_owned()).font(text::BODY).color(look.text))
+        .children(host)
+        .children(seems)
+        .child(
+            col()
+                .key(format!("address-{session}"))
+                .w_full()
+                .max_h(ADDRESS)
+                .scroll(ScrollSpec::default())
+                .child(whole.w_full().shrink_by(0.0)),
+        )
         .child(row().flex_wrap().gap(space::S).child(open).child(stay))
 }
 
@@ -497,7 +518,7 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
-            if tx.touch_tap() || careful.iter().any(|leads| leads == link) {
+            if tx.touch_tap() || links::seems(link).is_some() || careful.iter().any(|leads| leads == link) {
                 s.conversation_mut().room_mut(&session).leads_to = Some(link.to_owned());
                 return;
             }
@@ -764,7 +785,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         count => format!("{count} replies"),
     };
     let newest = rows.iter().rev().find_map(|row| row.newest_reply(talk)).filter(|reply| reply.completed.is_some());
-    let news = newest.is_some_and(|reply| room.is_news(id, &reply.id)).then(|| new_mark(look));
+    let news = newest.is_some_and(|reply| room.is_news(talk, id, &reply.id)).then(|| new_mark(look));
     let unsent = (unsent && !open).then(|| small("not sent yet".to_owned(), look.waits).nowrap());
     let says = [news.is_some().then_some("new messages"), unsent.is_some().then_some("a reply that is not sent yet")];
     let says = says.into_iter().flatten().fold(format!("Thread, {count}"), |all, one| format!("{all}, {one}"));

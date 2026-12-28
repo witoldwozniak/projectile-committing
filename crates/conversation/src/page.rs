@@ -114,8 +114,7 @@ impl Page {
         let mut links = HashMap::new();
         let marks = marks(source, talk, &mut links);
         let to = store.session(id).and_then(|session| session.rewound_to.as_deref());
-        // The ids grow with the order, so one that isn't loaded yet has its place too.
-        let until = to.map_or(talk.messages.len(), |to| talk.messages.partition_point(|message| message.id() < to));
+        let until = to.map_or(talk.messages.len(), |to| place(talk, to));
         let mut page = Page { marks, hidden: count(&talk.messages[until..]), ..Page::default() };
         page.hidden_older = to.is_some_and(|to| is_older(talk, to));
         let mut roots = Roots { links, of: HashMap::new(), has: HashSet::new() };
@@ -123,11 +122,15 @@ impl Page {
         let mut thread: Option<String> = None;
         let mut turn: Option<(String, Turn)> = None;
         let mut before = "";
+        let works = to.is_none() && store.works(id);
+        let running = if works { running(talk) } else { None };
         for (at, message) in talk.messages[..until].iter().enumerate() {
             let ends = match message {
                 Message::Reply(_) => {
                     let begin = || (format!("turn-{before}"), Turn::default());
-                    turn.get_or_insert_with(begin).1.replies.push(at);
+                    let (_, turn) = turn.get_or_insert_with(begin);
+                    turn.replies.push(at);
+                    turn.live |= running == Some(at);
                     continue;
                 }
                 Message::Notice(notice) if notice.text.is_empty() => {
@@ -159,7 +162,7 @@ impl Page {
             page.put(&thread, Row { key: id.to_owned(), what: ends, news: false, day: None });
             before = id;
         }
-        if to.is_none() && store.works(id) {
+        if works && running.is_none() {
             let (_, turn) = turn.get_or_insert_with(|| (format!("turn-{before}"), Turn::default()));
             turn.live = true;
         }
@@ -202,10 +205,11 @@ impl Page {
     /// Finds where the red line and the lines between days stand.
     fn lines(&mut self, talk: &Talk, news: Option<&str>, offset: i32) {
         let mut last = None;
-        let mut news = news;
+        let mut news = news.map(|news| place(talk, news));
         for row in &mut self.rows {
             // The first new message can stand in a reply thread. Then the line is above the next one here.
-            if news.is_some_and(|news| row.newest_reply(talk).is_some_and(|reply| reply.id.as_str() >= news)) {
+            let newest = if let What::Turn(turn) = &row.what { turn.replies.last() } else { None };
+            if news.is_some_and(|news| newest.is_some_and(|newest| *newest >= news)) {
                 row.news = true;
                 news = None;
             }
@@ -260,9 +264,43 @@ impl Roots {
     }
 }
 
+/// The place of the message `id`.
+fn position(talk: &Talk, id: &str) -> Option<usize> {
+    talk.messages.iter().rposition(|message| message.id() == id)
+}
+
 /// Whether the message `id` is older than all that is loaded.
 pub(crate) fn is_older(talk: &Talk, id: &str) -> bool {
-    talk.older && talk.messages.first().is_none_or(|first| first.id() > id)
+    let messages = &talk.messages;
+    talk.older && position(talk, id).is_none() && (messages.is_empty() || messages.iter().any(|known| known.id() > id))
+}
+
+/// Where the message `id` stands, or would stand. A message that waited for the agent has an older id than what is before
+/// it, so ids are compared only when it isn't here.
+pub(crate) fn place(talk: &Talk, id: &str) -> usize {
+    let later = || talk.messages.iter().position(|message| message.id() > id).unwrap_or(talk.messages.len());
+    position(talk, id).unwrap_or_else(|| if is_older(talk, id) { 0 } else { later() })
+}
+
+/// Whether the message `id` stands after the message `other`.
+pub(crate) fn is_after(talk: &Talk, id: &str, other: &str) -> bool {
+    match (position(talk, id), position(talk, other)) {
+        (Some(at), Some(other)) => at > other,
+        _ => id > other,
+    }
+}
+
+/// The reply that the agent is in the middle of, when the user wrote since. Such a message doesn't stop it: the agent
+/// reads it once the reply is finished. Only for a session that works.
+pub(crate) fn running(talk: &Talk) -> Option<usize> {
+    let wrote = |message: &Message| match message {
+        Message::User(_) => true,
+        Message::Notice(notice) => !notice.text.is_empty(),
+        Message::Reply(_) | Message::Compaction(_) => false,
+    };
+    let at = talk.messages.iter().rposition(|message| !wrote(message))?;
+    let open = |reply: &Reply| reply.completed.is_none() && reply.failure.is_none();
+    matches!(&talk.messages[at], Message::Reply(reply) if open(reply)).then_some(at)
 }
 
 /// How many messages these are for a person: all replies of a turn are one.

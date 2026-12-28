@@ -7,9 +7,9 @@ use look::motion;
 use rune::{TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, Change, MessageRef};
-use types::{Command, Message, Store, Ticket, Time, Update};
+use types::{Command, Message, Store, Talk, Ticket, Time, Update};
 
-use crate::page::{Page, Source, is_older, is_quiet};
+use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
 /// How long a fold and a new row are watched after they began to move. Longer than any spring in [`motion`] takes.
@@ -219,9 +219,9 @@ impl Room {
     }
 
     /// Whether the thread on `root` got the message `newest` after the person last looked.
-    pub fn is_news(&self, root: &str, newest: &str) -> bool {
+    pub fn is_news(&self, talk: &Talk, root: &str, newest: &str) -> bool {
         !self.is_open(&thread_fold(root))
-            && self.read.get(root).or(self.base.as_ref()).is_some_and(|read| read.as_str() < newest)
+            && self.read.get(root).or(self.base.as_ref()).is_some_and(|read| is_after(talk, newest, read))
     }
 
     /// Whether the row has just come.
@@ -321,14 +321,16 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 Message::Reply(_) => before_turn(s.store(), session, message.id()),
                 _ => Some(message.id().to_owned()),
             };
+            let read = read_by(s, session, message);
+            let newest = s.conversation().room(session).newest.as_deref();
+            let talk = s.store().talk(session);
+            let new = newest.zip(talk).is_none_or(|(newest, talk)| is_after(talk, message.id(), newest));
             let state = s.conversation_mut();
-            // Whatever the agent answers now, it has read all that was sent before.
-            if matches!(**message, Message::Reply(_)) {
-                state.replies.retain(|id, sending| sending.session != *session || id.as_str() > message.id());
-            }
+            read.iter().for_each(|id| {
+                state.replies.remove(id);
+            });
             let room = state.room_mut(session);
-            // The ids grow with the order that the messages came in.
-            if room.newest.as_deref().is_none_or(|newest| newest < message.id()) {
+            if new {
                 room.newest = Some(message.id().to_owned());
                 key.into_iter().for_each(|key| {
                     room.fresh.entry(key).or_insert(clock);
@@ -383,6 +385,14 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 /// Takes in what the tracker says about a change of this part. New records are in the store already, and the window says
 /// what was refused.
 pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
+    // A change that the records show is over. Otherwise it would seem to wait again once another window undoes it.
+    let seen: Vec<String> = {
+        let (state, store) = (s.conversation(), s.store());
+        state.toggles.keys().filter(|what| !state.toggles(what, store)).cloned().collect()
+    };
+    seen.iter().for_each(|what| {
+        s.conversation_mut().toggles.remove(what);
+    });
     let state = s.conversation_mut();
     match update {
         tracker::Update::Done(ticket) => match state.saves.remove(ticket) {
@@ -421,6 +431,16 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
     }
 }
 
+/// The replies of the user that the agent has read, now that it says `message`: those that stand before it. One that waits
+/// for the turn before it isn't among the messages yet.
+fn read_by<H: ConversationHost>(s: &H, session: &str, message: &Message) -> Vec<String> {
+    let Some(talk) = s.store().talk(session).filter(|_| matches!(message, Message::Reply(_))) else {
+        return Vec::new();
+    };
+    let before = talk.messages.iter().take_while(|known| known.id() != message.id());
+    before.map(Message::id).filter(|id| s.conversation().replies.contains_key(*id)).map(str::to_owned).collect()
+}
+
 fn newest(store: &Store, session: &str) -> Option<String> {
     store.talk(session)?.messages.last().map(|message| message.id().to_owned())
 }
@@ -439,8 +459,10 @@ fn before_turn(store: &Store, session: &str, reply: &str) -> Option<String> {
 
 /// The turn that the agent works on, by its key.
 fn live(store: &Store, session: &str) -> Option<String> {
-    let before = store.talk(session)?.messages.iter().rfind(|message| !matches!(message, Message::Reply(_)));
-    store.works(session).then(|| format!("turn-{}", before.map_or("", Message::id)))
+    let talk = store.talk(session).filter(|_| store.works(session))?;
+    let until = running(talk).unwrap_or(talk.messages.len());
+    let before = talk.messages[..until].iter().rfind(|message| !matches!(message, Message::Reply(_)));
+    Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
@@ -485,7 +507,7 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     // Before the first new message stands the last one that was read.
     let read = match news.as_ref().and_then(Option::as_ref).zip(loaded) {
         Some((news, talk)) => {
-            let at = talk.messages.partition_point(|message| message.id() < news.as_str());
+            let at = place_of(talk, news);
             Some(at.checked_sub(1).map_or(String::new(), |at| talk.messages[at].id().to_owned()))
         }
         None => newest.clone(),

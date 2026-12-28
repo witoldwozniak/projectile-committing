@@ -13,7 +13,7 @@ use types::tracker::{
 };
 use types::{Command, Message, Prompt, Time};
 
-use crate::page::{Marks, Page, count, said};
+use crate::page::{Marks, Page, count, place, said};
 use crate::state::{Kind, Menu, Saving, Sending, Toggle, Writing, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
@@ -495,7 +495,7 @@ fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     let look = s.look();
     let Some((to, mine)) = goes_first(s, on) else { return Vec::new() };
     let talk = s.store().talk(&on.0.session).expect("the message is in it");
-    let from = talk.messages.partition_point(|message| message.id() < to.as_str());
+    let from = place(talk, &to);
     let goes = match count(&talk.messages[from..]) {
         1 => "1 message goes".to_owned(),
         many => format!("{many} messages go"),
