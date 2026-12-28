@@ -1330,7 +1330,7 @@ fn the_rest_of_a_large_change_can_be_opened() {
     let request = first(&drawn.state);
     host::click(&mut drawn, &format!("whole-docs/rooms.md-{request}"));
     let item = types::Item::Asked { request, path: "docs/rooms.md".into() };
-    assert_eq!(drawn.state.done, [Done::Showed(item, host::Beside::Tab)]);
+    assert_eq!(drawn.state.done, [Done::Showed(item, host::Beside::Over)]);
 }
 
 /// The harness also names a file when it shortened only what the agent wrote, and the change itself is whole.

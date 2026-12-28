@@ -228,7 +228,7 @@ impl Evidence {
             Line::Message(words) => card::words(look, card::plain(words)),
             Line::Open(path) => {
                 let item = Item::Asked { request: id.to_owned(), path: path.clone() };
-                let opens = move |s: &mut H, tx: &mut Tx| s.show(item.clone(), Beside::Tab, tx);
+                let opens = move |s: &mut H, tx: &mut Tx| s.show(item.clone(), Beside::Over, tx);
                 let button = look::button(look, &format!("whole-{path}-{id}"), "Open the whole change");
                 row().w_full().shrink_by(0.0).child(button.press_scale(motion::PRESSED).on_press(opens))
             }

@@ -237,26 +237,8 @@ impl Pick<'_> {
     }
 }
 
-/// `text` with every character shown that would hide something or change how the rest reads: an agent could write
-/// a command that looks like another one.
-pub fn plain(text: &str) -> String {
-    let hides = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}')
-            || matches!(c, '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        if hides(c) {
-            shown.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
-}
+/// Everything on a card that somebody decides by goes through this.
+pub use look::unseen::spelled as plain;
 
 #[cfg(test)]
 mod tests {
@@ -267,6 +249,7 @@ mod tests {
         assert_eq!(plain("rm a\n\tls"), "rm a\n\tls");
         assert_eq!(plain("ls \u{202e}txt.sh\r\u{200b}\u{a0}"), "ls ⟨U+202E⟩txt.sh⟨U+000D⟩⟨U+200B⟩⟨U+00A0⟩");
         assert_eq!(plain("żółw 🐢"), "żółw 🐢");
+        assert_eq!(plain("a\u{e000}b\u{fe00}"), "a⟨U+E000⟩b⟨U+FE00⟩");
     }
 
     #[test]

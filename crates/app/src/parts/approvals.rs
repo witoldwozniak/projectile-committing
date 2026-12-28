@@ -25,7 +25,9 @@ impl ApprovalsHost for App {
 /// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
-    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused: s.focused };
+    // Under the display's dialog nobody can read it, as in a window that is behind another.
+    let focused = s.focused && !s.display.state.has_dialog();
+    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused };
     let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
     if swapped.is_empty() {
         return changed;
@@ -223,6 +225,35 @@ mod tests {
             drawn.state.store.answering("per_ses_root")
         };
         assert!(!click(&mut drawn), "nobody could read it yet");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        assert!(click(&mut drawn));
+    }
+
+    /// A double click beside the dialog closes it, and must not answer what was under it.
+    #[test]
+    fn a_click_right_after_a_dialog_was_closed_does_not_count() {
+        let mut drawn = window();
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        let item = types::Item::Asked { request: "per_ses_root".into(), path: "a.md".into() };
+        drawn.update(|s, tx| super::super::display::show(s, item, host::Beside::Over, tx));
+        frame(&mut drawn);
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        let click = |drawn: &mut Runtime<App>| {
+            let (x, y) = drawn.find("once-per_ses_root").expect("the card is under it");
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.state.store.answering("per_ses_root")
+        };
+        assert!(!click(&mut drawn), "the dialog is over it");
+        drawn.update(|s, tx| {
+            super::super::display::key(s, &KeyEvent { key: Key::Escape, mods: rune::Mods::default() }, tx);
+        });
+        drawn.frame(0.1);
+        assert!(!drawn.state.display.state.has_dialog());
+        assert!(!click(&mut drawn), "the card has only just come back");
+        frame(&mut drawn);
+        assert!(!click(&mut drawn), "it wasn't there for half a second");
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         assert!(click(&mut drawn));
     }

@@ -311,6 +311,11 @@ struct Moved {
 }
 
 impl State {
+    /// Whether the dialog lies over the window, and what is under it can't be read.
+    pub fn has_dialog(&self) -> bool {
+        self.over.is_some()
+    }
+
     /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
     #[cfg(not(target_arch = "wasm32"))]
     fn stands_at<'a>(&'a self, session: &str, tab: &str, item: &'a str) -> Option<&'a str> {
