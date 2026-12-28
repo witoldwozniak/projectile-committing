@@ -75,8 +75,8 @@ their quotation, and marks with impossible numbers are left out and counted.
   settings.
 - Two windows of this app both offer a capture, each to the conversation that was open in it.
 - When Hex sends the capture to an agent itself after the card came up, the card says so only once Hex has written it down.
-- At most 4 captures wait above the text box. The next one, and words that Hex adds later to one that waits, come when one of
-  them was added or thrown away.
+- At most 4 captures wait above the text box. The next one comes when one of them was
+  added or thrown away.
 - At most 4 pictures and 40 marks of a capture are taken. The message says when there were more.
 - Menus of the desktop and small explanations beside the pointer aren't known to lie over the display. What the window draws
   itself over it is.
