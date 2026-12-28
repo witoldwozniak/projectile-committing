@@ -322,6 +322,7 @@ impl Opencode {
             | Command::Usage { .. }
             | Command::Limits
             | Command::Versions
+            | Command::Setups { .. }
             | Command::Withdraw { .. }
             | Command::Tell { .. }
             | Command::Fork { .. }

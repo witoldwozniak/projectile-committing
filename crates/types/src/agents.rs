@@ -100,6 +100,8 @@ pub enum Command {
     StartTerminal {
         session: String,
         name: String,
+        /// What runs in it first, such as the command for a sign-in. The terminal stays when that ends.
+        command: Option<String>,
     },
     /// Ends what runs in it, and forgets it.
     EndTerminal {
@@ -229,6 +231,12 @@ pub enum Command {
     /// without looking inside: their format is in format/README.md. Answered by [`Update::Display`].
     Display {
         session: String,
+        directory: String,
+        method: String,
+        input: Value,
+    },
+    /// Asks the plugin for tools and project setups, like [`Command::Display`]. Answered by [`Update::Setups`].
+    Setups {
         directory: String,
         method: String,
         input: Value,
@@ -507,6 +515,13 @@ pub enum Update {
         session: String,
         answer: Result<Value, DisplayRefusal>,
     },
+    /// The plugin for tools and project setups answered the command `ticket`, or, without one, says that something
+    /// changed for the folder.
+    Setups {
+        ticket: Option<Ticket>,
+        directory: String,
+        answer: Result<Value, DisplayRefusal>,
+    },
     /// The plugins of the harness changed: one that was missing may be there now.
     PluginsChanged,
 }
@@ -528,7 +543,7 @@ pub struct Terminal {
     pub runs: bool,
 }
 
-/// Why the display's plugin did nothing.
+/// Why a plugin of ours did nothing: the display's, or the one for tools and project setups.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayRefusal {
