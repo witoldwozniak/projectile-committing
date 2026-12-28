@@ -23,7 +23,7 @@ use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsN
 use self::halts::Halts;
 use crate::approvals::{self, Rest};
 use crate::calls::{self, Begun, Call, Calls, Heard, Messages, New, Requeue, What};
-use crate::catalog::{Answers, Reader};
+use crate::catalog::Reader;
 use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
@@ -226,8 +226,6 @@ pub struct Opencode {
     alarm_set: bool,
     /// By directory.
     readers: HashMap<String, Reader>,
-    pub(crate) answers: HashMap<String, Answers>,
-    pub(crate) events: Option<Vec<(String, Value)>>,
     tickets: u64,
     /// What to say at the next [`Agents::poll`].
     news: Vec<Update>,
@@ -348,8 +346,6 @@ impl Opencode {
             alarm: channel(),
             alarm_set: false,
             readers: HashMap::new(),
-            answers: HashMap::new(),
-            events: None,
             tickets: 0,
             news: Vec::new(),
             told: Told::default(),
@@ -676,7 +672,9 @@ impl Opencode {
             let (others, followed) = (HashSet::new(), Vec::new());
             self.decided.push(Decided { request, session, decision, at: Instant::now(), others, followed, how: None });
         }
-        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer });
+        let edits = matches!(&request, Pending::Permission { action, .. } if action == "edit");
+        let changes = edits && matches!(answer, Answer::Once | Answer::Always | Answer::Anyway);
+        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer, changes });
     }
 
     fn read_catalog(&mut self, directory: String) {
@@ -690,9 +688,6 @@ impl Opencode {
         let taken = self.readers.iter().filter_map(|(directory, reader)| Some((directory.clone(), reader.take()?)));
         for (directory, answers) in taken.collect::<Vec<_>>() {
             let catalog = answers.as_ref().map(translate::catalog).map_err(Clone::clone);
-            answers.into_iter().for_each(|answers| {
-                self.answers.insert(directory.clone(), answers);
-            });
             self.news.push(Update::Catalog { directory, catalog });
         }
     }
@@ -1382,9 +1377,6 @@ impl Opencode {
     }
 
     pub(crate) fn take_event(&mut self, ty: &str, data: &Value) {
-        if let Some(events) = &mut self.events {
-            events.push((ty.to_owned(), data.clone()));
-        }
         match ty {
             "permission.asked" => {
                 let id = data["id"].as_str().unwrap_or_default().to_owned();

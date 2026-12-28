@@ -215,7 +215,7 @@ pub(crate) async fn content(server: &Server, directory: &str, path: &str) -> Res
 }
 
 /// Two contents that differ have different ones.
-fn version(bytes: &[u8]) -> String {
+pub(crate) fn version(bytes: &[u8]) -> String {
     let hash = rune_core::blake3::hash(bytes);
     hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }

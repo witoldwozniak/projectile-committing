@@ -100,7 +100,8 @@ fn call_words(what: &What) -> String {
         What::Stop { session, .. } => format!("stop {session}"),
         What::GoOn(go_on) => {
             let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
-            format!("go on {}{model}", go_on.session)
+            let again = if go_on.failed > 0 { format!(" after {}", go_on.failed) } else { String::new() };
+            format!("go on {}{model}{again}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
         What::File(files::What::StartTerminal { session, name, command }) => {

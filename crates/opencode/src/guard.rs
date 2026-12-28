@@ -20,6 +20,7 @@ use crate::calls::refusal;
 use crate::display;
 use crate::engine::plain;
 use crate::going_back::Lost;
+use crate::outdated;
 use crate::permissions;
 use crate::server::encode;
 
@@ -43,6 +44,8 @@ pub enum Stopped {
     Unreadable(Vec<String>),
     /// The person stopped it while it was on its way.
     ByPerson,
+    /// The server doesn't have this model now.
+    Model(String),
 }
 
 impl From<WireError> for Stopped {
@@ -65,6 +68,7 @@ impl Stopped {
                 files.join(" and ")
             )),
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
+            Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
         }
     }
 
@@ -106,6 +110,8 @@ pub struct Shared {
     /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
     /// to. None for a step forward.
     named: Mutex<HashMap<String, (Option<String>, Lost)>>,
+    /// The files of requests that wait.
+    pub asked: outdated::Asked,
     /// How many looks at something were begun.
     looks: AtomicU64,
 }

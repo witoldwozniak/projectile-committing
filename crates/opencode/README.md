@@ -13,6 +13,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
+| `outdated.rs` | Whether a file was changed since an agent asked to change it |
 | `permissions.rs` | The three permission modes as OpenCode's rules |
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
@@ -24,7 +25,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it |
-| `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
+| `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
 ## What it does
@@ -87,8 +88,18 @@ What to know about the rest:
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   `folder` is left out unless they fit for sure. A hook that changes only the folder can't be noticed, and neither can one
   that takes something out of a command, such as `cd docs &&`: OpenCode doesn't say what stood around what will run.
-  OpenCode works out what `write`, `edit` and `patch` put into a file before it asks. When the person changes the file by
-  hand while the request waits, that is overwritten, and the change that is shown doesn't say so.
+- **A file that was changed since the agent asked** (`outdated.rs`): OpenCode works out what `write`, `edit` and `patch`
+  put into a file before it asks, and writes that whatever the file holds by then. So the adapter reads the files when it
+  first hears of the request, and again right before it is allowed. When one differs, nothing is allowed
+  (`Refusal::Outdated`) until the person says `Anyway`, which covers the files named last, as they were then. What stays:
+  a window that came after the change by hand sees it only near the places that the agent changes, because OpenCode shows
+  no more of the file, and of `patch` without the beginning that its lines have in common. Nothing is compared for a file
+  outside the session's folder (`Approval::uncompared`), for what is
+  allowed without a question (full access, a saved "always"), and for other requests that an "always" answers too. And
+  between the last look and the writing there is a moment that nobody watches.
+- **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
+  and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
+  `Approval::replaces` names it.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
@@ -172,7 +183,11 @@ What to know about the rest:
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
-  window has to be open at that time. Several send the same message id, so it arrives once.
+  window has to be open at that time. Several send the same message id, so it arrives once. Before
+  work goes on, by itself or not, the adapter waits up to ten seconds until the server has the model for it. While
+  OpenCode loads its plugins again it has none for a moment, and a run that begins then fails for good.
+  Work that goes on later is tried again every minute after that, and the conversation says how many tries didn't get
+  through. A message of the person waits up to three seconds, and is sent all the same.
 
 ### Usage
 

@@ -75,6 +75,24 @@ pub struct Approval {
     /// The files whose change in `step` is shown only in part, because it is very large. The window has to say so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
+    /// The files of the change where nobody can tell whether they were changed since the agent asked, by the paths in
+    /// `step`. It is allowed all the same, so the window has to say so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uncompared: Vec<String>,
+    /// The files that would be moved. The change shows only the new path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Moved>,
+    /// Where something is already that would be replaced, although the change doesn't say so: it calls the file new, or
+    /// moves another one there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+}
+
+/// A file that gets another place. The paths are as in [`Approval::step`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
 }
 
 impl Approval {
@@ -175,7 +193,13 @@ pub enum Answer {
     Once,
     /// Allows it from now on. What counts as the same is up to the harness.
     Always,
+    /// Allows it this time although a file was changed since ([`crate::agents::Refusal::Outdated`]). That covers the files
+    /// that were named last, as they were then. Without such a refusal before it, it is the same as [`Answer::Once`].
+    Anyway,
     Reject,
+    /// Refuses it with words that the agent reads. The agent goes on after that. OpenCode refuses all other approvals of the
+    /// same message too, with the same words.
+    RejectWith(String),
     /// An object with an answer for each [`Question::key`].
     Answers(Value),
     /// Leaves the questions unanswered. The agent goes on without.

@@ -1218,8 +1218,19 @@ fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
     assert_eq!(info.parent.as_ref(), Some(&parent));
     assert_ne!(info.directory, live.folder());
     assert!(std::path::Path::new(&info.directory).join("notes.md").exists(), "{}", info.directory);
+    // The server puts it into its folder before it gets the message, and the window that sent it says so too.
     let texts = said(&live, &thread);
-    assert_eq!((texts.first().unwrap().as_str(), texts.last().unwrap().as_str()), ("Work", "Yes."));
+    assert!(texts[0].starts_with("It works in "), "{texts:?}");
+    assert_eq!(texts[1..], ["Work", "Yes."]);
+    let rows = live.ask("GET", &format!("/api/session/{thread}/message?order=asc"), &Value::Null);
+    let types: Vec<&str> = rows["data"].as_array().unwrap().iter().filter_map(|row| row["type"].as_str()).collect();
+    let at = |of: &str| types.iter().position(|one| *one == of);
+    assert!(at("user") > Some(0) && at("user") < at("assistant"), "{types:?}");
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: thread.clone(), directory });
+    live.until("its messages", |live| said(live, &thread).last().is_some_and(|text| text == "Yes."));
+    assert_eq!(said(&live, &thread), texts, "another window shows the same");
 }
 
 #[test]
@@ -1526,6 +1537,178 @@ fn an_approval_of_a_change_brings_the_change() {
         assert!(change.patch.as_ref().unwrap().contains("-Old\n+New"), "{change:?}");
         assert_eq!(std::fs::read_to_string(live.project.join("README.md")).unwrap(), "Old\n");
     }
+}
+
+/// OpenCode writes what it worked out before it asked, so what somebody wrote into the file meanwhile would be gone.
+#[test]
+fn a_change_is_not_allowed_silently_when_the_file_was_changed_since() {
+    let lines = |of: &str| (1..=40).map(|n| format!("{of} {n}\n")).collect::<String>();
+    let old = lines("Line");
+    let patch = "*** Begin Patch\n*** Update File: notes.md\n@@\n-Line 2\n+Zwei\n*** Update File: notes.md\n@@\n-Line 4\n+Vier\n*** End Patch";
+    let ways = [
+        ("write", json!({"path": "notes.md", "content": old.replace("Line 2\n", "Zwei\n")}), "standin"),
+        ("edit", json!({"path": "notes.md", "oldString": "Line 2\n", "newString": "Zwei\n"}), "standin"),
+        ("patch", json!({"patchText": patch}), "gpt-standin"),
+    ];
+    for (tool, input, model) in ways {
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": tool, "input": input}]}, {"text": "Done."}], "again": true},
+        ]});
+        let settings = json!({
+            "permissions": [{"action": "edit", "resource": "*", "effect": "ask"}], "model": format!("standin/{model}"),
+            "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let files = [("notes.md", old.as_str()), ("opencode.json", &settings.to_string())];
+        let mut live = Live::start(&rules, "project", &files);
+        let session = live.say_first("Do it");
+        let waits = |live: &mut Live| {
+            live.until("the approval", |live| !live.store.requests().is_empty());
+            let request = live.store.requests()[0].clone();
+            let Ask::Approval(approval) = request.ask else { panic!("a question") };
+            assert_eq!(approval.uncompared, [""; 0], "{tool}");
+            request.id
+        };
+        let request = waits(&mut live);
+        let file = live.project.join("notes.md");
+        let answer = |live: &mut Live, answer| {
+            let ticket = live.send(Command::Answer { request: request.clone(), answer });
+            match live.answer(ticket) {
+                Update::Refused { why: Refusal::Outdated { files, why }, .. } => {
+                    assert_eq!((files, why.contains("notes.md was changed")), (vec!["notes.md".to_owned()], true));
+                    false
+                }
+                Update::Done(_) => true,
+                other => panic!("{tool}: {other:?}"),
+            }
+        };
+        // Far from what the agent changes, and as many lines as before.
+        let by_hand = old.replace("Line 30\n", "By hand\n");
+        std::fs::write(&file, &by_hand).unwrap();
+        assert!(!answer(&mut live, types::Answer::Once) && !answer(&mut live, types::Answer::Always), "{tool}");
+        assert!(live.store.requests().iter().any(|waits| waits.id == request), "{tool}: it goes on waiting");
+        assert!(!live.store.answering(&request), "{tool}");
+        std::fs::write(&file, by_hand.replace("Line 31\n", "And more\n")).unwrap();
+        assert!(!answer(&mut live, types::Answer::Anyway), "{tool}: nobody was told of that");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("And more"), "{tool}");
+        assert!(answer(&mut live, types::Answer::Anyway), "{tool}");
+        until_said(&mut live, &session, "Done.");
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            now.contains("Zwei") && !now.contains("And more"),
+            "{tool}: that is why somebody has to be asked: {now}"
+        );
+
+        // As it was, it is allowed. That holds for a file that ends its lines otherwise, too.
+        std::fs::write(&file, old.replace('\n', "\r\n")).unwrap();
+        if tool != "write" {
+            live.say(&session, "Do it", When::Now);
+            let request = waits(&mut live);
+            live.carry_out(Command::Answer { request, answer: types::Answer::Once });
+            until_said(&mut live, &session, "Done.");
+            assert!(std::fs::read_to_string(&file).unwrap().contains("Zwei"), "{tool}");
+        }
+    }
+}
+
+/// The `patch` tool shows indented lines without what they have in common, and of a moved file only the new place.
+#[test]
+fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_from() {
+    let code = "fn a() {\n    one();\n\n    if two() {\n        three();\n    }\n}\n";
+    let update = "*** Update File: src/a.rs\n@@\n-        three();\n+        drei();\n";
+    let start_with = |parts: &str, files: &[(&str, &str)]| {
+        let patch = format!("*** Begin Patch\n{parts}*** End Patch");
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": "patch", "input": {"patchText": patch}}]}, {"text": "Done."}]},
+        ]});
+        let settings = json!({
+            "permissions": [{"action": "edit", "resource": "*", "effect": "ask"}], "model": "standin/gpt-standin",
+            "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let settings = settings.to_string();
+        let files = [&[("src/a.rs", code), ("opencode.json", &*settings)], files].concat();
+        let mut live = Live::start(&rules, "project", &files);
+        let session = live.say_first("Do it");
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].clone();
+        let Ask::Approval(approval) = request.ask else { panic!("a question") };
+        assert_eq!(approval.uncompared, [""; 0]);
+        (live, session, request.id, approval)
+    };
+    let once = |live: &mut Live, request: &str| {
+        let ticket = live.send(Command::Answer { request: request.into(), answer: types::Answer::Once });
+        match live.answer(ticket) {
+            Update::Done(_) => Vec::new(),
+            Update::Refused { why: Refusal::Outdated { files, .. }, .. } => files,
+            other => panic!("{other:?}"),
+        }
+    };
+    // Lines without anything in common at their beginning, and only indented ones.
+    for text in [code, "    one();\n    two();\n        three();\n    four();\n"] {
+        let (mut live, session, request, approval) = start_with(update, &[("src/a.rs", text)]);
+        assert_eq!((approval.moves.len(), approval.replaces.len()), (0, 0));
+        assert_eq!(once(&mut live, &request), [""; 0]);
+        until_said(&mut live, &session, "Done.");
+        assert!(std::fs::read_to_string(live.project.join("src/a.rs")).unwrap().contains("        drei();"));
+    }
+
+    // The same file gets another place, where something may be.
+    let from = |update: &str| update.replace("a.rs\n", "a.rs\n*** Move to: src/b.rs\n");
+    let start_moved = |files: &[(&str, &str)]| start_with(&from(update), files);
+    let to = |live: &Live| std::fs::read_to_string(live.project.join("src/b.rs")).ok();
+    let (mut live, session, request, approval) = start_moved(&[]);
+    let moves = [types::Moved { from: "src/a.rs".into(), to: "src/b.rs".into() }];
+    assert_eq!((&approval.moves[..], approval.replaces.len()), (&moves[..], 0));
+    assert_eq!(once(&mut live, &request), [""; 0]);
+    until_said(&mut live, &session, "Done.");
+    assert!(to(&live).unwrap().contains("drei") && !live.project.join("src/a.rs").exists());
+
+    let (mut live, session, request, approval) = start_moved(&[("src/b.rs", "Mine\n")]);
+    assert_eq!((&approval.moves[..], &approval.replaces[..]), (&moves[..], &["src/b.rs".to_owned()][..]));
+    std::fs::write(live.project.join("src/b.rs"), "Mine, and more\n").unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"], "that is new");
+    std::fs::write(live.project.join("src/b.rs"), "Mine\n").unwrap();
+    assert_eq!(once(&mut live, &request), [""; 0], "that was said with the request");
+    until_said(&mut live, &session, "Done.");
+
+    // What comes to be there while the request waits, and what is done to the file that is moved.
+    let (mut live, _, request, _) = start_moved(&[]);
+    std::fs::write(live.project.join("src/b.rs"), "Mine\n").unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"]);
+    std::fs::remove_file(live.project.join("src/b.rs")).unwrap();
+    std::fs::write(live.project.join("src/a.rs"), format!("{code}// By hand\n")).unwrap();
+    assert_eq!(once(&mut live, &request), ["src/b.rs"], "the change knows it by this name");
+    assert_eq!(to(&live), None);
+
+    // A file that the patch calls new is there already.
+    let add = "*** Add File: src/b.rs\n+New\n";
+    let (mut live, session, request, approval) = start_with(add, &[("src/b.rs", "Mine\n")]);
+    assert_eq!((approval.moves.len(), &approval.replaces[..]), (0, &["src/b.rs".to_owned()][..]));
+    assert_eq!(once(&mut live, &request), [""; 0]);
+    until_said(&mut live, &session, "Done.");
+    assert_eq!(to(&live).as_deref(), Some("New\n"), "so it has to be said");
+}
+
+/// The window was opened after somebody changed the file. What is shown of the change says enough when that was close.
+#[test]
+fn a_window_that_came_later_sees_what_was_changed_close_to_it_and_the_agent_hears_why() {
+    let write = json!({"name": "write", "input": {"path": "README.md", "content": "New\n"}});
+    let (mut live, _) = approval_for(&write, false);
+    let request = live.store.requests()[0].id.clone();
+    let session = live.store.requests()[0].session.clone().unwrap();
+    std::fs::write(live.project.join("README.md"), "By hand\n").unwrap();
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let ticket = live.send(Command::Answer { request: request.clone(), answer: types::Answer::Once });
+    let answer = live.answer(ticket);
+    assert!(matches!(&answer, Update::Refused { why: Refusal::Outdated { .. }, .. }), "{answer:?}");
+    let words = "README.md was changed since you read it.";
+    live.carry_out(Command::Answer { request, answer: types::Answer::RejectWith(words.into()) });
+    until_said(&mut live, &session, "Done.");
+    let step = replies(&live, &session).iter().flat_map(|reply| reply.steps()).next().unwrap().clone();
+    assert!(step.error.as_ref().is_some_and(|error| error.contains(words)), "{step:#?}");
+    assert_eq!(std::fs::read_to_string(live.project.join("README.md")).unwrap(), "By hand\n");
 }
 
 /// The card shows a part of a very large change and says so. The rest can be read while the request waits.

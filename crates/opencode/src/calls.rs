@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
+use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -29,6 +30,7 @@ use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
+use crate::outdated;
 use crate::permissions;
 use crate::server::encode;
 use crate::translate;
@@ -43,6 +45,11 @@ const RECENT: usize = 20;
 /// How often, and how far apart, a message that was taken out is added again while the connection is gone.
 const PUT_BACK: usize = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(500);
+/// How often the server is asked whether it has a model before work goes on.
+const MODEL_TRIES: usize = 20;
+/// The same before a message of the person, who waits for it. It's sent after that all the same, and the server says why
+/// it can't be answered.
+const MODEL_SOON: usize = 6;
 
 pub(crate) struct Call {
     /// The command that it carries out. `None`: the adapter wants it by itself.
@@ -131,6 +138,8 @@ pub(crate) enum What {
         request: String,
         directory: Option<String>,
         answer: Answer,
+        /// Whether it would allow a change of files, which may have been changed since.
+        changes: bool,
     },
     /// The person read `session` until then.
     Viewed {
@@ -239,6 +248,8 @@ pub(crate) struct GoOn {
     pub waiting: Option<String>,
     /// What to keep in the session from now on.
     pub note: Option<Note>,
+    /// How often that didn't get through before.
+    pub failed: u32,
 }
 
 /// What came back.
@@ -476,7 +487,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             heard
         }
         What::Approval { session, id } => {
-            let rest = approvals::read(server, &session, &id).await;
+            let rest = approvals::read(server, shared, &session, &id).await;
             vec![Heard::Approval { id, rest }]
         }
         What::AskedChange { session, request, path } => {
@@ -510,9 +521,20 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
 
-        What::Answer { session, request, directory, answer } => {
+        What::Answer { session, request, directory, answer, changes } => {
             let decision = translate::decision(&answer);
+            let anyway = answer == Answer::Anyway;
+            if changes && let Err(why) = outdated::check(server, &shared.asked, &session, &request, anyway).await {
+                return vec![Heard::Answered { request, taken: Some(false) }, refused(ticket, why)];
+            }
             let sent = match (answer, decision) {
+                (Answer::RejectWith(words), Some(decision)) => {
+                    let body = json!({"decision": decision, "message": words});
+                    server
+                        .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))
+                        .await
+                        .map(|_| ())
+                }
                 (_, Some(decision)) => server.reply_permission(&session, &request, decision).await,
                 (Answer::Answers(answers), _) => {
                     server.reply_form_in(&session, &request, answers, directory.as_deref()).await
@@ -524,6 +546,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 Err(error) if error.failed_for_sure() => Some(false),
                 Err(_) => None,
             };
+            if taken == Some(true) {
+                shared.asked.forget(&request);
+            }
             let told = Heard::Answered { request, taken };
             let answered = match &sent {
                 Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
@@ -783,6 +808,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             // It has its parent's rules, but not its parent's agent.
             looked = guard(server, shared, &session, None, None, Instant::now()).await?;
         }
+        has_model(server, &session, None, MODEL_SOON).await.ok();
         if shared.is_stopped(&id) {
             return Err(Stopped::ByPerson);
         }
@@ -830,6 +856,7 @@ async fn send(
     if let Some(model) = &prompt.model {
         server.switch_model(session, model).await?;
     }
+    has_model(server, session, None, MODEL_SOON).await.ok();
     if prompt.id.as_ref().is_some_and(|id| shared.is_stopped(id)) {
         return Err(Stopped::ByPerson);
     }
@@ -927,7 +954,7 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
 }
 
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
-    let GoOn { session, stop, id, model, waiting, note } = go_on;
+    let GoOn { session, stop, id, model, waiting, note, failed } = go_on;
     // Another window was faster. Its run must not be touched.
     let told = match server.get(&at(session, &format!("/message/{id}"))).await {
         Ok(_) => true,
@@ -945,14 +972,47 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         server.switch_model(session, model).await?;
     }
     keep(server, session, note.as_ref(), false).await?;
+    has_model(server, session, model.as_ref(), MODEL_TRIES).await?;
     match waiting {
         Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
         None => {
-            let body = json!({"id": id, "text": GO_ON, "description": GOES_ON});
+            let words = match failed {
+                0 => GOES_ON.to_owned(),
+                1 => "Goes on where it stopped. The first try didn't get through.".to_owned(),
+                failed => format!("Goes on where it stopped. {failed} tries before that didn't get through."),
+            };
+            let body = json!({"id": id, "text": GO_ON, "description": words});
             server.write("POST", &at(session, "/synthetic"), Some(body)).await?;
         }
     }
     Ok(())
+}
+
+/// Waits until the server has the model that `session` goes on with: `model`, or its own, or the default one. While OpenCode
+/// loads its plugins again it has none for a moment, and a run that begins then fails and isn't tried again.
+async fn has_model(server: &Server, session: &str, model: Option<&ModelRef>, tries: usize) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    let query = location_query(info["location"]["directory"].as_str());
+    let own = &info["model"];
+    let named = model.map(|model| (&*model.provider, &*model.id));
+    let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
+    for again in 0..tries {
+        if again > 0 {
+            sleep_async(TRY_AGAIN).await;
+        }
+        let there = match named {
+            Some((provider, id)) => {
+                let models = server.get_ready(&format!("/api/model{query}")).await?;
+                let mut models = models["data"].as_array().into_iter().flatten();
+                models.any(|model| model["providerID"] == *provider && model["id"] == *id)
+            }
+            None => server.get_ready(&format!("/api/model/default{query}")).await?["data"].is_object(),
+        };
+        if there {
+            return Ok(());
+        }
+    }
+    Err(Stopped::Model(named.map_or("any model".into(), |(provider, id)| format!("the model {provider}/{id}"))))
 }
 
 async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, change: Requeue, runs: bool) -> Vec<Heard> {
@@ -1186,7 +1246,8 @@ mod tests {
             let (server, asked) = played(move |_, _| Some((status, gone.clone())));
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             for answer in [Answer::Once, Answer::Answers(json!({"color": "red"})), Answer::Dismiss] {
-                let what = What::Answer { session: "s".into(), request: "r".into(), directory: None, answer };
+                let what =
+                    What::Answer { session: "s".into(), request: "r".into(), directory: None, answer, changes: false };
                 calls(Call { ticket: Some(Ticket(1)), what });
                 let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
                 let Heard::Answered { taken, .. } = next() else { panic!("it says what became of it") };
@@ -1285,6 +1346,118 @@ mod tests {
             let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
             let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
             assert!(changes.first().is_none_or(has), "{changes:?}");
+        }
+    }
+
+    /// OpenCode has no models for a moment while it loads its plugins again. A run that begins then fails for good.
+    #[test]
+    fn work_goes_on_only_when_the_server_has_a_model_for_it() {
+        let model = |id: &str| json!({"providerID": "p", "id": id});
+        for (own, other) in [(Value::Null, None), (model("m"), None), (model("gone"), Some("m"))] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let session = own.clone();
+            let said = Arc::new(std::sync::Mutex::new(Value::Null));
+            let kept = said.clone();
+            let (server, asked) = heard_by(move |_, words, body| {
+                if words.contains("/synthetic") {
+                    *kept.lock().unwrap() = body["description"].clone();
+                }
+                let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+                let looks = || count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
+                let data = match path {
+                    "/api/session/s/message/m" => {
+                        return Some((404, json!({"_tag": "MessageNotFoundError", "message": ""})));
+                    }
+                    "/api/session/s" => json!({"id": "s", "model": session, "location": {"directory": "/work"}}),
+                    "/api/model/default" => {
+                        if looks() {
+                            json!({"providerID": "p", "id": "m"})
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    "/api/model" => {
+                        if looks() {
+                            json!([{"providerID": "p", "id": "m"}])
+                        } else {
+                            json!([])
+                        }
+                    }
+                    _ => json!([]),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let other = other.map(|id| {
+                translate::their_model(&types::ModelChoice { provider: "p".into(), id: id.into(), effort: None })
+            });
+            let go_on = GoOn {
+                session: "s".into(),
+                stop: false,
+                id: "m".into(),
+                model: other,
+                waiting: None,
+                note: None,
+                failed: 2,
+            };
+            calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { failed: None, .. }) {}
+            let asked = asked.lock().unwrap();
+            let looks = asked.iter().filter(|asked| asked.starts_with("GET /api/model")).count();
+            assert_eq!(looks, 3, "{own} {asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/synthetic"), "{asked:?}");
+            let said = said.lock().unwrap().clone();
+            assert_eq!(said, "Goes on where it stopped. 2 tries before that didn't get through.");
+        }
+    }
+
+    /// The server doesn't show files outside the session's folder, and says nothing of what would change in some others.
+    #[test]
+    fn a_file_that_can_not_be_compared_is_named_and_does_not_hold_the_answer_up() {
+        let file = |path: &str, patch: Value| json!({"file": path, "patch": patch});
+        let files = json!([file("/etc/hosts", "@@ -1 +1 @@\n-a\n+b\n".into()), file("a.md", Value::Null)]);
+        let row = json!([{"id": "p", "action": "edit", "metadata": {"files": files}}]);
+        let (server, asked) = played(move |_, words| match words {
+            "GET /api/session/s/permission" => Some((200, json!({"data": row}))),
+            _ => careful(words),
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into() } });
+        let Heard::Approval { rest, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
+        assert_eq!(rest.found.uncompared, ["/etc/hosts", "a.md"]);
+        let (session, request, answer) = ("s".into(), "p".into(), Answer::Once);
+        calls(Call { ticket: None, what: What::Answer { session, request, directory: None, answer, changes: true } });
+        assert!(matches!(
+            heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Heard::Answered { taken: Some(true), .. }
+        ));
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "POST /api/session/s/permission/p/reply");
+    }
+
+    /// Somebody waits for the answer to it, so it goes out after a while whether there is a model or not.
+    #[test]
+    fn a_message_waits_a_moment_for_a_model_and_is_sent_all_the_same() {
+        for (looks, most) in [(2, 3), (usize::MAX, MODEL_SOON)] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let (server, asked) = played(move |_, words| {
+                if !words.contains("/api/model/default") {
+                    return careful(words);
+                }
+                let is_there = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= looks;
+                Some((200, json!({"data": if is_there { json!({"id": "m"}) } else { Value::Null }})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            calls(Call {
+                ticket: None,
+                what: What::Send { session: "s".into(), permissions: None, prompt: prompt.into() },
+            });
+            heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().filter(|asked| asked.contains("/api/model")).count(), most, "{asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/prompt"), "{asked:?}");
         }
     }
 
