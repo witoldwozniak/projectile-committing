@@ -210,6 +210,35 @@ test("a team that got a new window in time stays", async () => {
 	expect(team.exitCode).toBeNull()
 })
 
+test("agents get their own sign-in for Proton Pass, and nothing else does", async () => {
+	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
+	writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets: { LAMP: "pass://work/lamp/token" } }, projects: {} }))
+	program(
+		"pass-cli",
+		`case "$*" in
+		*command-center-github*) echo ghp_test;;
+		*projectile-committing-agents*) echo pst_agents::KEY;;
+		login) echo "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" > "$HOME/signed-in";;
+		*pass://work/lamp/token) echo lamp-oil-4711;;
+		*) exit 1;; esac`,
+	)
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_PASS_TOKEN" > "$HOME/window-token"; echo "$*" >> "$HOME/windows"; exec sleep 60`)
+	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "" }, "--desktop")
+	await until("the window", () => windows().length === 1)
+	await build()
+	expect(written("signed-in")).toBe("pst_agents::KEY\n")
+	expect(written("window-token")).toBe("\n")
+	expect(written("problems")).toBe("")
+})
+
+test("a team without a sign-in for Proton Pass starts as before", async () => {
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await build()
+	expect(written("problems")).toBe("")
+})
+
 test("a window opens in front with the desktop's token", async () => {
 	program("projectile-committing", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
 	start({ XDG_ACTIVATION_TOKEN: "first" }, "--desktop")

@@ -11,6 +11,9 @@ import { REPOSITORY } from "./repository.ts"
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
 const TOKEN = "pass://Agents/command-center-github/token"
+/** Where Proton Pass keeps the token with which agents read the secrets of projects, and only those. A team without
+ * projects that have secrets needs none. */
+const PASS_TOKEN = "pass://Agents/projectile-committing-agents/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
 /** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
@@ -77,6 +80,7 @@ async function start(signal?: AbortSignal) {
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
+	const agentsPass = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -85,7 +89,8 @@ async function start(signal?: AbortSignal) {
 		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
 		renameSync(partial, project)
 	}
-	return { server: await serve(env, signal), env, password }
+	// Only the server gets it, and none of the other programs that are started with `env`.
+	return { server: await serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }, signal), env, password }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -174,6 +179,7 @@ class Team {
 			env: {
 				...process.env,
 				PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+				PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 				OPENCODE_SERVER_URL: url,
 				OPENCODE_SERVER_PASSWORD: password,
 				XDG_ACTIVATION_TOKEN: request.token,
@@ -228,6 +234,24 @@ async function token(signal?: AbortSignal) {
 	return found
 }
 
+/** The agents' own token for Proton Pass, for the plugin in config/setups, which keeps it from every command. Without one
+ * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
+async function passToken(signal?: AbortSignal) {
+	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
+	if (given) return given
+	if (!Bun.which("pass-cli")) return undefined
+	const without = (why: string) => console.error(`Projects can't use secrets: ${why} config/setups/README.md says how to set it up.`)
+	try {
+		const found = (await run(["pass-cli", "item", "view", PASS_TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return found
+		without(`${PASS_TOKEN} doesn't hold a token of \`pass-cli agent create\`.`)
+	} catch (problem) {
+		if (!(problem instanceof Problem) || signal?.aborted) throw problem
+		without(`their token can't be read from ${PASS_TOKEN}. ${problem.message}`)
+	}
+	return undefined
+}
+
 /** What the server and the commands of its agents get. */
 async function environment(token: string, password: string): Promise<Env> {
 	const identity = async (name: string) => {
@@ -259,6 +283,7 @@ async function environment(token: string, password: string): Promise<Env> {
 		GIT_CONFIG_GLOBAL: gitconfig,
 		GIT_TERMINAL_PROMPT: "0",
 		PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+		PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 		GITHUB_TOKEN: undefined,
 		SSH_AUTH_SOCK: undefined,
 		// With a key here, Claude Code would bill the key instead of the subscription.

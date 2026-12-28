@@ -51,9 +51,12 @@ Secrets are read with a token that opens only the vaults you pick, never with yo
 pass-cli agent create projectile-committing --expiration 3m --vault Agents
 ```
 
-It prints a token once. The server needs it in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`. The plugin signs in with it
+It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
+`token`. `team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
+`PROJECTILE_COMMITTING_PASS_TOKEN`. Without it, the team works, and a project that has secrets says what is missing. The plugin
+signs in with it
 in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an agent runs uses
-that sign-in too. The variable reaches no command of an agent. `team/start.ts` doesn't set it yet.
+that sign-in too. The variable reaches no command of an agent.
 
 ## Try it
 
