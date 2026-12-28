@@ -16,9 +16,8 @@ pub struct Drawn {
     pub struck: Vec<Range<usize>>,
 }
 
-/// A text or a line that is longer, in bytes, was pasted. It is drawn as it is.
+/// A text that is longer, in bytes, was pasted. It is drawn as it is.
 const LONGEST: usize = 50_000;
-const LONGEST_LINE: usize = 5_000;
 
 /// `chips` are where the chips are: nothing in their names is a sign. `caret` is what is selected, or `None` while the
 /// text box doesn't have the keyboard.
@@ -56,9 +55,6 @@ pub fn draw(look: &Look, text: &str, chips: &[Range<usize>], caret: Option<(usiz
         if sign.is_some() {
             fence = sign;
             drawn.spans.push(Span::new(from, end).mono().color(look.muted));
-            continue;
-        }
-        if line.len() > LONGEST_LINE {
             continue;
         }
         let begins = beginning(inside);
@@ -377,11 +373,9 @@ mod tests {
             "{\"a\":[1,\"_b\"]},",
         ];
         for piece in pieces {
-            // One line at the limit, as many of them as there may be, and more than that.
-            let line = piece.repeat(LONGEST_LINE / piece.len());
-            let lines = format!("{line}\n").repeat(LONGEST / (line.len() + 1));
-            for text in [&lines, &piece.repeat(200_000 / piece.len())] {
-                draw(&Look::dark(), text, &[], None);
+            // One line at the limit, and more than that.
+            for length in [LONGEST, 200_000] {
+                draw(&Look::dark(), &piece.repeat(length / piece.len()), &[], None);
             }
         }
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());

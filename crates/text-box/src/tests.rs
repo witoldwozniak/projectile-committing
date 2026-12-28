@@ -160,6 +160,18 @@ fn enter_belongs_to_the_input_method_while_it_makes_a_letter() {
     assert_eq!(text(&drawn), "Said é");
 }
 
+/// Some systems pass the keys on while the letter is made.
+#[test]
+fn no_key_does_anything_while_a_letter_is_made() {
+    let mut stage = with(Look::dark(), HARBOR, "Said ");
+    stage.part.draft_mut(HARBOR).unwrap().edit.ime(&Ime::Preedit("´".into(), None, Vec::new()));
+    for (key, mods) in [(Key::Enter, CTRL), (Key::Escape, Mods::NONE), (Key::Command('s'), CTRL)] {
+        let ev = KeyEvent { key, mods };
+        assert!(!crate::submit::preview(&mut stage, HARBOR, &ev, &mut Tx::default()), "{ev:?}");
+    }
+    assert_eq!((stage.done.len(), stage.kept.len()), (0, 0));
+}
+
 #[test]
 fn markdown_is_sent_as_it_was_typed() {
     let mut drawn = on(window(Look::dark(), SESSION));
@@ -1261,14 +1273,17 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
     click(&mut drawn, "dictate-ses_lighthouse");
     hears(&mut drawn, Heard::SoFar("light".into()));
     drawn.update(|s, tx| {
+        s.part.reading = crate::files::Reading::stuck(SESSION);
         let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into());
         s.part.insert(moved);
         crate::hear(s, &Update::Gone(SESSION.into()), tx);
         s.part.remove(SESSION);
         s.place = Place::Session("ses_new".into());
     });
+    // Whoever reads this file knows only the old name.
+    drawn.update(|s, _| s.part.reading.ends(SESSION, picture().into()));
     hears(&mut drawn, Heard::All("Light it.".into()));
-    assert_eq!(text(&drawn), "About the lamp: Light it.");
+    assert_eq!((text(&drawn).as_str(), draft(&drawn).files.len()), ("About the lamp: Light it.", 1));
     assert!(!draft(&drawn).listens);
 }
 

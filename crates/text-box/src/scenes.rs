@@ -58,6 +58,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("text-box/touch-models", "The models for fingers", (390.0, 640.0), |look| models(look.for_touch())),
         scene("text-box/queue-stopped", "The queue after the agent was stopped", WIDE, queue_stopped),
         scene("text-box/queue-change", "A message that waits is being changed", WIDE, queue_change),
+        scene("text-box/unsent", "Messages that didn't arrive while another was being written", WIDE, unsent),
+        scene("text-box/unsent-touch", "The same for fingers", (390.0, 420.0), |look| unsent(look.for_touch())),
+        scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
         scene("text-box/dictation", "Words appear while the user speaks", (760.0, 110.0), speaks),
@@ -235,6 +238,22 @@ pub(crate) fn queue_stopped(look: Look) -> Window {
 fn queue_change(look: Look) -> Window {
     let mut stage = with(look, HARBOR, "Half a thought");
     submit::start_change(&mut stage, HARBOR, "msg_3", &mut Tx::default());
+    stage
+}
+
+fn unsent(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "And how many boats?");
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    draft.keep(Written::plain("Is the lamp lit at dusk?"), "Your message wasn't sent: no connection".into());
+    let files = vec![picture().into()];
+    let with_picture = Written { files, ..Written::plain("Look at the harbor") };
+    draft.keep(with_picture, "Your message wasn't sent: no connection".into());
+    stage
+}
+
+fn copied(look: Look) -> Window {
+    let mut stage = written(look);
+    stage.part.copy = Some("ses_copy".into());
     stage
 }
 

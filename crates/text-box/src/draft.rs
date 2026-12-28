@@ -85,6 +85,9 @@ pub(crate) struct Saved {
     pick: Picked,
 }
 
+/// What a reason begins with where nothing else says it.
+pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
+
 /// Why something can't be done with the text box now.
 pub(crate) const CHANGES: &str = "Finish the change to the message that waits first.";
 pub(crate) const LISTENS: &str = "Finish the dictation first.";
@@ -397,7 +400,7 @@ impl Draft {
             format!("This message may have arrived, although the server didn't confirm it ({words}). {advice}")
         } else {
             self.unconfirmed = Picked::default();
-            format!("Your message wasn't sent: {words}")
+            format!("{NOT_SENT}{words}")
         };
         self.keep(back, why);
     }

@@ -6,6 +6,7 @@ use rune_theme_opencode::icons;
 use types::Command as Ask;
 use types::agents::{Waiting, When};
 
+use crate::draft::NOT_SENT;
 use crate::menu::first_line;
 use crate::{TextBoxHost, for_touch, least, pressable, small_button, submit};
 
@@ -63,7 +64,11 @@ pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         ];
         let written = &unsent.written;
         let words = if written.text.trim().is_empty() { "Files" } else { &written.text };
-        let why = rune::text(unsent.why.clone()).font(text::SMALL).color(look.failed).truncate().min_w(0.0);
+        let why = rune::text(unsent.why.trim_start_matches(NOT_SENT).to_owned())
+            .font(text::SMALL)
+            .color(look.failed)
+            .truncate()
+            .min_w(0.0);
         entry(look, format!("unsent-{session}-{at}"), words, written.files.len(), why.shrink_by(1000.0), buttons)
             .help(unsent.why.clone())
     });

@@ -43,6 +43,12 @@ impl Reading {
     #[cfg(test)]
     pub(crate) fn arrives(&mut self, session: &str, file: Attached) {
         self.going.push(session.to_owned());
+        self.ends(session, file);
+    }
+
+    /// The same for one that began before.
+    #[cfg(test)]
+    pub(crate) fn ends(&self, session: &str, file: Attached) {
         self.read.lock().unwrap().push((session.to_owned(), Ok(file)));
     }
 
