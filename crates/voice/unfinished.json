@@ -1,0 +1,21 @@
+{
+  "en": {
+    "ends": [
+      "and", "or", "but", "because", "so", "if", "when", "while", "which", "who", "whose", "the", "a", "an", "to", "of", "at",
+      "for", "from", "with", "without", "by", "into", "between", "than", "as", "is", "are", "was", "were", "be", "my", "your",
+      "its", "their", "our", "every", "very", "should", "would", "could", "can", "will", "must"
+    ],
+    "begins": ["if", "when", "because", "although", "unless", "before", "after", "while", "since", "once", "as"]
+  },
+  "pl": {
+    "ends": [
+      "i", "oraz", "a", "ale", "lub", "albo", "czy", "że", "żeby", "żebym", "żebyś", "aby", "by", "bo", "ponieważ", "gdy",
+      "kiedy", "jeśli", "jeżeli", "który", "która", "które", "którzy", "których", "którego", "której", "którą", "którym",
+      "którymi", "w", "we", "z", "ze", "na", "do", "od", "przez", "przed", "przy", "po", "pod", "nad", "za", "o", "u", "dla",
+      "bez", "między", "niż", "jest", "są", "był", "była", "było", "będzie", "będą", "ten", "ta", "tę", "tej", "tych", "mój",
+      "twój", "swój", "każdy", "każdą", "bardzo", "najpierw", "powinien", "powinna", "powinno", "może", "można", "trzeba",
+      "chcę", "chciałbym", "chciałabym", "możesz"
+    ],
+    "begins": ["jeśli", "jeżeli", "gdy", "gdyby", "kiedy", "skoro", "ponieważ", "chociaż", "choć", "zanim", "dopóki"]
+  }
+}

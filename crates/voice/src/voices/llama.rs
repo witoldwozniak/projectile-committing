@@ -23,9 +23,9 @@ const LOADS: Duration = Duration::from_secs(120);
 const LONGEST: usize = 160;
 
 /// Nothing comes of a text for so long only when the program hangs. Kokoro takes 8 seconds for 185 letters on 4 processor
-/// cores, and this leaves a slower computer eight times as long.
+/// cores, and VoxCPM2 as long for its first word on 2. A graphics card can take long for the first one too.
 fn hangs(text: &str) -> Duration {
-    Duration::from_secs_f32(15.0 + 0.3 * text.chars().count() as f32)
+    Duration::from_secs_f32(30.0 + 0.3 * text.chars().count() as f32)
 }
 
 pub struct Llama {

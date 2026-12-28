@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 use host::{Host, Insert};
 use rune::{Key, KeyEvent, Tx};
-use types::agents::{Command, Prompt, Start, When};
+use types::agents::{Command, Prompt, Start, Ticket, When};
 use types::{Update, tracker};
-use voice_wire::{Ask, Choices, Files, Heard, LISTENED_TO, READ_AGAIN, Tell, Voice};
+use voice_wire::{Ask, Choices, Files, GOES_ON, Heard, LISTENED_TO, READ_AGAIN, Tell, Voice};
 
 mod bar;
 mod follow;
@@ -36,7 +36,11 @@ pub struct State {
     count: u64,
     /// The new conversations that were started with the user's first words, with what they said there next, until the
     /// harness knows them. There can be several, because the user can go from one to another.
-    starting: BTreeMap<String, Vec<(String, Option<Heard>)>>,
+    starting: BTreeMap<String, Vec<Said>>,
+    /// The last message that was sent by voice, in case the user goes on with it.
+    last: Option<Sent>,
+    /// That message is being changed, because they went on with it.
+    joining: Option<Joining>,
     /// Nobody knows whether the screen is locked, so it listens only once the user asks for it.
     unsure: bool,
     now: voice_wire::State,
@@ -59,6 +63,30 @@ pub struct State {
     /// What is about to be downloaded, once its license was seen.
     agreeing: Option<String>,
     installing: Option<(String, u64, u64)>,
+}
+
+/// Something for the agent.
+#[derive(Clone, Debug)]
+struct Said {
+    text: String,
+    heard: Option<Heard>,
+    /// It goes on with what was sent before.
+    follows: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Sent {
+    session: String,
+    message: String,
+}
+
+struct Joining {
+    ticket: Ticket,
+    /// The message that is being changed.
+    sent: Sent,
+    /// What is added to it, and what they said since.
+    added: String,
+    more: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,7 +219,7 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
         Tell::State { state } => {
             s.voice_mut().now = state;
         }
-        Tell::Turn { to, text, heard, check } => turn(s, &to, text, heard, check, tx),
+        Tell::Turn { to, text, heard, check, follows } => turn(s, &to, Said { text, heard, follows }, check, tx),
         Tell::Microphone { open } => s.voice_mut().microphone = open,
         Tell::Checked { send: true } => send_checked(s),
         Tell::Checked { send: false } => put_away(s, tx),
@@ -216,35 +244,35 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
 }
 
 /// The user has said something: it goes to the agent like a message that was typed, also into its running work.
-fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, check: bool, tx: &mut Tx) {
+fn turn<H: VoiceHost>(s: &mut H, to: &str, said: Said, check: bool, tx: &mut Tx) {
     let (_, session) = to.split_once(' ').expect("the program gives back what it was given");
     if s.voice().listening.as_deref() != Some(to) {
         // Voice was switched off meanwhile, or the thread was left. The user decides whether it is still meant.
-        return keep(s, session, text, tx);
+        return keep(s, session, said.text, tx);
     }
     let voice = s.voice_mut();
-    voice.said.clone_from(&text);
-    voice.heard.clone_from(&heard);
+    voice.said.clone_from(&said.text);
+    voice.heard.clone_from(&said.heard);
     // Whatever they say next, what they had to look at is not forgotten.
     put_away(s, tx);
     if check {
         // The answer was cut off all the same, and what they send later says nothing of it.
-        if let Some(heard) = &heard {
+        if let Some(heard) = &said.heard {
             tell_agent(s, session, &heard.note(), "Talked over the answer");
         }
-        return hold_back(s, Some((session.to_owned(), text)));
+        return hold_back(s, Some((session.to_owned(), said.text)));
     }
-    deliver(s, session, text, heard);
+    deliver(s, session, said);
 }
 
 /// Sends what was said to the agent.
-fn deliver<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
+fn deliver<H: VoiceHost>(s: &mut H, session: &str, said: Said) {
     if s.store().session(session).is_some() {
-        send(s, session, text, heard);
+        send(s, session, said);
     } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
-        later.push((text, heard));
+        later.push(said);
     } else {
-        start(s, session, text);
+        start(s, session, said.text);
     }
 }
 
@@ -262,7 +290,7 @@ fn send_checked<H: VoiceHost>(s: &mut H) {
         hold_back(s, None);
         s.voice_mut().said.clone_from(&text);
         // How much they had heard of the answer was told at once.
-        deliver(s, &session, text, None);
+        deliver(s, &session, Said { text, heard: None, follows: false });
     }
 }
 
@@ -300,19 +328,71 @@ fn insert<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
     s.insert(session, Insert::Text(text), tx);
 }
 
-fn send<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
+fn send<H: VoiceHost>(s: &mut H, session: &str, said: Said) {
     if !std::mem::replace(&mut s.voice_mut().agent_knows, true) {
         tell_agent(s, session, LISTENED_TO, "Voice is on");
     }
-    send_words(s, session, text, heard);
+    send_words(s, session, said);
 }
 
-fn send_words<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
-    if let Some(heard) = &heard {
+fn send_words<H: VoiceHost>(s: &mut H, session: &str, said: Said) {
+    if said.follows {
+        return go_on(s, session, said.text);
+    }
+    if let Some(heard) = &said.heard {
         tell_agent(s, session, &heard.note(), "Talked over the answer");
     }
+    send_message(s, session, said.text);
+}
+
+fn send_message<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     let prompt = Prompt { id: s.message_id(), text, ..Prompt::default() };
+    remember(s, session, &prompt);
     s.send(Command::Send { session: session.to_owned(), prompt, when: When::Now });
+}
+
+fn remember<H: VoiceHost>(s: &mut H, session: &str, prompt: &Prompt) {
+    s.voice_mut().last = Some(Sent { session: session.to_owned(), message: prompt.id.clone() });
+}
+
+/// The user goes on with their last message. It becomes one, if the agent hasn't read it yet. Otherwise both the agent and
+/// the chat say that the next one belongs to it.
+fn go_on<H: VoiceHost>(s: &mut H, session: &str, text: String) {
+    if let Some(joining) = s.voice_mut().joining.as_mut().filter(|joining| joining.sent.session == session) {
+        return joining.more.push(text);
+    }
+    // As it stands there now, because the user can have changed it meanwhile.
+    let waits = s.voice().last.as_ref().filter(|last| last.session == session).and_then(|last| {
+        let waiting = &s.store().talk(session)?.waiting;
+        waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == last.message)
+    });
+    let Some(message) = waits else { return go_on_apart(s, session, text) };
+    // Hex writes dots where a sentence stops in the middle.
+    let before = message.text.trim_end().trim_end_matches("...").trim_end_matches('…');
+    let (message, whole) = (message.id.clone(), format!("{before} {text}"));
+    let ticket = s.send(Command::Rewrite { session: session.to_owned(), message: message.clone(), text: whole });
+    let sent = Sent { session: session.to_owned(), message };
+    s.voice_mut().joining = Some(Joining { ticket, sent, added: text, more: Vec::new() });
+}
+
+fn go_on_apart<H: VoiceHost>(s: &mut H, session: &str, text: String) {
+    tell_agent(s, session, GOES_ON, "Goes on with the message before");
+    send_message(s, session, text);
+}
+
+/// The message was changed, or the agent was quicker.
+fn joined<H: VoiceHost>(s: &mut H, ticket: Ticket, done: bool) {
+    let voice = s.voice_mut();
+    let Some(joining) = voice.joining.take_if(|joining| joining.ticket == ticket) else { return };
+    let session = joining.sent.session.clone();
+    if done {
+        voice.last = Some(joining.sent);
+    } else {
+        go_on_apart(s, &session, joining.added);
+    }
+    for text in joining.more {
+        go_on(s, &session, text);
+    }
 }
 
 /// The first words of a new conversation. There is none yet that the agent could be told anything in, so it stands in
@@ -325,6 +405,7 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());
     let prompt = Prompt { id: s.message_id(), text: format!("{LISTENED_TO}\n\n{text}"), ..Prompt::default() };
+    remember(s, session, &prompt);
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
@@ -336,6 +417,11 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
 
 /// Takes in what the store doesn't keep.
 pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    match update {
+        Update::Done(ticket) => joined(s, *ticket, true),
+        Update::Refused { ticket, .. } => joined(s, *ticket, false),
+        _ => {}
+    }
     let Update::NotSent { session, .. } = update else { return };
     let is_open = s.voice().session.as_ref() == Some(session);
     if is_open {
@@ -347,7 +433,7 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         if is_open {
             s.voice_mut().agent_knows = false;
         }
-        for (text, _) in later {
+        for Said { text, .. } in later {
             keep(s, session, text, tx);
         }
     }
@@ -377,12 +463,12 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     for session in started {
         let later = s.voice_mut().starting.remove(&session).expect("it was just there");
         if s.store().is_gone(&session) {
-            later.into_iter().for_each(|(text, _)| keep(s, &session, text, tx));
+            later.into_iter().for_each(|said| keep(s, &session, said.text, tx));
             continue;
         }
         // Its first message said already that it is listened to, whatever is known in the thread that is open now.
-        for (text, heard) in later {
-            send_words(s, &session, text, heard);
+        for said in later {
+            send_words(s, &session, said);
         }
         if s.voice().session.as_ref() != Some(&session) {
             tell_agent(s, &session, READ_AGAIN, "Voice is off");

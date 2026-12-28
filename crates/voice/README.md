@@ -80,7 +80,7 @@ speaks like that recording of its own. No voice is copied from a person.
 ## When something doesn't answer
 
 - `llama-server` is started again when it died or when nothing came of a sentence for much
-  longer than a slow computer needs, which is 15 to 60 seconds. The sentence goes on where
+  longer than a slow computer needs, which is 30 to 80 seconds. The sentence goes on where
   it was. "Quiet" doesn't wait for it.
 - Voices are closed 5 minutes after the last conversation.
 - A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
