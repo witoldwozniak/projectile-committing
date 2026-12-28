@@ -360,17 +360,16 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
         }
         (true, "ask") => {
             let Ok(ask) = serde_json::from_slice(&asked.body) else { return ODD };
-            let old = || {
-                let desk = open.desk();
-                desk.gone || number("viewer") != Some(desk.viewer)
-            };
-            if old() {
+            let desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
                 return GONE;
             }
+            drop(desk);
             // One after the other: each answer may change what the next one is about.
             let mut answers = open.answers.lock().unwrap_or_else(PoisonError::into_inner);
-            // It may have been closed while this waited.
-            if old() {
+            // It may have been closed while this waited. Another page may have come too, such as this one loaded again, but
+            // what the user did here before that still counts.
+            if open.desk().gone {
                 return GONE;
             }
             let Some(answers) = answers.as_mut() else { return UNKNOWN };
@@ -573,6 +572,37 @@ mod tests {
             assert_eq!(ask_carelessly(&server, "POST", &format!("/{}/{call}?viewer=1", two.token), &long), 400);
             assert_eq!(to(&two, call, "{").0, 400);
         }
+    }
+
+    /// Takes its time.
+    struct Slow(Arc<AtomicUsize>);
+
+    impl Answers for Slow {
+        fn create(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn answer(&mut self, _: Value) -> Result<Value, String> {
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(json!(self.0.fetch_add(1, Ordering::Relaxed)))
+        }
+    }
+
+    #[test]
+    fn what_was_asked_in_time_is_done_also_when_the_page_is_loaded_again() {
+        let server = Server::start().unwrap();
+        let done = Arc::new(AtomicUsize::new(0));
+        let page = server.page(ASSETS, 1, "", Arc::new(|| {})).answered_by(Box::new(Slow(done.clone())), false);
+        let to = |call: &str| ask(&server, "POST", &format!("/{}/{call}", page.token), "", "1").0;
+        to("open");
+        std::thread::scope(|scope| {
+            scope.spawn(|| to("ask?viewer=1"));
+            std::thread::sleep(Duration::from_millis(50));
+            let second = scope.spawn(|| to("ask?viewer=1"));
+            std::thread::sleep(Duration::from_millis(50));
+            to("open");
+            assert_eq!(second.join().unwrap(), 200);
+        });
+        assert_eq!((done.load(Ordering::Relaxed), to("ask?viewer=1")), (2, 410));
     }
 
     #[test]
