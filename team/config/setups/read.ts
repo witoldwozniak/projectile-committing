@@ -12,6 +12,8 @@ export interface Simple {
 	words: Word[]
 	/** It writes to a file, or reads one, beside what its words say. Sending output to `/dev/null` or to the other output isn't that. */
 	redirects: boolean
+	/** The files of its redirects. */
+	targets: Word[]
 	/** Variables are set in front of it. */
 	assigns: boolean
 	/** What it is given as input in the command itself (`<<` and `<<<`). */
@@ -56,7 +58,11 @@ export function read(source: string, depth = 0): Script {
 		word = undefined
 		if (next === "delimiter") waiting.push({ delimiter: done.text, of: simple })
 		else if (next === "input") simple.input.push(done.fixed ? done.text : "\0")
-		else if (next === "target") simple.redirects ||= !(done.fixed && (done.text === "/dev/null" || /^(\d+|-)$/.test(done.text)))
+		else if (next === "target") {
+			if (done.fixed && (done.text === "/dev/null" || /^(\d+|-)$/.test(done.text))) return void (next = undefined)
+			simple.redirects = true
+			simple.targets.push(done)
+		}
 		else if (simple.words.length === 0 && done.fixed && RESERVED.has(done.text)) return
 		else if (simple.words.length === 0 && /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(done.text)) simple.assigns = true
 		else simple.words.push(done)
@@ -197,7 +203,7 @@ export function read(source: string, depth = 0): Script {
 }
 
 function empty(): Simple {
-	return { words: [], redirects: false, assigns: false, input: [] }
+	return { words: [], redirects: false, targets: [], assigns: false, input: [] }
 }
 
 /** Adds the character at `at` in `$'…'`, and returns how long it was written. */

@@ -1,0 +1,347 @@
+// The OpenCode plugin behind "What agents have to work with" (docs/plan.md): it holds agents to how far they may go with
+// each tool, gives their commands the project's variables and secrets, runs the project's commands, and tells agents
+// what they have. The window writes the setup (setup.ts) and asks the plugin what is there over the RPC below.
+
+import { existsSync, realpathSync, statSync } from "node:fs"
+import { join } from "node:path"
+import type { Plugin } from "@opencode/plugin"
+import { brief, rules } from "./brief.ts"
+import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
+import { Direnv, type Envrc } from "./direnv.ts"
+import { isKept, names, WHY } from "./guard.ts"
+import { judge, reaches } from "./judge.ts"
+import { type Env, hidden, run } from "./run.ts"
+import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
+import { Problem, SetupFile } from "./setup.ts"
+import { Shims } from "./shims.ts"
+import { look, type Tool } from "./tools.ts"
+import { Tracker } from "./tracker.ts"
+import { worktrees } from "./worktree.ts"
+
+const ID = "projectile-committing.setups"
+
+/** What the server knows and no command of an agent gets. */
+const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
+/** How long what was found out about the tools counts, for what agents are told. The page always asks again. */
+const TOOLS_MS = 5 * 60_000
+/** How often the plugin looks whether the setup or the `justfile` changed. */
+const CHANGED_MS = 1000
+/** How much of a command's output comes into the conversation. */
+const SHOWN = 16_000
+
+const answer = { type: "object" } as const
+const RPC = {
+	id: ID,
+	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } } },
+	events: {},
+} as const
+
+const plugin: Plugin.Plugin = {
+	id: ID,
+	async setup(ctx) {
+		const directory = ctx.location.directory
+		/** The project's main checkout: the setup is kept under it, also for the worktrees. */
+		const home = ctx.location.project.canonical === "/" ? directory : ctx.location.project.canonical
+		const file = new SetupFile()
+		const secrets = new Secrets()
+		const direnv = new Direnv()
+		const shims = new Shims()
+		const tracker = new Tracker()
+
+		/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
+		const environment = async (cwd: string, base: Env): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
+			const { all, own, general } = file.of(home)
+			const env: Env = { ...base }
+			for (const name of SERVER_ONLY) delete env[name]
+			const [envrc, values] = await Promise.all([direnv.read(cwd, env), secrets.read(all.secrets)])
+			const loaded = envrc.state === "loaded" ? envrc.variables : {}
+			// The nearer to the project, the later: the general lines, its `.envrc`, its own lines.
+			Object.assign(env, general.variables)
+			for (const [name, value] of Object.entries(loaded)) env[name] = value ?? undefined
+			Object.assign(env, own.variables)
+			const secret = Object.keys(values).filter((name) => name in own.secrets || !(name in loaded))
+			for (const name of secret) env[name] = values[name]
+			Object.assign(env, ownPass())
+			const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
+			const refusing = shims.refusing(never)
+			if (refusing) env.PATH = `${refusing}:${env.PATH ?? ""}`
+			return { env, secret, envrc }
+		}
+
+		const inShell = async (command: string, cwd: string, words: string[] = [], signal?: AbortSignal) => {
+			const { env } = await environment(cwd, process.env)
+			return run(["bash", "-c", command, "bash", ...words], { cwd, env, signal, hide: secrets.values })
+		}
+
+		// How far agents may go
+
+		/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
+		const written = new Map<string, string>()
+		await ctx.tool.hook("execute.before", async (event) => {
+			if (event.tool !== "shell") return
+			const command = (event.input as { command?: unknown }).command
+			if (typeof command === "string") written.set(event.id, command)
+			// Said here, because the call can only be refused here. A command never runs without what it should have.
+			try {
+				await environment(directory, process.env)
+			} catch (problem) {
+				written.delete(event.id)
+				throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
+			}
+		})
+		await ctx.tool.hook("execute.after", (event) => void written.delete(event.id))
+		await ctx.permission.hook("evaluate", (event) => {
+			const refuse = (why: string) => {
+				event.effect = "deny"
+				event.message = why
+			}
+			if (event.action === "edit" || event.action === "external_directory" || event.action === "read") {
+				if (event.resources.some((path) => isKept(path.replace(/^local:/, ""), directory))) refuse(WHY)
+				return
+			}
+			if (event.action !== "shell") return
+			const whole = event.source && written.get(event.source.id)
+			if ([...event.resources, ...(whole ? [whole] : [])].some((command) => names(command, directory))) return refuse(WHY)
+			try {
+				const reason = event.metadata?.reason
+				const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
+				if (!effect) return
+				event.effect = effect
+				if (why) event.message = why
+			} catch (problem) {
+				// Whatever went wrong, nobody knows how far the agent may go.
+				refuse(problem instanceof Problem ? problem.message : `How far you may go with this command can't be told: ${problem}`)
+			}
+		})
+		const realProgram = (program: string) => {
+			const path = Bun.which(program, { PATH: process.env.PATH ?? "", cwd: directory })
+			return path ? realpathSync(path) : undefined
+		}
+
+		// Variables and secrets
+
+		await ctx.shell.hook("create.before", async (event) => {
+			const { env, secret } = await environment(event.cwd, event.env)
+			for (const name of Object.keys(event.env)) if (!(name in env)) delete event.env[name]
+			Object.assign(event.env, env)
+			if (secret.length === 0) return
+			event.env.PROJECTILE_COMMITTING_SHELL = Bun.which(event.shell) ?? event.shell
+			event.env.PROJECTILE_COMMITTING_HIDDEN = secret.join(",")
+			event.shell = shims.shell(event.shell)
+		})
+
+		// The project's own commands
+
+		let commands: ProjectCommand[] = []
+		let commandProblem: string | undefined
+		const readCommands = async () => {
+			try {
+				commands = await commandsOf(directory, file.of(home).all, process.env)
+				commandProblem = undefined
+			} catch (problem) {
+				if (!(problem instanceof Problem)) throw problem
+				commands = []
+				commandProblem = problem.message
+			}
+		}
+		await readCommands()
+		await ctx.command.transform((editor) => {
+			for (const command of commands)
+				editor.add({
+					name: command.name,
+					description: command.about,
+					execute: async ({ sessionID, prompt }) => {
+						const words = wordsOf(prompt.text)
+						const line = [`/${command.name}`, ...words].join(" ")
+						const ran = await inShell(command.run, directory, words)
+						const how = ran.exit === 0 ? "It worked." : ran.exit === undefined ? "It was stopped." : `It failed with ${ran.exit}.`
+						const said = [ran.out, ran.errors].map((text) => text.trim()).filter(Boolean).join("\n").slice(-SHOWN)
+						await ctx.session.synthetic({ sessionID, text: `The user ran \`${line}\`. ${how}${said && `\n\n\`\`\`\n${said}\n\`\`\``}`, description: `${line}: ${how}` } as Parameters<typeof ctx.session.synthetic>[0])
+					},
+				})
+		})
+
+		// Worktrees
+
+		await ctx.worktree.transform((editor) =>
+			editor.add(
+				worktrees({
+					commands: (when) => file.of(home).all[when === "made" ? "worktree_made" : "worktree_removed"] ?? [],
+					run: (command, cwd, signal) => inShell(command, cwd, [], signal),
+				}),
+			),
+		)
+
+		// MCP servers and skills. The names of all are kept, because the page also shows those that are off.
+
+		const servers = new Map<string, boolean>()
+		const skills = new Map<string, boolean>()
+		/** What the setup switches, or nothing while it can't be read: that is said elsewhere. */
+		const switches = (kind: "servers" | "skills") => {
+			try {
+				return file.of(home).all[kind]
+			} catch {
+				return {}
+			}
+		}
+		await ctx.mcp.transform((editor) => {
+			servers.clear()
+			const set = switches("servers")
+			for (const [name, config] of editor.list()) {
+				const on = set[name] ?? !config.disabled
+				servers.set(name, on)
+				if (name in set) editor.update(name, (server) => void (server.disabled = !on))
+			}
+		})
+		await ctx.skill.transform((editor) => {
+			skills.clear()
+			const set = switches("skills")
+			for (const { id } of [...editor.list()]) {
+				skills.set(id, set[id] ?? true)
+				if (set[id] === false) editor.remove(id)
+			}
+		})
+
+		// What agents are told
+
+		let looked: { at: number; tools: Promise<Tool[]> } | undefined
+		const lookAtTools = async (): Promise<Tool[]> => {
+			const { env } = await environment(directory, process.env)
+			// Without the programs that say no in place of a tool: they aren't the tool.
+			const path = (env.PATH ?? "").split(":").filter((folder) => !folder.includes("/never-")).join(":")
+			return Promise.all([...reaches(file.of(home).all.tools).keys()].map((name) => look(name, directory, { ...env, PATH: path }, secrets.values)))
+		}
+		const toolsForAgents = () => {
+			if (!looked || Date.now() - looked.at > TOOLS_MS) {
+				looked = { at: Date.now(), tools: lookAtTools() }
+				looked.tools.catch(() => (looked = undefined))
+			}
+			return looked.tools
+		}
+		const setupText = async () => {
+			try {
+				const { all } = file.of(home)
+				const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
+				return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands })
+			} catch (problem) {
+				if (!(problem instanceof Problem)) throw problem
+				return `Your commands don't run now. ${problem.message} Tell the user.`
+			}
+		}
+		const rulesText = async (session: string) => {
+			try {
+				return rules((await tracker.rules(session, home)) ?? [])
+			} catch (problem) {
+				return `The user's rules for this project can't be read now, so say that to the user. ${problem instanceof Error ? problem.message : problem}`
+			}
+		}
+		/** What each session was told last. */
+		const told = new Map<string, Record<string, string>>()
+		const tell = async (sessionID: string) => {
+			const now = { "projectile-committing.setup": await setupText(), "projectile-committing.rules": await rulesText(sessionID) }
+			const before = told.get(sessionID)
+			for (const [key, value] of Object.entries(now)) {
+				if ((before?.[key] ?? "") === value) continue
+				const entry = { sessionID, key } as Parameters<typeof ctx.session.instructions.entry.remove>[0]
+				if (value === "") await ctx.session.instructions.entry.remove(entry)
+				else await ctx.session.instructions.entry.put({ ...entry, value })
+			}
+			told.set(sessionID, now)
+		}
+		await ctx.session.hook("prompt", async ({ sessionID }) => {
+			// A thread begins, or goes on after the server was started again: its secrets are read now.
+			if (!told.has(sessionID)) secrets.forget()
+			await tell(sessionID).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
+		})
+
+		await ctx.tool.transform((tools) => {
+			tools.add({
+				name: "suggest_rule",
+				description:
+					"Suggests a rule to the user, out of a correction they just made that should hold later too. It stands as a small note below their message, and the user accepts it, changes it or waves it away. It holds for nobody until they accept it. Suggest one only when the user corrected how you work, not for a detail of this task, and don't ask about it in your answer.",
+				options: { codemode: false },
+				input: {
+					type: "object",
+					properties: {
+						text: { type: "string", minLength: 1, maxLength: 1000, description: "The rule, in one or two sentences that are clear without this conversation" },
+						everywhere: { type: "boolean", description: "It is about all projects and not only this one" },
+					},
+					required: ["text"],
+					additionalProperties: false,
+				},
+				execute: async (input, context) => {
+					const { text, everywhere } = input as { text: string; everywhere?: boolean }
+					const session = context.sessionID
+					const messages = (await ctx.session.context({ sessionID: session } as Parameters<typeof ctx.session.context>[0])) as unknown as { id: string; type: string }[]
+					const message = messages.findLast(({ type }) => type === "user")
+					if (!message) throw new Problem("There is no message of the user that this could come from.")
+					const project = everywhere ? undefined : await tracker.project(session, home)
+					if (!everywhere && !project) throw new Problem("The tracker doesn't know this project, so a rule can only be suggested for all projects.")
+					await tracker.suggest(session, { ...(project && { project }), text, from: { session, message: message.id } })
+					return { content: "The user sees the suggestion below their message. It holds once they accept it." }
+				},
+			})
+		})
+
+		// What the page shows
+
+		await ctx.rpc.register(RPC, {
+			look: async (_, { error }) => {
+				try {
+					const problems = commandProblem ? [commandProblem] : []
+					let envrc: Envrc | undefined
+					try {
+						envrc = (await environment(directory, process.env)).envrc
+					} catch (problem) {
+						if (!(problem instanceof Problem)) throw problem
+						problems.push(problem.message)
+					}
+					const { all } = file.of(home)
+					// The tools are shown also when a secret can't be read: maybe that is why.
+					const env = { ...process.env, ...ownPass(), ...all.variables }
+					for (const name of SERVER_ONLY) delete (env as Env)[name]
+					const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, secrets.values)))
+					return {
+						home,
+						tools,
+						envrc: envrc ? { state: envrc.state, ...("file" in envrc && { file: envrc.file }) } : null,
+						commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
+						servers: [...servers].map(([name, on]) => ({ name, on })),
+						skills: [...skills].map(([name, on]) => ({ name, on })),
+						problems,
+					} as any
+				} catch (problem) {
+					if (problem instanceof Problem) throw error("refused", hidden(problem.message, secrets.values), {})
+					throw problem
+				}
+			},
+		})
+
+		// Changes of the setup hold at once
+
+		const stamp = () => [file.path, ...["justfile", "Justfile", ".justfile"].map((name) => join(directory, name))].map((path) => (existsSync(path) ? statSync(path).mtimeMs : 0)).join(" ")
+		let last = stamp()
+		let working = false
+		const timer = setInterval(async () => {
+			const now = stamp()
+			if (now === last || working) return
+			last = now
+			working = true
+			try {
+				looked = undefined
+				await readCommands()
+				await Promise.all([ctx.command.reload(), ctx.mcp.reload(), ctx.skill.reload()])
+			} catch (problem) {
+				console.error("setups: a change of the setup isn't used everywhere yet:", problem)
+			} finally {
+				working = false
+			}
+		}, CHANGED_MS)
+		return () => {
+			clearInterval(timer)
+			shims.clear()
+		}
+	},
+}
+
+export default plugin
