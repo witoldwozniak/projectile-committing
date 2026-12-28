@@ -378,7 +378,7 @@ fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
                     "{path} was changed after the agent asked, so nothing was done yet. Allowing undoes that change."
                 )
             }
-            _ => format!("{path} was changed once more, so nothing was done again. Allowing undoes that change."),
+            _ => format!("{path} was changed once more, so again nothing was done. Allowing undoes that change."),
         }
     });
     let uncompared = approval.uncompared.iter().map(|path| {

@@ -1633,7 +1633,7 @@ fn a_file_that_changes_once_more_is_told_once_more() {
     drawn.state.part.shown_for(Duration::ZERO);
     drawn.frame(FRAME);
     let words = host::words(&mut drawn);
-    assert!(words.contains("docs/guide.md was changed once more, so nothing was done again."), "{words}");
+    assert!(words.contains("docs/guide.md was changed once more, so again nothing was done."), "{words}");
     host::click(&mut drawn, &once);
     assert_eq!(answered(&drawn).len(), 1, "this click was meant for what stood there before");
     drawn.state.part.pass(TOO_SOON);
