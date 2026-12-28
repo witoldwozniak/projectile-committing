@@ -121,7 +121,7 @@ impl BarTrack {
     }
 }
 
-/// What of the document the view shows: zoom, scroll, pinch and rubber band, selection, and the way back and forward.
+/// What of the document the view shows: zoom, scroll, pinch and rubber band, scroll bars and selection.
 pub struct Camera {
     pub layout: Layout,
     pub fit: Fit,
@@ -140,8 +140,6 @@ pub struct Camera {
     /// live offset shows it; `scroll` stays inside the content.
     pub over: [f32; 2],
     pub gesture: Gesture,
-    // Pixel wheel deltas can be smaller than one device pixel. Snap the
-    // displayed position, carrying the fractional remainder into the next event.
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
     pub bars: [Live<[f32; 4]>; 2],
@@ -259,9 +257,6 @@ impl Camera {
             -(self.scroll[1] - self.origin_y) - band(self.over[1], viewport[1]),
         ]
     }
-
-    /// Ease discrete wheel steps in the actual camera, so hit tests and
-    /// rendered positions agree even when a press interrupts the movement.
 
     /// A trackpad's scroll by `d` content points.
     pub fn wheel(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32) {

@@ -111,7 +111,7 @@ impl Viewer {
     /// Shows `doc`, which has pages of these `sizes`, from `start` on or from its beginning.
     pub fn new(doc: Document, sizes: Vec<Size>, start: Option<Spot>, waker: Waker) -> Self {
         assert!(!sizes.is_empty(), "a document without pages isn't shown");
-        let renderer = Arc::new(background::page_renderer(BUDGET));
+        let renderer = Arc::new(PageRenderer::new(0, BUDGET));
         let landed = Arc::new(AtomicBool::new(false));
         renderer.set_notify({
             let (landed, waker) = (landed.clone(), waker.clone());

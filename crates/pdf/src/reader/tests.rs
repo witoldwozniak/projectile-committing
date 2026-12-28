@@ -327,7 +327,7 @@ fn the_pages_stay_the_same_when_the_search_opens() {
     let mut drawn = shown(samples::long(8));
     let pages = |drawn: &mut Drawn| {
         let tree = drawn.accessibility_tree();
-        let page = tree.nodes.iter().find(|(_, node)| node.label().as_deref() == Some("Page 1"));
+        let page = tree.nodes.iter().find(|(_, node)| node.label() == Some("Page 1"));
         page.expect("the first page is there").0
     };
     let before = pages(&mut drawn);
