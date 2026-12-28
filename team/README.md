@@ -12,8 +12,10 @@ OpenCode runs the agents. This folder only holds their instructions, their tools
 
 On the computer where you'll use it, Linux with an x64 processor:
 
-1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, `git`, `gh`
-   and `pass-cli`. In this folder, run `bun install`.
+1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, Clang 16 or
+   newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh unzip`,
+   then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
+   GNOME has every other library that the app uses. In this folder, run `bun install`.
 2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
    only, with these permissions and no others (GitHub adds *Metadata* by itself):
 
@@ -34,8 +36,9 @@ On the computer where you'll use it, Linux with an x64 processor:
      `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, which takes several minutes the first time, and puts
-   **Projectile Committing** in the app menu.
+4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
+   and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
+   it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
 
 ## Use it
 
@@ -50,13 +53,18 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+The team ends about 15 seconds after the last window is closed, when nothing works any more. Nothing runs after that, so a
+reminder that comes due later is shown at the next start.
+
 The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
 `bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
 `~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
 `~/.local/share/icons/hicolor/scalable/apps`.
+What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
-To run this folder as it is instead, install the window with `cargo install --path ../crates/app --locked` and start the team in a
-terminal:
+To run this folder as it is instead, install the window and the program that delivers to agents with
+`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker
+([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh
 bun start          # the start screen, with the team's project in the taskbar
@@ -69,7 +77,8 @@ subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. On
 start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
-OpenCode's sign-ins, and the server's log in `server.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
+`delivery.log` and `tracker.log`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
@@ -106,7 +115,8 @@ change the tests' workflow file.
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have |
-| `start.ts` | Starts the server and the window |
+| `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
+| `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
 | `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |

@@ -10,8 +10,7 @@ use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row}
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
-    Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
-    TableState,
+    Cell, CodeEditor, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn, TableState,
 };
 use serde::{Deserialize, Serialize};
 use types::{Attachment, Command, Item, Refusal, Time};
@@ -19,7 +18,7 @@ use types::{Attachment, Command, Item, Refusal, Time};
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
 use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
-use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
+use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, shown as record, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
 pub type Id = (String, String);
@@ -47,10 +46,16 @@ struct File {
     /// The user chose the text of something that has a formatted view.
     source: bool,
     /// Where the view of the text stands.
-    layout: CodeLayoutHandle,
-    /// The lines that somebody named, and the [`Seen::shown`] they were scrolled to for.
+    layouts: record::Layouts,
+    /// What somebody named in each view, by its key.
+    aims: HashMap<String, Aim>,
+}
+
+/// The lines that somebody named in a view, and the [`Seen::shown`] they were scrolled to for.
+#[derive(Default)]
+struct Aim {
     lines: Option<(u32, u32)>,
-    aimed: Option<u64>,
+    done: Option<u64>,
 }
 
 struct Content {
@@ -93,9 +98,59 @@ struct Words {
     table: TableState,
     /// The lines with characters that nobody sees.
     hidden: Vec<u32>,
+    /// For the record of what was on screen.
+    versions: record::Versions,
+    beginnings: record::Words,
+}
+
+/// What a file is on screen as.
+pub enum OnScreen {
+    /// Its text, line by line, and which one that is.
+    Text(u64),
+    View(Kind),
 }
 
 impl Files {
+    /// `None` while it isn't here or can't be shown.
+    pub fn on_screen(&self, id: &Id) -> Option<OnScreen> {
+        let known = self.known.get(id).filter(|known| known.problem.is_none())?;
+        let content = known.content.as_ref()?;
+        if let Some(kind) = self.formatted(id) {
+            return Some(OnScreen::View(kind));
+        }
+        let words = content.text.as_ref()?;
+        Some(OnScreen::Text(words.versions.of(&words.edit.text)))
+    }
+
+    /// The rows of `id` that are to be seen in `rect`, where the view with the key `view` is, and what their lines begin with, for the text `version`. `None`: that
+    /// isn't known yet.
+    pub fn rows(&self, id: &Id, view: &str, rect: [f32; 4], version: u64) -> Option<(Vec<pointing::Row>, Arc<str>)> {
+        let known = self.known.get(id)?;
+        let rows = record::rows(&known.layouts.of(view), rect)?;
+        let words = known.content.as_ref()?.text.as_ref()?;
+        let text = Some(&*words.edit.text).filter(|text| words.versions.of(text) == version);
+        let beginnings = words.beginnings.of(version, &rows, text);
+        Some((rows.into_iter().map(|(row, _)| row).collect(), beginnings))
+    }
+
+    /// Forgets where texts stood in views that aren't on screen any more. `on` has the keys of those that are.
+    pub fn only_on(&mut self, on: &[String]) {
+        for (id, known) in &mut self.known {
+            known.layouts.only(on);
+            // The dialog has the same key each time that it opens, and somebody may name other lines then.
+            let over = key(None, &id.1);
+            if !on.contains(&over) {
+                known.aims.remove(&over);
+            }
+        }
+    }
+
+    /// Where the picture `id` is in `rect`.
+    pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
+        let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
+        Some(fitted(size, rect))
+    }
+
     /// `another`: a part of its own draws this file.
     pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, another: bool, waker: Waker) {
         let known = self.known.entry(id.clone()).or_default();
@@ -279,7 +334,7 @@ impl Files {
     /// Where the text of `id` begins on screen.
     #[cfg(test)]
     pub fn top(&self, id: &Id) -> f32 {
-        self.known[id].layout.text_rect().expect("it is drawn")[1]
+        self.known[id].layouts.of(&key(Some("0"), &id.1)).text_rect().expect("it is drawn")[1]
     }
 
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
@@ -321,7 +376,15 @@ pub struct Left {
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::new(shared.text()), shared, rows: Vec::new(), table, hidden: Vec::new() }
+        Words {
+            edit: TextEdit::new(shared.text()),
+            shared,
+            rows: Vec::new(),
+            table,
+            hidden: Vec::new(),
+            versions: record::Versions::default(),
+            beginnings: record::Words::default(),
+        }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
@@ -429,28 +492,28 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         let Some(known) = s.display_mut().files.known.get_mut(&(seen.directory.clone(), path.clone())) else {
             continue;
         };
-        if known.aimed == Some(seen.shown) || known.content.is_none() {
+        let aim = known.aims.entry(key.clone()).or_default();
+        if aim.done == Some(seen.shown) || known.content.is_none() {
             continue;
         }
         if known.content.as_ref().is_some_and(|content| content.kind == Kind::Another) {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         }
-        if known.lines != *lines || (lines.is_some() && !known.source) {
+        if aim.lines != *lines || (lines.is_some() && !known.source) {
             // Formatted text has no lines, so the source comes when somebody named some.
-            (known.lines, known.source) = (*lines, lines.is_some() || known.source);
+            (aim.lines, known.source) = (*lines, lines.is_some() || known.source);
             changed = true;
         }
         let Some((first, _)) = lines else {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         };
         // A little above it, to see where it stands. The layout is there after the first frame.
         let anchor = SourceAnchor::new((*first as usize).saturating_sub(4), 0, 0, 0.0);
-        if known.layout.text_rect().is_some()
-            && known.layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some()
-        {
-            known.aimed = Some(seen.shown);
+        let layout = known.layouts.of(&key);
+        if layout.text_rect().is_some() && layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some() {
+            aim.done = Some(seen.shown);
         } else {
             changed = true;
             tx.wake_after(std::time::Duration::from_millis(16));
@@ -460,7 +523,7 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
 }
 
 /// The key of the view of a file. The same one can be in a tab and in the dialog.
-fn key(tab: Option<&str>, path: &str) -> String {
+pub fn key(tab: Option<&str>, path: &str) -> String {
     format!("file-{}-{path}", tab.unwrap_or("over"))
 }
 
@@ -482,7 +545,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 version: content.version,
                 from: &content.from,
             }),
-            (Some(Kind::Picture), _) => picture(look, content),
+            (Some(Kind::Picture), _) => picture::<H>(look, &key, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, session, id),
@@ -613,7 +676,7 @@ fn deleted<H: DisplayHost>(look: &Look, id: &Id) -> El {
         .child(choice("file-discard", "Discard", Files::discard))
 }
 
-fn picture(look: &Look, content: &Content) -> El {
+fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
     let Some(picture) = &content.picture else { return col() };
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
@@ -622,7 +685,15 @@ fn picture(look: &Look, content: &Content) -> El {
     // No larger than it is.
     let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
     let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
-    col().w_full().h_full().center().padding(space::L).child(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit))
+    let shown = record::watched::<H>(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit), record::inner_key(key));
+    col().w_full().h_full().center().padding(space::L).child(shown)
+}
+
+/// Where a picture of this size is in `rect`: as large as it can be, and in the middle.
+fn fitted([width, height]: [f32; 2], [left, top, across, down]: [f32; 4]) -> [f32; 4] {
+    let by = if width > 0.0 && height > 0.0 { (across / width).min(down / height) } else { 0.0 };
+    let (width, height) = (width * by, height * by);
+    [left + (across - width) / 2.0, top + (down - height) / 2.0, width, height]
 }
 
 fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
@@ -696,7 +767,7 @@ fn editor<H: DisplayHost>(
     writes: bool,
 ) -> El {
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
-    let fill = known.lines.map(|(first, last)| {
+    let fill = known.aims.get(key).and_then(|aim| aim.lines).map(|(first, last)| {
         GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
             .bg(look.accent.alpha(0.45))
     });
@@ -706,7 +777,7 @@ fn editor<H: DisplayHost>(
         .language_opt(lang_for_path(&id.1).map(str::to_owned))
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
-        .layout_handle(&known.layout)
+        .layout_handle(&known.layouts.of(key))
         .gutter_line_fills(fill)
         .on_edit(move |s: &mut H| &mut s.display_mut().files.words_mut(&edited).expect("it is drawn").edit)
         .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))
@@ -721,5 +792,6 @@ fn editor<H: DisplayHost>(
         });
     // The editor itself scrolls only when it is told how high it is.
     let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
-    room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0))
+    let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    record::placed::<H>(room, record::inner_key(key))
 }

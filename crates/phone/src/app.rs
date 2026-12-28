@@ -402,14 +402,14 @@ impl App {
         tx.blur();
     }
 
-    /// Whether a file or something else stands over the app.
-    fn covered(&self) -> bool {
+    /// Whether a file or something else stands over the app, in the display's dialog.
+    fn reads(&self) -> bool {
         display::layer(self).is_some()
     }
 
     /// The conversation whose chat is on screen, with its folder. There is one at most.
     fn on_screen(&self) -> Vec<(String, String)> {
-        let open = self.open.iter().filter(|_| self.tab == Tab::Chat && !self.beside && !self.covered());
+        let open = self.open.iter().filter(|_| self.tab == Tab::Chat && !self.beside && !self.reads());
         open.map(|open| (open.clone(), self.directory(open))).collect()
     }
 
@@ -787,7 +787,7 @@ impl display::DisplayHost for App {
     }
     fn here(&self) -> Option<String> {
         // What stands on the display is read only when the user looks at it, because a phone may pay for each byte.
-        self.open.clone().filter(|_| self.tab == Tab::Chat && (self.beside || self.covered()))
+        self.open.clone().filter(|_| self.tab == Tab::Chat && (self.beside || self.reads()))
     }
     fn directory(&self, session: &str) -> Option<String> {
         Some(App::directory(self, session)).filter(|directory| !directory.is_empty())
@@ -797,6 +797,13 @@ impl display::DisplayHost for App {
     }
     fn writes(&self) -> bool {
         false
+    }
+    fn window(&self) -> Option<[f32; 2]> {
+        // Nobody marks things on a picture of the phone, so nothing has to be written down for that.
+        None
+    }
+    fn covered(&self) -> bool {
+        true
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, _: &str, _: display::TerminalConfig) -> Result<display::TerminalSession, String> {

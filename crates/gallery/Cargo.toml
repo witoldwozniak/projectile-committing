@@ -13,6 +13,7 @@ editors.workspace = true
 host.workspace = true
 look.workspace = true
 pdf.workspace = true
+pointing.workspace = true
 projects.workspace = true
 rune.workspace = true
 rune-theme-opencode.workspace = true

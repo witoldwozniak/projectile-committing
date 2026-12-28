@@ -63,6 +63,13 @@ Bun.serve({
 		if (pathname === "/mcp") {
 			if (token !== tokens.agents) return new Response("no", { status: 401 })
 			const call: any = await request.json()
+			// OpenCode's own connection begins with these. The rest is a call of a tool.
+			const answer = (result: object) => Response.json({ jsonrpc: "2.0", id: call.id, result })
+			if (call.method === "initialize")
+				return answer({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "stand-in", version: "1" } })
+			if (call.method === "tools/list") return answer({ tools: [{ name: "save", description: "Saves", inputSchema: { type: "object" } }] })
+			if (call.method.startsWith("notifications/")) return new Response(null, { status: 202 })
+			if (call.method !== "tools/call") return Response.json({ jsonrpc: "2.0", id: call.id ?? null, error: { code: -32601, message: "no" } })
 			const session = call.params._meta?.["ai.opencode/sessionID"]
 			const { kind, fields } = call.params.arguments
 			const saved = await save(`${kind}_${random()}`, { agent: session }, { revision: 0, kind, fields }).text()
