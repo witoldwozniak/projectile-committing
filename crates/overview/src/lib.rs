@@ -19,6 +19,7 @@ mod source;
 mod tests;
 mod view;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use host::{Host, Place};
@@ -57,6 +58,8 @@ pub struct State {
     cannot: bool,
     /// What this window asked a model.
     asked: Option<Mine>,
+    /// The folders whose models the harness was asked for since it is there.
+    looked: HashSet<String>,
     /// The user clicked: everything that is new is asked about, one after the other.
     wanted: bool,
     /// Since when the user looks at the start screen, on the window's clock.
@@ -173,18 +176,24 @@ fn look<H: OverviewHost>(s: &mut H, clock: f64) -> (f64, bool) {
 fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
     let (now, state) = (s.now(), s.overview());
     let mut again = f64::INFINITY;
-    let mut found = None;
+    let (mut found, mut folders) = (None, Vec::new());
     for source in sources(s) {
         let known = state.kept.said.get(source.project);
         match source.need(s, known) {
             Need::Later(next) if !state.wanted => again = again.min((next - now) as f64 / 1000.0),
             Need::Now | Need::Later(_) => {
                 let unread = source.unread(known);
-                let model = source.model(s).expect("there is a need only with one");
+                let model = source.model(s).ok().flatten().expect("there is a need only with one");
                 found = Some((source.project.to_owned(), source.to_say(unread, now), prompt(unread), model));
                 break;
             }
+            Need::Catalog => folders.push(source.home.to_owned()),
             Need::None | Need::Limit(_) | Need::NoModel => {}
+        }
+    }
+    for directory in folders {
+        if s.overview_mut().looked.insert(directory.clone()) {
+            s.send(Command::Catalog { directory });
         }
     }
     let Some((project, said, prompt, model)) = found else {
@@ -242,9 +251,10 @@ pub fn hear<H: OverviewHost>(s: &mut H, update: &Update, _: &mut Tx) {
             // It may be another server, or a newer one.
             let state = s.overview_mut();
             (state.cannot, state.next) = (false, 0.0);
+            state.looked.clear();
         }
         // Which reports count, and which model reads them, depends on these.
-        Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Limits(_) => {
+        Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Limits(_) | Update::Catalog { .. } => {
             s.overview_mut().next = 0.0
         }
         Update::Composed { ticket, text } if asked_for(s, *ticket) => {

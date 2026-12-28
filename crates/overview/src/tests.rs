@@ -1,7 +1,7 @@
 use host::{Done, click, words};
 use look::Look;
 use types::tracker::{Author, Content, Record, Report, TaskState, sample};
-use types::{Limit, ModelChoice, Plan, Session};
+use types::{Catalog, Limit, ModelChoice, Plan, Session};
 
 use super::*;
 use crate::policy::{MINUTE, STATEMENT};
@@ -36,6 +36,7 @@ fn asked(stage: &Window) -> Vec<(Ticket, String, ModelChoice)> {
         Done::Sent(Command::Compose { prompt, model }) => {
             Some((Ticket(at as u64 + 1), prompt.clone(), model.clone().expect("the model is named")))
         }
+        Done::Sent(Command::Catalog { .. }) => None,
         Done::Sent(other) => panic!("it sent {other:?}"),
         _ => None,
     });
@@ -233,20 +234,32 @@ fn limits_that_are_not_told_yet_are_waited_for() {
 #[test]
 fn the_model_that_the_projects_agent_uses_is_asked() {
     let model = |provider: &str| Some(ModelChoice { provider: provider.into(), id: "m".into(), effort: None });
-    let ask = |own: Option<ModelChoice>, project: Option<ModelChoice>, all: Option<ModelChoice>| {
+    let ask = |own, named: Option<ModelChoice>, project: Option<ModelChoice>, all| {
         let mut stage = window(Look::dark(), vec![first("Garden", "Beds.")]);
         let session = stage.store.session(&coordinator("Garden")).unwrap().clone();
         stage.hear(Update::Session(Box::new(Session { model: own, ..session })));
         stage.settings.project_models.extend(project.map(|model| (folder("Garden"), model)));
         stage.settings.model = all;
         looks(&mut stage);
+        pass(&mut stage, 120);
+        // Only the harness knows what a session runs with that names nothing.
+        let looked = stage.done.iter().filter(|done| matches!(done, Done::Sent(Command::Catalog { .. }))).count();
+        if looked > 0 {
+            assert_eq!((looked, asked(&stage).len()), (1, 0));
+            let catalog = Ok(Catalog { default_model: named, ..Catalog::default() });
+            let update = Update::Catalog { directory: folder("Garden"), catalog };
+            stage.hear(update.clone());
+            hear(&mut stage, &update, &mut TX());
+            pass(&mut stage, 1);
+        }
         let asked = asked(&stage).pop().map(|(_, _, model)| model.provider);
         (asked, shown(stage).contains("it isn't known which model"))
     };
-    assert_eq!(ask(model("own"), model("project"), model("all")), (Some("own".into()), false));
-    assert_eq!(ask(None, model("project"), model("all")), (Some("project".into()), false));
-    assert_eq!(ask(None, None, model("all")), (Some("all".into()), false));
-    assert_eq!(ask(None, None, None), (None, true));
+    assert_eq!(ask(model("own"), model("named"), model("project"), model("all")), (Some("own".into()), false));
+    assert_eq!(ask(None, model("named"), model("project"), model("all")), (Some("named".into()), false));
+    assert_eq!(ask(None, None, model("project"), model("all")), (Some("project".into()), false));
+    assert_eq!(ask(None, None, None, model("all")), (Some("all".into()), false));
+    assert_eq!(ask(None, None, None, None), (None, true));
 }
 
 #[test]

@@ -35,6 +35,8 @@ pub enum Need {
     Limit(String),
     /// Nobody knows which model the project's agents use.
     NoModel,
+    /// The harness has to say first which model it takes in the project's folder.
+    Catalog,
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
@@ -102,7 +104,8 @@ impl<'a> Source<'a> {
         if self.newest().is_none() || said.is_some_and(|said| !self.is_news(s, said)) {
             return Need::None;
         }
-        let Some(model) = self.model(s) else { return Need::NoModel };
+        let Ok(model) = self.model(s) else { return Need::Catalog };
+        let Some(model) = model else { return Need::NoModel };
         if let Some(limit) = short(s, &model) {
             return Need::Limit(limit);
         }
@@ -115,12 +118,19 @@ impl<'a> Source<'a> {
     }
 
     /// The model of the agent that wrote the newest report. Its provider has read all of this already, so nothing of the
-    /// project goes to one that the user didn't choose for it.
-    pub fn model<H: Host>(&self, s: &H) -> Option<ModelChoice> {
-        let author = self.newest().and_then(session)?;
+    /// project goes to one that the user didn't choose for it. A session that names none runs with the one that the
+    /// harness's settings name. `Err`: the harness hasn't told that yet.
+    pub fn model<H: Host>(&self, s: &H) -> Result<Option<ModelChoice>, ()> {
+        let author = self.newest().and_then(session);
+        if let Some(own) = author.and_then(|id| s.store().session(id)).and_then(|session| session.model.clone()) {
+            return Ok(Some(own));
+        }
+        let named = match s.store().catalog(self.home).ok_or(())? {
+            Ok(catalog) => catalog.default_model.clone(),
+            Err(_) => None,
+        };
         let settings = s.settings();
-        let own = s.store().session(author).and_then(|session| session.model.clone());
-        own.or_else(|| settings.project_models.get(self.home).cloned()).or_else(|| settings.model.clone())
+        Ok(named.or_else(|| settings.project_models.get(self.home).cloned()).or_else(|| settings.model.clone()))
     }
 
     /// The reports since the last statement, the oldest first, or only the newest one.

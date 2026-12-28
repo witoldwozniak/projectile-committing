@@ -23,8 +23,8 @@ The statements are kept in the window's own `window.json`, which agents are kept
   below.
 - What it writes is shown as one line of plain text, without hidden signs. A link in it opens nothing.
 - It is asked through the model of the agent that wrote the newest report, so no provider reads what it hadn't read
-  already. When the server doesn't say which that is, the project's default counts, then the one for all projects.
-  Without any, the row says so and nothing is asked.
+  already. A session that names none runs with the one that OpenCode's settings name. When they name none either, the
+  project's default in this app counts, then the one for all projects. Without any, the row says so and nothing is asked.
 
 ## What it costs
 

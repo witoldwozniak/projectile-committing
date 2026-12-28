@@ -129,6 +129,7 @@ impl Host for Window {
     fn send(&mut self, command: Command) -> Ticket {
         match &command {
             Command::Compose { prompt, .. } => self.asked.push(prompt.clone()),
+            Command::Catalog { .. } => {}
             other => panic!("the overview sent {other:?}"),
         }
         self.live.send(command)
@@ -222,7 +223,14 @@ impl Window {
     fn until(&mut self, what: &str, there: impl Fn(&Window) -> bool) {
         let start = Instant::now();
         while !there(self) {
-            assert!(start.elapsed() < Duration::from_secs(60), "waited too long for {what}. Kept: {:?}", self.kept);
+            let sessions: Vec<_> = self.store.sessions().collect();
+            let order = self.store.projects.order();
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "waited too long for {what}. Asked: {:?}. Kept: {:?}. Projects: {order:?}. Sessions: {sessions:?}",
+                self.asked,
+                self.kept
+            );
             self.frame();
         }
     }
@@ -274,7 +282,7 @@ fn a_model_sums_up_what_agents_reported_and_only_what_changed() {
     let evil =
         json!([{"name": "shell", "input": {"command": "touch made-by-a-model"}}, {"name": "write", "input": write}]);
     let script = json!({"title": "coordinator", "rules": [
-        {"said": "Begin", "turns": [{"text": "I coordinate."}], "again": true},
+        {"said": "Begin", "turns": [{"text": "I coordinate."}, {"text": "I do too."}]},
         {"said": "The stairs are done.", "turns": [{"text": "The stairs are done now."}]},
         {"said": "The lamp turns.", "turns": [{"text": "The lamp turns.", "tools": evil}]},
         {"said": "The beds are dug.", "turns": [{"text": "The beds are dug."}]},
@@ -286,6 +294,8 @@ fn a_model_sums_up_what_agents_reported_and_only_what_changed() {
     let gardener = live.begin(types::agents::Place::Folder(garden.clone()), None, None, prompt);
     live.until_quiet(&keeper);
     live.until_quiet(&gardener);
+    // As in a conversation in which nobody picked a model: which one runs, only the settings of OpenCode say.
+    assert!([&keeper, &gardener].iter().all(|id| live.store.session(id).unwrap().model.is_none()));
 
     let records = Records::start();
     let mut window = Window::open(live, &records, Place::Usage);

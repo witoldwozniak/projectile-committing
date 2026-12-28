@@ -81,7 +81,8 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             (_, 0) => " It is tried again.".to_owned(),
             (_, minutes) => format!(" It is tried again in {minutes} min."),
         };
-        note(format!("The last try, {}, failed: {}{again}", ago(now, failed.at), failed.why)).color(look.failed)
+        let why = failed.why.trim_end_matches('.');
+        note(format!("The last try, {}, failed: {why}.{again}", ago(now, failed.at))).color(look.failed)
     });
     let broken = state.broken.as_ref().map(|why| {
         note(format!("Nothing new is summed up, because the overview can't be kept: {why}")).color(look.failed)
@@ -120,7 +121,7 @@ fn about(source: &Source, said: Option<&Said>, need: &Need) -> Option<String> {
         n => format!("{n} reports are left out, because it isn't known that agents of this project wrote them."),
     });
     let new = match need {
-        Need::None => None,
+        Need::None | Need::Catalog => None,
         Need::Now | Need::Later(_) if said.is_some() => Some("A newer report isn't in it yet.".to_owned()),
         Need::Now | Need::Later(_) => Some("Not summed up yet.".to_owned()),
         Need::Limit(limit) => {
