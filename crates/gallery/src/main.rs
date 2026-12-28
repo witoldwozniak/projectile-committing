@@ -30,6 +30,7 @@ fn scenes() -> Vec<Scene> {
         approvals::scenes(),
         projects::scenes(),
         display::scenes(),
+        pdf::scenes(),
         editors::scenes(),
         tools::scenes(),
         duel::scenes(),
@@ -40,6 +41,10 @@ fn scenes() -> Vec<Scene> {
 }
 
 fn main() -> ExitCode {
+    // This program is also the process that reads a PDF, and then it does nothing else.
+    if pdf::is_reader() {
+        return pdf::read_for_the_window();
+    }
     let args = rune::extra_args();
     let lighter = args.iter().any(|arg| arg == LIGHTER);
     let words: Vec<&str> = args.iter().map(String::as_str).filter(|arg| *arg != LIGHTER).collect();
@@ -101,7 +106,7 @@ mod tests {
         let scenes = scenes();
         let names: HashSet<&str> = scenes.iter().map(|scene| scene.name).collect();
         assert_eq!(names.len(), scenes.len());
-        for part in ["look", "conversation", "text-box", "approvals", "projects", "display", "editors"] {
+        for part in ["look", "conversation", "text-box", "approvals", "projects", "display", "pdf", "editors"] {
             assert!(names.iter().any(|name| name.split('/').next() == Some(part)), "{part} has no scene");
         }
     }

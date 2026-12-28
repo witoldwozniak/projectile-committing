@@ -67,7 +67,7 @@ pub fn troubles(s: &App, p: &Pal, said: Vec<String>) -> Vec<El> {
             .w_full()
             .center()
             .role("alert")
-            .child(text(words).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
+            .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
     };
     let mut lines: Vec<El> = said.into_iter().map(line).collect();
     if let Some(problem) = &s.problem {
