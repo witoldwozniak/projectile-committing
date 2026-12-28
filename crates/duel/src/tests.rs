@@ -137,7 +137,7 @@ fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
     read(&mut drawn);
     click(&mut drawn, "duel-sure");
     let winner = Verdict::Winner(attempt("lamp", 2));
-    assert_eq!(choices(&drawn.state), [winner.clone()]);
+    assert_eq!(choices(&drawn.state), std::slice::from_ref(&winner));
     let revision = drawn.state.store.records.get("duel_lamp").unwrap().revision;
     // Another click is made from the same revision with the same words, which the tracker takes once.
     click(&mut drawn, "duel-sure");
@@ -280,7 +280,7 @@ fn a_duel_starts_only_with_its_button_which_says_what_it_uses_up() {
     models.sort();
     assert_eq!(models, ["heron-2", "reed-4", "wagtail-3"]);
     assert_eq!(removed(&drawn.state), ["task_bell_0", "task_bell_1", "task_bell", "duel_bell"]);
-    assert_eq!(drawn.state.part.opened, [duel_id.clone()]);
+    assert_eq!(drawn.state.part.opened, std::slice::from_ref(duel_id));
 }
 
 /// What is saved when the suggestion is started, in a window of its own.

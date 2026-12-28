@@ -9,7 +9,7 @@ import { PLENTY, run } from "../setups/run.ts"
 import type { Choice, Harness, Session } from "./harness.ts"
 import { hide } from "./names.ts"
 import type { Policy } from "./policy.ts"
-import { Conflict, idOf, isUser, type Kept, Refused, type Task, type Tracker } from "./tracker.ts"
+import { Conflict, idOf, isUser, type Kept, Refused, type Task, type Tracker, Unreachable } from "./tracker.ts"
 import { FROM, line, quoted } from "./words.ts"
 
 /** The session of an attempt begins like this, so that the window hides whose it is before it has heard of anything else
@@ -219,7 +219,7 @@ export class Duels {
 				const words = (await storage.get(`words:${task}`)) as { summary: string; check?: string } | undefined
 				const done = tasks[nth]?.fields.state === "done"
 				const session = tasks[nth]?.fields.session
-				const [text, why] = done || said?.what !== "asked" ? ended(said, words, known.names) : ["It was stopped.", ""]
+				const [text, why] = done || (said ? said.what !== "asked" : !session) ? ended(said, words, known.names) : ["It was stopped.", ""]
 				await this.#tell(as, idOf("event", known.id, nth, "result"), { project: fields.project, task, who: { agent: session ?? as }, what: done ? "finished" : "failed", text: cut(text), ...(why && { why: cut(why) }), ...(session && { leads_to: { session } }), at })
 			}
 			const done = tasks.filter((task) => task?.fields.state === "done").length
@@ -328,14 +328,21 @@ export class Duels {
 			const say = (text: string, why: string, ...same: string[]) => this.#tell(as, idOf("event", loser.duel, loser.task, ...same), { project: task.fields.project, task: loser.task, who: { agent: as }, what: "decided", text, why, at: Date.now() })
 			const why = await this.#refers(worker.directory, session!)
 			const branch = `duel/${loser.duel.replace(/^duel_/, "").slice(0, 12)}-${letter.toLowerCase()}`
-			const stays = why ?? (await keepCommits(worker.directory, branch, known.base))
+			const project = await this.around.harness.project(worker.directory)
+			let stays = why ?? (await keepCommits(worker.directory, branch, known.base))
+			if (typeof stays !== "string")
+				try {
+					await this.around.harness.dropTree(project, worker.directory)
+				} catch (problem) {
+					if (problem instanceof Unreachable) throw problem
+					// Such as a command of the project that has to run first, and fails.
+					stays = `It couldn't be removed: ${line(problem instanceof Error ? problem.message : String(problem), 500)}`
+				}
 			if (typeof stays === "string") {
 				if (loser.kept !== stays) await say(`The worktree of attempt ${letter} stays for now`, stays, "stays", stays)
 				await this.around.storage.set(`loser:${loser.task}`, { ...loser, kept: stays, due: now + DAY } satisfies Loser)
 				continue
 			}
-			const project = await this.around.harness.project(worker.directory)
-			await this.around.harness.dropTree(project, worker.directory)
 			if (stays.branch) await say(`The worktree of attempt ${letter} is gone, and its commits are on the branch ${stays.branch}`, `Its duel was decided more than ${this.around.policy.duel.keep_days} days ago. The branch is only on this computer, and \`git branch -D ${stays.branch}\` removes it.`, "gone")
 			await forget()
 		}

@@ -38,7 +38,9 @@ test("the worktrees of the others go after their time, their commits stay, and w
 	world.answer("chose yours", end("Open."))
 	await world.choose(duel, { winner: attempts[0]! })
 	const decided = async (id: string) => (await world.events(id)).filter(({ what }) => what === "decided")
-	await until("the worktree of the second to go", async () => !existsSync(trees[1]!) && (await decided(attempts[1]!)).length > 0, 30_000)
+	await until("the worktree of the second to go", async () => !existsSync(trees[1]!) && (await decided(attempts[1]!)).length > 0, 30_000).catch(async (problem) => {
+		throw new Error(`${problem.message}: ${JSON.stringify([await decided(attempts[1]!), await decided(attempts[2]!), await state(task), existsSync(trees[1]!), await world.sessions(trees[1]!)])}`)
+	})
 	const branch = `duel/${duel.replace("duel_", "").slice(0, 12)}-b`
 	expect((await decided(attempts[1]!)).map(({ text }) => text)).toEqual([`The worktree of attempt B is gone, and its commits are on the branch ${branch}`])
 	expect(world.git(folder, "rev-parse", branch)).toBe(commit)
@@ -61,7 +63,7 @@ test("one that the user stops, one that runs into a limit and one that waits for
 	attempt("reed-4", goal, shell("echo reed-4 > lamp"), end("It is lit."))
 	const { task, attempts, duel } = await world.duel(project, folder, goal, [HERON, WAGTAIL, REED], { permissions: "ask_first" })
 	await until("the approval and the limit", async () => (await Promise.all(attempts.slice(1).map(state))).every((one) => one === "needs_user"), 40_000)
-	expect(await state(task)).toBe("needs_user")
+	await until("the duel to say so", async () => (await state(task)) === "needs_user")
 	// Every one has the rights that were given, and none more.
 	for (const id of attempts) expect((await world.info(await sessionOf(id))).metadata["projectile-committing-mode"]).toBe("ask_first")
 	expect((await Promise.all(attempts.map((id) => world.events(id)))).flat()).toEqual([])
@@ -75,10 +77,10 @@ test("one that the user stops, one that runs into a limit and one that waits for
 	const session = await sessionOf(attempts[2]!)
 	const { data } = await world.call("GET", `session/${session}/permission`)
 	expect(data).toHaveLength(1)
-	await world.call("POST", `session/${session}/permission/${data[0].id}/reply`, { reply: "once" })
+	await world.call("POST", `session/${session}/permission/${data[0].id}/reply`, { decision: "once" })
 	await until("the approval of what comes next", async () => {
 		const { data } = await world.call("GET", `session/${session}/permission`)
-		for (const { id } of data) await world.call("POST", `session/${session}/permission/${id}/reply`, { reply: "once" })
+		for (const { id } of data) await world.call("POST", `session/${session}/permission/${id}/reply`, { decision: "once" })
 		return (await world.events(task)).length > 0
 	}, 40_000)
 	const results = (await Promise.all(attempts.map(async (id) => (await world.events(id)).filter(({ who }) => who !== "user")))).flat()

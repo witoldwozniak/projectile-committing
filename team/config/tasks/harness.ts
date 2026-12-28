@@ -187,7 +187,7 @@ export class Harness {
 
 	/** Refuses when something in it isn't committed. */
 	async dropTree(projectID: string, directory: string) {
-		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory } as any))
+		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory, force: false } as any))
 	}
 
 	/** The conversations in a folder, with their subagents. */
