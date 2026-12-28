@@ -1337,3 +1337,30 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
+
+#[test]
+fn a_pdf_on_the_display_is_opened_by_its_part() {
+    use ::display::{DisplayHost, Drawn, Raw};
+    use pdf::PdfHost;
+
+    let mut app = app();
+    assert!(app.draws("docs/Guide.PDF") && !app.draws("docs/pdf.md"));
+    let file = ("/work".to_owned(), "docs/guide.pdf".to_owned());
+    let bytes: std::sync::Arc<[u8]> = b"%PDF-1.7".as_slice().into();
+    for content in [Raw::Text("%PDF-1.7"), Raw::Bytes(&bytes)] {
+        let version = u64::from(matches!(content, Raw::Bytes(_)));
+        app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &file, content, version, from: "" });
+        crate::parts::display::poll(&mut app, &mut Tx::default());
+        let key = |tab: &str| pdf::key_of(tab, ROOT, "/work", "docs/guide.pdf");
+        assert!(app.pdf(&key("tab-1")).is_some() && app.pdf_mut(&key("tab-2")).is_none());
+    }
+
+    // The first tab of another project has a file with the same path.
+    let two = ("/two".to_owned(), file.1.clone());
+    let key = |folder: &str| pdf::key_of("tab-1", ROOT, folder, "docs/guide.pdf");
+    let content = Raw::Bytes(&bytes);
+    app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &two, content, version: 1, from: "" });
+    assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
+    crate::parts::display::poll(&mut app, &mut Tx::default());
+    assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}

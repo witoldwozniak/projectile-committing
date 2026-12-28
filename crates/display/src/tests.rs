@@ -503,6 +503,19 @@ fn the_dialog_hands_its_file_to_the_display() {
     assert!(drawn.state.part.over.is_none());
 }
 
+/// The numbers of tabs begin anew in every conversation, and the dialog has none.
+#[test]
+fn a_view_of_another_part_knows_which_project_its_file_is_of() {
+    let mut stage = one(Look::dark(), a("a.tide"));
+    let file = Attachment { data: Some(kind::base64(b"low")), ..Attachment::default() };
+    stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+    let mut drawn = drawn(stage, LONE);
+    assert!(drawn.find("file-0-a.tide-view-/work/lighthouse").is_some());
+    drawn.update(|s, tx| show(s, ROOT, a("a.tide"), Beside::Over, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("file-over-a.tide-view-/work/lighthouse").is_some());
+}
+
 #[test]
 fn comments_collect_in_the_text_box_and_nothing_is_sent() {
     let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);

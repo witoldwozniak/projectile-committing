@@ -3,7 +3,8 @@
 //! The window ends the process when it takes too long. The memory it can only limit itself, and only Linux lets it. There
 //! it is also shut in, for the day when a document finds an error in the engine that runs its own code:
 //!
-//! - The files of the computer can't be read or changed, but for fonts and libraries, which can be read. This is Landlock,
+//! - The files of the computer can't be read or changed, but for some, which can be read: libraries, everything in the folders for fonts,
+//!   and through links that are there, files that are named like fonts, and the names in folders ([`super::fonts`]). This is Landlock,
 //!   and a kernel that doesn't have it, or not enough of it, gets no PDFs at all: [`Problem::Unprotected`].
 //! - Only the calls to the system that reading a PDF needs are let through ([`linux::calls`]). There are no sockets, no
 //!   other processes, and no signals to them.
@@ -36,17 +37,19 @@ pub fn take() -> Result<(), Problem> {
 #[cfg(target_os = "linux")]
 pub mod linux {
     use std::collections::BTreeMap;
+    use std::fs::File;
     use std::path::PathBuf;
 
     use landlock::{
-        ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        RulesetStatus, Scope, path_beneath_rules,
+        ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset, RulesetAttr,
+        RulesetCreatedAttr, RulesetError, RulesetStatus, Scope, path_beneath_rules,
     };
     use seccompiler::{
         BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
         TargetArch,
     };
 
+    use crate::engine::fonts;
     use crate::limits::MEMORY;
 
     fn done(result: libc::c_long) -> Result<(), String> {
@@ -80,13 +83,17 @@ pub mod linux {
     /// Reads fonts and what the system needs for them, and nothing else. An error when files could still be read, changed
     /// or emptied.
     pub fn files() -> Result<(), String> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let fonts = [".fonts", ".local/share/fonts", ".config/fontconfig", ".cache/fontconfig"];
+        let fonts = fonts::folders(|name| std::env::var_os(name).map(PathBuf::from));
+        // The place it really has, as that of the folders is compared with it.
+        let home = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok()).unwrap_or_default();
+        let linked = fonts::linked(&fonts, &home);
         let system =
             ["/usr", "/lib", "/lib64", "/etc/fonts", "/etc/ld.so.cache", "/nix/store", "/var/cache/fontconfig"];
         let readable = system.into_iter().map(PathBuf::from);
-        let readable = readable.chain(home.into_iter().flat_map(|home| fonts.map(|fonts| home.join(fonts))));
         let read = AccessFs::ReadFile | AccessFs::ReadDir;
+        let rule = |file: Option<File>, access: BitFlags<AccessFs>| {
+            Some(Ok::<_, RulesetError>(PathBeneath::new(file?, access)))
+        };
         let rules = || {
             Ruleset::default()
                 // The first that also holds against emptying a file. Without all of it there is an error.
@@ -100,6 +107,14 @@ pub mod linux {
                 .create()?
                 // It leaves out what isn't there.
                 .add_rules(path_beneath_rules(readable, read))?
+                .add_rules(fonts.iter().filter_map(|place| rule(fonts::whole(place, &home), read)))?
+                .add_rules(linked.fonts.iter().filter_map(|font| rule(fonts::font(font), AccessFs::ReadFile.into())))?
+                .add_rules(
+                    linked
+                        .folders
+                        .iter()
+                        .filter_map(|names| rule(fonts::folder(names, &home), AccessFs::ReadDir.into())),
+                )?
                 .restrict_self()
         };
         let ruled = rules().map_err(|problem| problem.to_string())?;
