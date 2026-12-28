@@ -171,7 +171,7 @@ export function data(root, port) {
       row.setAttribute("role", "row");
       row.setAttribute("aria-rowindex", at + 2);
       row.style.cssText = `top:${top + at * ROW}px;grid-template-columns:${layout()}`;
-      row.append(make("div", "number", at + 1));
+      row.append(make("div", "at", at + 1));
       open.columns.forEach((_, column) => {
         const cell = cellAt(at, column);
         const kind = cell === undefined ? "waits" : kindOf(cell);
@@ -264,15 +264,16 @@ export function data(root, port) {
   const idOf = (row) => blocks.get(Math.floor(row / BLOCK))?.ids?.[row % BLOCK] ?? null;
 
   let last = Promise.resolve();
-  /** One change after the other, because each is made from the file as the one before left it. */
+  /** What the file was before a change of ours, and what it is since. */
+  const ours = new Map();
+  /** One change after the other. Each is made from the file as the one before it left it. */
   function change(what, { id = null, stamp = open.stamp } = {}) {
-    const from = open.stamp;
     last = last.then(async () => {
+      let from = stamp;
+      while (ours.has(from)) from = ours.get(from);
       try {
-        // Our own change before this one has moved the file on, and nobody else's.
-        const now = stamp === from && ours.has(stamp) ? ours.get(stamp) : stamp;
-        const answer = await port.ask({ ask: "change", table: open.table, change: what, id, stamp: now });
-        if (answer.stamp) for (const one of [now, stamp]) ours.set(one, answer.stamp);
+        const answer = await port.ask({ ask: "change", table: open.table, change: what, id, stamp: from });
+        if (answer.stamp !== from) ours.set(from, answer.stamp);
       } catch (problem) {
         port.say(problem.message);
       }
@@ -280,7 +281,6 @@ export function data(root, port) {
     });
     return last;
   }
-  const ours = new Map();
 
   function widen(event, at) {
     event.preventDefault();
@@ -307,7 +307,8 @@ export function data(root, port) {
     const y = (mine.y ?? []).filter((name) => columns.includes(name));
     if (y.length === 0 && numbers.length) y.push(numbers.find((name) => name !== x) ?? numbers[0]);
     controls.x.replaceChildren(...columns.map((name) => new Option(name, name, false, name === x)));
-    controls.form.value = mine.form ?? "bars";
+    const dated = /^\d{4}-\d\d/.test(wordsOf(first[0]?.[columns.indexOf(x)] ?? "null"));
+    controls.form.value = mine.form ?? (dated ? "line" : "bars");
     controls.how.value = mine.how ?? (y.length ? "sum" : "count");
     const ys = find(".ys");
     ys.replaceChildren(...[0, 1, 2].map((at) => {

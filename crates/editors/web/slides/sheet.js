@@ -222,6 +222,11 @@ export class Sheet {
     this.#placeBar();
   }
 
+  /** The page has another place or size now. */
+  moved() {
+    this.#placeBar();
+  }
+
   /** The bar stands under what is picked, or over it when there is no room below. */
   #placeBar() {
     if (!this.picked) return;

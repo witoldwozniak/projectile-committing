@@ -154,6 +154,12 @@ impl Text {
         }
         let text = String::from_utf8(fs::read(path).map_err(|error| error.to_string())?);
         let mut text = text.map_err(|_| "This file isn't UTF-8, so changing it here would damage it.".to_owned())?;
+        if let Change::Set { row: Some(row), column, was, .. } = change {
+            let now = self.cells(&self.record(path, row + self.names())?);
+            if now.get(*column) != Some(was) {
+                return Err("This cell isn't what it was any more, so it was left as it is.".into());
+            }
+        }
         match (self.index.shape, change) {
             (Shape::Csv(between), Change::Set { row, column, to, .. }) => {
                 let number = row.map_or(0, |row| row + 1);

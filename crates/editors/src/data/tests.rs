@@ -23,8 +23,12 @@ impl Temp {
         let rows: Vec<Vec<Cell>> = serde_json::from_value(rows["rows"].clone()).unwrap();
         rows.iter().map(|row| row.iter().map(|cell| cell.words().to_owned()).collect()).collect()
     }
-    fn change(&self, change: Change) -> Result<String, String> {
+    fn change(&self, mut change: Change) -> Result<String, String> {
         let mut reader = self.reader();
+        if let Change::Set { row: Some(row), column, was, .. } = &mut change {
+            let rows = reader.answer(&Ask::Rows { table: String::new(), first: *row, count: 1 })?;
+            *was = serde_json::from_value(rows["rows"][0][*column].clone()).unwrap();
+        }
         let stamp = reader.stamp.clone();
         let answer = reader.answer(&Ask::Change { table: String::new(), change, id: None, stamp })?;
         Ok(answer["text"].as_str().unwrap().to_owned())
@@ -203,6 +207,10 @@ fn an_agents_change_is_seen_and_never_overwritten() {
     let change = Ask::Change { table: String::new(), change: set(Some(0), 0, "9"), id: None, stamp };
     assert!(reader.answer(&change).unwrap_err().contains("somebody else"));
     assert_eq!(reader.answer(&Ask::Open { table: None }).unwrap()["count"], 2);
+    // Also one that asks from the file as it is, but saw something else in the cell.
+    let set = Change::Set { row: Some(1), column: 0, was: Cell::Number("1".into()), to: "9".into() };
+    let change = Ask::Change { table: String::new(), change: set, id: None, stamp: reader.stamp.clone() };
+    assert!(reader.answer(&change).unwrap_err().contains("isn't what it was"));
 }
 
 /// Looking at a large file, its end included, keeps nearly nothing of it in memory.
