@@ -1,7 +1,7 @@
 //! PDFs aren't drawn in a browser. An error in the library that reads them ends the whole app there, because nothing can
 //! catch it, and a file from anywhere may cause one. There are no threads either, so a heavy page would stop the window.
 
-use rune::{El, KeyEvent, Tx, Waker};
+use rune::{El, Tx, Waker};
 
 use crate::{PdfHost, broken, frame};
 
@@ -29,8 +29,4 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
         Some(pdf) => frame.child(broken(s.look(), &pdf.path, words)),
         None => frame,
     }
-}
-
-pub fn key<H: PdfHost>(_: &mut H, _: &str, _: &KeyEvent, _: &mut Tx) -> bool {
-    false
 }

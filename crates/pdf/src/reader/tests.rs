@@ -5,7 +5,8 @@ use std::time::Duration;
 use super::samples::{Ends, LAUNCH_LINK, PAGE_LINK, WEB_LINK};
 use super::scenes::{KEY, SIZE, Window, draw, window};
 use super::*;
-use host::Done;
+use crate::Pdfs;
+use host::{Done, Stage};
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -20,7 +21,6 @@ fn shown(bytes: Vec<u8>) -> Drawn {
         fonts: look::FONTS,
         families: look::FAMILIES,
         poll: Some(|s: &mut Window, _, tx| s.pdf_mut(KEY).is_some_and(|pdf| pdf.poll(tx))),
-        on_key: Some(|s, pressed, tx| key(s, KEY, pressed, tx)),
         ..AppSpec::new("test", SIZE, || unreachable!("the state is made below"), draw)
     };
     let mut drawn = spec.with_state(window(Look::dark(), pdf)).headless_runtime(SIZE, Env::new(true, 1.0));
@@ -62,12 +62,18 @@ fn press(drawn: &mut Drawn, key: Key, mods: Mods) {
     drawn.frame(FRAME);
 }
 
+/// Clicks into the pages, so that they get the keys.
+fn focus(drawn: &mut Drawn) {
+    click_at(drawn, (SIZE.0 - 30.0, 500.0));
+}
+
 /// Ctrl and a letter, or ⌘ on a Mac.
 fn command(drawn: &mut Drawn, letter: char) {
     press(drawn, Key::Command(letter), Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
 }
 
 fn search(drawn: &mut Drawn, words: &str) {
+    focus(drawn);
     command(drawn, 'f');
     press(drawn, Key::Text(words.into()), Mods::NONE);
     until(drawn, "the search ends", |drawn| !viewer(drawn).searching());
@@ -243,6 +249,7 @@ fn no_damage_stops_the_app() {
 #[test]
 fn a_newer_version_of_the_file_keeps_the_page() {
     let mut drawn = shown(samples::long(40));
+    focus(&mut drawn);
     command(&mut drawn, 'f');
     press(&mut drawn, Key::Escape, Mods::NONE);
     press(&mut drawn, Key::End, Mods::NONE);
@@ -428,4 +435,56 @@ fn a_long_document_scrolls_without_standing_still() {
     assert!(viewer(&drawn).page() > 100, "it scrolled to {}", viewer(&drawn).page());
     assert!(longest < STILL, "the window stood still for {longest:?}");
     until(&mut drawn, "the pages there are drawn", |drawn| viewer(drawn).drawn() > 0);
+}
+
+#[test]
+fn the_display_can_draw_one_whenever_it_has_the_content() {
+    type Display = Stage<Pdfs>;
+    impl PdfHost for Display {
+        fn pdf(&self, key: &str) -> Option<&Pdf> {
+            self.part.get(key)
+        }
+        fn pdf_mut(&mut self, key: &str) -> Option<&mut Pdf> {
+            self.part.get_mut(key)
+        }
+    }
+    fn waker() -> Waker {
+        std::sync::Arc::new(|| {})
+    }
+    fn pages(s: &Display) -> usize {
+        s.kept["pages"].as_u64().unwrap() as usize
+    }
+    let spec = AppSpec {
+        fonts: look::FONTS,
+        families: look::FAMILIES,
+        poll: Some(|s: &mut Display, _, tx| s.part.poll(&waker(), tx)),
+        ..AppSpec::new(
+            "test",
+            SIZE,
+            || unreachable!("the state is made below"),
+            |s: &Display, _| {
+                let bytes = samples::long(pages(s));
+                let (key, version) = ("tab", pages(s) as u64);
+                crate::draw(
+                    s,
+                    &s.part,
+                    crate::File { key, session: "ses", path: "a.pdf", bytes: &bytes, version },
+                    &waker(),
+                )
+            },
+        )
+    };
+    let mut stage = Stage::new(Pdfs::default(), Look::dark(), &[], host::Place::Home);
+    stage.kept.insert("pages".into(), 7.into());
+    let mut drawn = spec.with_state(stage).headless_runtime(SIZE, Env::new(true, 1.0));
+    for pages in [7, 9] {
+        drawn.update(|s, _| drop(s.kept.insert("pages".into(), pages.into())));
+        let started = std::time::Instant::now();
+        while !host::words(&mut drawn).contains(&format!("of {pages}")) {
+            assert!(started.elapsed() < Duration::from_secs(15), "it shows {pages} pages");
+            drawn.frame(FRAME);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(drawn.state.part.wanted_nothing(), "it is opened once");
+    }
 }

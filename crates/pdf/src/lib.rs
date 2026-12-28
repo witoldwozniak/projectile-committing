@@ -1,12 +1,13 @@
 //! PDFs on the display: read, searched and selected, not changed. The pages are drawn by a part of Darkline (`viewer`).
 //!
-//! The display keeps a [`Pdf`] for each file and hands it out through [`PdfHost`]. It gives a file's content to
-//! [`Pdf::read`], again when the file has changed, calls [`Pdf::poll`] before each frame and draws it with [`view`].
+//! The window keeps [`Pdfs`] and hands them out through [`PdfHost`]. Wherever the display has a PDF to show, it calls
+//! [`draw`] with the content, and [`Pdfs::poll`] before each frame.
 //!
 //! In a browser there is only a message in the place of the pages (`browser`).
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod open;
 #[cfg(not(target_arch = "wasm32"))]
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,9 +18,10 @@ use look::{Look, space, text};
 use rune::{El, col};
 
 #[cfg(target_arch = "wasm32")]
-pub use browser::{Pdf, key, view};
+pub use browser::{Pdf, view};
+pub use open::{File, Pdfs, draw, is};
 #[cfg(not(target_arch = "wasm32"))]
-pub use reader::{Pdf, key, scenes, view};
+pub use reader::{Pdf, scenes, view};
 
 /// The window, as this part sees it.
 pub trait PdfHost: Host {

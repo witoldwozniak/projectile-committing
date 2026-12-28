@@ -204,6 +204,8 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
                     move |s: &mut H, target, tx| leave(s, &asks, target, tx),
                 )
             };
+            let mine = key.to_owned();
+            let frame = frame.on_key(move |s: &mut H, pressed: &KeyEvent, tx| self::key(s, &mine, pressed, tx));
             frame.child(bar).child(look::line_across(look)).children(find).child(pages)
         }
     }
@@ -291,13 +293,13 @@ fn end_find<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
     tx.focus(format!("pdf-pages-{key}"), false);
 }
 
-/// A key that nothing with the focus took, while the document under `key` is in front. Returns whether it did something.
-pub fn key<H: PdfHost>(s: &mut H, key: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
-    let open = s.pdf_mut(key).and_then(Pdf::viewer_mut).is_some();
-    if !open || !pressed.is_command('f') || pressed.mods.alt || pressed.mods.shift {
+/// Ctrl+F anywhere in the document opens the search.
+fn key<H: PdfHost>(s: &mut H, key: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    if !pressed.is_command('f') || pressed.mods.alt || pressed.mods.shift {
         return false;
     }
-    s.pdf_mut(key).into_iter().for_each(Pdf::find);
+    let Some(pdf) = s.pdf_mut(key) else { return false };
+    pdf.find();
     tx.focus(format!("pdf-words-{key}"), true);
     true
 }
