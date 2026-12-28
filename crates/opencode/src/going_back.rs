@@ -28,6 +28,15 @@ pub struct Lost {
     now: HashMap<String, Held>,
 }
 
+#[cfg(test)]
+impl Lost {
+    /// One `file` that was changed by hand and holds `hash`.
+    pub fn one(file: &str, hash: &str) -> Lost {
+        let now = HashMap::from([(file.to_owned(), Some(hash.to_owned()))]);
+        Lost { changed: BTreeSet::from([file.to_owned()]), unclear: BTreeSet::new(), now }
+    }
+}
+
 impl Lost {
     /// Whether the person who was told of `named` knows all that would be overwritten: no other file, and none that holds
     /// something else since.
@@ -204,7 +213,7 @@ fn touched(row: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// The tools that change the files they name, and no others.
-const EDITS: [&str; 4] = ["edit", "write", "patch", "apply_patch"];
+pub const EDITS: [&str; 4] = ["edit", "write", "patch", "apply_patch"];
 
 /// The files that the step `row` changed with tools that say so, by path from the root of the repository.
 fn named(row: &Value, info: &Value) -> HashSet<String> {

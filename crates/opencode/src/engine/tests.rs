@@ -93,7 +93,98 @@ fn a_run_goes_on_between_its_steps() {
     event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
     assert!(window.hear(&mut code).works(ROOT));
     event(&mut code, "session.execution.succeeded", json!({}));
+    // One answer to the question at the start, and one to that at the end.
+    code.hear(Incoming::Info(session(ROOT, None, "/work", 1)));
+    code.hear(Incoming::Info(session(ROOT, None, "/work", 1)));
     assert!(!window.hear(&mut code).works(ROOT));
+}
+
+/// Whoever sends something when the agent is done has to know by then how it ended.
+#[test]
+fn the_end_of_a_run_is_told_with_how_it_ended() {
+    let (mut code, mut window) = (new(), Window::default());
+    let info = |busy, idle, outcome: &str| theirs::parse_session(&ran(ROOT, busy, idle, json!({"outcome": outcome})));
+    code.hear(Incoming::Info(info(1, Some(2), "succeeded")));
+    event(&mut code, "session.execution.started", json!({}));
+    assert!(window.hear(&mut code).works(ROOT));
+    // Somebody asked before the end, and the answer lands after it.
+    code.refresh(ROOT);
+    event(&mut code, "session.execution.interrupted", json!({"reason": "user"}));
+    assert!(window.hear(&mut code).works(ROOT), "nobody knows yet how it ended");
+    code.hear(Incoming::Info(info(3, None, "succeeded")));
+    let store = window.hear(&mut code);
+    assert_eq!((store.works(ROOT), store.session(ROOT).unwrap().outcome), (true, None), "that was the run before");
+    code.hear(Incoming::Info(info(3, Some(4), "interrupted")));
+    let news = code.poll();
+    let ends = Update::Works { session: ROOT.into(), works: false };
+    let end = news.iter().position(|news| *news == ends).expect("the end");
+    let known = news[..end].iter().any(|news| {
+        matches!(news, Update::Session(info) if info.outcome == Some(types::Outcome::Stopped) && info.idle == Some(4))
+    });
+    assert!(known, "{news:?}");
+    // One that begins meanwhile isn't over.
+    for ty in ["started", "succeeded", "started"] {
+        event(&mut code, &format!("session.execution.{ty}"), json!({}));
+    }
+    code.hear(Incoming::Info(info(5, None, "succeeded")));
+    assert!(window.hear(&mut code).works(ROOT));
+}
+
+/// A program names the session that its own is shown under. That may be wrong, or written by an agent.
+#[test]
+fn a_session_is_shown_under_the_one_that_its_metadata_names() {
+    let under = |id: &str, parent: &str, more: Value| {
+        let mut info = ran(id, 1, Some(2), json!({"metadata": {"projectile-committing-parent": parent}}));
+        info.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        info
+    };
+    let plain = |id: &str| ran(id, 1, Some(2), json!({}));
+    let shown = |rows: Vec<Value>, id: &str| {
+        let (mut code, mut window) = (new(), Window::default());
+        code.hear_call(Heard::AllDetails { asked: code.sessions.now(), look: 1, sessions: Ok(rows) });
+        let store = window.hear(&mut code);
+        let info = store.session(id).unwrap();
+        assert_eq!(store.family.parent(id), info.parent.as_deref());
+        assert_eq!(info.permissions, None, "it says nothing about rights");
+        (info.parent.clone(), store.family.root(id).map(str::to_owned))
+    };
+    let (own, below) = ((None, Some("ses_w".to_owned())), (Some("ses_c".to_owned()), Some("ses_c".to_owned())));
+    let worker = |more| under("ses_w", "ses_c", more);
+    assert_eq!(shown(vec![worker(json!({})), plain("ses_c")], "ses_w"), below);
+    assert_eq!(shown(vec![plain("ses_c"), worker(json!({}))], "ses_w"), below);
+    assert_eq!(shown(vec![worker(json!({}))], "ses_w"), own, "nobody knows that one");
+    assert_eq!(shown(vec![plain("ses_c"), worker(json!({"projectID": "other"}))], "ses_w"), own);
+    assert_eq!(shown(vec![under("ses_w", "ses_w", json!({}))], "ses_w"), own);
+    assert_eq!(shown(vec![under("ses_w", "../ses_c", json!({})), plain("ses_c")], "ses_w"), own);
+    let real = worker(json!({"parentID": "ses_p"}));
+    assert_eq!(shown(vec![plain("ses_p"), plain("ses_c"), real], "ses_w").0.as_deref(), Some("ses_p"));
+    // In a circle, also with one that really started the other, somebody is on top.
+    for more in [json!({}), json!({"parentID": "ses_w"})] {
+        for turned in [false, true] {
+            let mut rows = vec![worker(json!({})), under("ses_c", "ses_w", more.clone())];
+            if turned {
+                rows.reverse();
+            }
+            let (_, top) = shown(rows, "ses_w");
+            assert!(top.is_some(), "{more} {turned}");
+        }
+    }
+}
+
+#[test]
+fn what_a_session_asks_shows_where_it_is_shown_until_that_one_is_gone() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    exists(&mut code);
+    let metadata = json!({"projectile-committing-parent": ROOT});
+    event(&mut code, "session.created", json!({"sessionID": "ses_w", "metadata": metadata}));
+    assert!(asked.has(&code, "details ses_w"), "OpenCode's client leaves the metadata out");
+    code.hear_info(session("ses_w", None, "/work", 1));
+    let details = crate::halts::Details::of(&json!({"metadata": metadata}));
+    code.hear_call(Heard::Details { session: "ses_w".into(), look: 1, details });
+    assert_eq!(window.hear(&mut code).family.root("ses_w"), Some(ROOT));
+    event(&mut code, "session.deleted", json!({}));
+    assert_eq!(window.hear(&mut code).family.root("ses_w"), Some("ses_w"));
 }
 
 #[test]
@@ -112,6 +203,9 @@ fn a_run_survives_the_servers_restart_until_the_server_says_otherwise() {
     event(&mut code, "session.execution.interrupted", json!({"reason": "shutdown"}));
     assert!(window.hear(&mut code).works(ROOT));
     code.hear_running(&[]);
+    // One answer to the question at the start, and one to that at the end.
+    code.hear(Incoming::Info(session(ROOT, None, "/work", 1)));
+    code.hear(Incoming::Info(session(ROOT, None, "/work", 1)));
     assert!(!window.hear(&mut code).works(ROOT));
 }
 
@@ -576,11 +670,28 @@ fn it_is_told_how_a_request_ended() {
     // One answer decides others too, but not those that were answered otherwise.
     for (answer, reply) in [(Answer::Reject, "reject"), (Answer::Always, "always")] {
         let mut code = asked(&["a", "b", "c"]);
-        send(&mut code, "a", answer);
+        send(&mut code, "a", answer.clone());
+        replied(&mut code, "a", reply);
         replied(&mut code, "b", reply);
         replied(&mut code, "c", "once");
         let news = code.poll();
-        assert_eq!((ended(&news, "b"), ended(&news, "c")), (Some(Ended::Here), Some(Ended::Elsewhere)), "{reply}");
+        assert_eq!((ended(&news, "b"), ended(&news, "c")), (None, Some(Ended::Elsewhere)), "whose it was isn't known");
+        taken(&mut code, "a", Some(true));
+        assert_eq!(ended(&code.poll(), "b"), Some(Ended::Here), "{reply}");
+        // One that was asked for after that was answered by somebody else, however soon.
+        let data = json!({"id": "d", "sessionID": ROOT, "action": "shell", "resources": ["ls"], "save": ["ls *"]});
+        event(&mut code, "permission.asked", data);
+        code.poll();
+        replied(&mut code, "d", reply);
+        assert_eq!(ended(&code.poll(), "d"), Some(Ended::Elsewhere), "{reply}");
+
+        // Somebody else was faster with the first one, so the others are theirs too.
+        let mut code = asked(&["a", "b"]);
+        send(&mut code, "a", answer);
+        replied(&mut code, "a", reply);
+        replied(&mut code, "b", reply);
+        taken(&mut code, "a", Some(false));
+        assert_eq!(ended(&code.poll(), "b"), Some(Ended::Elsewhere), "{reply}");
     }
 
     // The agent was stopped: the server drops it without a word.
@@ -969,7 +1080,7 @@ fn an_old_look_at_a_session_changes_nothing() {
     let later = |id: &str| json!({"at": now() - 1, "id": id});
     let details = |mode, later: Value| {
         let note = json!({"session": ROOT, "made": 5, "limit": limit, "later": later});
-        let mut metadata = crate::permissions::keep(&Value::Null, mode, &[]);
+        let mut metadata = crate::permissions::keep(&Value::Null, mode);
         metadata[crate::halts::NOTE] = note;
         crate::halts::Details::of(&ran_with(metadata))
     };
@@ -1150,7 +1261,7 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
 fn a_new_thread_does_not_wait_behind_those_that_rest() {
     let (mut code, asked) = asking();
     let resting = |id: usize| {
-        let metadata = crate::permissions::keep(&Value::Null, PermissionMode::FullAccess, &[]);
+        let metadata = crate::permissions::keep(&Value::Null, PermissionMode::FullAccess);
         ran(&format!("ses_{id:03}"), now() - 10, Some(now() - 5), json!({"metadata": metadata}))
     };
     let rows: Vec<Value> = (0..50).map(resting).collect();

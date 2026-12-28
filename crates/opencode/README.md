@@ -46,12 +46,12 @@ Every command but `Setups` is carried out. What the server can't do is refused w
 What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
-  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are dropped
-  and can be read again.
-- **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong, so
-  the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show only
-  when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show twice
-  until that part of the reply ends.
+  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are
+  dropped and can be read again.
+- **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong,
+  so the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show
+  only when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show
+  twice until that part of the reply ends.
 - **Who wrote a message** (`UserMessage::by`, `authors.rs`): OpenCode gives an agent everything as a message of the
   user. What this app sends carries a mark in the message's metadata (`projectile-committing-by`), which the agent
   doesn't see and can't write with OpenCode's tools for sessions. A program that prompts an agent by itself can name
@@ -64,44 +64,56 @@ What to know about the rest:
 - **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
   `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
   conversations, so many threads push no conversation off the list.
+- **When an agent is done** (`Works` with `false`) is told after the `Session` that says how its run ended, so nobody
+  takes the end of the run before for this one. Until the server has said that, the agent counts as working. After a run
+  that never ended, `outcome` is `None`.
+- **Where a session is shown** (`Session::parent`): under the one that started it. A program that makes a session of its
+  own can name another one in the metadata, as `"projectile-committing-parent": "ses_…"`. OpenCode wakes the parent of a
+  thread after each run, and not this one. An agent can write that too, so it only says where the session and its
+  requests are shown, never what it may do. It counts when the named session is there, in the same project and not below
+  this one. `parentID` comes first, and a copy (`Fork`) stands on its own.
 - **How a request ended** (`Ended`) comes right before its `Answered`. A dismissed question is `Unanswered`, whoever
-  dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`.
-- **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's client
-  hands on a command without its folder and what stands around it, and a file without its change, so the adapter reads
-  the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has no
-  `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`).
-  A change of more than 200,000 bytes is cut at the end of a line, and `Approval::cut` names its file.
+  dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`. A refusal ends the other
+  approvals of the same step, and "always" all that it allows. Those ended the way the answered one did.
+- **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's
+  client hands on a command without its folder and what stands around it, and a file without its change, so the adapter
+  reads the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has
+  no `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`). A change
+  of more than 200,000 bytes, and such a text that goes into a file, is cut at the end of a line, and `Approval::cut`
+  names the file. What is to be run is never cut.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   then `folder` is left out. A hook that changes only the folder can't be noticed.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
-  joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
-  them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes back as
-  `NotSent` with its files.
-- **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes back
-  as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is
-  stopped. OpenCode's own app goes on with messages for the running turn. `GoOn`
-  then sends the first message that waits, or, when none does, tells the agent to go on.
+  joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
+  add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
+  back as `NotSent` with its files.
+- **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
+  back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
+  OpenCode's own app goes on with messages for the running turn. `GoOn` then sends the first message that waits, or,
+  when none does, tells the agent to go on.
 - **Going back** stops the run first. The hidden messages stay in `Talk::messages`, and `Session::rewound_to` says where
-  they begin. The next message removes them. With files, the server puts back whole files and doesn't look at them first,
-  so the adapter looks for what is the person's (`going_back.rs`). A file was changed by hand (`files`) when a turn doesn't
-  find it as the turn before left it, or when it isn't as the last turn left it, by the hashes in the server's diffs. It is
-  `unclear` when it changed while the agent worked and no tool that edits files named it: the agent may have done it with
-  a command, or the person in the meantime. What was named is kept by this window only. For a file that the server doesn't
-  let be read, such as a link that leads out of the folder, or one outside the session's folder, the adapter can't notice
-  other contents. What is changed in the moment between the look and the step isn't noticed either.
-- **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass. "Accept
-  edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are none of
-  the three show as `None`.
-- **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so the
-  adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when the agent
-  changes, when the settings change, and with each connection. A session that nobody used for a week gets them when it's
-  used again, because the server loads the folder of every session that is looked at. The adapter waits until the server
-  has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
-  Which denials it wrote stands in the session's metadata under `projectile-committing-denied`, so those that somebody
-  else added to the session stay when the mode or the settings change.
-- **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched, and
-  shows no mode.
+  they begin. The next message removes them. With files, the server puts back whole files and doesn't look at them
+  first, so the adapter looks for what is the person's (`going_back.rs`). A file was changed by hand (`files`) when a
+  turn doesn't find it as the turn before left it, or when it isn't as the last turn left it, by the hashes in the
+  server's diffs. It is `unclear` when it changed while the agent worked and no tool that edits files named it: the
+  agent may have done it with a command, or the person in the meantime. What was named is kept by this window only. For
+  a file that the server doesn't let be read, such as a link that leads out of the folder, or one outside the session's
+  folder, the adapter can't notice other contents. What is changed in the moment between the look and the step isn't
+  noticed either.
+- **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
+  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
+  none of the three show as `None`.
+- **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so
+  the adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when
+  the agent changes, when the settings change, and with each connection. A session that nobody used for a week gets them
+  when it's used again, because the server loads the folder of every session that is looked at. The adapter waits until
+  the server has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
+  What the adapter writes ends with a rule about `projectile-committing`, which nothing asks for. The denials behind
+  that rule, or all when it isn't there, are somebody else's and stay when the mode or the settings change.
+- **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched,
+  and shows no mode. The server takes the metadata only as a whole, so the adapter writes it only when the mode changes:
+  otherwise it could bring back what another window took out at that moment.
 - **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What
   doesn't:** a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its
   own agent. The adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be
@@ -109,27 +121,27 @@ What to know about the rest:
   run.** While no window is open, nothing brings the rules of any session up to date either. The same goes for a session
   that an agent makes with OpenCode's own tool `opencode.session.create`. It gets the rules of who made it and nothing
   that says so, so the adapter gives it the mode of a session that works at that moment and whose rules it has. A
-  session that an agent made while no window listened, or in the moment before a new window knows its maker's mode,
-  never gets a mode later. The plugin asks for each action what the acting agent may not do, so it holds both, by its
-  code; nobody has tried it for a session made this way. While a session has full access on a server without the plugin,
-  `Trouble` says so.
+  session that an agent made while no window listened gets its mode when a window connects or at its next step, because
+  its first message names the maker. One that was made without a message gets none. The plugin asks for each action what
+  the acting agent may not do, so it holds both, by its code; nobody has tried it for a session made this way. While a
+  session has full access on a server without the plugin, `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
   adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
   that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,
-  and nothing new gets full access. It notices nothing when the file is a link, an agent's Markdown file, or one that the
-  server was given by `OPENCODE_CONFIG`.
+  and nothing new gets full access. It notices nothing when the file is a link, an agent's Markdown file, or one that
+  the server was given by `OPENCODE_CONFIG`.
 - **Files with a message:** one without `data` is a file of the project, by its path. The agent gets it, but OpenCode's
   client doesn't list it with the message afterwards.
-- **Shortcuts:** the server doesn't say where a command is from. One that lies in the project's `.opencode/commands` is the
-  project's, four known names are OpenCode's, and the rest is the user's. A command's message appears when the agent reads
-  it.
+- **Shortcuts:** the server doesn't say where a command is from. One that lies in the project's `.opencode/commands` is
+  the project's, four known names are OpenCode's, and the rest is the user's. A command's message appears when the agent
+  reads it.
 - **`Watch`** can't be taken back. The server forgets a file after 24 hours, so the adapter renews it when some watched
   file changes, and with each new connection.
-- **`Write`** reads the file and compares it first, because OpenCode's call takes no version. A change in the moment between
-  the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that leads to
-  the file. Before it makes a new file, it has the server run a command that looks for links on the path, because
-  OpenCode says of a link that leads out of the project only that there is no file. A connection that may not run commands
-  (`/api/shell`) can't make new files, only change those that are there.
+- **`Write`** reads the file and compares it first, because OpenCode's call takes no version. A change in the moment
+  between the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that
+  leads to the file. Before it makes a new file, it has the server run a command that looks for links on the path,
+  because OpenCode says of a link that leads out of the project only that there is no file. A connection that may not
+  run commands (`/api/shell`) can't make new files, only change those that are there.
 
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
@@ -140,9 +152,9 @@ What to know about the rest:
 - **A run that was cut off** began, never ended, and isn't worked on three seconds after the connection was made.
   `opencode serve` leaves it there, and the adapter goes on with it when `GoOnAfterRestart(true)` was sent: only when
   something happened in it within a day, and ten times in a row at most. Until the command was sent, it waits.
-- **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts, and
-  has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What the
-  agent does before that can't be prevented, and nothing stops it while no window is open.
+- **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
+  and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
+  the agent does before that can't be prevented, and nothing stops it while no window is open.
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
   window has to be open at that time. Several send the same message id, so it arrives once.
 
