@@ -200,6 +200,7 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 - **Hearing:** Hex turns a finished recording into text over its local interface (`transcribe` in OpenCode's `hex-client` crate), so the app can record by itself and leave the models to Hex.
 - **Knowing when the user has finished:** [Smart Turn](https://github.com/pipecat-ai/smart-turn) (BSD 2-Clause) judges from the sound, knows 23 languages, Polish among them, and runs on a processor. It is asked at each pause.
 - **Voices for English:** [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (Apache 2.0) has a Rust crate, `ptts`. On 4 processor cores it began to speak after 0.04 s and made 15.7 s of speech in 1.9 s. [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) made 16.7 s in 5.4 s there.
+- **A voice for Polish and 29 more:** [VoxCPM2](https://github.com/OpenBMB/VoxCPM) (Apache 2.0). It needs a graphics card. Through [llama.cpp](https://huggingface.co/ggml-org/VoxCPM2-GGUF) or llama.cpp-omni, which names Vulkan, it doesn't depend on NVIDIA. Its makers give no speed for an AMD card. [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (OpenRAIL) runs on a processor. In one sample each, VoxCPM2 said "pull request" in a Polish sentence so that speech recognition understood it, and Supertonic didn't.
 - **Other languages** depend much on the voice. A voice recorded in another language gives a strong accent, so each language needs one of its own.
 
 ### Rune: motion
@@ -223,6 +224,7 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 
 - **Web editors run well in OpenCode's browser pane** inside our window, on Linux with Wayland. Unchecked, and a machine without a desktop and graphics card can't settle it. Check: a short trial on a real desktop when Display is ready and before Editors starts. The build has to name where the pane gets its Chromium. If typing, copy and paste or resizing doesn't work, the editors open in the user's own browser.
 - **Hex's Annotate and Baku work on Linux with KDE and Wayland,** and Hex can record this app's window alone. Unchecked. Check: the same trial. If only whole screens can be recorded, marks come without their place.
+- **VoxCPM2 speaks fast enough on an AMD card through Vulkan** for a conversation. Unchecked. Check: the same trial, with the time until it begins to speak. If it is too slow, Polish gets a smaller voice.
 - **An agent told of an edited or deleted message behaves as if it had been written that way.** Unchecked: the original stays in what the model has read. Check: try it with a few models.
 
 ## The swarm
@@ -425,7 +427,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the user can dictate, but can't have a conversation.
 - Check: with recordings in place of a microphone, in English and in Polish: a pause in the middle of a sentence doesn't end the turn, a finished sentence does, talking over the answer stops it and the agent learns how much was heard, and the app's own voice played back into the microphone starts nothing. An answer with code in it is read without the code. The voice begins before the answer is finished. It works with the network switched off, apart from the agent. A scene shows listening, thinking and speaking.
-- Scope: a program of its own beside the window, in Rust, so that its models never slow the window down. It records, finds the end of a turn, leaves the transcription to Hex and speaks. Voices sit behind one interface. Models are downloaded when they are first chosen, with their license shown, and are never part of this repository. No voice is cloned from a person.
+- Scope: a program of its own beside the window, in Rust, so that its models never slow the window down. It records, finds the end of a turn, leaves the transcription to Hex and speaks. Voices sit behind one interface. Models are downloaded when they are first chosen, with their license shown, and are never part of this repository. No voice is cloned from a person. What needs a graphics card runs through Vulkan, so that it works on AMD too. A paid voice can be added behind the same interface later, and isn't now, because the part should cost nothing to use.
 - Pointers: "Speech" under "Facts for builders"; Rune's `rune-audio`; T3 Code's `apps/server/src/speech` for how it splits an answer into what is said.
 - Carries out: talking with an agent.
 - Order: after Text box, Conversation and OpenCode adapter.
