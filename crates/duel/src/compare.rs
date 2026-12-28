@@ -52,8 +52,7 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
         .child(rune::text(goal.to_owned()).font(text::NAME).color(look.text).max_lines(3).wrap_anywhere())
         .child(about);
     let columns = duel.attempts.iter().enumerate().map(|(at, task)| attempt(s, id, duel, open, through, at, task));
-    let columns = row().h_full().min_w_frac(1.0).children(columns);
-    let columns = row().key(format!("duel-columns-{id}")).w_full().grow(1.0).min_h(0.0).scroll_x().child(columns);
+    let columns = row().key(format!("duel-columns-{id}")).w_full().grow(1.0).min_h(0.0).scroll_x().children(columns);
     let foot = if open { choice(s, id, duel, through) } else { verdict(s, duel) };
     let wanted = id.to_owned();
     col()
@@ -139,8 +138,9 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         .label(format!("Attempt {letter}"))
         .h_full()
         .grow(1.0)
-        .flex_basis(0.0)
-        .min_w(NARROW)
+        .flex_basis(NARROW)
+        .shrink_by(0.0)
+        .min_w(0.0)
         .border_sides([0.0, size::LINE, 0.0, 0.0], look.line)
         .child(
             col()
@@ -206,7 +206,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
     if let Some(request) = request {
         let place = host::Place::Request(request.id.clone());
         let name = format!("duel-request-{}", request.id);
-        let button = look::button(look, &name, "Look at it").fill(look.waits);
+        let button = look::button(look, &name, "Look at it").fill(look.accent);
         let button = button.on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx));
         return vec![bits::said(look, &request.words()), row().w_full().child(button)];
     }

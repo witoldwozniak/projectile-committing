@@ -11,7 +11,7 @@ let worlds: World[] = []
 beforeAll(async () => {
 	worlds = await Promise.all(Array.from({ length: SERVERS }, () => World.start({ check_every_seconds: 1, look_every_seconds: 0.3, starts_an_hour: 1000 })))
 }, 90_000)
-afterAll(() => Promise.all(worlds.map((world) => world.stop())))
+afterAll(() => Promise.all(worlds.map((world) => world.stop())), 90_000)
 
 const MODELS = [{ provider: "first", id: "heron-2" }, { provider: "second", id: "reed-4" }]
 const end = (summary: string) => ({ tools: [{ name: "task_end", input: { state: "done", summary, check: "I checked." } }] })

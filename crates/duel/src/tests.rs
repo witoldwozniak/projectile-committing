@@ -21,6 +21,19 @@ fn no_name(shown: &str) {
     }
 }
 
+/// Draws what was changed from outside, which Rune doesn't notice by itself.
+fn look(drawn: &mut rune::Runtime<Window>) {
+    drawn.update(|_, _| {});
+    drawn.frame(1.0 / 60.0);
+    drawn.frame(1.0 / 60.0);
+}
+
+/// The user looks at what is there for long enough to have read it.
+fn read(drawn: &mut rune::Runtime<Window>) {
+    look(drawn);
+    drawn.state.clock += 0.6;
+}
+
 fn saved(window: &Window) -> Vec<(String, Content, u64)> {
     let saved = window.done.iter().filter_map(|done| match done {
         Done::Saved(Change::Save { id, content, revision }) => Some((id.clone(), content.clone(), *revision)),
@@ -73,6 +86,18 @@ fn a_name_in_a_change_is_hidden_until_the_choice() {
 }
 
 #[test]
+fn after_the_choice_the_changes_are_read_again_with_all_names() {
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    decide(&mut drawn.state, "lamp", [1, 2, 0], Verdict::Tie);
+    look(&mut drawn);
+    answer(&mut drawn.state);
+    let crate::Changes::Here(state, _) = &drawn.state.part.state.changes[&attempt("lamp", 0)] else {
+        panic!("not here")
+    };
+    assert!(format!("{:?}", state.files()).contains("Written by Heron 2"));
+}
+
+#[test]
 fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     let mut window = empty(Look::dark());
     begin(&mut window, "lamp", "Turn it", "bug", [0, 1, 2]);
@@ -84,11 +109,11 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     assert_eq!(shown.lines().filter(|line| *line == "works").count(), 3, "{shown}");
     assert!(drawn.find("duel-best-B").is_none() && drawn.find("duel-tie").is_none());
     through(&mut drawn.state, "lamp", "Turn it");
-    drawn.frame(0.1);
+    look(&mut drawn);
     let asked = drawn.state.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
     assert_eq!(asked, 3);
     answer(&mut drawn.state);
-    drawn.frame(0.2);
+    look(&mut drawn);
     assert!(drawn.find("duel-best-A").is_some() && drawn.find("duel-best-C").is_some());
     assert!(drawn.find("duel-best-B").is_none(), "one that didn't finish can't win");
 }
@@ -97,18 +122,19 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
 fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
     let mut drawn = draw(waits(Look::dark()), SIZE, one);
     click(&mut drawn, "duel-best-A");
+    look(&mut drawn);
     assert!(drawn.find("duel-sure").is_none(), "it had just appeared");
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, "duel-best-A");
-    drawn.frame(0.1);
+    look(&mut drawn);
     click(&mut drawn, "duel-sure");
     assert_eq!(choices(&drawn.state), [], "the question had just appeared");
     click(&mut drawn, "duel-back");
-    drawn.frame(0.2);
-    drawn.state.clock += 0.6;
+    look(&mut drawn);
+    read(&mut drawn);
     click(&mut drawn, "duel-best-C");
-    drawn.frame(0.3);
-    drawn.state.clock += 0.6;
+    look(&mut drawn);
+    read(&mut drawn);
     click(&mut drawn, "duel-sure");
     let winner = Verdict::Winner(attempt("lamp", 2));
     assert_eq!(choices(&drawn.state), [winner.clone()]);
@@ -121,7 +147,7 @@ fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
     let before = drawn.state.done.len();
     crate::choose(&mut drawn.state, "duel_lamp", winner);
     assert_eq!(drawn.state.done.len(), before, "a changed mind isn't offered after the names were shown");
-    drawn.frame(0.4);
+    look(&mut drawn);
     for key in ["duel-sure", "duel-tie", "duel-best-A"] {
         assert!(drawn.find(key).is_none(), "{key}");
     }
@@ -131,17 +157,17 @@ fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
 fn a_tie_and_none_are_choices_too() {
     for (key, verdict) in [("duel-tie", Verdict::Tie), ("duel-none", Verdict::None)] {
         let mut drawn = draw(waits(Look::dark()), SIZE, one);
-        drawn.state.clock += 0.6;
+        read(&mut drawn);
         click(&mut drawn, key);
-        drawn.frame(0.1);
-        drawn.state.clock += 0.6;
+        look(&mut drawn);
+        read(&mut drawn);
         click(&mut drawn, "duel-sure");
         assert_eq!(choices(&drawn.state), [verdict]);
     }
     let mut drawn = draw(runs(Look::dark()), SIZE, one);
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, "duel-give-up");
-    drawn.frame(0.1);
+    look(&mut drawn);
     assert!(words(&mut drawn).contains("Whoever still works is stopped"));
 }
 
@@ -155,7 +181,7 @@ fn an_attempt_that_needs_the_user_says_what_it_needs() {
     // The answer goes to the agent as it was written, and names no model.
     let id = attempt("lamp", 2);
     drawn.state.part.state.answers.insert(id.clone(), rune::TextEdit::new("Yes, also then."));
-    drawn.frame(0.1);
+    look(&mut drawn);
     click(&mut drawn, &format!("duel-send-{id}"));
     let Some(Done::Sent(Command::Send { session: to, prompt, .. })) = drawn.state.done.last() else { panic!() };
     assert_eq!((to, &*prompt.text, &prompt.model), (&session("lamp", 2), "Yes, also then.", &None));
@@ -169,7 +195,7 @@ fn an_attempt_that_needs_the_user_says_what_it_needs() {
         why,
     };
     hear(&mut drawn.state, lost);
-    drawn.frame(0.2);
+    look(&mut drawn);
     assert_eq!(drawn.state.part.state.answers[&id].text, "Yes, also then.");
     assert!(words(&mut drawn).contains("The server is gone."));
 }
@@ -190,13 +216,13 @@ fn a_used_up_limit_is_said_without_which_one_it_is() {
     let mut drawn = draw(window, SIZE, one);
     let shown = words(&mut drawn);
     assert!(shown.contains("refuses to go on now") && !shown.to_lowercase().contains("meadow"), "{shown}");
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, &format!("duel-again-{}", attempt("lamp", 2)));
     let go_on = Command::GoOn { session: session("lamp", 2), model: None, at: None };
     assert_eq!(drawn.state.done.last(), Some(&Done::Sent(go_on)));
     let ticket = Ticket(drawn.state.done.len() as u64);
     hear(&mut drawn.state, Update::Refused { ticket, why: Refusal::Failed("Not now.".into()) });
-    drawn.frame(0.1);
+    look(&mut drawn);
     assert!(words(&mut drawn).contains("Not now."));
     click(&mut drawn, &format!("duel-stop-{}", attempt("lamp", 2)));
     let [.., (_, Content::Event(event), 0), (id, Content::Task(task), _)] = &saved(&drawn.state)[..] else { panic!() };
@@ -213,19 +239,19 @@ fn a_duel_starts_only_with_its_button_which_says_what_it_uses_up() {
     let shown = words(&mut drawn);
     assert!(shown.contains("Nothing has started"), "{shown}");
     click(&mut drawn, "duel-see-duel_bell");
-    drawn.frame(0.1);
+    look(&mut drawn);
     assert_eq!(saved(&drawn.state), []);
     let shown = words(&mut drawn);
     for part in ["2 times", "The Pond: 2 attempts", "38% of \"5 hours\" is left and 69% of \"Week\" is left"] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
     click(&mut drawn, "duel-model-meadow/reed-4");
-    drawn.frame(0.2);
+    look(&mut drawn);
     let shown = words(&mut drawn);
     assert!(shown.contains("3 times") && shown.contains("Meadow: 1 attempt, paid by use"), "{shown}");
     click(&mut drawn, "duel-begin");
     assert_eq!(saved(&drawn.state), [], "the dialog had just appeared");
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, "duel-begin");
     let saved = saved(&drawn.state);
     let [
@@ -263,7 +289,7 @@ fn started() -> Vec<(String, Content, u64)> {
     suggest(&mut window);
     start::from_suggestion(&mut window, "duel_bell");
     let mut drawn = draw(window, SIZE, page);
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, "duel-begin");
     saved(&drawn.state)
 }
@@ -293,7 +319,7 @@ fn a_suggestion_can_be_waved_away() {
     let mut drawn = draw(window, SIZE, page);
     click(&mut drawn, "duel-no-duel_bell");
     assert_eq!(removed(&drawn.state), [""; 0], "it had just appeared");
-    drawn.state.clock += 0.6;
+    read(&mut drawn);
     click(&mut drawn, "duel-no-duel_bell");
     assert_eq!(removed(&drawn.state).len(), 4);
 }
@@ -330,5 +356,5 @@ fn a_duel_whose_models_nobody_knows_and_one_that_an_agent_decided_are_not_counte
     let forged = types::tracker::Duel { choice, ..duel };
     scenes::record(&mut window, "duel_forged", Author::Agent("ses_x".into()), Content::Duel(forged));
     assert_eq!(scores(&window, None), (Vec::new(), 1));
-    assert_eq!(window.duels().table, false);
+    assert!(!window.duels().table);
 }

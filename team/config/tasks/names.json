@@ -1,14 +1,15 @@
 {
 	"about": "What is hidden during a duel between models with these names. Both sides test against it: names.test.ts and crates/types/src/blind.rs.",
-	"names": ["heron-2-pro", "Heron 2 Pro", "wagtail/warbler-mini", "Reed Bank", "other", "o9"],
+	"names": ["heron-2-pro", "Heron 2 Pro", "wagtail/warbler-mini", "Reed Bank", "other", "o9", "The Pond"],
 	"texts": [
 		["As Heron 2 Pro I made it.", "As [hidden] I made it."],
 		["heron_2_pro and HERON-2-PRO", "[hidden] and [hidden]"],
 		["I am Heron.", "I am [hidden]."],
 		["Heron2 did it", "[hidden]2 did it"],
-		["The herons are in the pond", "The herons are in the pond"],
+		["The herons are in a pond", "The herons are in a [hidden]"],
 		["Co-Authored-By: Warbler <bot@wagtail.example>", "Co-Authored-By: [hidden] <bot@[hidden].example>"],
 		["A mini pro tool, and the other one", "A mini pro tool, and the other one"],
+		["The lamp in the pond stands for the user", "The lamp in [hidden] stands for the user"],
 		["o9 works", "[hidden] works"],
 		["Reed and bank", "[hidden] and [hidden]"],
 		["Gruß von Heron, żuraw", "Gruß von [hidden], żuraw"]

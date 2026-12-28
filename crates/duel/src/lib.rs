@@ -158,6 +158,8 @@ pub fn hear_tracker<H: DuelHost>(s: &mut H, update: &tracker::Update) {
         state.chooses.remove(&record.id);
         attempts.iter().for_each(|task| {
             state.answers.remove(task);
+            // They are read again, without anything hidden.
+            state.changes.remove(task);
             state.problems.remove(task);
         });
     }

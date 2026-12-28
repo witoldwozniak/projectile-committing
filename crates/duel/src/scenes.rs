@@ -249,7 +249,7 @@ pub(crate) fn answer(window: &mut Window) {
             patch: Some(patch.into()),
         };
         let mut changes = vec![change("src/lamp.rs", ChangeKind::Modified, lamp, 4, 1)];
-        if nth == 0 {
+        if nth % 3 == 0 {
             changes.push(change("src/door.rs", ChangeKind::Added, door, 3, 0));
         }
         hear(window, Update::Changes { ticket, changes });
