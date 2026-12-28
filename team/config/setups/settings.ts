@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { type Asked, denied, type Rule } from "./denied.ts"
-import { real } from "./guard.ts"
+import { Paths } from "./guard.ts"
 import { KNOWN, looks } from "./judge.ts"
 import { Budget, walk } from "./walk.ts"
 
@@ -115,12 +115,15 @@ export class Settings {
 		}
 	}
 
-	/** Whether a path is of the settings or of a plugin, or holds them when `whole` is set. */
-	isOne(path: string, whole = false): boolean {
+	/** Every file and folder that says what agents may do: the settings, and the plugins that they name. */
+	own(): string[] {
 		const { folders, files } = this.places()
 		const plugins = this.#files().flatMap((file) => this.#look(file)?.said?.plugins ?? [])
-		const asked = real(path)
-		return [...folders, ...files, ...plugins, import.meta.dir].map(real).some((one) => asked === one || asked.startsWith(`${one}/`) || (whole && one.startsWith(asked === "/" ? "/" : `${asked}/`)))
+		return [...folders, ...files, ...plugins, import.meta.dir]
+	}
+
+	isOne(path: string) {
+		return new Paths(this.own(), this.env.HOME ?? homedir()).has(path, false)
 	}
 
 	#files(): string[] {

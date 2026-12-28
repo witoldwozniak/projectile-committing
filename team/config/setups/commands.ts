@@ -3,7 +3,7 @@
 
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
-import { type Env, run } from "./run.ts"
+import { type Env, json, PLENTY, run } from "./run.ts"
 import { Problem, type Setup } from "./setup.ts"
 
 export interface ProjectCommand {
@@ -38,10 +38,11 @@ async function recipesOf(folder: string, env: Env): Promise<ProjectCommand[]> {
 	const just = Bun.which("just", { PATH: env.PATH ?? "" })
 	if (!file || !just) return []
 	// Only reads the file: `--dump` runs nothing of it.
-	const said = await run([just, "--justfile", join(folder, file), "--dump", "--dump-format", "json"], { cwd: folder, env, limit: LIMIT })
+	const said = await run([just, "--justfile", join(folder, file), "--dump", "--dump-format", "json"], { cwd: folder, env, limit: LIMIT, most: PLENTY })
 	if (said.exit !== 0) throw new Problem(`\`just\` can't read ${join(folder, file)}: ${said.errors.trim().slice(0, 500)}`)
-	const recipes = Object.values((JSON.parse(said.out) as { recipes: Record<string, Recipe> }).recipes)
-	return recipes
+	const dump = json<{ recipes?: Record<string, Recipe> }>(said)
+	if (!dump?.recipes) throw new Problem(`What \`just\` says about ${join(folder, file)} can't be read, so its recipes aren't among the commands.`)
+	return Object.values(dump.recipes)
 		.filter((recipe) => !recipe.private && !recipe.attributes?.includes("private") && !recipe.name.startsWith("_"))
 		.map(({ name, doc, parameters }) => {
 			const wants = (parameters ?? []).map((one) => (one.kind === "star" ? `[${one.name}…]` : one.kind === "plus" ? `${one.name}…` : one.default === null ? one.name : `[${one.name}]`))

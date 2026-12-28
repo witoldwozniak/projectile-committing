@@ -87,7 +87,7 @@ function within({ words, input, redirects, assigns }: Simple, reading: Reading, 
 	if (name === "just") {
 		const command = rest.findIndex(({ text }) => /^(-\w*c|--command)$/.test(text))
 		const file = rest.some(({ text }, index) => (/^(-\w*f|--justfile)$/.test(text) && fromInput(rest[index + 1])) || /^--justfile=(-|\/dev\/)/.test(text))
-		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [] }, reading, depth))]
+		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [], values: [] }, reading, depth))]
 	}
 	const asks = name === "command" && /^-p?[vV]/.test(rest[0]?.text ?? "")
 	if (reading.itself(name) || SPEAK.has(name) || asks) return [{ ...step, speaks: true }]

@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { type Env, run } from "./run.ts"
+import { type Env, json, PLENTY, run } from "./run.ts"
 import { Problem } from "./setup.ts"
 
 export type Envrc =
@@ -29,7 +29,7 @@ export class Direnv {
 		const last = this.#loaded.get(file)
 		const before = last?.content === content ? last.variables : {}
 		const over = Object.fromEntries(Object.entries(before).map(([name, value]) => [name, value ?? undefined]))
-		const said = await run(["direnv", "export", "json"], { cwd: dirname(file), env: { ...env, ...over }, limit: LIMIT })
+		const said = await run(["direnv", "export", "json"], { cwd: dirname(file), env: { ...env, ...over }, limit: LIMIT, most: PLENTY })
 		if (/\.envrc is blocked/.test(said.errors)) {
 			this.#loaded.delete(file)
 			return { state: "blocked", file }
@@ -39,7 +39,9 @@ export class Direnv {
 			this.#loaded.delete(file)
 			throw new Problem(`\`direnv\` can't load ${file}${said.late ? ": it took too long" : ""}. Run \`direnv reload\` in a terminal there to see why.`)
 		}
-		const variables = { ...before, ...(said.out.trim() === "" ? {} : (JSON.parse(said.out) as Record<string, string | null>)) }
+		const changed = said.out.trim() === "" ? {} : json<Record<string, string | null>>(said)
+		if (!changed) throw new Problem(`What \`direnv\` says about ${file} can't be read.`)
+		const variables = { ...before, ...changed }
 		this.#loaded.set(file, { content, variables })
 		return { state: "loaded", file, variables }
 	}

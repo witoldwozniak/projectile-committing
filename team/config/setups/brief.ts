@@ -15,6 +15,9 @@ export interface About {
 	commands: ProjectCommand[]
 }
 
+/** As many of the project's commands are listed. The rest would only fill the conversation. */
+const LISTED = 60
+
 export function brief({ setup, reaches, tools, envrc, commands }: About): string {
 	const parts: string[] = []
 	const lines = tools.flatMap(({ name, installed }) => {
@@ -33,7 +36,11 @@ export function brief({ setup, reaches, tools, envrc, commands }: About): string
 	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message.`)
 	if (envrc.state === "blocked") parts.push(`The user hasn't allowed ${envrc.file}, so its variables are missing. Only the user decides that: don't run \`direnv allow\`, tell them if you need it.`)
 	if (envrc.state === "missing") parts.push(`${envrc.file} isn't loaded, because \`direnv\` isn't installed.`)
-	if (commands.length > 0) parts.push(`This project's own commands. Use them instead of guessing how things are done here:\n${commands.map(({ about, run }) => `- \`${run.replace(/ "\$@"$/, "")}\`: ${about}`).join("\n")}`)
+	if (commands.length > 0) {
+		const listed = [...commands].sort((a, b) => Number(b.from === "setup") - Number(a.from === "setup")).slice(0, LISTED).map(({ about, run }) => `- \`${run.replace(/ "\$@"$/, "")}\`: ${about}`)
+		const more = commands.length > LISTED ? `\n- And ${commands.length - LISTED} more, which \`just --list\` shows.` : ""
+		parts.push(`This project's own commands. Use them instead of guessing how things are done here:\n${listed.join("\n")}${more}`)
+	}
 	if (parts.length > 0) parts.unshift("What you have to work with in this project. The user set it, and only the user changes it.")
 	return parts.join("\n\n")
 }

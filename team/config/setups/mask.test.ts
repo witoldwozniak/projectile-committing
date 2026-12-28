@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
 
-async function masked(command: string, secrets: Record<string, string>) {
-	const env = { PATH: process.env.PATH, ...secrets, PROJECTILE_COMMITTING_SHELL: "/bin/bash", PROJECTILE_COMMITTING_HIDDEN: Object.keys(secrets).join(",") }
+async function masked(command: string, secrets: Record<string, string>, more: string[] = []) {
+	const env = { PATH: process.env.PATH, ...secrets, PROJECTILE_COMMITTING_SHELL: "/bin/bash", PROJECTILE_COMMITTING_HIDDEN: Object.keys(secrets).join(","), PROJECTILE_COMMITTING_MORE: more.join("\n") }
 	const child = Bun.spawn([process.execPath, join(import.meta.dir, "mask.ts"), "-c", command], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
@@ -29,4 +29,32 @@ test("everything else is as without it", async () => {
 	expect((await masked("kill -TERM $$", { S: "x-x-x" })).signal).toBe("SIGTERM")
 	expect((await masked("head -c 5000000 /dev/zero | tr '\\0' a", { S: "aaab" })).out.length).toBe(5_000_000)
 	expect((await masked("env", { S: "x-x-x" })).out).not.toContain("PROJECTILE_COMMITTING")
+})
+
+test("a sign-in of the server is hidden too, and the command doesn't get it", async () => {
+	expect((await masked("echo a server-password b; env", {}, ["server-password", "another-one"])).out).toMatch(/^a \[hidden\] b\n(?!.*(another-one|\[hidden\]))/s)
+})
+
+test("a secret as Base64 is hidden, wherever it stands in what was encoded", async () => {
+	const secret = "lamp?oil~4711>and-more"
+	const ways = ["", "a", "ab", "abc", "user:"].flatMap((before) => ["", "z", ":\\n"].flatMap((behind) => ["base64 -w0", "base64 -w0 | tr '+/' '-_'"].map((how) => ({ before, behind, how }))))
+	const { out } = await masked(ways.map(({ before, behind, how }) => `printf '%s' '${before}'"$S"$'${behind}' | ${how}; echo`).join("\n"), { S: secret })
+	for (const [at, line] of out.trim().split("\n").entries()) {
+		expect([ways[at], line]).toEqual([ways[at], expect.stringContaining(HIDDEN)])
+		// What is left at the ends is too little to tell more of it than a letter.
+		expect(line.replace(HIDDEN, "").length).toBeLessThan(14)
+	}
+	expect(out.trim().split("\n").length).toBe(ways.length)
+	// A long one is broken into lines.
+	const long = Array.from({ length: 12 }, (_, at) => `piece-${at}-of-it`).join("/")
+	expect((await masked('printf %s "$S" | base64', { S: long })).out).toMatch(/^(\[hidden\]\w?=*\n)+$/)
+})
+
+test("all that the shell wrote comes before its end, also when the filter is slow", async () => {
+	// Many secrets make it slow, and the shell is long gone when it is through.
+	const many = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
+	const { out } = await masked("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", many)
+	expect(out.endsWith("the end\n")).toBe(true)
+	expect(out.split("\n").length).toBe(60_002)
+	expect(out).not.toContain("secret-number")
 })

@@ -10,7 +10,8 @@ import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
 export const PASS_TOKEN = "pst_stand-in::KEY"
-const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
+export const PASSWORD = "stand-in-password-of-the-server"
+const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
 
 /** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
 const PROGRAMS: Record<string, string> = {
@@ -98,7 +99,7 @@ export class Server {
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
 				OPENCODE_DISABLE_FREE_MODELS: "1",
-				OPENCODE_SERVER_PASSWORD: "test",
+				OPENCODE_SERVER_PASSWORD: PASSWORD,
 				[TOKEN]: PASS_TOKEN,
 				// Not in opencode.json, so that the model is there when a test breaks that file.
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({

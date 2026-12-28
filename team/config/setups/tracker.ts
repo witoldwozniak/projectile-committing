@@ -23,6 +23,16 @@ const LIMIT = 5000
 export class Tracker {
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
 
+	/** Its sign-ins, to hide them. */
+	tokens(): string[] {
+		try {
+			return Object.values((JSON.parse(readFileSync(this.path, "utf8")) as { tokens?: object }).tokens ?? {}).filter((one): one is string => typeof one === "string")
+		} catch {
+			// It isn't running, or is just writing them. What asks it for something says so.
+			return []
+		}
+	}
+
 	/** The rules that hold in the project in the folder `home`, or `undefined` when no tracker runs. */
 	async rules(session: string, home: string): Promise<string[] | undefined> {
 		if (!existsSync(this.path)) return undefined

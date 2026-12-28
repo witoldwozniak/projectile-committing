@@ -125,4 +125,5 @@ test("a text without an end is said to have none", () => {
 	for (const text of ["echo 'a", 'echo "a', "echo $(ls", "echo `ls", "cat <(ls", "echo ${a", "echo $'a"]) expect([text, read(text).broken]).toEqual([text, true])
 	for (const text of ["echo 'a'", "echo $(ls)", "cat <<EOF\nit's\nEOF"]) expect([text, read(text).broken]).toEqual([text, false])
 	expect(inside("echo 'gh pr merge")).toBe("ask")
+	expect(judged("echo 'gh pr merge", LOOK)).toBe("ask")
 })

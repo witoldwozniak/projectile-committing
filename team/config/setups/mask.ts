@@ -1,9 +1,10 @@
-// Stands in for the shell of a command that gets secrets. It runs the real shell with the same words and passes on what
-// it writes, with every secret hidden. So a secret that a command prints reaches no message, no log and no file of
+// Stands in for the shell of an agent's command. It runs the real shell with the same words and passes on what it writes,
+// with every secret hidden, and with the server's own sign-ins hidden. So a secret that a command prints reaches no message, no log and no file of
 // OpenCode's. OpenCode starts it through the scripts that shims.ts writes, with these variables:
 //
 //   PROJECTILE_COMMITTING_SHELL    the real shell
 //   PROJECTILE_COMMITTING_HIDDEN   the names of the variables with secrets, with commas between them
+//   PROJECTILE_COMMITTING_MORE     what else is hidden, one in each line. The command doesn't get it
 //
 // What hides them is a second process of this file. It lives as long as anything writes to it, so a server that a command
 // leaves in the background goes on, and the command itself ends when its shell does.
@@ -14,32 +15,35 @@ import { join } from "node:path"
 import { HIDDEN, shapes } from "./run.ts"
 
 const FILTER = "--filter"
-/** Nothing more is coming from a shell that ended when nothing came for this long. */
-const QUIET_MS = 60
 
-const { PROJECTILE_COMMITTING_SHELL: shell, PROJECTILE_COMMITTING_HIDDEN: names, ...rest } = process.env
-if (!shell || !names) throw new Error("mask: this is started by the plugin only")
+const { PROJECTILE_COMMITTING_SHELL: shell, PROJECTILE_COMMITTING_HIDDEN: names, PROJECTILE_COMMITTING_MORE: more, PROJECTILE_COMMITTING_END: end, ...rest } = process.env
+if (!shell || names === undefined || more === undefined) throw new Error("mask: this is started by the plugin only")
 const env: Record<string, string | undefined> = rest
 delete env.BUN_BE_BUN
-const secrets = names.split(",").flatMap((name) => shapes(env[name] ?? "")).map((shape) => Buffer.from(shape)).sort((a, b) => b.length - a.length)
+const secrets = [...names.split(",").map((name) => env[name] ?? ""), ...more.split("\n")].flatMap(shapes).map((shape) => Buffer.from(shape)).sort((a, b) => b.length - a.length)
 const instead = Buffer.from(HIDDEN)
 
-if (process.argv[2] === FILTER) await filter()
+if (process.argv[2] === FILTER && end) await filter(Buffer.from(end))
 else await main(shell)
 
 async function main(shell: string) {
 	const [out, errors] = [pipe(), pipe()]
 	const quiet = Promise.withResolvers<void>()
+	/** Written behind the last word of the shell, so that the filter knows that all before it was passed on. */
+	const end = `projectile-committing-end-${crypto.randomUUID()}`
 	const filter = Bun.spawn([process.execPath, import.meta.path, FILTER], {
-		env: process.env,
+		env: { ...process.env, PROJECTILE_COMMITTING_END: end },
 		stdio: ["ignore", "inherit", "inherit", out.read, errors.read],
 		ipc: () => quiet.resolve(),
 	})
 	const child = Bun.spawn([shell, ...process.argv.slice(2)], { env, stdio: ["inherit", out.write, errors.write] })
-	for (const end of [out.read, out.write, errors.read, errors.write]) closeSync(end)
+	for (const read of [out.read, errors.read]) closeSync(read)
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.on(signal, () => child.kill(signal))
 	await child.exited
-	if (filter.exitCode === null) filter.send("ended")
+	for (const { write: to } of [out, errors]) {
+		write(to, Buffer.from(end))
+		closeSync(to)
+	}
 	await Promise.race([filter.exited, quiet.promise])
 	if (child.signalCode) {
 		process.removeAllListeners(child.signalCode)
@@ -65,22 +69,21 @@ function pipe() {
 	}
 }
 
-async function filter() {
-	let last = Date.now()
-	process.on("message", async () => {
-		while (Date.now() - last < QUIET_MS) await Bun.sleep(QUIET_MS / 3)
-		process.send?.("quiet")
-		process.disconnect?.()
-	})
+async function filter(end: Buffer) {
 	// The shell gets the signals. This ends when nobody writes any more.
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.on(signal, () => {})
+	let writing = 2
 	const pass = async (from: number, to: number) => {
 		let held: Buffer = Buffer.alloc(0)
+		const each = [...secrets.map((bytes) => ({ bytes, instead })), { bytes: end, instead: Buffer.alloc(0) }].sort((a, b) => b.bytes.length - a.bytes.length)
 		for await (const piece of createReadStream("", { fd: from }) as AsyncIterable<Buffer>) {
-			const { ready, left } = hide(Buffer.concat([held, piece]))
+			const { ready, left, ended } = replaced(Buffer.concat([held, piece]), each, end)
 			held = left
 			write(to, ready)
-			last = Date.now()
+			if (ended && --writing === 0) {
+				process.send?.("ended")
+				process.disconnect?.()
+			}
 		}
 		write(to, held)
 	}
@@ -102,33 +105,41 @@ function write(to: number, bytes: Buffer) {
 	}
 }
 
-/** Hides the secrets in `bytes`, and keeps back an end that could be the beginning of one. */
-function hide(bytes: Buffer): { ready: Buffer; left: Buffer } {
+interface Replaced {
+	bytes: Buffer
+	instead: Buffer
+}
+
+/** Hides the secrets in `bytes`, and keeps back an end that could be the beginning of one. `each` has the longest first. */
+function replaced(bytes: Buffer, each: Replaced[], end: Buffer): { ready: Buffer; left: Buffer; ended: boolean } {
 	const pieces: Buffer[] = []
-	let from = 0
-	for (;;) {
-		let found: { at: number; length: number } | undefined
-		for (const secret of secrets) {
-			const at = bytes.indexOf(secret, from)
-			if (at >= 0 && (!found || at < found.at)) found = { at, length: secret.length }
+	let ended = false
+	/** Where each stands next, so that none is looked for again before that. */
+	const places = each.map(({ bytes: one }) => bytes.indexOf(one))
+	// A longer secret that begins earlier, or at the same place, may still be coming.
+	for (let from = 0; ; ) {
+		let first = -1
+		for (const [index, { bytes: one }] of each.entries()) {
+			if (places[index]! >= 0 && places[index]! < from) places[index] = bytes.indexOf(one, from)
+			if (places[index]! >= 0 && (first < 0 || places[index]! < places[first]!)) first = index
 		}
-		// A longer secret that begins earlier, or at the same place, may still be coming.
-		const start = beginning(bytes, from)
-		if (!found || start < found.at) {
+		const start = beginning(bytes, from, each)
+		if (first < 0 || start < places[first]!) {
 			pieces.push(bytes.subarray(from, start))
-			return { ready: Buffer.concat(pieces), left: Buffer.from(bytes.subarray(start)) }
+			return { ready: Buffer.concat(pieces), left: Buffer.from(bytes.subarray(start)), ended }
 		}
-		pieces.push(bytes.subarray(from, found.at), instead)
-		from = found.at + found.length
+		pieces.push(bytes.subarray(from, places[first]), each[first]!.instead)
+		ended ||= each[first]!.bytes === end
+		from = places[first]! + each[first]!.bytes.length
 	}
 }
 
 /** Where the end of `bytes` begins that is the beginning of a secret, or the end itself. */
-function beginning(bytes: Buffer, from: number) {
-	const longest = secrets[0]?.length ?? 0
+function beginning(bytes: Buffer, from: number, each: Replaced[]) {
+	const longest = each[0]?.bytes.length ?? 0
 	for (let at = Math.max(from, bytes.length - longest + 1); at < bytes.length; at++) {
 		const end = bytes.subarray(at)
-		if (secrets.some((secret) => secret.length > end.length && secret.subarray(0, end.length).equals(end))) return at
+		if (each.some(({ bytes: one }) => one.length > end.length && one[0] === end[0] && one.subarray(0, end.length).equals(end))) return at
 	}
 	return bytes.length
 }

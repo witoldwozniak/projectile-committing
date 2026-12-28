@@ -23,6 +23,8 @@ export interface Simple {
 	targets: Word[]
 	/** Variables are set in front of it. */
 	assigns: boolean
+	/** What they are set to. */
+	values: Word[]
 	/** What it is given as input in the command itself (`<<` and `<<<`). */
 	input: string[]
 }
@@ -77,7 +79,10 @@ export function read(source: string, depth = 0): Script {
 			simple.targets.push(done)
 		}
 		else if (simple.words.length === 0 && done.fixed && RESERVED.has(done.text)) return
-		else if (simple.words.length === 0 && /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(done.text)) simple.assigns = true
+		else if (simple.words.length === 0 && /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(done.text)) {
+			simple.assigns = true
+			simple.values.push({ ...done, text: done.text.slice(done.text.indexOf("=") + 1) })
+		}
 		else simple.words.push(done)
 		next = undefined
 	}
@@ -243,7 +248,7 @@ export function read(source: string, depth = 0): Script {
 }
 
 function empty(): Simple {
-	return { words: [], redirects: false, targets: [], assigns: false, input: [] }
+	return { words: [], redirects: false, targets: [], assigns: false, values: [], input: [] }
 }
 
 /** Adds the character at `at` in `$'…'`, and returns how long it was written. */

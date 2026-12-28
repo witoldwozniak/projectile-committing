@@ -1,0 +1,126 @@
+// What the plugin does when something in it goes wrong, which a real server can't be brought to do. It runs with a
+// stand-in for OpenCode's side of it.
+
+import { afterAll, beforeAll, expect, mock, test } from "bun:test"
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Direnv } from "./direnv.ts"
+import * as judging from "./judge.ts"
+import { Settings } from "./settings.ts"
+
+const { judge } = judging
+mock.module("./judge.ts", () => ({
+	...judging,
+	judge: (question: judging.Question) => {
+		if (question.whole?.includes("break-the-judge")) throw new Error("a defect")
+		return judge(question)
+	},
+}))
+const { default: plugin } = await import("./index.ts")
+
+let home: string
+beforeAll(() => void (home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-plugin-")))))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+/** Starts the plugin, with `broken` as a part of OpenCode that fails. */
+async function started(broken?: string) {
+	const hooks = new Map<string, (event: any) => unknown>()
+	const methods: Record<string, (input: unknown, context: unknown) => Promise<unknown>> = {}
+	const order: string[] = []
+	const kept = new Map<string, unknown>()
+	const fails = (part: string) => {
+		order.push(part)
+		if (part === broken) throw new Error(`${part} is broken`)
+	}
+	const domain = (name: string) => ({
+		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), hooks.set(`${name}.${event}`, run)),
+		transform: async () => fails(`${name}.transform`),
+		reload: async () => {},
+		list: async () => ({ data: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }] }),
+	})
+	const context = {
+		location: { directory: home, project: { canonical: home } },
+		storage: { get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
+		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill", "agent"].map((name) => [name, domain(name)])),
+		session: { ...domain("session"), get: async () => ({ agent: "build" }) },
+		rpc: { register: async (_: unknown, given: typeof methods) => (fails("rpc"), Object.assign(methods, given)) },
+	}
+	const stop = (await plugin.setup(context as any)) as () => void
+	const decide = async (command: string) => {
+		const call = { id: `call-${command}`, tool: "shell", input: { command } }
+		await hooks.get("tool.execute.before")?.(call)
+		const event = { action: "shell", resources: [command], sessionID: "ses_one", source: { id: call.id }, effect: "allow", message: "" }
+		await hooks.get("permission.evaluate")!(event)
+		return event
+	}
+	const look = () => methods.look!({}, { error: (_: string, message: string) => new Error(message) })
+	return { stop, decide, look, order }
+}
+
+test("what decides is there before all else", async () => {
+	const { stop, decide, order } = await started()
+	expect(order[0]).toBe("permission.evaluate")
+	expect((await decide("ls")).effect).toBe("allow")
+	stop()
+})
+
+test("a plugin that doesn't start allows nothing, and says why", async () => {
+	writeFileSync(join(home, "opencode.json"), "{}")
+	for (const broken of ["storage", "tool.execute.before", "command.transform", "worktree.transform", "session.prompt", "tool.transform"]) {
+		const { stop, decide, look } = await started(broken)
+		expect([broken, await decide("ls")]).toEqual([broken, expect.objectContaining({ effect: "deny", message: expect.stringContaining(`didn't start (${broken} is broken)`) })])
+		await expect(look()).rejects.toThrow(`${broken} is broken`)
+		stop()
+	}
+})
+
+test("a judge that fails leads to a question", async () => {
+	const { stop, decide } = await started()
+	expect(await decide("echo break-the-judge")).toMatchObject({ effect: "ask", message: expect.stringContaining("can't be told: Error: a defect") })
+	expect((await decide("echo fine")).effect).toBe("allow")
+	stop()
+})
+
+test("a changed .envrc keeps nothing of the one before", async () => {
+	const project = join(home, "envrc")
+	const programs = join(home, "bin")
+	for (const folder of [project, programs]) mkdirSync(folder)
+	// Like `direnv`, it says only what is different from what is set already.
+	writeFileSync(join(programs, "direnv"), `#!/bin/bash\necho "{$(while IFS== read -r name value; do [ "\${!name}" = "$value" ] || printf '%s"%s":"%s"' "$comma" "$name" "$value"; [ "\${!name}" = "$value" ] || comma=,; done < .envrc)}"\n`)
+	chmodSync(join(programs, "direnv"), 0o755)
+	const direnv = new Direnv()
+	const read = async (text: string) => {
+		writeFileSync(join(project, ".envrc"), text)
+		const found = await direnv.read(project, { PATH: `${programs}:${process.env.PATH}` })
+		return found.state === "loaded" && found.variables
+	}
+	expect(await read("LAMP=on\nOIL=full\n")).toEqual({ LAMP: "on", OIL: "full" })
+	expect(await read("LAMP=on\nOIL=full\n")).toEqual({ LAMP: "on", OIL: "full" })
+	expect(await read("LAMP=off\n")).toEqual({ LAMP: "off" })
+})
+
+test("what a file of the settings said isn't forgotten while it can't be read", async () => {
+	const folder = join(home, "settings")
+	mkdirSync(folder)
+	const file = join(folder, "opencode.json")
+	const kept = new Map<string, unknown>()
+	const memory = { get: async (key: string) => kept.get(key), set: async (key: string, value: unknown) => void kept.set(key, value), remove: async (key: string) => void kept.delete(key) }
+	const fresh = () => new Settings(memory, folder, { HOME: home, OPENCODE_CONFIG_DIR: folder, OPENCODE_CONFIG_PROJECT_DISABLE: "1" })
+	const denied = async (settings: Settings) => settings.denied("build", [], { action: "shell", resources: ["gh pr merge 7"] }, "gh pr merge 7")
+	writeFileSync(file, JSON.stringify({ permissions: [{ action: "shell", resource: "gh pr merge *", effect: "deny" }] }))
+	const first = fresh()
+	await first.remember()
+	for (const text of ["", '{ "permissions": [', "[]"]) {
+		writeFileSync(file, text)
+		for (const settings of [first, fresh()]) {
+			await settings.remember()
+			await settings.remember()
+			expect([text, await denied(settings)]).toEqual([text, expect.stringContaining("can't be read now, so what it said last holds")])
+		}
+	}
+	// Once it can be read again, that counts.
+	writeFileSync(file, "{}")
+	await first.remember()
+	expect(await denied(fresh())).toBeUndefined()
+})

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { KNOWN } from "./judge.ts"
-import { PASS_TOKEN, SECRET, Server, until } from "./stand-ins.ts"
+import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
 
 let server: Server
 beforeAll(async () => {
@@ -153,6 +153,54 @@ test("the server's own sign-ins reach no command, and agents have a Proton Pass 
 	const { output } = await server.shell(await server.session(project), "env | cut -d= -f1 | sort | tr '\\n' ' '; echo $PROTON_PASS_SESSION_DIR")
 	expect(output).not.toMatch(/OPENCODE_SERVER_PASSWORD|PASS_TOKEN|PERSONAL_ACCESS_TOKEN/)
 	expect(output).toContain("projectile-committing/proton-pass")
+	// A program can find them elsewhere. So they are hidden in what every command shows, also where no secret is set.
+	const own = [PASSWORD, PASS_TOKEN, "window-token"]
+	writeFileSync(join(project, "note.txt"), own.map((one) => `It is ${one}.\n`).join(""))
+	const session = await server.session(project)
+	expect((await server.shell(session, "cat note.txt")).output).toContain("It is [hidden].\\n".repeat(3))
+	await server.say(session, { tools: [{ name: "read", input: { path: join(project, "note.txt") } }] })
+	const { output: read } = await server.outcome(session)
+	expect(read).toContain("It is [hidden].")
+	for (const one of own) expect([one, read.includes(one)]).toEqual([one, false])
+}, LIMIT)
+
+test("an automation gets no secrets, and that is said", async () => {
+	const project = server.project("automated")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const automate = async (command: string) => {
+		const wanted = { name: "Lamp", trigger: { type: "at", at: "in 1 second" }, action: { type: "shell", command } }
+		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(wanted)})` } }] })
+		return server.outcome(session)
+	}
+	expect((await automate("echo $LAMP_TOKEN > named.txt")).output).toContain("would run without LAMP_TOKEN: an automation's command gets no secrets")
+	expect(existsSync(join(project, "named.txt"))).toBe(false)
+	// One that hides that it uses it gets a sentence in its place.
+	const hides = "env > all.txt"
+	expect((await automate(hides)).output).toContain("aut_")
+	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("LAMP_TOKEN"))
+	const all = readFileSync(join(project, "all.txt"), "utf8")
+	expect(all).toContain("LAMP_TOKEN=(not given: only commands that an agent runs")
+	for (const own of [SECRET, PASSWORD, PASS_TOKEN, "window-token"]) expect([own, all.includes(own)]).toEqual([own, false])
+	// The same command doesn't get it from the shell tool either: the automation could take its place while it waits.
+	rmSync(join(project, "all.txt"))
+	await server.shell(session, hides)
+	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain("LAMP_TOKEN=(not given")
+	expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"')).output).toContain(String(SECRET.length))
+}, LIMIT)
+
+test("a project with more commands than anyone reads keeps its limits", async () => {
+	const recipes = Object.fromEntries(Array.from({ length: 700 }, (_, at) => [`recipe-${at}`, { name: `recipe-${at}`, doc: "What it does, in a few words. ".repeat(20), parameters: [] }]))
+	const project = server.project("many", { justfile: "", "just.json": JSON.stringify({ recipes }) })
+	server.setups({ general: { tools: { gh: "never" } } })
+	const session = await server.session(project)
+	expect((await server.shell(session, "gh pr merge 7")).output).toContain("may not use `gh`")
+	expect((await server.look(project)).commands.length).toBe(700)
+	expect(server.seen()).toContain("And 640 more, which `just --list` shows")
+	// What `just` says can be no JSON at all. That is shown, and stops nothing.
+	const other = server.project("odd", { justfile: "", "just.json": '{"recipes": {"a' })
+	expect((await server.look(other)).problems[0]).toContain("its recipes aren't among the commands")
+	expect((await server.shell(await server.session(other), "gh pr merge 7")).output).toContain("may not use `gh`")
 }, LIMIT)
 
 test("a secret that can't be read stops the command and says why", async () => {
@@ -195,6 +243,14 @@ test("an agent can't change the setup", async () => {
 		await server.say(session, { tools: [{ name, input }] })
 		expect([name, (await server.outcome(session)).output]).toEqual([name, expect.stringContaining("which only the user changes")])
 	}
+	// A search reads what is below a folder, so it is refused there too, and not elsewhere.
+	const search = async (name: string, input: object) => {
+		await server.say(session, { tools: [{ name, input }] })
+		return (await server.outcome(session)).output
+	}
+	for (const path of [".local/share/projectile-committing", ".local/share", "."]) expect([path, await search("grep", { pattern: "token", path: join(server.home, path) })]).toEqual([path, expect.stringContaining("which only the user changes")])
+	expect(await search("glob", { pattern: "*", path: join(server.home, ".local/share/projectile-committing") })).toContain("which only the user changes")
+	expect(await search("grep", { pattern: "guarded" })).toContain("README.md")
 	// A file in the project is no setup.
 	writeFileSync(join(project, "setups.json"), JSON.stringify({ general: { tools: { gh: "freely" } } }))
 	expect((await server.shell(session, "gh pr merge 5")).output).toContain("may not use `gh`")
