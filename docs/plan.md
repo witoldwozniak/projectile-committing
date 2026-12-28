@@ -87,6 +87,7 @@ The style follows Discord. The picture shows it.
 - **How full a thread's context is,** beside the model in the text box.
 - The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
 - A notification comes when a limit is nearly used up, and when agents wait for it to renew.
+- When a limit is used up, work waits until it renews and then goes on by itself. The app never switches to another provider on its own, because an API key costs money. The user can switch a thread by hand.
 
 ### What the tracker holds
 
