@@ -75,15 +75,26 @@ impl Picked {
             || self.permissions.is_some() && self.permissions != runs.permissions
     }
 
-    /// Nothing, when this lets the agent do more than it may `now`. What a draft brings along by itself never gives more.
+    /// What a message that waited goes out with, when the agent may do this `now`. It never gives more by itself: nothing
+    /// is left of a choice that lets the agent do more than now. One that names no mode was made when the conversation was
+    /// "as set up", and that can't be asked for again once a mode was picked, so it asks first.
     pub(crate) fn within(&self, now: Option<PermissionMode>) -> Picked {
         let rank = |mode| match mode {
             PermissionMode::AskFirst => 0,
             PermissionMode::AcceptEdits => 1,
             PermissionMode::FullAccess => 2,
         };
-        let more = self.permissions.is_some_and(|mode| now.is_none_or(|now| rank(mode) > rank(now)));
-        if more { Picked::default() } else { self.clone() }
+        match (self.permissions, now) {
+            _ if *self == Picked::default() => Picked::default(),
+            (None, Some(_)) => Picked { permissions: Some(PermissionMode::AskFirst), ..self.clone() },
+            (Some(mode), now) if rank(mode) > now.map_or(0, rank) => Picked::default(),
+            _ => self.clone(),
+        }
+    }
+
+    /// The same choice for a message that waits from now on, with the mode that holds `now` if it names none.
+    fn at(self, now: Option<PermissionMode>) -> Picked {
+        if self == Picked::default() { self } else { Picked { permissions: self.permissions.or(now), ..self } }
     }
 
     /// This, and what it leaves open from `other`.
@@ -464,7 +475,7 @@ impl Draft {
         self.ready()?;
         if let Some(unsent) = self.take_unsent(id) {
             let pick = unsent.pick.within(now);
-            let own = if pick == Picked::default() { Picked::default() } else { self.pick.clone() };
+            let own = if pick == Picked::default() { Picked::default() } else { self.pick.clone().at(now) };
             let before = self.next;
             self.bring(unsent.written)?;
             // What made room keeps what was picked for it.
@@ -852,7 +863,9 @@ impl Draft {
     pub fn moved_to(&self, session: String) -> Draft {
         let mut moved = Draft::new(session, self.directory.clone());
         let why = "Its conversation was deleted before it arrived.";
-        moved.load(self.saved(|_| (why.into(), None), why), Comes::First);
+        let mut saved = self.saved(|_| (why.into(), None), why);
+        self.keep_speaking(&mut saved);
+        moved.load(saved, Comes::First);
         for unsent in &mut moved.unsent {
             unsent.maybe = None;
         }
@@ -860,6 +873,30 @@ impl Draft {
         moved.instead_of = Some(self.session.clone());
         moved.touched = true;
         moved
+    }
+
+    /// When somebody speaks into a message that waited, that one goes on in the text box: what is still heard comes with
+    /// all the words before it. The person's own message makes room.
+    fn keep_speaking(&self, saved: &mut Saved) {
+        let Some(change) = self.change.as_ref().filter(|_| self.listens) else { return };
+        let later = self.later.iter().find(|later| later.id == change.message);
+        let mut spoken = self.written();
+        let mut pick = Picked::default();
+        if let Some(later) = later {
+            (spoken.files, pick) = (later.written.files.clone(), later.pick.clone());
+        }
+        // Until now it was among those that wait, unless nobody said anything yet to one that the harness had.
+        if later.is_some() || self.lost_change().is_some() {
+            let it = |unsent: &Unsent| unsent.written == spoken && unsent.pick == pick;
+            let at = saved.unsent.iter().rposition(it).expect("it is saved with the others");
+            saved.unsent.remove(at);
+        }
+        let own = std::mem::replace(&mut saved.written, spoken);
+        let picked = if pick == Picked::default() { pick } else { std::mem::replace(&mut saved.pick, pick) };
+        if !own.is_empty() {
+            let why = "You wrote this before you changed the other message.".to_owned();
+            saved.unsent.push(Unsent { written: own, why, pick: picked, ..Unsent::default() });
+        }
     }
 
     /// What to keep for the next window, or `None` when there is nothing.
@@ -912,7 +949,7 @@ impl Draft {
                 self.pick = saved.pick;
                 Picked::default()
             }
-            Comes::Beside(now) => saved.pick.within(now),
+            Comes::Beside(now) => saved.pick.at(now).within(now),
         };
         for Unsent { written, why, maybe, pick: own, .. } in saved.unsent {
             let own = match comes {
@@ -1223,7 +1260,10 @@ mod tests {
                 (Some(FullAccess), None, false),
                 (Some(AskFirst), Some(AskFirst), true),
                 (Some(AskFirst), Some(FullAccess), true),
+                (Some(AskFirst), None, true),
                 (None, Some(AskFirst), true),
+                // It names no mode because it went with the one that holds.
+                (None, Some(FullAccess), true),
             ] {
                 let mut draft = draft();
                 write(&mut draft, text);
@@ -1231,7 +1271,7 @@ mod tests {
                 assert_eq!(draft.pick, Picked::default(), "{mode:?} at {now:?}");
                 let pick = draft.waiting().next().map(|unsent| unsent.pick.clone()).unwrap_or_default();
                 assert_eq!(pick.agent.is_some(), taken, "{mode:?} at {now:?}");
-                assert_eq!(pick.permissions, mode.filter(|_| taken));
+                assert_eq!(pick.permissions, mode.or(now).filter(|_| taken));
                 assert_eq!(draft.unarrived().iter().filter(|written| written.text == "theirs").count(), 1);
             }
         }
@@ -1257,6 +1297,9 @@ mod tests {
         assert_eq!((&*draft.edit.text, draft.pick.agent.as_deref()), ("theirs", Some("plan")));
         draft.bring_unsent(draft.listed()[0].id, None).unwrap();
         assert_eq!((&*draft.edit.text, draft.pick.agent.as_deref()), ("mine", Some("build")));
+        // What makes room was written for the mode that held.
+        draft.bring_unsent(draft.listed()[0].id, Some(PermissionMode::FullAccess)).unwrap();
+        assert_eq!(draft.listed()[0].pick.permissions, Some(PermissionMode::FullAccess));
     }
 
     /// Whatever the harness still confirms, the last thing that was picked is what the next message goes out with.

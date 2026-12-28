@@ -1032,6 +1032,89 @@ fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
     assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
 }
 
+/// It was written when the conversation was "as set up", and is sent again when the agent may do more.
+#[test]
+fn a_message_as_set_up_that_was_taken_back_asks_first_too() {
+    for (from_here, again) in [(true, true), (false, true), (false, false)] {
+        let mut drawn = on_harbor_as_set_up();
+        queues(&mut drawn, "one");
+        turn_ends(&mut drawn, Outcome::Stopped, true);
+        // The text box goes on with something else.
+        change(&mut drawn, |draft| draft.pick = Picked::default());
+        let id = kept_here(&drawn)[0].0.clone();
+        change(&mut drawn, |draft| draft.take_back_later(&id).unwrap());
+        assert!(!words(&mut drawn).contains("asks first"));
+        let full = Some(PermissionMode::FullAccess);
+        if from_here {
+            change(&mut drawn, |draft| draft.pick.permissions = full);
+        } else {
+            let known = drawn.state.store.session(HARBOR).unwrap().clone();
+            hear(&mut drawn, Update::Session(Box::new(Session { permissions: full, ..known })));
+        }
+        let shown = words(&mut drawn);
+        assert!(shown.contains("asks first") && shown.contains("Goes out with"), "its row says so: {shown}");
+        settle(&mut drawn);
+        drawn.frame(1.0);
+        let unsent = draft(&drawn).listed()[0].id;
+        if again {
+            click(&mut drawn, &format!("again-ses_harbor-{unsent}"));
+        } else {
+            click(&mut drawn, &format!("edit-ses_harbor-{unsent}"));
+            press(&mut drawn, Key::Enter);
+        }
+        let prompt = sent(&drawn).0;
+        assert_eq!((&*prompt.text, prompt.permissions), ("one", Some(PermissionMode::AskFirst)));
+        assert_eq!(prompt.model, Some(model("garden", "wide")));
+    }
+}
+
+/// Then all words that were spoken come once more, and belong to the message that the person speaks into.
+#[test]
+fn a_conversation_that_is_deleted_while_somebody_speaks_into_a_waiting_message_has_each_word_once() {
+    let cases = [true, false].map(|kept| [(kept, "mine", true), (kept, "", true), (kept, "mine", false)]);
+    for (kept, own, said) in cases.into_iter().flatten() {
+        let mut drawn = on_harbor_with(model("garden", "wide"));
+        let id = if kept {
+            change(&mut drawn, |draft| draft.attach(picture().into()));
+            queues(&mut drawn, "waits");
+            kept_here(&drawn)[0].0.clone()
+        } else {
+            let waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+            waiting[0].message.id.clone()
+        };
+        if !own.is_empty() {
+            type_in(&mut drawn, own);
+        }
+        let mine = if kept { "large" } else { "wide" };
+        change(&mut drawn, |draft| draft.pick.model = Some(model("garden", mine)));
+        drawn.update(|s, tx| crate::submit::start_change(s, HARBOR, &id, tx));
+        let was = text(&drawn);
+        click(&mut drawn, "dictate-ses_harbor");
+        // It can also be deleted before the first word.
+        if said {
+            hears(&mut drawn, Heard::SoFar("light".into()));
+        }
+        drawn.update(|s, tx| {
+            let moved = s.part.draft(HARBOR).unwrap().moved_to("ses_new".into());
+            s.part.insert(moved);
+            crate::hear(s, &Update::Gone(HARBOR.into()), tx);
+            s.part.remove(HARBOR);
+            s.place = Place::Session("ses_new".into());
+        });
+        hears(&mut drawn, Heard::All("light it".into()));
+        let draft = draft(&drawn);
+        let all: Vec<String> = draft.unarrived().into_iter().map(|written| written.text).collect();
+        let spoken = format!("{was} light it");
+        let wanted: Vec<&str> = [own, &spoken].into_iter().filter(|text| !text.is_empty()).collect();
+        assert_eq!(all, wanted, "kept: {kept}");
+        assert_eq!((text(&drawn), draft.files.len(), draft.listens), (spoken.clone(), usize::from(kept), false));
+        assert_eq!(draft.pick.model, Some(model("garden", "wide")));
+        if kept && !own.is_empty() {
+            assert_eq!(draft.listed()[0].pick.model, Some(model("garden", "large")), "each keeps its own choice");
+        }
+    }
+}
+
 /// Whoever stopped the agent doesn't want it to start again.
 #[test]
 fn after_a_stop_an_error_or_a_limit_it_waits_until_the_person_goes_on() {
