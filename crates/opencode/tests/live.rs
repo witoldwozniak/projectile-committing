@@ -1460,6 +1460,107 @@ fn two_windows_go_on_once_when_a_limit_renews() {
     assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Succeeded));
 }
 
+/// Work that goes on waits for a model that isn't there yet. The person's "no" counts then, wherever they say it.
+#[test]
+fn a_no_holds_for_everything_that_is_about_to_go_on_in_any_window() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Why {
+        Later,
+        Asked,
+        Restart,
+    }
+    let pause = |live: &mut Live, other: &mut opencode::Opencode, millis| {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        while std::time::Instant::now() < end {
+            live.listen();
+            other.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    // The last ones: nobody says no, so the test itself would notice; and the switch is turned off instead of a stop.
+    for (why, stops, switch) in [
+        (Why::Later, true, false),
+        (Why::Asked, true, false),
+        (Why::Restart, true, false),
+        (Why::Later, false, false),
+        (Why::Restart, false, false),
+        (Why::Restart, false, true),
+    ] {
+        let work = if why == Why::Restart { slow(30) } else { limit.clone() };
+        let mut live = start(&answers(&[("Work", work), ("interrupted", json!({"text": "It goes on."}))]));
+        let model = |live: &Live, is_there: bool| {
+            let models = if is_there { json!({"extra": {"name": "Extra"}}) } else { json!({}) };
+            let settings = json!({"providers": {"standin": {"models": models}}}).to_string();
+            std::fs::write(live.project.join("opencode.json"), settings).unwrap();
+        };
+        let has_model = |live: &Live| {
+            let models = live.ask("GET", "/api/model", &Value::Null);
+            models["data"].as_array().is_some_and(|all| all.iter().any(|model| model["id"] == "extra"))
+        };
+        model(&live, true);
+        live.until("the model", has_model);
+        let mut other = live.another_window();
+        // With the switch, the other window would go on for good reason.
+        let both = why == Why::Restart && !switch;
+        other.send(Command::GoOnAfterRestart(both));
+        live.carry_out(Command::GoOnAfterRestart(why == Why::Restart));
+        let extra = types::ModelChoice { provider: "standin".into(), id: "extra".into(), effort: None };
+        let prompt = Prompt { model: Some(extra), ..live.prompt("Work") };
+        let session = live.begin(types::agents::Place::Folder(live.folder()), None, None, prompt);
+        if why == Why::Restart {
+            until_text(&mut live, &session);
+            live.stop_server();
+            live.until("the loss", |live| {
+                other.poll();
+                live.store.offline.is_some()
+            });
+            model(&live, false);
+            live.start_server();
+        } else {
+            live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
+            live.until_quiet(&session);
+            model(&live, false);
+            live.until("no model", |live| !has_model(live));
+            pause(&mut live, &mut other, 300);
+            if why == Why::Later {
+                let at = live.store.session(&session).unwrap().idle.unwrap() + 3000;
+                live.carry_out(Command::GoOn { session: session.clone(), model: None, at: Some(at) });
+                pause(&mut live, &mut other, 3000);
+            } else {
+                other.send(Command::GoOn { session: session.clone(), model: None, at: None });
+            }
+        }
+        if why == Why::Restart {
+            live.until("the run that was cut off", |live| {
+                other.poll();
+                live.store.session(&session).is_some_and(|info| info.halted.is_some())
+            });
+        }
+        pause(&mut live, &mut other, 1500);
+        if stops {
+            live.carry_out(Command::Stop { session: session.clone() });
+        }
+        if switch {
+            live.carry_out(Command::GoOnAfterRestart(false));
+        }
+        pause(&mut live, &mut other, 300);
+        model(&live, true);
+        live.until("the model", has_model);
+        pause(&mut live, &mut other, 4000);
+        let messages = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+        assert_eq!(messages.contains("It goes on."), !(stops || switch), "{why:?} {stops} {switch}");
+        if stops {
+            // The person can want it again.
+            live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+            live.until("the end of the work", |live| {
+                other.poll();
+                said(live, &session).last().is_some_and(|last| last == "It goes on.")
+            });
+        }
+    }
+}
+
 #[test]
 fn two_windows_go_on_with_the_same_work_once() {
     let on = json!({"text": "It goes on, and it takes its time with that.", "pace": 300});

@@ -1,7 +1,7 @@
 //! Why a session stands still, and what the adapter keeps about it: OpenCode knows neither a limit that somebody waits
 //! for, nor that a run was cut off when the server went away.
 
-use opencode_kit::model::StepError;
+use opencode_kit::model::{StepError, parse_session};
 use serde_json::{Value, json};
 use types::agents::PermissionMode;
 use types::{ModelChoice, Time, UsedUp};
@@ -80,9 +80,17 @@ pub struct Note {
     /// The limit that it waits for.
     pub limit: Option<UsedUp>,
     pub later: Option<Later>,
+    /// When the person stopped what was about to go on. Every window reads this before it tells the agent anything.
+    pub stopped: Option<Time>,
 }
 
 impl Note {
+    /// The note in the session `info`, unless a run has begun since it was made.
+    pub fn valid(info: &Value) -> Option<Note> {
+        let busy = parse_session(info).busy.get();
+        Note::of(info).filter(|note| busy.is_none_or(|busy| busy <= note.made))
+    }
+
     /// The note in the session `info`. A copy or a thread of a session gets its metadata too, but not its note.
     pub fn of(info: &Value) -> Option<Note> {
         let note = &info["metadata"][NOTE];
@@ -103,6 +111,7 @@ impl Note {
             restarts: note["restarts"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             limit: serde_json::from_value(note["limit"].clone()).unwrap_or(None),
             later: later(&note["later"]),
+            stopped: note["stopped"].as_i64(),
         })
     }
 
@@ -122,7 +131,7 @@ impl Note {
                 let session = &info["id"];
                 let note = json!({
                     "session": session, "made": made, "restart": restart, "restarts": restarts, "limit": note.limit,
-                    "later": later,
+                    "later": later, "stopped": note.stopped,
                 });
                 fields.insert(NOTE.to_owned(), note)
             }
@@ -200,7 +209,7 @@ mod tests {
         let model = Some(ModelChoice { provider: "p".into(), id: "m".into(), effort: None });
         let later = Some(Later { at: 7, id: "msg_1".into(), model, tried: Some(8) });
         let limit = Some(UsedUp { provider: "p".into(), limit: Some("Week".into()), renews: None });
-        let note = Note { made: 3, restart: true, restarts: 2, limit, later };
+        let note = Note { made: 3, restart: true, restarts: 2, limit, later, stopped: Some(9) };
         let mut info = json!({"id": "ses_a", "metadata": {"theirs": 1}});
         info["metadata"] = Note::put(&info, Some(&note));
         assert_eq!(Note::of(&info), Some(note));

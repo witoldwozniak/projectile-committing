@@ -25,7 +25,7 @@ use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMess
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
-use crate::engine::{PAGE, plain};
+use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Loading, Looked, Shared, Stopped, guard};
@@ -45,6 +45,8 @@ const RECENT: usize = 20;
 /// How often, and how far apart, a message that was taken out is added again while the connection is gone.
 const PUT_BACK: usize = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(500);
+/// How long another window takes at most to write what it read.
+const WRITTEN: Duration = Duration::from_millis(250);
 /// How often the server is asked whether it has a model before work goes on.
 const MODEL_TRIES: usize = 20;
 /// The same before a message of the person, who waits for it, once the server has loaded the folder. It's sent after that
@@ -176,10 +178,17 @@ pub(crate) enum What {
         wake: bool,
     },
     /// `on_way` are messages that the server may not have yet. They are taken back. `going` are those that tell it to go on.
+    /// `mark`: another window may be about to tell it that, so the session has to say that the person doesn't want it.
     Stop {
         session: String,
         on_way: Vec<UserMessage>,
         going: Vec<String>,
+        mark: bool,
+    },
+    /// The session doesn't go on later with the message `id` any more.
+    Forget {
+        session: String,
+        id: String,
     },
     GoOn(Box<GoOn>),
     /// Keeps `note` in the session, or takes it off. `stop` ends what runs first.
@@ -249,10 +258,19 @@ pub(crate) struct GoOn {
     pub model: Option<ModelRef>,
     /// The message that waits longest, when it is what the session goes on with.
     pub waiting: Option<String>,
-    /// What to keep in the session from now on.
-    pub note: Option<Note>,
+    pub why: Why,
     /// How often that didn't get through before.
     pub failed: u32,
+}
+
+/// Why a session is told to go on.
+pub(crate) enum Why {
+    /// The person said so this moment.
+    Asked,
+    /// Its time has come. It was tried since then.
+    Later { tried: Time },
+    /// A restart cut it off. The note is kept in it from now on.
+    Restart(Note),
 }
 
 /// What came back.
@@ -363,6 +381,7 @@ impl What {
             | What::Withdraw { session, .. }
             | What::Tell { session, .. }
             | What::Keep { session, .. }
+            | What::Forget { session, .. }
             | What::Fork { session, .. }
             | What::Rewind { session, .. }
             | What::UndoRewind { session, .. }
@@ -371,7 +390,7 @@ impl What {
             | What::Update { session, .. }
             | What::Delete { session } => Some(session),
             // One that takes back a message has to come after it. Any other stop doesn't wait.
-            What::Stop { session, on_way, going } if !(on_way.is_empty() && going.is_empty()) => Some(session),
+            What::Stop { session, on_way, going, .. } if !(on_way.is_empty() && going.is_empty()) => Some(session),
             _ => None,
         }
     }
@@ -393,6 +412,10 @@ pub(crate) fn connect(server: Server, computer: Option<Arc<dyn Computer>>, waker
         if let What::Stop { on_way, going, .. } = &call.what {
             // At once, so that one that waits its turn isn't sent at all.
             on_way.iter().map(|message| &message.id).chain(going).for_each(|message| shared.stop(message));
+        }
+        if let What::GoOn(go_on) = &call.what {
+            // One after a restart has the same id each time. A stop from before this doesn't count.
+            shared.begin(&go_on.id);
         }
         let shared = shared.clone();
         let (server, computer, sender, waker) = (server.clone(), computer.clone(), sender.clone(), waker.clone());
@@ -610,7 +633,28 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let body = json!({"id": id, "text": text, "resume": wake});
             done(ticket, server.write("POST", &at(&session, "/synthetic"), Some(labelled(body, label))).await)
         }
-        What::Stop { session, on_way, going } => stop(server, ticket, session, on_way, going).await,
+        What::Stop { session, on_way, going, mark } => {
+            // Before the run is ended: who tells it to go on from now on has to know.
+            let marked = if mark { mark_stopped(server, &session).await } else { Ok(()) };
+            let mut heard = stop(server, ticket, session.clone(), on_way, going).await;
+            let marked = match marked {
+                Ok(()) if mark => stays_marked(server, &session).await,
+                marked => marked,
+            };
+            // One that isn't there yet has nothing to go on with.
+            if let Err(error) = marked.or_else(|error| if error.is_session_not_found() { Ok(()) } else { Err(error) }) {
+                heard.push(Heard::Update(Update::Problem(format!(
+                    "Another window may still tell the agent to go on: {}",
+                    plain(&error)
+                ))));
+            }
+            heard
+        }
+        What::Forget { session, id } => {
+            let mut heard = done(ticket, forget(server, &session, &id).await);
+            heard.extend(details(server, shared, session).await);
+            heard
+        }
         What::GoOn(go_on) => {
             let result = self::go_on(server, shared, &go_on).await;
             let failed = result.as_ref().err().filter(|stopped| !matches!(stopped, Stopped::ByPerson));
@@ -976,8 +1020,77 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
     server.write("PATCH", &at(session, ""), Some(json!({"metadata": metadata}))).await.map(|_| ())
 }
 
+/// Changes the note in `session`: `change` gets the one that is there and valid, and says what is there from now on, or
+/// nothing when it can stay. The server takes the metadata only as a whole, so it is read right before.
+async fn change_note(
+    server: &Server,
+    session: &str,
+    change: impl FnOnce(&Value, Option<Note>) -> Result<Option<Note>, Stopped>,
+) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    if let Some(note) = change(&info, Note::valid(&info))? {
+        let metadata = Note::put(&info, Some(&note));
+        server.write("PATCH", &at(session, ""), Some(json!({"metadata": metadata}))).await?;
+    }
+    Ok(())
+}
+
+fn only_wire(result: Result<(), Stopped>) -> Result<(), WireError> {
+    match result {
+        Err(Stopped::Wire(error)) => Err(error),
+        Err(_) => unreachable!("only a call that goes on is stopped"),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// `note` of the session `info`, or a new one, once the person doesn't want it to go on.
+fn stopped(info: &Value, note: Option<Note>) -> Note {
+    let busy = parse_session(info).busy.get().unwrap_or(0);
+    let note = note.unwrap_or_else(|| Note { made: now().max(busy + 1), ..Note::default() });
+    // Never the same as before, so that one that waits notices.
+    let stopped = Some(now().max(note.stopped.unwrap_or(0) + 1));
+    Note { later: None, stopped, ..note }
+}
+
+/// Whichever window is about to tell `session` to go on, the person doesn't want that.
+async fn mark_stopped(server: &Server, session: &str) -> Result<(), WireError> {
+    only_wire(change_note(server, session, |info, note| Ok(Some(stopped(info, note)))).await)
+}
+
+/// Another window that wrote at the same moment may have written over the mark.
+async fn stays_marked(server: &Server, session: &str) -> Result<(), WireError> {
+    sleep_async(WRITTEN).await;
+    let info = server.get(&at(session, "")).await?["data"].take();
+    // One that a run made old needs none: that run began before the stop, or somebody wants it.
+    let is_gone = Note::of(&info).is_none() || Note::valid(&info).is_some_and(|note| note.stopped.is_none());
+    if is_gone {
+        mark_stopped(server, session).await?;
+    }
+    Ok(())
+}
+
+async fn forget(server: &Server, session: &str, id: &str) -> Result<(), WireError> {
+    let forget = |info: &Value, note: Option<Note>| {
+        let note = note.filter(|note| note.later.as_ref().is_some_and(|later| later.id == id));
+        Ok(note.map(|note| stopped(info, Some(note))))
+    };
+    only_wire(change_note(server, session, forget).await)
+}
+
+/// Whether the person, in whichever window, still wants what `go_on` is for. `before` is when they had stopped the session
+/// as this began.
+fn is_wanted(go_on: &GoOn, note: Option<&Note>, before: Option<Time>) -> bool {
+    let stopped = note.and_then(|note| note.stopped);
+    match go_on.why {
+        Why::Asked => stopped == before,
+        Why::Later { .. } => note.and_then(|note| note.later.as_ref()).is_some_and(|later| later.id == go_on.id),
+        Why::Restart(_) => stopped.is_none(),
+    }
+}
+
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
-    let GoOn { session, stop, id, model, waiting, note, failed } = go_on;
+    let GoOn { session, stop, id, model, waiting, why, failed } = go_on;
+    let before = Note::valid(&server.get(&at(session, "")).await?["data"]).and_then(|note| note.stopped);
     // Another window was faster. Its run must not be touched.
     let told = match server.get(&at(session, &format!("/message/{id}"))).await {
         Ok(_) => true,
@@ -994,9 +1107,25 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
     if let Some(model) = model {
         server.switch_model(session, model).await?;
     }
-    keep(server, session, note.as_ref(), false).await?;
+    let keep = |_: &Value, note: Option<Note>| {
+        if !is_wanted(go_on, note.as_ref(), before) {
+            return Err(Stopped::ByPerson);
+        }
+        Ok(match (why, note) {
+            (Why::Asked, _) => None,
+            (Why::Restart(new), _) => Some(new.clone()),
+            (Why::Later { tried }, Some(mut note)) => {
+                let later = note.later.as_mut().filter(|later| later.tried.is_none());
+                later.map(|later| later.tried = Some(*tried)).map(|()| note)
+            }
+            (Why::Later { .. }, None) => unreachable!("then it isn't wanted"),
+        })
+    };
+    change_note(server, session, keep).await?;
     has_model(server, shared, session, model.as_ref(), MODEL_TRIES, id).await?;
-    if shared.is_stopped(id) {
+    // The last thing before it is sent. When nobody can say what the person wants, nothing is sent.
+    let note = Note::valid(&server.get(&at(session, "")).await?["data"]);
+    if shared.is_stopped(id) || !is_wanted(go_on, note.as_ref(), before) {
         return Err(Stopped::ByPerson);
     }
     match waiting {
@@ -1455,7 +1584,7 @@ mod tests {
                 id: "m".into(),
                 model: other,
                 waiting: None,
-                note: None,
+                why: Why::Asked,
                 failed: 2,
             };
             calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
@@ -1561,7 +1690,7 @@ mod tests {
             id: "m".into(),
             model: None,
             waiting: None,
-            note: None,
+            why: Why::Asked,
             failed: 0,
         };
         calls(Call { ticket: Some(Ticket(1)), what: What::GoOn(Box::new(go_on)) });
@@ -1569,7 +1698,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (session, on_way, going) = ("s".into(), Vec::new(), vec!["m".into()]);
-        calls(Call { ticket: Some(Ticket(2)), what: What::Stop { session, on_way, going } });
+        calls(Call { ticket: Some(Ticket(2)), what: What::Stop { session, on_way, going, mark: false } });
         is_there.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut answers = Vec::new();
         while answers.len() < 2 {
@@ -1618,7 +1747,8 @@ mod tests {
                 assert!(matches!(next(), Heard::Loads { directory, loads: true } if directory == "/work"));
                 if stops {
                     let message = UserMessage { id: "m".into(), ..UserMessage::default() };
-                    let what = What::Stop { session: "s".into(), on_way: vec![message], going: Vec::new() };
+                    let what =
+                        What::Stop { session: "s".into(), on_way: vec![message], going: Vec::new(), mark: false };
                     calls(Call { ticket: None, what });
                 }
                 assert!(matches!(next(), Heard::Loads { directory, loads: false } if directory == "/work"));

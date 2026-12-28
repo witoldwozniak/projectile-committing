@@ -336,8 +336,7 @@ fn command(looks: &[Look]) -> Option<String> {
 fn answers(said: &str, count: usize) -> Option<Vec<bool>> {
     let lines: Vec<&str> = said.lines().map(str::trim).collect();
     let lines = &lines[lines.len().checked_sub(count + 1)?..];
-    let all: Option<Vec<bool>> =
-        lines.iter().map(|line| Some(*line == "1").filter(|_| matches!(*line, "0" | "1"))).collect();
+    let all: Option<Vec<bool>> = lines.iter().map(|line| matches!(*line, "0" | "1").then_some(*line == "1")).collect();
     all.filter(|all| all[0]).map(|mut all| all.split_off(1))
 }
 
