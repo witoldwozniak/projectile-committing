@@ -1,0 +1,43 @@
+// The limits and the ready-made tasks, which stand in the options of this plugin in ../opencode.json.
+
+import { MODES, type Mode } from "./modes.ts"
+
+/** What a task of a role starts with, unless it says otherwise. */
+export interface Ready {
+	/** A worktree of its own, or the project's folder. */
+	where: "worktree" | "folder"
+	/** The check, when none is named. */
+	check: string
+	permissions?: Mode
+	model?: { provider: string; id: string; effort?: string }
+}
+
+export interface Policy {
+	/** By the name of the role, which is an agent in ../agents. */
+	ready: Record<string, Ready>
+	/** How often a Worker that stops without ending its task is asked about it, before the task counts as failed. */
+	nudges: number
+	/** How many tasks one Coordinator may start within an hour. */
+	starts_an_hour: number
+	/** A report is asked for so long after the last work, */
+	report_after_idle_minutes: number
+	/** and so long after the last report while work goes on. */
+	report_every_minutes: number
+	/** The branch that work goes into, when the repository doesn't say which one it is. */
+	base: string
+}
+
+export function policy(options: { readonly [name: string]: unknown }): Policy {
+	const wrong = (what: string) => new Error(`tasks: ${what} (team/config/opencode.json)`)
+	const { ready, base, ...rest } = options
+	for (const name of ["nudges", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes"])
+		if (typeof rest[name] !== "number" || !(rest[name] >= 0)) throw wrong(`the option "${name}" has to be a number`)
+	if (typeof base !== "string") throw wrong('the option "base" has to be the name of a branch')
+	if (typeof ready !== "object" || ready === null) throw wrong('the option "ready" has to hold the ready-made tasks')
+	for (const [role, { where, check, permissions }] of Object.entries(ready as Record<string, Ready>)) {
+		if (!["worktree", "folder"].includes(where)) throw wrong(`"where" of "${role}" is "worktree" or "folder"`)
+		if (typeof check !== "string") throw wrong(`"${role}" needs a "check"`)
+		if (permissions !== undefined && !MODES.includes(permissions)) throw wrong(`"permissions" of "${role}" is one of ${MODES.join(", ")}`)
+	}
+	return options as unknown as Policy
+}

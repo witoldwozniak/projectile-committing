@@ -8,6 +8,9 @@ export interface Pull {
 	commits: number
 	/** GitHub works it out after a push. Until then it is null. */
 	mergeable: boolean | null
+	merged: boolean
+	/** The commit on the branch that it went into, once it is merged. */
+	merge_commit_sha: string | null
 	html_url: string
 	head: { sha: string }
 	base: { ref: string }
