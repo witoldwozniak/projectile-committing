@@ -1,13 +1,13 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use host::{Insert, Place};
 use look::motion;
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef};
-use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
+use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::remove;
 use crate::links::Leads;
@@ -20,6 +20,8 @@ const SETTLED: f64 = 1.5;
 const FLASH: f64 = 1.5;
 /// How long a question has to be on screen before a click can answer it.
 const READ: f64 = 0.5;
+/// A second click on a file this soon belongs to the first one.
+const DOUBLE_CLICK: f64 = 0.5;
 
 /// What the view itself keeps, for every session that is drawn: folds, menus, how far it is scrolled.
 #[derive(Default)]
@@ -37,9 +39,6 @@ pub struct State {
     saves: HashMap<Ticket, Saving>,
     /// Reactions and bookmarks that were just given or taken back, until the records say so.
     toggles: HashMap<String, Toggle>,
-    /// The messages that this app sent to threads, by session. `None` until it was read from what the window keeps.
-    sent: Option<BTreeMap<String, HashSet<String>>>,
-    nothing_sent: HashSet<String>,
     /// Records of replies that weren't sent. They go as soon as the tracker has answered whether it has them: before that
     /// there is no revision to remove.
     unwanted: HashSet<String>,
@@ -91,6 +90,12 @@ pub(crate) struct Room {
     pub leads_to: Option<Leads>,
     /// A step back or forth that would overwrite files, until the person says what to do.
     pub asks: Option<Asks>,
+    /// The file cards that were opened, by the name of the tab. Such a card turns into the tab, and the tab back into it.
+    pub cards: HashMap<String, Card>,
+    /// One that was opened just now, with the name of the tab.
+    opens: Option<(String, Card)>,
+    /// The tab that was asked for last, and when.
+    shown: Option<(String, f64)>,
     /// The changes of the steps that were opened.
     pub diffs: HashMap<String, DiffState>,
 }
@@ -139,6 +144,15 @@ pub(crate) enum Seen {
     Shown,
     Since(f64),
     LongEnough,
+}
+
+/// A card in the chat that has a tab on the display, or had one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Card {
+    pub key: String,
+    pub item: Item,
+    /// Whether the tab was there at the last frame.
+    pub tab: bool,
 }
 
 /// Something that is written over what is there.
@@ -257,11 +271,6 @@ impl State {
         })
     }
 
-    /// The messages that this app sent to the thread `session`.
-    pub(crate) fn sent(&self, session: &str) -> &HashSet<String> {
-        self.sent.as_ref().and_then(|sent| sent.get(session)).unwrap_or(&self.nothing_sent)
-    }
-
     /// Whether a step back or forth in `session` is on its way. A second click would take another one.
     pub(crate) fn steps_in(&self, session: &str) -> bool {
         self.steps.values().any(|step| step.session == session)
@@ -279,6 +288,24 @@ impl Room {
         } else {
             self.closing.remove(fold);
             self.open.insert(fold.to_owned());
+        }
+    }
+
+    /// Whether a click on the file whose tab is `name` shows it, and isn't the second one of a double click.
+    pub fn shows(&mut self, name: &str, now: f64) -> bool {
+        let again = self.shown.as_ref().is_some_and(|(shown, at)| shown == name && now - at < DOUBLE_CLICK);
+        if !again {
+            self.shown = Some((name.to_owned(), now));
+        }
+        !again
+    }
+
+    /// The card with the key `key` is about to turn into the tab `name`. Another one that did so before lets go of it
+    /// first: two at once would turn into each other.
+    pub fn turns(&mut self, name: String, key: String, item: Item) {
+        if self.cards.get(&name).is_none_or(|card| card.key != key) {
+            self.cards.remove(&name);
+            self.opens = Some((name, Card { key, item, tab: false }));
         }
     }
 
@@ -310,38 +337,7 @@ pub(crate) fn thread_fold(root: &str) -> String {
 
 /// Who said what in `session`, for a page.
 pub(crate) fn source<'a, H: ConversationHost>(s: &'a H, session: &'a str) -> Source<'a> {
-    Source { store: s.store(), session, sent: s.conversation().sent(session) }
-}
-
-/// The part's name, for what the window keeps.
-const PART: &str = "conversation";
-
-/// Reads which messages this app sent to threads.
-fn read_sent<H: ConversationHost>(s: &mut H) -> &mut BTreeMap<String, HashSet<String>> {
-    if s.conversation().sent.is_none() {
-        let kept = s.kept(PART).and_then(|kept| kept.get("sent")).cloned();
-        let sent = kept.map(|kept| serde_json::from_value(kept).map_err(|e| e.to_string()));
-        let sent = sent.unwrap_or_else(|| Ok(BTreeMap::new())).unwrap_or_else(|why| {
-            s.say(format!("What was kept about your messages to threads can't be read: {why}"));
-            BTreeMap::new()
-        });
-        s.conversation_mut().sent = Some(sent);
-    }
-    s.conversation_mut().sent.as_mut().expect("read above")
-}
-
-/// Remembers that the user said this in a thread, where the harness can't tell it from what an agent says.
-fn remember_sent<H: ConversationHost>(s: &mut H, session: &str, message: &str) {
-    if s.store().family.parent(session).is_some()
-        && read_sent(s).entry(session.to_owned()).or_default().insert(message.to_owned())
-    {
-        keep_sent(s);
-    }
-}
-
-fn keep_sent<H: ConversationHost>(s: &mut H) {
-    let sent = serde_json::json!({ "sent": read_sent(s) });
-    s.keep(PART, sent);
+    Source { store: s.store(), session }
 }
 
 /// Puts words back into the reply field that they came from, before what was typed since.
@@ -532,8 +528,6 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 s.insert(&session, Insert::Text(words), tx);
             }
         }
-        // A stop can still overtake it. Then it comes back as not sent.
-        Update::Sent { session, message } => remember_sent(s, session, message),
         Update::NotSent { session, message, .. } => {
             if let Some(sending) = s.conversation_mut().replies.remove(message) {
                 forget(s, sending.record);
@@ -545,9 +539,6 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         Update::Gone(session) => {
-            if read_sent(s).remove(session).is_some() {
-                keep_sent(s);
-            }
             let state = s.conversation_mut();
             state.rooms.remove(session);
             state.menu.take_if(|menu| menu.session == *session);
@@ -646,7 +637,6 @@ fn live(store: &Store, session: &str) -> Option<String> {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
-    read_sent(s);
     let place = s.place();
     let came = s.conversation().place.as_ref() != Some(&place);
     if came {
@@ -669,6 +659,8 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
     let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !is_here(s, room)).cloned().collect();
     left.iter().for_each(|session| give_up(s, session));
     let state = s.conversation_mut();
+    // A tab that goes with its session doesn't turn into a card of another one.
+    state.rooms.values_mut().for_each(|room| (room.cards, room.opens) = (HashMap::new(), None));
     state.menu = None;
     state.place = Some(place);
 }
@@ -694,6 +686,9 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         None => newest.clone(),
     };
     let rewound = s.store().session(session).and_then(|session| session.rewound_to.as_deref()).zip(loaded);
+    let cards = &s.conversation().room(session).cards;
+    let tabs: Vec<(String, bool)> =
+        cards.iter().map(|(name, card)| (name.clone(), s.has_tab(session, &card.item))).collect();
     let hides_older = rewound.is_some_and(|(to, talk)| is_older(talk, to));
     let room = s.conversation_mut().room_mut(session);
     let mut changed = false;
@@ -709,6 +704,17 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     if let Some(news) = news {
         (room.news, room.since) = (news, None);
         changed = true;
+    }
+    if let Some((name, card)) = room.opens.take() {
+        room.cards.insert(name, card);
+        changed = true;
+    }
+    for (name, tab) in tabs {
+        // What the display says comes from outside, and Rune would show that at once.
+        if room.cards.get_mut(&name).is_some_and(|card| std::mem::replace(&mut card.tab, tab) != tab) {
+            tx.animated();
+            changed = true;
+        }
     }
     if room.live != live {
         // The turn that ended folds itself.

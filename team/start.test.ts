@@ -211,6 +211,35 @@ test("a team that got a new window in time stays", async () => {
 	expect(team.exitCode).toBeNull()
 })
 
+test("agents get their own sign-in for Proton Pass, and nothing else does", async () => {
+	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
+	writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ agents_token: "pass://Other/lamps/token", general: { secrets: { LAMP: "pass://work/lamp/token" } }, projects: {} }))
+	program(
+		"pass-cli",
+		`case "$*" in
+		*command-center-github*) echo ghp_test;;
+		*pass://Other/lamps/token) echo pst_agents::KEY;;
+		login) echo "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" > "$HOME/signed-in";;
+		*pass://work/lamp/token) echo lamp-oil-4711;;
+		*) exit 1;; esac`,
+	)
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_PASS_TOKEN" > "$HOME/window-token"; echo "$*" >> "$HOME/windows"; exec sleep 60`)
+	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "" }, "--desktop")
+	await until("the window", () => windows().length === 1)
+	await build()
+	expect(written("signed-in")).toBe("pst_agents::KEY\n")
+	expect(written("window-token")).toBe("\n")
+	expect(written("problems")).toBe("")
+})
+
+test("a team without a sign-in for Proton Pass starts as before", async () => {
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await build()
+	expect(written("problems")).toBe("")
+})
+
 test("a window opens in front with the desktop's token", async () => {
 	program("projectile-committing", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
 	start({ XDG_ACTIVATION_TOKEN: "first" }, "--desktop")
@@ -323,7 +352,10 @@ test("a stop during the start doesn't wait for a server that never answers", asy
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config/setups/setup.ts"]) {
+		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
+		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	}
 	const silent = `require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`
 	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${silent}'\n`)
 	chmodSync(opencode, 0o755)

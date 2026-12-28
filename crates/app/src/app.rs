@@ -17,7 +17,7 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part};
+use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -33,6 +33,8 @@ const UNSAVED: &str = "tracker";
 pub enum Page {
     Start,
     Talk,
+    /// What agents have to work with.
+    Setup,
 }
 
 pub struct App {
@@ -54,6 +56,7 @@ pub struct App {
     pub projects: projects::Part,
     pub display: display::Part,
     pub pointing: pointing::Part,
+    pub tools: tools::Part,
     pub clock: f64,
     pub page: Page,
     /// The session that's on screen, or was last. It always has a draft.
@@ -106,6 +109,7 @@ impl App {
             unsaved: Unsaved::default(),
             store: Store::default(),
             look: colors(launch.kept.settings()),
+            tools: tools::Part::new(launch.kept.folder()),
             kept: launch.kept,
             conversation: conversation::Part::default(),
             view: ViewState::default(),
@@ -190,6 +194,7 @@ impl App {
     /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
     /// saved then for the next window.
     pub fn quit(&mut self) {
+        display::end(self);
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
         text_box::save(self);
@@ -250,7 +255,7 @@ impl App {
         let mut changed = self.listen(tx);
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
-        changed |= display::poll(self, tx);
+        changed |= display::poll(self, tx) | tools::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
@@ -286,6 +291,7 @@ impl App {
             approvals::hear_tracker(self, &update, tx);
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
+            ::tools::hear_tracker(self, &update, tx);
         }
         changed
     }
@@ -329,6 +335,7 @@ impl App {
         approvals::hear(self, update, tx);
         projects::hear(self, update, tx);
         display::hear(self, update, tx);
+        tools::hear(self, update, tx);
     }
 
     // What is open
@@ -472,6 +479,14 @@ impl App {
         self.moved(tx);
     }
 
+    /// Shows what agents have to work with in the project in the folder `home`, or in all of them.
+    fn open_setup(&mut self, home: Option<String>, tx: &mut Tx) {
+        self.page = Page::Setup;
+        self.tools.home = home;
+        self.writing_mut().edit.focused = false;
+        self.moved(tx);
+    }
+
     /// Puts `session` on screen.
     fn bring(&mut self, session: String, tx: &mut Tx) {
         self.page = Page::Talk;
@@ -530,7 +545,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
-        if self.page == Page::Start {
+        if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
             let kept = self.text_box.state.draft(&instead).is_some();
             self.open = if kept { instead } else { self.start_draft(self.writing().directory.clone()) };
@@ -550,7 +565,7 @@ impl App {
     fn moved(&mut self, tx: &mut Tx) {
         approvals::moved(self);
         opencode_ui::popup::dismiss(self, tx);
-        if self.page == Page::Start || !self.writes() {
+        if self.page != Page::Talk || !self.writes() {
             tx.blur();
         }
         tx.instant();
@@ -561,6 +576,7 @@ impl App {
     pub fn title(&self) -> String {
         match self.page {
             Page::Start => NAME.to_owned(),
+            Page::Setup => format!("What agents have to work with - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         }
     }
@@ -592,7 +608,7 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
-        self.store.offline.iter().chain(&self.store.trouble).cloned().collect()
+        self.store.offline.iter().chain(&self.store.trouble).cloned().chain(self.tools.trouble()).collect()
     }
 
     /// Everything to say above the text box.
@@ -624,7 +640,7 @@ impl App {
     fn mark_viewed(&mut self) {
         // Every app on the server shares what was read, so a window in the background must not say it was.
         let loaded = self.store.talk(&self.open).is_some_and(|talk| talk.loaded);
-        if !self.focused || self.page == Page::Start || !loaded || self.store.works(&self.open) {
+        if !self.focused || self.page != Page::Talk || !loaded || self.store.works(&self.open) {
             return;
         }
         let Some(info) = self.info().filter(|info| info.parent.is_none() && info.unread()) else { return };
@@ -666,6 +682,7 @@ impl Host for App {
         match self.page {
             Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
+            Page::Setup => Place::Setup(self.tools.home.clone()),
         }
     }
     fn settings(&self) -> &Settings {
@@ -718,8 +735,7 @@ impl Host for App {
                 ::conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            // "Tools and project setups" makes it.
-            Place::Setup(_) => self.say("This page isn't there yet.".into()),
+            Place::Setup(home) => self.open_setup(home, tx),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {

@@ -161,6 +161,7 @@ fn the_sign_in_and_the_items_are_read() {
 #[test]
 fn setups_are_read() {
     let setups: Setups = same("setups", &example("setups.json"));
+    assert_eq!(setups.agents_token.as_ref().unwrap().reference(), "pass://agents/lighthouse/token");
     let setup = setups.of("/work/lighthouse");
     assert_eq!((setup.tools.len(), setup.variables.len(), setup.secrets.len()), (3, 2, 1));
     assert_eq!(setup.commands.keys().collect::<Vec<_>>(), ["light"]);

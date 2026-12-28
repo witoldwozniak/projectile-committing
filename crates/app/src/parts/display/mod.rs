@@ -2,16 +2,15 @@
 
 use std::cell::Cell;
 
-use display::{DisplayHost, State, TerminalConfig, TerminalSession};
+use display::{DisplayHost, Drawn, Raw, State, TerminalConfig, TerminalSession};
 use host::Beside;
+use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use types::Item;
 
 use crate::app::{App, Page};
 
-pub use display::{
-    follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, record, saving, to_keep, trouble,
-};
+pub use display::{follow, forget, hear, hear_tracker, ime, key, layer, quit, read, record, saving, to_keep, trouble};
 
 #[derive(Default)]
 pub struct Part {
@@ -20,6 +19,7 @@ pub struct Part {
     pub window: Cell<Option<[f32; 2]>>,
     /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
     pub hidden: Cell<bool>,
+    pdfs: Pdfs,
 }
 
 impl DisplayHost for App {
@@ -48,6 +48,39 @@ impl DisplayHost for App {
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
     }
+    fn draws(&self, path: &str) -> bool {
+        pdf::is(path)
+    }
+    fn draw(&self, file: Drawn) -> El {
+        let bytes = match file.content {
+            // One without pictures can be all letters.
+            Raw::Text(text) => text.as_bytes(),
+            Raw::Bytes(bytes) => bytes,
+        };
+        let (key, (folder, path)) = (file.key.as_str(), file.file);
+        let file =
+            pdf::File { key, session: file.session, folder, path, bytes, version: file.version, from: file.from };
+        pdf::draw(self, &self.display.pdfs, file, &App::waker(self))
+    }
+}
+
+impl PdfHost for App {
+    fn pdf(&self, key: &str) -> Option<&Pdf> {
+        self.display.pdfs.get(key)
+    }
+    fn pdf_mut(&mut self, key: &str) -> Option<&mut Pdf> {
+        self.display.pdfs.get_mut(key)
+    }
+}
+
+/// The window is gone, and nobody can keep it open any more.
+pub fn end(s: &mut App) {
+    s.display.pdfs.quit();
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let waker = App::waker(s);
+    display::poll(s, tx) | s.display.pdfs.poll(&waker, tx)
 }
 
 pub fn view(s: &App) -> El {

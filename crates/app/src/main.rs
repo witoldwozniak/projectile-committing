@@ -30,6 +30,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn main() -> ExitCode {
+    // This program is also the process that reads a PDF, and then it does nothing else.
+    if pdf::is_reader() {
+        return pdf::read_for_the_window();
+    }
     let args = rune::extra_args();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", launch::USAGE);

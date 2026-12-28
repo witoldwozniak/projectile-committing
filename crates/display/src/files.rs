@@ -537,7 +537,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         (None, None) => frame::note(look, "Reading the file…", ""),
         (None, Some(content)) => match (files.formatted(id), &content.text) {
             (Some(Kind::Another), words) => s.draw(Drawn {
-                key: format!("{key}-view"),
+                // The same tab and path can be of another project.
+                key: format!("{key}-view-{}", id.0),
                 session,
                 file: id,
                 content: words.as_ref().map_or(Raw::Bytes(&content.raw), |words| Raw::Text(words.shared.text())),
