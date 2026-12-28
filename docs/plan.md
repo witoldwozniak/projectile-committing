@@ -104,7 +104,9 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 - The agent is told that it's being listened to. It says the point in a few sentences, and code, tables and long lists stay on the screen.
 - What was said stands in the chat as text, on both sides.
 - While the agent works, it says now and then what it is doing, and otherwise stays quiet.
-- The voice is chosen in the settings for each language, with a sample to listen to. Voices can be exchanged, because the good ones change every few months.
+- The voice is chosen in the settings for each language, with a sample to listen to. It starts with several, so that they can be compared in real use: Phonon, Kokoro and ZONOS3-Mini for English, and VoxCPM2, Reverb and Supertonic 3, with its male and female voice, for Polish.
+- The voice can also be changed in the middle of a conversation, from the next sentence on. The settings show how long each one takes to begin on this computer, and say so when one can't keep up.
+- Voices can be added and removed, because the good ones change every few months.
 - An approval is read out but never given by voice.
 
 ### Notifications
@@ -201,6 +203,7 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 - **Knowing when the user has finished:** [Smart Turn](https://github.com/pipecat-ai/smart-turn) (BSD 2-Clause) judges from the sound, knows 23 languages, Polish among them, and runs on a processor. It is asked at each pause.
 - **Voices for English:** [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (Apache 2.0) has a Rust crate, `ptts`. On 4 processor cores it began to speak after 0.04 s and made 15.7 s of speech in 1.9 s. [Kokoro 82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) made 16.7 s in 5.4 s there.
 - **A voice for Polish and 29 more:** [VoxCPM2](https://github.com/OpenBMB/VoxCPM) (Apache 2.0). It needs a graphics card. Through [llama.cpp](https://huggingface.co/ggml-org/VoxCPM2-GGUF) or llama.cpp-omni, which names Vulkan, it doesn't depend on NVIDIA. Its makers give no speed for an AMD card. [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (OpenRAIL) runs on a processor. In one sample each, VoxCPM2 said "pull request" in a Polish sentence so that speech recognition understood it, and Supertonic didn't.
+- **Also used:** [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) (Apache 2.0) has no Polish voice of its own, so it is for English only. [Reverb](https://huggingface.co/software-mansion/Reverb-TTS) has a Polish one. Its code is Apache 2.0 and its weights are CC BY-NC 4.0, so they may not be used commercially. Both were slower than speech on 4 processor cores and probably need the graphics card.
 - **Other languages** depend much on the voice. A voice recorded in another language gives a strong accent, so each language needs one of its own.
 
 ### Rune: motion
@@ -426,12 +429,12 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Voice**
 
 - Problem: the user can dictate, but can't have a conversation.
-- Check: with recordings in place of a microphone, in English and in Polish: a pause in the middle of a sentence doesn't end the turn, a finished sentence does, talking over the answer stops it and the agent learns how much was heard, and the app's own voice played back into the microphone starts nothing. An answer with code in it is read without the code. The voice begins before the answer is finished. It works with the network switched off, apart from the agent. A scene shows listening, thinking and speaking.
+- Check: with recordings in place of a microphone, in English and in Polish: a pause in the middle of a sentence doesn't end the turn, a finished sentence does, talking over the answer stops it and the agent learns how much was heard, and the app's own voice played back into the microphone starts nothing. An answer with code in it is read without the code. The voice begins before the answer is finished. Each of the six models speaks a sentence, and changing the voice in the middle of an answer loses no word. It works with the network switched off, apart from the agent. A scene shows listening, thinking and speaking.
 - Scope: a program of its own beside the window, in Rust, so that its models never slow the window down. It records, finds the end of a turn, leaves the transcription to Hex and speaks. Voices sit behind one interface. Models are downloaded when they are first chosen, with their license shown, and are never part of this repository. No voice is cloned from a person. What needs a graphics card runs through Vulkan, so that it works on AMD too. A paid voice can be added behind the same interface later, and isn't now, because the part should cost nothing to use.
 - Pointers: "Speech" under "Facts for builders"; Rune's `rune-audio`; T3 Code's `apps/server/src/speech` for how it splits an answer into what is said.
 - Carries out: talking with an agent.
 - Order: after Text box, Conversation and OpenCode adapter.
-- Open questions: which voice for Polish. Several are being compared.
+- Open questions: none. All six models are built in. Until the user chooses, English starts with Phonon, and Polish with VoxCPM2 where it keeps up and otherwise with Supertonic 3. A model that has no way to run from Rust runs as a small program of its own behind the same interface.
 
 **Overview assistant**
 
