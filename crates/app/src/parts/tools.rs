@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use host::{Beside, Host as _};
 use rune::{El, Tx};
-use tools::{Block, Differs, SetupsFile, State, ToolsHost};
+use tools::{Block, Differs, Run, SetupsFile, State, ToolsHost};
 use types::{Command, Item, Refusal, Setups, Ticket, Update};
 
 use crate::app::App;
@@ -86,23 +86,21 @@ impl ToolsHost for App {
         said(self, kept);
     }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
-    fn terminal(&mut self, command: &str, tx: &mut Tx) {
+    fn terminal(&mut self, run: Run, tx: &mut Tx) {
         let home = self.tools.home.clone().unwrap_or_else(|| self.home().to_owned());
         let open = self.info().filter(|_| self.home() == home).map(|session| session.id.clone());
         let latest = || self.store.conversations(&home).first().map(|session| session.id.clone());
         let Some(session) = open.or_else(latest) else {
             let why = "A terminal opens beside a conversation, and there is none in this project yet.";
-            return self.say(format!("{why} Start one, or run `{command}` in a terminal of your own."));
+            return self.say(format!("{why} Start one, or {}.", run.by_hand));
         };
         let taken = |name: &str| {
             self.store.talk(&session).is_some_and(|talk| talk.terminals.iter().any(|one| one.name == name))
         };
-        let program = command.split(' ').next().unwrap_or_default();
-        let names = std::iter::once(format!("Sign in to {program}"));
-        let mut names = names.chain((2..).map(|at| format!("Sign in to {program} {at}")));
+        let mut names = std::iter::once(run.name.clone()).chain((2..).map(|at| format!("{} {at}", run.name)));
         let name = names.find(|name| !taken(name)).expect("there is always another number");
         self.open(&session, tx);
-        self.ask(Command::StartTerminal { session, name: name.clone(), command: Some(command.to_owned()) });
+        self.ask(Command::StartTerminal { session, name: name.clone(), command: Some(run.command) });
         self.show(Item::Terminal { name }, Beside::Tab, tx);
     }
     fn write(&mut self, home: &str, block: Block, text: String) {

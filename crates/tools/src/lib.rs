@@ -23,6 +23,8 @@ pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
 pub use page::view;
+#[cfg(all(test, unix))]
+mod allow_tests;
 pub use rules::{Becomes, Contradicted, contradicted, switched_off};
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
@@ -100,14 +102,25 @@ pub trait ToolsHost: Host {
     /// Takes what is stored now for the window's own.
     fn keep_it(&mut self);
 
-    /// Opens a terminal on the display and runs `command` in it, for the user to sign in.
-    fn terminal(&mut self, command: &str, tx: &mut Tx);
+    /// Opens a terminal on the display with something in it that only the user can do.
+    fn terminal(&mut self, run: Run, tx: &mut Tx);
 
     /// Puts a block into the `AGENTS.md` of the project in the folder `home` ([`put`]).
     fn write(&mut self, home: &str, block: Block, text: String);
 
     /// A folder to look at the tools from when the page is for all projects.
     fn anywhere(&self) -> Option<String>;
+}
+
+/// What runs in a terminal for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Of the terminal.
+    pub name: String,
+    /// For the shell.
+    pub command: String,
+    /// What the user can do instead where no terminal can open. A half sentence behind "or".
+    pub by_hand: String,
 }
 
 /// Changes the setups, whatever part of them.
@@ -285,9 +298,23 @@ mod tests {
             assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
         }
         click(&mut drawn, "sign-in-gh");
-        assert_eq!(drawn.state.part.ran, ["gh auth login"]);
+        let signs_in = &drawn.state.part.ran[0];
+        assert_eq!((signs_in.name.as_str(), signs_in.command.as_str()), ("Sign in to gh", "gh auth login"));
         click(&mut drawn, "envrc-allow");
-        assert!(drawn.state.part.ran[1].contains("[ \"$answer\" = y ] && direnv allow '/work/lighthouse'"));
+        assert_eq!(drawn.state.part.ran[1], page::allow("/work/lighthouse"));
+        assert_eq!(drawn.state.part.ran[1].name, "Read and allow .envrc");
+    }
+
+    #[test]
+    fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
+        for (tool, helps) in
+            [("gh", "GitHub refuses that"), ("pass-cli", "Make a token for them with pass-cli agent create")]
+        {
+            let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
+            let said = words(&mut drawn);
+            assert!(said.contains(helps) && said.contains("start the team again"), "{said}");
+            assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
+        }
     }
 
     #[test]

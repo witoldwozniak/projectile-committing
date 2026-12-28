@@ -9,7 +9,7 @@ use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
 use crate::found::{EnvrcState, Found, Source, Trouble};
 use crate::write::{self, Block};
-use crate::{State, ToolsHost, change, change_all, known, rules, secretish};
+use crate::{Run, State, ToolsHost, change, change_all, known, rules, secretish};
 
 const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
@@ -215,10 +215,15 @@ impl<H: ToolsHost> Page<'_, H> {
                 _ => state,
             },
         };
-        if let (Some(Trouble::SignedOut), Some(command)) = (&trouble, known.and_then(|known| known.sign_in.clone())) {
+        let signed_out = trouble == Some(Trouble::SignedOut);
+        let renew = self.found().filter(|_| signed_out).and_then(|found| found.renew(name));
+        let sign_in = known.and_then(|known| known.sign_in.clone()).filter(|_| signed_out && renew.is_none());
+        if let Some(command) = sign_in {
             let says = format!("Opens a terminal with `{command}`");
+            let by_hand = format!("run `{command}` in a terminal of your own");
+            let run = Run { name: format!("Sign in to {name}"), command, by_hand };
             let button = small_button(look, &format!("sign-in-{name}"), "Sign in").help(says);
-            state = state.child(button.on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)));
+            state = state.child(button.on_press(move |s: &mut H, tx: &mut Tx| s.terminal(run.clone(), tx)));
         }
         let from = self.from(|own| own.tools.contains_key(name));
         let about = known.map_or("Added by you", |known| known.about.as_str());
@@ -248,7 +253,9 @@ impl<H: ToolsHost> Page<'_, H> {
             _ => None,
         };
         let more = more.map(|more| words(more, text::SMALL, look.muted).w_full().wrap());
-        self.line(&format!("tool-{name}")).child(col().w_full().gap(space::XS).child(first).children(more))
+        let renew = renew.map(|says| words(says.replace('`', ""), text::SMALL, look.waits).w_full().wrap());
+        self.line(&format!("tool-{name}"))
+            .child(col().w_full().gap(space::XS).child(first).children(renew).children(more))
     }
 
     /// The four levels beside each other.
@@ -345,13 +352,10 @@ impl<H: ToolsHost> Page<'_, H> {
             .child(spacer());
         Some(if envrc.state == EnvrcState::Blocked {
             let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
-            let command = format!(
-                "cat {0}/.envrc; printf 'Allow this file? [y/N] '; read answer; [ \"$answer\" = y ] && direnv allow {0}",
-                quoted(folder)
-            );
+            let run = allow(folder);
             line.child(
                 small_button(look, "envrc-allow", "Read and allow")
-                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(run.clone(), tx)),
             )
         } else {
             line
@@ -800,6 +804,18 @@ fn named(name: &str) -> Result<String, String> {
 }
 
 /// A word of a shell command that means only itself.
+/// Shows the `.envrc` in `folder`, and allows what was shown.
+pub fn allow(folder: &str) -> Run {
+    Run {
+        name: "Read and allow .envrc".into(),
+        command: format!("set -- {}\n{}", quoted(folder), include_str!("allow.sh")),
+        by_hand: format!(
+            "look at it with `cat -v` and run `direnv allow {}` in a terminal of your own",
+            quoted(folder)
+        ),
+    }
+}
+
 fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }

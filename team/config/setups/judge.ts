@@ -33,6 +33,8 @@ export interface Known {
 	version: string[]
 	/** The oldest version that has what the app needs of it. */
 	oldest?: string
+	/** Variables that hold a token, or lead to a sign-in of the agents' own. With one, the tool ignores the user's. */
+	token?: { variables: string[]; renew: string; source: string }
 	signed_in?: { run: string[]; yes: Sign; no: Sign; source: string }
 	/** What the user runs to sign in. */
 	sign_in?: string

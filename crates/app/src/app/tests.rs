@@ -1053,12 +1053,17 @@ fn the_page_of_a_setup_asks_the_plugin_and_leads_back() {
 fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     use ::tools::ToolsHost as _;
     let (mut app, asked, _) = on_setup();
-    app.terminal("gh auth login", &mut Tx::default());
+    let signs_in = ::tools::Run {
+        name: "Sign in to gh".into(),
+        command: "gh auth login".into(),
+        by_hand: "run `gh auth login` in a terminal of your own".into(),
+    };
+    app.terminal(signs_in.clone(), &mut Tx::default());
     assert!(app.problem.take().unwrap().contains("run `gh auth login` in a terminal of your own"));
     assert_eq!(app.page, Page::Setup);
     exists(&mut app);
     asked.take(&app.agents);
-    app.terminal("gh auth login", &mut Tx::default());
+    app.terminal(signs_in.clone(), &mut Tx::default());
     assert_eq!((app.problem.clone(), app.page), (None, Page::Talk));
     let asked = asked.take(&app.agents);
     assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");

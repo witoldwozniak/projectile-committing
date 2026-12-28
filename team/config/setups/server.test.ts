@@ -21,17 +21,18 @@ test("a tool that is missing, old or signed out is shown as such", async () => {
 	expect(Object.keys(by).sort()).toEqual([...KNOWN.map(({ name }) => name), "lamp"].sort())
 	expect(by.chezmoi).toBeNull()
 	expect(by.lamp).toBeNull()
-	expect(by.cf).toEqual({ version: "0.9.0", signed_in: true, old: true })
-	expect(by.gh).toEqual({ version: "2.80.0", signed_in: false, old: false })
+	expect(by.cf).toEqual({ version: "0.9.0", signed_in: true, token: false, old: true })
+	expect(by.gh).toEqual({ version: "2.80.0", signed_in: false, token: false, old: false })
+	expect(by["pass-cli"].token).toBe(true)
 	expect(by.protonvpn.signed_in).toBe(false)
 	// Proton Drive has no command that tells.
-	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, old: false })
+	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, token: false, old: false })
 	// The shape is that of the example, which the window's tests read.
 	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
 	const answer = await server.look(join(server.home, "shown"))
 	expect(Object.keys(answer).sort()).toEqual(Object.keys(example).sort())
 	expect(Object.keys(answer.tools[0].installed).sort()).toEqual(Object.keys(example.tools[0].installed).sort())
-	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, old: false })
+	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, token: false, old: false })
 }, LIMIT)
 
 test("a project's level wins over the general one, and can be put back", async () => {

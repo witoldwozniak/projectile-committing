@@ -5,7 +5,7 @@ use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, R
 use types::{Reach, Setups, recordings};
 
 use crate::rules::section_of;
-use crate::{Block, Differs, Found, State, ToolsHost, view};
+use crate::{Block, Differs, Found, Run, State, ToolsHost, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
 const SIZE: (f32, f32) = (1100.0, 2440.0);
@@ -18,7 +18,7 @@ pub(crate) struct Tools {
     differs: Option<Differs>,
     /// What the user decided about that.
     pub(crate) decided: Vec<&'static str>,
-    pub(crate) ran: Vec<String>,
+    pub(crate) ran: Vec<Run>,
     pub(crate) wrote: Vec<(String, Block, String)>,
 }
 
@@ -48,8 +48,8 @@ impl ToolsHost for Window {
         self.part.differs = None;
         self.part.decided.push("keep");
     }
-    fn terminal(&mut self, command: &str, _: &mut Tx) {
-        self.part.ran.push(command.to_owned());
+    fn terminal(&mut self, run: Run, _: &mut Tx) {
+        self.part.ran.push(run);
     }
     fn write(&mut self, home: &str, block: Block, text: String) {
         self.part.wrote.push((home.to_owned(), block, text));
@@ -68,6 +68,13 @@ pub(crate) fn scenes() -> Vec<Scene> {
             "A sign-in that is missing, a tool that is too old and a secret that can't be read",
             (1100.0, 700.0),
             troubled,
+            project,
+        ),
+        Scene::new(
+            "tools/token-refused",
+            "A token that GitHub refuses, where a sign-in in a terminal doesn't help",
+            (1100.0, 620.0),
+            |look| refused(look, "gh"),
             project,
         ),
         Scene::new(
@@ -165,6 +172,18 @@ pub(crate) fn changed(look: Look) -> Window {
                 .into(),
         can_stay: true,
     });
+    stage
+}
+
+/// The token that a tool was given is refused.
+pub(crate) fn refused(look: Look, tool: &str) -> Window {
+    let mut stage = stage(look);
+    let mut example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../format/setups/look.json")).expect("it is JSON");
+    let tools = example["response"]["output"]["tools"].as_array_mut().expect("a list");
+    let tool = tools.iter_mut().find(|one| one["name"] == tool).expect("it is in the example");
+    (tool["installed"]["token"], tool["installed"]["signed_in"]) = (true.into(), false.into());
+    stage.part.state.found(LIGHTHOUSE.into(), Found::read(&example["response"]["output"]));
     stage
 }
 
