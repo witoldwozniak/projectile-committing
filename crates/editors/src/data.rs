@@ -74,7 +74,7 @@ impl Answers for Table {
             "jsonl" | "ndjson" => "{\"name\": \"First\", \"value\": 1}\n".to_owned(),
             _ => return Err("A new database is made by the agent.".to_owned()),
         };
-        replace(&self.path, None, |beside| std::fs::write(beside, blank).map_err(|error| error.to_string()))
+        replace(&self.path, None, |beside| std::fs::write(beside, blank).map_err(|error| error.to_string())).map(drop)
     }
 
     fn answer(&mut self, ask: Value) -> Result<Value, String> {
@@ -267,8 +267,10 @@ impl Reader {
                 if *self.stamp != stamp(path)? {
                     return Err("The file was changed by somebody else meanwhile.".into());
                 }
-                replace(path, Some(&seen), |beside| std::fs::write(beside, new).map_err(|error| error.to_string()))?;
-                Ok(json!({ "stamp": stamp(path)? }))
+                let new = replace(path, Some(&seen), |beside| {
+                    std::fs::write(beside, new).map_err(|error| error.to_string())
+                })?;
+                Ok(json!({ "stamp": with_log(new, path) }))
             }
             (Ask::Change { .. }, Kind::Database(_)) => {
                 Err("A database can only be looked at here. Ask the agent to change it.".into())
@@ -289,11 +291,16 @@ fn kind(path: &Path) -> Result<Kind, String> {
     }
 }
 
-/// Differs whenever the file does. A database that is being written keeps what is new in a file beside it.
+/// Differs whenever the file does.
 fn stamp(path: &Path) -> Result<String, String> {
+    Ok(with_log(replace::stamp(path)?, path))
+}
+
+/// A database that is being written keeps what is new in a file beside it.
+fn with_log(own: String, path: &Path) -> String {
     let mut beside = path.as_os_str().to_owned();
     beside.push("-wal");
-    Ok([replace::stamp(path)?, replace::stamp(Path::new(&beside)).unwrap_or_default()].join("+"))
+    format!("{own}+{}", replace::stamp(Path::new(&beside)).unwrap_or_default())
 }
 
 #[cfg(test)]

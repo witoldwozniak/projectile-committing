@@ -242,14 +242,16 @@ export function builds(root, port) {
     outline();
   }
 
-  function fill() {
+  function fill(all = false) {
     const one = objects.find((one) => one.name === picked);
     form.hidden = !one;
     if (!one) return;
-    form.name.value = one.name;
+    // What somebody is typing stays.
+    const put = (field, value) => (all || field !== document.activeElement) && (field.value = value);
+    put(form.name, one.name);
     for (const set of form.querySelectorAll("fieldset")) {
       const by = set.dataset.of === "rotation" ? 1 / RAD : 1;
-      set.querySelectorAll("input").forEach((field, axis) => (field.value = round(one[set.dataset.of][axis] * by)));
+      set.querySelectorAll("input").forEach((field, axis) => put(field, round(one[set.dataset.of][axis] * by)));
     }
   }
 
@@ -277,7 +279,9 @@ export function builds(root, port) {
         for (const set of form.querySelectorAll("fieldset")) {
           const by = set.dataset.of === "rotation" ? 1 / RAD : 1;
           const mine = what[set.dataset.of];
-          if (mine) set.querySelectorAll("input").forEach((field, axis) => (field.value = round(mine[axis] * by)));
+          set.querySelectorAll("input").forEach((field, axis) => {
+            if (typeof mine?.[axis] === "number") field.value = round(mine[axis] * by);
+          });
         }
       }
     });
@@ -286,10 +290,10 @@ export function builds(root, port) {
 
   form.name.onchange = () => {
     const name = form.name.value.trim();
-    if (!name || name === picked) return fill();
+    if (!name || name === picked) return fill(true);
     if (objects.some((one) => one.name === name)) {
       port.say(`There is another object called "${name}".`);
-      return fill();
+      return fill(true);
     }
     change({ name });
   };
@@ -297,13 +301,10 @@ export function builds(root, port) {
     set.onchange = (event) => {
       const by = set.dataset.of === "rotation" ? RAD : 1;
       const axis = [...set.querySelectorAll("input")].indexOf(event.target);
-      if (!Number.isFinite(event.target.valueAsNumber)) return fill();
-      // The others keep what they are, which can have more digits than their fields show.
-      const one = objects.find((one) => one.name === picked);
-      const values = [...one[set.dataset.of]];
+      if (!Number.isFinite(event.target.valueAsNumber)) return fill(true);
+      // Only this one: the others can have more digits than their fields show, or be on their way.
+      const values = [null, null, null];
       values[axis] = event.target.valueAsNumber * by;
-      // The next change can come before this one is saved, and has to have it too.
-      one[set.dataset.of] = values;
       change({ [set.dataset.of]: values });
     };
   });

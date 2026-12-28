@@ -58,12 +58,12 @@ fn a_change_of_the_user_and_one_of_an_agent_are_both_there() {
     let open = build.answer(&Ask::Open).unwrap();
     let odd = "x'}); throw new Error(`\n\"";
     let (mut one, stamp) = change("Cube", &open["stamp"]);
-    (one.name, one.location) = (Some(odd.into()), Some([1.0, 2.0, 3.5]));
+    (one.name, one.location) = (Some(odd.into()), Some([Some(1.0), None, Some(3.5)]));
     let after = build.answer(&Ask::Change { change: one, stamp }).unwrap();
     assert_ne!(after["stamp"], open["stamp"]);
     // The agent, with its own Baku.
     let mut objects: Value = serde_json::from_slice(&fs::read(bench.path()).unwrap()).unwrap();
-    assert_eq!((&objects[0]["name"], &objects[0]["location"]), (&json!(odd), &json!([1.0, 2.0, 3.5])));
+    assert_eq!((&objects[0]["name"], &objects[0]["location"]), (&json!(odd), &json!([1.0, 0, 3.5])));
     objects[1]["name"] = json!("Moonlight");
     fs::write(bench.path(), objects.to_string()).unwrap();
     // A change to what isn't there any more is refused, and changes nothing.
@@ -150,5 +150,37 @@ fn a_build_answers_as_the_page_expects() {
             change["stamp"] = stamp;
             build.answer(&serde_json::from_value(change).unwrap()).unwrap();
         }
+    }
+}
+
+/// An agent that saves right after the user, before anything else happens, isn't taken for the user.
+#[test]
+fn an_agent_that_is_as_fast_is_not_overlooked() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let theirs = r#"[{"name": "Theirs", "type": "LIGHT", "location": [0, 0, 0], "rotation_euler": [0, 0, 0],
+        "scale": [1, 1, 1], "hide_render": false}]"#;
+    // Writes as soon as the file is another one than before, as a program that watches it could.
+    let path = bench.path();
+    for round in 0..8 {
+        let open = build.answer(&Ask::Open).unwrap();
+        let first = open["objects"][0]["name"].as_str().unwrap().to_owned();
+        let (mut mine, stamp) = change(&first, &open["stamp"]);
+        mine.name = Some(format!("Mine {round}"));
+        let before = super::stamp(&path).unwrap();
+        let ready = bench.folder.0.join("ready");
+        fs::write(&ready, theirs).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while super::stamp(&path).unwrap() == before {
+                    std::hint::spin_loop();
+                }
+                fs::rename(&ready, &path).unwrap();
+            });
+            // It may see the other one's file already, so whether it is refused is a matter of luck.
+            let _ = build.answer(&Ask::Change { change: mine, stamp });
+        });
+        assert_eq!(build.answer(&Ask::Open).unwrap()["objects"][0]["name"], "Theirs");
     }
 }

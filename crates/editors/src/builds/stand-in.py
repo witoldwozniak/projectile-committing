@@ -64,7 +64,9 @@ def main():
             if change["remove"]:
                 state["objects"].remove(one)
             for ours, theirs in {"name": "name", "location": "location", "rotation": "rotation_euler", "scale": "scale"}.items():
-                if change[ours] is not None:
+                if isinstance(change[ours], list):
+                    one[theirs] = [was if new is None else new for was, new in zip(one[theirs], change[ours])]
+                elif change[ours] is not None:
                     one[theirs] = change[ours]
     elif command == "render.frame":
         if given.get("engine") != "CYCLES" and not os.path.exists(os.path.join(HERE, "gpu")):

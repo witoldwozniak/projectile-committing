@@ -27,7 +27,13 @@ pub fn real(path: &Path) -> PathBuf {
 
 /// Puts what `write` makes at the place it is given in place of the file `path`, which comes from [`real`]. `from` is the
 /// [`stamp`] of the file as the user saw it, and `None` for a new one. When this fails, the file is as it was.
-pub fn replace(path: &Path, from: Option<&str>, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+///
+/// Returns the stamp of what was written. Asking for it afterwards could give that of somebody who was as fast.
+pub fn replace(
+    path: &Path,
+    from: Option<&str>,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<String, String> {
     let name = path.file_name().ok_or("This file has no name.")?.to_string_lossy();
     // It ends like the file, because some programs go by that.
     let beside = path.with_file_name(format!(".{}-{:x}-{name}", std::process::id(), rand()));
@@ -35,7 +41,8 @@ pub fn replace(path: &Path, from: Option<&str>, write: impl FnOnce(&Path) -> Res
     let done = write(&beside).and_then(|()| {
         let Some(from) = from else {
             // Unlike a rename, this never replaces a file.
-            return fs::hard_link(&beside, path).map_err(put);
+            let new = stamp(&beside)?;
+            return fs::hard_link(&beside, path).map(|()| new).map_err(put);
         };
         // The file could have become a link to another one meanwhile, or be another one.
         if real(path) != path || stamp(path).ok().as_deref() != Some(from) {
@@ -46,7 +53,9 @@ pub fn replace(path: &Path, from: Option<&str>, write: impl FnOnce(&Path) -> Res
             return Err(format!("{} can only be read.", path.display()));
         }
         fs::set_permissions(&beside, rights).map_err(put)?;
-        fs::rename(&beside, path).map_err(put)
+        // A file keeps its stamp when it gets another name.
+        let new = stamp(&beside)?;
+        fs::rename(&beside, path).map(|()| new).map_err(put)
     });
     // There is none left after a rename, and maybe none when it couldn't be written.
     let _ = fs::remove_file(&beside);
@@ -100,7 +109,8 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         symlink(&file, &link).unwrap();
         let path = real(&link);
-        replace(&path, Some(&stamp(&path).unwrap()), words("two")).unwrap();
+        let new = replace(&path, Some(&stamp(&path).unwrap()), words("two")).unwrap();
+        assert_eq!(new, stamp(&path).unwrap(), "it names the file that is there now");
         assert_eq!(fs::read_to_string(&file).unwrap(), "two");
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
@@ -130,7 +140,7 @@ mod tests {
     fn a_new_one_never_replaces_a_file() {
         let folder = Folder::new();
         let file = folder.0.join("a.csv");
-        replace(&file, None, words("one")).unwrap();
+        assert_eq!(replace(&file, None, words("one")).unwrap(), stamp(&file).unwrap());
         assert!(replace(&file, None, words("two")).is_err());
         assert_eq!((fs::read_to_string(&file).unwrap().as_str(), folder.names().len()), ("one", 1));
     }

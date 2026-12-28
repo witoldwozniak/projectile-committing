@@ -83,9 +83,13 @@ if (!object) throw new Error('This object is not there any more.');
 if (change.remove) D.objects.remove(object);
 else {
   if (change.name) object.name = change.name;
-  if (change.location) object.location = change.location;
-  if (change.scale) object.scale = change.scale;
-  if (change.rotation) { object.rotation_mode = 'XYZ'; object.rotation_euler = change.rotation; }
+  const put = (now, new_) => now.map((one, axis) => new_[axis] ?? one);
+  if (change.location) object.location = put([...object.location], change.location);
+  if (change.scale) object.scale = put([...object.scale], change.scale);
+  if (change.rotation) {
+    object.rotation_mode = 'XYZ';
+    object.rotation_euler = put([...object.rotation_euler], change.rotation);
+  }
 }";
 
 /// Where the picture is taken from.
@@ -107,16 +111,17 @@ pub enum Light {
     Own,
 }
 
-/// What the user changes about one object. What isn't there stays.
+/// What the user changes about one object. What isn't there stays, also one of the three numbers of a place: the next can
+/// be changed before this one is saved.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Change {
     pub object: String,
     pub name: Option<String>,
-    pub location: Option<[f64; 3]>,
+    pub location: Option<[Option<f64>; 3]>,
     /// Around X, Y and Z, in radians.
-    pub rotation: Option<[f64; 3]>,
-    pub scale: Option<[f64; 3]>,
+    pub rotation: Option<[Option<f64>; 3]>,
+    pub scale: Option<[Option<f64>; 3]>,
     pub remove: bool,
 }
 
@@ -263,10 +268,10 @@ impl Build {
 
     /// Writes what the session has in place of the file, which still has to be the one with the stamp `from`.
     fn save(&mut self, from: Option<&str>) -> Result<(), String> {
-        replace(&self.path, from, |beside| {
+        let new = replace(&self.path, from, |beside| {
             self.run("session.save", &["--path", &beside.to_string_lossy(), "--copy", "true"]).map(drop)
         })?;
-        self.stamp = from.map(|_| stamp(&self.path)).transpose()?;
+        self.stamp = from.map(|_| new);
         Ok(())
     }
 
