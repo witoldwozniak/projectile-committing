@@ -1,0 +1,117 @@
+//! The agents, models and efforts the server offers in a directory, read in the background.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use opencode_kit::async_task::spawn_async_after;
+use opencode_kit::client::Server;
+use opencode_kit::integration::location_query;
+use opencode_kit::plain_error::plain_error;
+use rune::Waker;
+use serde_json::Value;
+
+/// The server announces each list that changed on its own. Waiting this long turns a burst into one read.
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// The lists of one directory. Only the answer to the last request counts.
+#[derive(Default)]
+pub struct Reader(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    /// The number of the last request.
+    last: AtomicU64,
+    slot: Mutex<Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    answer: Option<Result<Answers, String>>,
+    waker: Option<Waker>,
+}
+
+impl Shared {
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().expect("nobody panics while holding it")
+    }
+}
+
+/// The server's four lists.
+pub struct Answers {
+    pub providers: Value,
+    pub config: Value,
+    pub models: Value,
+    pub agents: Value,
+}
+
+impl Reader {
+    pub fn set_waker(&self, waker: Waker) {
+        self.0.slot().waker = Some(waker);
+    }
+
+    pub fn request(&self, server: &Server, directory: &str) {
+        let (shared, server, query) = (self.0.clone(), server.clone(), location_query(Some(directory)));
+        let mine = shared.last.fetch_add(1, Ordering::SeqCst) + 1;
+        let read = async move {
+            let is_last = || shared.last.load(Ordering::SeqCst) == mine;
+            if !is_last() {
+                return;
+            }
+            let answer = fetch(&server, &query).await;
+            let mut slot = shared.slot();
+            if is_last() {
+                slot.answer = Some(answer);
+                let waker = slot.waker.clone();
+                drop(slot);
+                waker.inspect(|wake| wake());
+            }
+        };
+        spawn_async_after("catalog", SETTLE, read).expect("no timer thread");
+    }
+
+    /// An answer that arrived since the last time.
+    pub fn take(&self) -> Option<Result<Answers, String>> {
+        self.0.slot().answer.take()
+    }
+}
+
+async fn fetch(server: &Server, query: &str) -> Result<Answers, String> {
+    let get = async |what: &str| {
+        let text = server.get_text_ready(&format!("/api/{what}{query}")).await.map_err(|e| e.to_string());
+        let rows = text.and_then(|text| rows(&text));
+        rows.map_err(|e| format!("The {what} list didn't load: {}", plain_error(&e)))
+    };
+    Ok(Answers {
+        providers: get("provider").await?,
+        config: get("config").await?,
+        models: get("model").await?,
+        agents: get("agent").await?,
+    })
+}
+
+/// The rows of a list. The server sends most lists as `{ "location": …, "data": […] }` and the config as a bare `[…]`.
+/// Anything else is an error: the pickers would take it for an empty list.
+fn rows(text: &str) -> Result<Value, String> {
+    let mut answer: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let rows = if answer.is_object() { answer["data"].take() } else { answer };
+    if rows.is_array() { Ok(rows) } else { Err("the server's answer isn't a list".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_shapes_of_a_list_are_read() {
+        assert_eq!(rows(r#"{"location":{},"data":[1]}"#), Ok(serde_json::json!([1])));
+        assert_eq!(rows("[1]"), Ok(serde_json::json!([1])));
+    }
+
+    #[test]
+    fn anything_else_is_an_error_and_not_an_empty_list() {
+        for answer in ["{}", r#"{"data":null}"#, "null", "<html>"] {
+            assert!(rows(answer).is_err(), "{answer}");
+        }
+    }
+}

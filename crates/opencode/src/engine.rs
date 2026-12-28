@@ -1,0 +1,1100 @@
+//! Keeps up with an OpenCode server: what it asks, what arrives in any order, what has to be asked again, and what of it
+//! is news for whoever listens.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
+use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
+use opencode_kit::client::{self, Incoming, Prompt as TheirPrompt, Request as Read, Server, Write};
+use opencode_kit::model::{self as theirs, Pending, SessionInfo, parse_form, parse_permission};
+use opencode_kit::plain_error::plain_error;
+use opencode_kit::wire_error::WireError;
+use rune_core::time::{Instant, UNIX_EPOCH, system_now};
+use serde_json::Value;
+use types::agents::{Agents, Command, Place, Prompt, Refusal, Start, Ticket, Update, Waker, When};
+use types::{Answer, Ask, Family, Message, Part, ThreadsNote, Time, Waits};
+
+use crate::catalog::{Answers, Reader};
+use crate::display::{self, Question};
+use crate::flights::Flights;
+use crate::requests::{GLOBAL, Requests};
+use crate::runs::Runs;
+use crate::server::address;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::server::encode;
+use crate::sessions::Sessions;
+use crate::talk::Talk;
+use crate::translate;
+
+/// How long to wait before asking the server again for something it didn't answer.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// How long a question about a session can be on its way. The client gives up on one sooner, but doesn't say so.
+pub(crate) const LOOKUP: Duration = Duration::from_secs(20);
+/// How many messages OpenCode's client reads. A conversation with as many may have older ones.
+const PAGE: usize = 80;
+
+pub(crate) fn plain(error: &WireError) -> String {
+    plain_error(&error.to_string())
+}
+
+pub(crate) fn now() -> Time {
+    let since = system_now().duration_since(UNIX_EPOCH);
+    since.expect("the clock is before 1970").as_millis() as Time
+}
+
+/// The queues of OpenCode's client: reads and writes go out, everything else comes back through `inbox`.
+pub(crate) struct Link {
+    pub reads: AsyncQueue<Read>,
+    pub writes: AsyncQueue<Write>,
+    pub inbox: Receiver<Incoming>,
+    /// What is asked of the display's plugin, and its answers.
+    pub display: AsyncQueue<Question>,
+    pub display_inbox: Receiver<display::Answer>,
+    pub waker: Waker,
+}
+
+/// A list that the server has. Each is asked for again until it answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum List {
+    Projects,
+    Conversations,
+    Running,
+}
+
+/// The messages of a session that may have changed since they were last told.
+enum Touched {
+    Some(HashSet<String>),
+    All,
+}
+
+/// What was told last, to tell only what is new.
+#[derive(Default)]
+struct Told {
+    trouble: Vec<String>,
+    waits: Waits,
+    works: HashSet<String>,
+    requests: Vec<String>,
+    threads: HashMap<String, ThreadsNote>,
+    /// The messages of the open sessions.
+    talks: HashMap<String, Vec<Message>>,
+    /// The sessions whose messages were said not to load.
+    failed: HashSet<String>,
+}
+
+/// An OpenCode server, as [`Agents`].
+pub struct Opencode {
+    pub(crate) server: Server,
+    pub(crate) link: Option<Link>,
+    /// Every open session.
+    pub(crate) talks: HashMap<String, Talk>,
+    pub(crate) requests: Requests,
+    pub(crate) family: Family,
+    pub(crate) sessions: Sessions,
+    pub(crate) runs: Runs,
+    /// Why nothing arrives from the server right now.
+    pub(crate) offline: bool,
+    /// Why an approval or a question may be missing. It's asked for again until the server answers.
+    read_problem: Option<String>,
+    /// The lists that were read at least once.
+    read: HashSet<List>,
+    /// Why a list may be out of date.
+    unlisted: HashMap<List, String>,
+    /// Sessions the server was asked about and hasn't answered for, and when.
+    pub(crate) looked_up: HashMap<String, Instant>,
+    /// Those that changed since they were asked about.
+    changed_since: HashSet<String>,
+    /// Conversations whose threads were asked for and haven't arrived, and when.
+    pub(crate) threads_asked: HashMap<String, Instant>,
+    /// Those whose threads the server didn't answer for in time.
+    threads_late: HashSet<String>,
+    /// Lists on their way.
+    lists: Flights<List>,
+    /// Sessions whose messages are on their way.
+    pages: Flights<String>,
+    /// Sessions, each with its directory, whose requests couldn't be read.
+    pub(crate) unread: HashSet<(String, String)>,
+    /// Those that were asked for and haven't arrived.
+    pub(crate) asking: HashSet<(String, String)>,
+    /// The directories whose requests without a session were read since the connection was made. Events keep them
+    /// current after that.
+    asked_in: HashSet<String>,
+    /// What ran and waited at the start was read.
+    waits_known: bool,
+    /// Up to when a person has read each conversation, as far as the server was told.
+    viewed: HashMap<String, Time>,
+    /// Rings when it's time to ask again. One is set at a time.
+    alarm: (Sender<()>, Receiver<()>),
+    alarm_set: bool,
+    /// By directory.
+    readers: HashMap<String, Reader>,
+    pub(crate) answers: HashMap<String, Answers>,
+    pub(crate) events: Option<Vec<(String, Value)>>,
+    tickets: u64,
+    /// What to say at the next [`Agents::poll`].
+    news: Vec<Update>,
+    told: Told,
+    touched: HashMap<String, Touched>,
+}
+
+/// The session and directory whose list `request` is on. Only the list of requests that no session made has a
+/// directory.
+fn place(request: &Pending) -> (String, String) {
+    let directory = if request.session() == GLOBAL { request.directory() } else { None };
+    (request.session().to_owned(), directory.unwrap_or("").to_owned())
+}
+
+impl Agents for Opencode {
+    fn connect(&mut self, waker: Waker) {
+        let (reads, writes, inbox) = client::connect(self.server.clone(), waker.clone());
+        let (display, display_inbox) = display::connect(self.server.clone(), waker.clone());
+        self.attach(Link { reads, writes, inbox, display, display_inbox, waker });
+    }
+
+    fn send(&mut self, command: Command) -> Ticket {
+        self.tickets += 1;
+        let ticket = Ticket(self.tickets);
+        self.carry_out(ticket, command);
+        ticket
+    }
+
+    fn poll(&mut self) -> Vec<Update> {
+        if let Some(link) = &self.link {
+            let arrived: Vec<Incoming> = link.inbox.try_iter().collect();
+            let answers: Vec<display::Answer> = link.display_inbox.try_iter().collect();
+            arrived.into_iter().for_each(|message| self.take(message));
+            self.news.extend(answers.into_iter().map(|display::Answer { ticket, session, answer }| Update::Display {
+                ticket: Some(ticket),
+                session,
+                answer,
+            }));
+            self.take_catalogs();
+            if self.alarm.1.try_iter().count() > 0 {
+                self.alarm_set = false;
+                self.ask_again();
+            }
+            if self.outstanding() {
+                self.set_alarm();
+            }
+        }
+        self.tell();
+        std::mem::take(&mut self.news)
+    }
+
+    fn session_id(&self) -> String {
+        client::session_id()
+    }
+
+    fn message_id(&self) -> String {
+        client::message_id()
+    }
+}
+
+impl Opencode {
+    pub fn new(server: Server) -> Opencode {
+        Opencode {
+            server,
+            link: None,
+            talks: HashMap::new(),
+            requests: Requests::default(),
+            family: Family::default(),
+            sessions: Sessions::default(),
+            runs: Runs::default(),
+            offline: false,
+            read_problem: None,
+            read: HashSet::new(),
+            unlisted: HashMap::new(),
+            looked_up: HashMap::new(),
+            changed_since: HashSet::new(),
+            threads_asked: HashMap::new(),
+            threads_late: HashSet::new(),
+            lists: Flights::default(),
+            pages: Flights::default(),
+            unread: HashSet::new(),
+            asking: HashSet::new(),
+            asked_in: HashSet::new(),
+            waits_known: false,
+            viewed: HashMap::new(),
+            alarm: channel(),
+            alarm_set: false,
+            readers: HashMap::new(),
+            answers: HashMap::new(),
+            events: None,
+            tickets: 0,
+            news: Vec::new(),
+            told: Told::default(),
+            touched: HashMap::new(),
+        }
+    }
+
+    /// The latest conversation in `directory`, before the connection is made. Waits for the server's answer, which a
+    /// browser can't do.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn latest_session(&mut self, directory: &str) -> Result<Option<String>, String> {
+        let path =
+            format!("/api/session?parentID=null&archived=false&limit=1&order=desc&directory={}", encode(directory));
+        let sessions = block_on_fast(self.server.fetch_sessions(&path)).map_err(|e| match e.status() {
+            Some(401) => {
+                let place = address(&self.server);
+                format!("{place} refused the password. Set OPENCODE_SERVER_PASSWORD to the one it runs with.")
+            }
+            _ => format!("{} didn't list its conversations: {}", address(&self.server), plain(&e)),
+        })?;
+        let Some(latest) = sessions.into_iter().next() else { return Ok(None) };
+        let id = latest.id.to_string();
+        self.take_info(latest);
+        Ok(Some(id))
+    }
+
+    /// Nothing is read yet: that waits until the server's events come in (`Incoming::Opened`), so that nothing falls
+    /// in between.
+    pub(crate) fn attach(&mut self, link: Link) {
+        self.readers.values().for_each(|reader| reader.set_waker(link.waker.clone()));
+        self.link = Some(link);
+    }
+
+    pub(crate) fn link(&self) -> &Link {
+        self.link.as_ref().expect("connected before anything is asked")
+    }
+
+    pub(crate) fn read(&self, request: Read) {
+        self.link().reads.send(request).expect("the client stopped");
+    }
+
+    pub(crate) fn write(&self, write: Write) {
+        self.link().writes.send(write).expect("the client stopped");
+    }
+
+    // What is asked for
+
+    fn carry_out(&mut self, ticket: Ticket, command: Command) {
+        match command {
+            Command::Open { session, directory } => self.open(session, directory),
+            Command::Close { session } => {
+                self.talks.remove(&session);
+                self.told.talks.remove(&session);
+                self.told.failed.remove(&session);
+                self.touched.remove(&session);
+            }
+            Command::Reload { session } => self.reload(&session),
+            Command::Catalog { directory } => self.read_catalog(directory),
+            Command::Start(start) => self.start(ticket, *start),
+            Command::Send { session, prompt, when: When::Now } => match self.talks.get(&session) {
+                Some(talk) => {
+                    let directory = talk.directory.clone();
+                    self.post(ticket, session, directory, prompt, false);
+                }
+                None => self.refuse(ticket, Refusal::Failed("Open the conversation before writing to it.".into())),
+            },
+            Command::Stop { session } => {
+                self.write(Write::Interrupt(session));
+                self.news.push(Update::Done(ticket));
+            }
+            Command::Answer { request, answer } => self.answer(ticket, &request, answer),
+            Command::Viewed { session, until } => {
+                self.viewed.insert(session.clone(), until);
+                self.tell_session(&session);
+                self.write(Write::View { session, idle: until });
+            }
+            Command::Display { session, directory, method, input } => {
+                let question = Question { ticket, session, directory, method, input };
+                self.link().display.send(question).expect("the display's client stopped");
+            }
+            // The rest of the interface is the work of the "OpenCode adapter" part. README.md lists it.
+            Command::Older { .. }
+            | Command::Find { .. }
+            | Command::List { .. }
+            | Command::Read { .. }
+            | Command::Write { .. }
+            | Command::Watch { .. }
+            | Command::Terminals { .. }
+            | Command::StartTerminal { .. }
+            | Command::EndTerminal { .. }
+            | Command::Changes { .. }
+            | Command::Send { when: When::Queued, .. }
+            | Command::Move { .. }
+            | Command::Order { .. }
+            | Command::Rewrite { .. }
+            | Command::GoOn { .. }
+            | Command::GoOnAfterRestart(_)
+            | Command::Usage { .. }
+            | Command::Limits
+            | Command::Versions
+            | Command::Withdraw { .. }
+            | Command::Tell { .. }
+            | Command::Fork { .. }
+            | Command::Rewind { .. }
+            | Command::UndoRewind { .. }
+            | Command::Compact { .. }
+            | Command::Rename { .. }
+            | Command::Archive { .. }
+            | Command::Delete { .. } => self.not_supported(ticket),
+        }
+    }
+
+    fn refuse(&mut self, ticket: Ticket, why: Refusal) {
+        self.news.push(Update::Refused { ticket, why });
+    }
+
+    fn not_supported(&mut self, ticket: Ticket) {
+        self.refuse(ticket, Refusal::NotSupported("This app can't do that with OpenCode yet.".into()));
+    }
+
+    fn open(&mut self, session: String, directory: String) {
+        let exists = self.sessions.get(&session).is_some();
+        let connected = self.link.is_some();
+        if !self.talks.contains_key(&session) {
+            let mut talk = Talk::new(session.clone(), directory.clone(), exists);
+            talk.listen(exists);
+            self.talks.insert(session.clone(), talk);
+            self.touch(&session);
+            if exists && connected {
+                self.reload(&session);
+            }
+        }
+        if !connected {
+            return;
+        }
+        self.read_requests(GLOBAL.to_owned(), directory);
+        if exists {
+            self.read_requests(session.clone(), String::new());
+            let root = self.family.root(&session).unwrap_or(&session).to_owned();
+            HashSet::from([root, session]).into_iter().for_each(|session| self.read_threads(session));
+        }
+    }
+
+    fn start(&mut self, ticket: Ticket, start: Start) {
+        let Start { session, place, parent, permissions, prompt } = start;
+        let Place::Folder(directory) = place else { return self.not_supported(ticket) };
+        if parent.is_some() || permissions.is_some() {
+            return self.not_supported(ticket);
+        }
+        if !self.talks.contains_key(&session) {
+            self.talks.insert(session.clone(), Talk::new(session.clone(), directory.clone(), false));
+        }
+        self.post(ticket, session, directory, prompt, true);
+    }
+
+    fn post(&mut self, ticket: Ticket, session: String, directory: String, prompt: Prompt, starts: bool) {
+        if !prompt.files.is_empty() || prompt.shortcut.is_some() || prompt.permissions.is_some() {
+            return self.not_supported(ticket);
+        }
+        let talk = self.talks.get_mut(&session).expect("whoever calls this opened it");
+        let waits = talk.post(prompt.id.clone(), prompt.text.clone(), &mut self.runs);
+        let model = prompt.model.as_ref().map(translate::their_model);
+        let prompt = TheirPrompt {
+            id: Some(prompt.id),
+            text: prompt.text,
+            agent: prompt.agent,
+            model,
+            ..TheirPrompt::default()
+        };
+        self.touch(&session);
+        self.write(if starts && self.sessions.get(&session).is_none() && !waits {
+            // The first message creates the conversation. One typed right after it waits its turn behind it.
+            Write::StartAs { session, directory, prompt }
+        } else {
+            Write::Send { session, prompt }
+        });
+    }
+
+    fn answer(&mut self, ticket: Ticket, id: &str, answer: Answer) {
+        let gone = "This request was answered already, or an answer is on its way.";
+        let Some(request) = self.requests.get(id) else { return self.refuse(ticket, Refusal::Failed(gone.into())) };
+        let fits = match translate::request(request).ask {
+            Ask::Approval(_) => translate::decision(&answer).is_some(),
+            Ask::Questions(_) => translate::decision(&answer).is_none(),
+        };
+        if !fits {
+            return self.refuse(ticket, Refusal::Failed("The answer isn't one to this request.".into()));
+        }
+        let Some(request) = self.requests.send(id) else { return self.refuse(ticket, Refusal::Failed(gone.into())) };
+        let (session, directory) = (request.session().to_owned(), request.directory().map(str::to_owned));
+        self.news.push(Update::Answering { request: id.to_owned(), sent: true });
+        let id = id.to_owned();
+        self.write(match answer {
+            Answer::Answers(answer) => Write::Form { session, form: id, answer, directory },
+            Answer::Dismiss => Write::CancelForm { session, form: id, directory },
+            decision => {
+                let decision = translate::decision(&decision).expect("checked above").to_owned();
+                Write::Permission { session, request: id, decision }
+            }
+        });
+    }
+
+    fn read_catalog(&mut self, directory: String) {
+        let waker = self.link.as_ref().map(|link| link.waker.clone());
+        let reader = self.readers.entry(directory.clone()).or_default();
+        waker.into_iter().for_each(|waker| reader.set_waker(waker));
+        reader.request(&self.server, &directory);
+    }
+
+    fn take_catalogs(&mut self) {
+        let taken = self.readers.iter().filter_map(|(directory, reader)| Some((directory.clone(), reader.take()?)));
+        for (directory, answers) in taken.collect::<Vec<_>>() {
+            let catalog = answers.as_ref().map(translate::catalog).map_err(Clone::clone);
+            answers.into_iter().for_each(|answers| {
+                self.answers.insert(directory.clone(), answers);
+            });
+            self.news.push(Update::Catalog { directory, catalog });
+        }
+    }
+
+    // What is asked of the server
+
+    /// Reads everything again that may have changed while no events came in.
+    fn catch_up(&mut self) {
+        self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
+        [List::Projects, List::Conversations, List::Running].into_iter().for_each(|list| self.read_list(list));
+        // Whatever was asked while the connection was gone may never be answered.
+        self.changed_since.clear();
+        self.asked_in.clear();
+        // What the server didn't hear about may still be unread.
+        std::mem::take(&mut self.viewed).into_keys().for_each(|session| self.tell_session(&session));
+        std::mem::take(&mut self.looked_up).into_keys().for_each(|session| self.refresh(&session));
+        // Whatever waited may be gone, and what couldn't be read before can be read now.
+        let waiting = self.requests.iter().map(place);
+        let mut places: HashSet<(String, String)> = waiting.chain(self.unread.iter().cloned()).collect();
+        let mut roots = HashSet::new();
+        for talk in self.talks.values_mut() {
+            places.insert((GLOBAL.to_owned(), talk.directory.clone()));
+            let exists = self.sessions.get(&talk.id).is_some();
+            talk.listen(exists);
+            if exists {
+                places.insert((talk.id.clone(), String::new()));
+                roots.insert(self.family.root(&talk.id).unwrap_or(&talk.id).to_owned());
+            }
+        }
+        let existing: Vec<String> = self.talks.keys().filter(|id| self.sessions.get(id).is_some()).cloned().collect();
+        existing.iter().for_each(|id| self.reload(id));
+        places.into_iter().for_each(|(session, directory)| self.read_requests(session, directory));
+        roots.into_iter().for_each(|root| self.read_threads(root));
+        self.sort_out(None);
+    }
+
+    fn read_list(&mut self, list: List) {
+        if self.lists.leave(list) {
+            self.read(match list {
+                List::Projects => Read::Projects,
+                List::Conversations => Read::Sessions { epoch: self.sessions.now() },
+                List::Running => Read::Active { epoch: self.runs.now() },
+            });
+        }
+    }
+
+    /// Whether the server still owes an answer, or gave none.
+    pub(crate) fn outstanding(&self) -> bool {
+        !self.offline
+            && (!self.unlisted.is_empty()
+                || !self.unread.is_empty()
+                || !self.looked_up.is_empty()
+                || !self.threads_asked.is_empty()
+                || self.talks.values().any(|talk| talk.load_problem.is_some() || talk.wonders(&self.runs)))
+    }
+
+    /// Asks again for what the server didn't answer, unless the question is still on its way. A lost connection asks for
+    /// everything when it's back.
+    pub(crate) fn ask_again(&mut self) {
+        if self.offline {
+            return;
+        }
+        let mut lists: HashSet<List> = self.unlisted.keys().copied().collect();
+        if self.talks.values().any(|talk| talk.wonders(&self.runs)) {
+            lists.insert(List::Running);
+        }
+        lists.retain(|list| !self.lists.flying(list));
+        lists.into_iter().for_each(|list| self.read_list(list));
+        let unread: Vec<_> = self.unread.difference(&self.asking).cloned().collect();
+        unread.into_iter().for_each(|(session, directory)| self.read_requests(session, directory));
+        let unloaded = self.talks.values().filter(|talk| talk.load_problem.is_some() && !self.pages.flying(&talk.id));
+        let unloaded: Vec<String> = unloaded.map(|talk| talk.id.clone()).collect();
+        unloaded.iter().for_each(|session| self.reload(session));
+        // The client doesn't say when it couldn't find out.
+        let late = |asked: &Instant| asked.elapsed() >= LOOKUP;
+        let sessions: Vec<String> = self.looked_up.extract_if(|_, asked| late(asked)).map(|(id, _)| id).collect();
+        sessions.into_iter().for_each(|session| self.refresh(&session));
+        let roots: Vec<String> = self.threads_asked.extract_if(|_, asked| late(asked)).map(|(id, _)| id).collect();
+        self.threads_late.extend(roots.iter().cloned());
+        roots.into_iter().for_each(|root| self.read_threads(root));
+    }
+
+    fn set_alarm(&mut self) {
+        if !self.alarm_set {
+            self.alarm_set = true;
+            let (ring, waker) = (self.alarm.0.clone(), self.link().waker.clone());
+            let rung = Box::pin(async move {
+                // Nobody listens any more once the window is closed.
+                if ring.send(()).is_ok() {
+                    waker();
+                }
+            });
+            spawn_boxed_after("ask-again", ASK_AGAIN, rung).expect("no timer thread");
+        }
+    }
+
+    fn read_requests(&mut self, session: String, directory: String) {
+        let epoch = self.requests.next_read();
+        self.asking.insert((session.clone(), directory.clone()));
+        if session == GLOBAL {
+            self.asked_in.insert(directory.clone());
+        }
+        self.read(Read::Pending { session, directory: Some(directory), epoch });
+    }
+
+    pub(crate) fn read_threads(&mut self, root: String) {
+        self.read(Read::Children(root.clone()));
+        self.threads_asked.insert(root, Instant::now());
+    }
+
+    /// Reads the messages of `session` again, if it is open.
+    fn reload(&mut self, session: &str) {
+        if self.talks.contains_key(session) && self.pages.leave(session.to_owned()) {
+            self.read(Read::Session(session.to_owned()));
+        }
+    }
+
+    /// Asks what `session` looks like now. One question at a time, so that no older answer lands after a newer one.
+    fn refresh(&mut self, session: &str) {
+        if self.looked_up.contains_key(session) {
+            self.changed_since.insert(session.to_owned());
+        } else {
+            self.looked_up.insert(session.to_owned(), Instant::now());
+            self.read(Read::Lookup(session.to_owned()));
+        }
+    }
+
+    /// The server answered what `session` looks like.
+    fn refreshed(&mut self, session: &str) {
+        self.looked_up.remove(session);
+        if self.changed_since.remove(session) {
+            self.refresh(session);
+        }
+    }
+
+    /// Asks about sessions until it's known which conversation everything that runs or waits belongs to. `asker` is a
+    /// session a request just came from.
+    fn sort_out(&mut self, asker: Option<&str>) {
+        if self.link.is_none() {
+            return;
+        }
+        // A tool of a running agent can ask something that OpenCode ties to its directory only.
+        let directories =
+            self.runs.iter().filter_map(|session| self.sessions.get(session)).map(|info| &*info.directory);
+        let new: HashSet<String> =
+            directories.filter(|directory| !self.asked_in.contains(*directory)).map(str::to_owned).collect();
+        new.into_iter().for_each(|directory| self.read_requests(GLOBAL.to_owned(), directory));
+        let waiting = self.requests.iter().map(Pending::session).filter(|s| *s != GLOBAL);
+        let sessions = self.runs.iter().chain(asker).chain(waiting);
+        let unknown: HashSet<String> = sessions.filter_map(|s| self.family.unknown(s)).map(str::to_owned).collect();
+        for session in unknown {
+            if !self.looked_up.contains_key(&session) {
+                self.refresh(&session);
+            }
+        }
+    }
+
+    // What the server says
+
+    /// Takes in one thing that the server said.
+    pub(crate) fn take(&mut self, message: Incoming) {
+        match message {
+            Incoming::Messages { session, messages } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.messages(messages);
+                    self.touch(&session);
+                }
+                self.page_landed(&session);
+            }
+            Incoming::Delta(ref d) => self.stream(&d.session_id.clone(), &d.assistant_message_id.clone(), message),
+            Incoming::StepStreamed(ref s) => {
+                self.stream(&s.session_id.clone(), &s.assistant_message_id.clone(), message);
+            }
+            Incoming::PartLifecycle(ref p) => {
+                self.stream(&p.session_id.clone(), &p.assistant_message_id.clone(), message);
+            }
+            Incoming::ToolProgress { ref session_id, ref assistant_message_id, .. } => {
+                self.stream(&session_id.clone(), &assistant_message_id.clone(), message);
+            }
+            Incoming::ToolEvent(ref e) => self.stream(&e.session_id.clone(), &e.assistant_message_id.clone(), message),
+            Incoming::Event { ty, data } => self.take_event(&ty, &data),
+            Incoming::Pending { session, directory, epoch, permissions, forms } => {
+                self.take_requests(session, directory.expect("asked for with one"), epoch, permissions, forms);
+            }
+            Incoming::RequestReplied(id) => self.answered(&id),
+            Incoming::Active { ids, epoch } => {
+                self.runs.listed(&ids, epoch);
+                self.listed(List::Running);
+                self.talks.values_mut().for_each(|talk| talk.runs_listed(epoch));
+                // What waits for the person is still running.
+                ids.into_iter().for_each(|session| self.read_requests(session, String::new()));
+                self.sort_out(None);
+                self.settle_waits();
+            }
+            Incoming::ActiveFailed(e) => self.not_listed(List::Running, &e),
+            Incoming::Projects(projects) => {
+                self.listed(List::Projects);
+                self.news.push(Update::Projects(projects.iter().filter_map(translate::project).collect()));
+            }
+            Incoming::Sessions { sessions, epoch } => {
+                sessions.iter().for_each(|info| self.family.learn(&info.id, info.parent.as_deref()));
+                let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
+                let missing = self.sessions.listed(sessions, epoch);
+                named.iter().for_each(|session| self.tell_session(session));
+                // This may ask for the next list, which must count as newer than this one.
+                self.listed(List::Conversations);
+                missing.iter().for_each(|session| self.refresh(session));
+                self.news.push(Update::AllSessions);
+                self.sort_out(None);
+            }
+            Incoming::Children { parent, sessions } => {
+                self.threads_asked.remove(&parent);
+                self.threads_late.remove(&parent);
+                let named: HashSet<String> = sessions.iter().map(|info| info.id.to_string()).collect();
+                sessions.into_iter().for_each(|info| self.take_info(info));
+                // It was deleted while no events came in, or started after the question.
+                let known = self.sessions.iter().filter(|info| info.parent.as_deref() == Some(&*parent));
+                let missing: Vec<String> =
+                    known.map(|info| info.id.to_string()).filter(|id| !named.contains(id)).collect();
+                missing.iter().for_each(|session| self.refresh(session));
+            }
+            Incoming::Info(info) => {
+                let session = info.id.to_string();
+                let found = self.sessions.get(&session).is_none() && self.talks.contains_key(&session);
+                self.take_info(info);
+                self.refreshed(&session);
+                if found {
+                    // Its creation was reported as failed, but the server has it.
+                    self.reload(&session);
+                }
+            }
+            Incoming::LookupMissing(id) => {
+                self.gone(&id);
+                if self.family.unknown(&id) == Some(&id) {
+                    self.family.learn(&id, None);
+                }
+                self.refreshed(&id);
+                self.sort_out(None);
+            }
+            Incoming::Created(info, prompt) => {
+                let session = info.id.to_string();
+                self.take_info(info);
+                if let Some(id) = prompt {
+                    self.sent(session, id);
+                }
+            }
+            Incoming::PromptAccepted { session, id } => self.sent(session, id),
+            Incoming::SendFailed { session, id, error } => {
+                // One that was deleted has let go of its messages.
+                if let Some(text) = self.talks.get_mut(&session).and_then(|talk| talk.give_back(&id)) {
+                    self.touch(&session);
+                    let sure = error.failed_for_sure();
+                    let why = if sure { Refusal::Failed(plain(&error)) } else { Refusal::Unsure(plain(&error)) };
+                    self.news.push(Update::NotSent { session: session.clone(), message: id, text, why });
+                }
+                // The answer may have been lost rather than the message: see what the server has.
+                self.refresh(&session);
+                if self.sessions.get(&session).is_some() {
+                    self.reload(&session);
+                }
+            }
+            Incoming::Opened | Incoming::Reconnected => {
+                self.offline = false;
+                self.news.push(Update::Connected);
+                self.catch_up();
+            }
+            Incoming::StreamDown(e) | Incoming::Unanswered(e) => {
+                self.talks.values_mut().for_each(Talk::gap);
+                self.offline = true;
+                self.news.push(Update::Offline(format!("Not connected to {}: {}", address(&self.server), plain(&e))));
+            }
+            Incoming::Failed(e) => self.failed(&e),
+            // Parts of OpenCode this app doesn't show.
+            _ => {}
+        }
+    }
+
+    fn sent(&mut self, session: String, message: String) {
+        if self.talks.get_mut(&session).is_some_and(|talk| talk.sent(&message, &mut self.runs)) {
+            self.news.push(Update::Sent { session, message });
+        }
+    }
+
+    fn stream(&mut self, session: &str, reply: &str, message: Incoming) {
+        let Some(talk) = self.talks.get_mut(session) else { return };
+        let again = talk.stream(message, now());
+        if let Touched::Some(messages) =
+            self.touched.entry(session.to_owned()).or_insert_with(|| Touched::Some(HashSet::new()))
+        {
+            messages.insert(reply.to_owned());
+        }
+        if again {
+            self.reload(session);
+        }
+    }
+
+    fn take_requests(
+        &mut self,
+        session: String,
+        directory: String,
+        epoch: u64,
+        permissions: Result<Vec<Pending>, WireError>,
+        forms: Result<Vec<Pending>, WireError>,
+    ) {
+        let mut failed = None;
+        for (list, forms) in [(permissions, false), (forms, true)] {
+            let list = match list {
+                Ok(list) => list,
+                // Its requests went with it.
+                Err(e) if e.is_session_not_found() => Vec::new(),
+                Err(e) => {
+                    failed = Some(e);
+                    continue;
+                }
+            };
+            self.requests.listed(&session, Some(&directory), forms, epoch, list);
+        }
+        let place = (session, directory);
+        self.asking.remove(&place);
+        self.settle_waits();
+        if let Some(error) = failed {
+            self.unread.insert(place);
+            self.read_problem = Some(format!("An approval or a question may be missing here: {}", plain(&error)));
+        } else {
+            self.unread.remove(&place);
+            if self.unread.is_empty() {
+                self.read_problem = None;
+            }
+        }
+    }
+
+    fn settle_waits(&mut self) {
+        self.waits_known |= self.asking.is_empty() && self.read.contains(&List::Running);
+    }
+
+    fn listed(&mut self, list: List) {
+        self.read.insert(list);
+        self.unlisted.remove(&list);
+        self.list_landed(list);
+    }
+
+    fn list_landed(&mut self, list: List) {
+        if self.lists.land(&list) {
+            self.read_list(list);
+        }
+    }
+
+    fn page_landed(&mut self, session: &str) {
+        if self.pages.land(&session.to_owned()) {
+            self.reload(session);
+        }
+    }
+
+    fn not_listed(&mut self, list: List, error: &WireError) {
+        let what = match list {
+            List::Projects => "The projects didn't load",
+            List::Conversations => "The conversations didn't load",
+            List::Running => "What runs and what waits for you may be out of date",
+        };
+        self.unlisted.insert(list, format!("{what}: {}", plain(error)));
+        self.list_landed(list);
+    }
+
+    /// The server refused something, or didn't answer.
+    fn failed(&mut self, error: &WireError) {
+        let path = error.path.split('?').next().expect("a split has a first part");
+        if error.method == "GET" {
+            let list = match path {
+                "/api/project" => Some(List::Projects),
+                "/api/session" => Some(List::Conversations),
+                _ => None,
+            };
+            if let Some(list) = list {
+                return self.not_listed(list, error);
+            }
+            let session = path.strip_prefix("/api/session/").and_then(|rest| rest.strip_suffix("/message"));
+            if let Some(session) = session {
+                if let Some(talk) = self.talks.get_mut(session) {
+                    let why = format!("The messages didn't load: {}", plain(error));
+                    talk.load_problem = Some(why.clone());
+                    self.told.failed.insert(session.to_owned());
+                    self.news.push(Update::MessagesFailed { session: session.to_owned(), why });
+                }
+                self.page_landed(session);
+                if error.is_session_not_found() {
+                    self.refresh(session);
+                }
+                return;
+            }
+        }
+        if let Some(request) = self.requests.failed(&error.path) {
+            self.news.push(Update::Answering { request: request.id().to_owned(), sent: false });
+            // It may have been answered elsewhere in the meantime.
+            let (session, directory) = place(&request);
+            self.read_requests(session, directory);
+        }
+        self.news.push(Update::Problem(plain(error)));
+    }
+
+    pub(crate) fn take_event(&mut self, ty: &str, data: &Value) {
+        if let Some(events) = &mut self.events {
+            events.push((ty.to_owned(), data.clone()));
+        }
+        match ty {
+            "permission.asked" => self.asked(parse_permission(data)),
+            "form.created" => self.asked(parse_form(data)),
+            "permission.replied" => self.answered(data["requestID"].as_str().unwrap_or_default()),
+            "form.replied" | "form.cancelled" => self.answered(data["id"].as_str().unwrap_or_default()),
+            // A server that just started answers with empty lists first, then says so when they fill up.
+            "agent.updated" | "config.updated" | "integration.updated" | "model.updated" | "provider.updated" => {
+                self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
+            }
+            "project.updated" => self.read_list(List::Projects),
+            display::CHANGED => {
+                let session = data["session"].as_str().unwrap_or_default().to_owned();
+                self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });
+            }
+            "plugin.updated" => self.news.push(Update::PluginsChanged),
+            _ => {
+                if let Some(session) = data["sessionID"].as_str() {
+                    self.take_session_event(session, ty, data);
+                }
+            }
+        }
+    }
+
+    fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
+        match ty {
+            // A message reached the session. It may have been written in another app.
+            "session.inbox.delivered" => self.reload(session),
+            "session.execution.started" => {
+                self.runs.changed(session, true);
+                self.sort_out(None);
+            }
+            // The server is going away. It says what still runs when it's back.
+            "session.execution.interrupted" if data["reason"] == "shutdown" => {}
+            "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+                self.runs.changed(session, false);
+                self.refresh(session);
+                // The server drops the approvals of a run that was stopped without an event for each.
+                if self.requests.iter().any(|r| r.session() == session) {
+                    self.read_requests(session.to_owned(), String::new());
+                }
+            }
+            "session.created"
+            | "session.forked"
+            | "session.renamed"
+            | "session.archived"
+            | "session.unarchived"
+            | "session.viewed"
+            | "session.moved"
+            | "session.agent.selected"
+            | "session.model.selected" => self.refresh(session),
+            "session.deleted" => {
+                self.gone(session);
+                if self.looked_up.contains_key(session) {
+                    self.changed_since.insert(session.to_owned());
+                }
+            }
+            _ => {}
+        }
+        if let Some(talk) = self.talks.get_mut(session) {
+            let again = talk.event(ty, data, now());
+            self.touch(session);
+            if again {
+                self.reload(session);
+            }
+        }
+    }
+
+    /// The server has no `session` any more, or never had.
+    fn gone(&mut self, session: &str) {
+        let known = self.sessions.get(session).is_some();
+        self.sessions.left(session);
+        if known {
+            if self.requests.iter().any(|r| r.session() == session) {
+                self.read_requests(session.to_owned(), String::new());
+            }
+            self.talks.remove(session);
+            self.told.talks.remove(session);
+            self.told.failed.remove(session);
+            self.touched.remove(session);
+        }
+        self.news.push(Update::Gone(session.to_owned()));
+    }
+
+    fn asked(&mut self, request: Option<Pending>) {
+        let Some(request) = request else {
+            let words = "An agent asked for something this app doesn't understand. Answer it in OpenCode.";
+            return self.news.push(Update::Problem(words.into()));
+        };
+        let session = request.session().to_owned();
+        self.requests.arrived(request);
+        if session != GLOBAL {
+            self.sort_out(Some(&session));
+        }
+    }
+
+    fn answered(&mut self, id: &str) {
+        self.requests.answered(id);
+    }
+
+    pub(crate) fn take_info(&mut self, info: SessionInfo) {
+        let id = info.id.to_string();
+        self.family.learn(&id, info.parent.as_deref());
+        self.sessions.arrived(info);
+        self.tell_session(&id);
+        self.sort_out(None);
+    }
+
+    // What is news
+
+    fn tell_session(&mut self, session: &str) {
+        if let Some(info) = self.sessions.get(session) {
+            let viewed = self.viewed.get(session).copied();
+            self.news.push(Update::Session(Box::new(translate::session(info, viewed))));
+        }
+    }
+
+    fn touch(&mut self, session: &str) {
+        self.touched.insert(session.to_owned(), Touched::All);
+    }
+
+    /// Adds to the news what changed since the last time, for all that isn't told where it happens.
+    fn tell(&mut self) {
+        for (session, touched) in std::mem::take(&mut self.touched) {
+            self.tell_messages(session, &touched);
+        }
+        let works: HashSet<String> = self.runs.iter().map(str::to_owned).collect();
+        let expected = self.talks.values().filter(|talk| talk.busy(&self.runs)).map(|talk| talk.id.clone());
+        let works: HashSet<String> = works.into_iter().chain(expected).collect();
+        let changed: Vec<String> = works.symmetric_difference(&self.told.works).cloned().collect();
+        self.news.extend(changed.into_iter().map(|session| Update::Works { works: works.contains(&session), session }));
+        self.told.works = works;
+
+        let requests: Vec<String> = self.requests.iter().map(|request| request.id().to_owned()).collect();
+        let answered = self.told.requests.iter().filter(|id| !requests.contains(id)).cloned();
+        self.news.extend(answered.map(Update::Answered));
+        let new = self.requests.iter().filter(|request| !self.told.requests.iter().any(|id| id == request.id()));
+        self.news.extend(new.map(|request| Update::Asked(translate::request(request))));
+        self.told.requests = requests;
+
+        let late = self.threads_late.iter().map(|root| (root.clone(), ThreadsNote::Late));
+        let loading = self.threads_asked.keys().map(|root| (root.clone(), ThreadsNote::Loading));
+        // One that is late is on its way again, and stays late until it arrives.
+        let threads: HashMap<String, ThreadsNote> = loading.chain(late).collect();
+        let settled = self.told.threads.keys().filter(|root| !threads.contains_key(*root));
+        self.news.extend(settled.map(|root| Update::Threads { session: root.clone(), note: None }));
+        let new = threads.iter().filter(|(root, note)| self.told.threads.get(*root) != Some(note));
+        self.news.extend(new.map(|(root, note)| Update::Threads { session: root.clone(), note: Some(*note) }));
+        self.told.threads = threads;
+
+        let mut unlisted: Vec<_> = self.unlisted.iter().collect();
+        unlisted.sort_unstable();
+        let trouble: Vec<String> =
+            self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
+        if trouble != self.told.trouble {
+            self.told.trouble = trouble.clone();
+            self.news.push(Update::Trouble(trouble));
+        }
+        let waits = if self.offline || self.unlisted.contains_key(&List::Running) || !self.unread.is_empty() {
+            Waits::Unsure
+        } else if self.waits_known {
+            Waits::Known
+        } else {
+            Waits::Unknown
+        };
+        if waits != self.told.waits {
+            self.told.waits = waits;
+            self.news.push(Update::Waits(waits));
+        }
+    }
+
+    fn tell_messages(&mut self, session: String, touched: &Touched) {
+        let Some(talk) = self.talks.get(&session).filter(|talk| talk.loaded) else { return };
+        let Some(told) = self.told.talks.get_mut(&session) else {
+            return self.tell_all_messages(session);
+        };
+        // They load again. The window has to hear it, also when they are the same as before.
+        if talk.load_problem.is_none() && self.told.failed.contains(&session) {
+            return self.tell_all_messages(session);
+        }
+        let ids =
+            |messages: &[theirs::Message]| -> Vec<String> { messages.iter().map(|m| m.id().to_owned()).collect() };
+        let now = ids(&talk.talk.messages);
+        told.retain(|message| {
+            let kept = now.iter().any(|id| id == message.id());
+            if !kept {
+                let (session, message) = (session.clone(), message.id().to_owned());
+                self.news.push(Update::MessageGone { session, message });
+            }
+            kept
+        });
+        if told.iter().zip(&now).any(|(told, now)| told.id() != now) {
+            // Something came in between.
+            return self.tell_all_messages(session);
+        }
+        for (at, message) in talk.talk.messages.iter().enumerate() {
+            let same = at < told.len() && matches!(touched, Touched::Some(ids) if !ids.contains(message.id()));
+            if same {
+                continue;
+            }
+            let message = translate::message(message);
+            match told.get_mut(at) {
+                Some(before) => {
+                    self.news.extend(difference(&session, before, &message));
+                    *before = message;
+                }
+                None => {
+                    let whole = Box::new(message.clone());
+                    self.news.push(Update::Message { session: session.clone(), message: whole });
+                    told.push(message);
+                }
+            }
+        }
+    }
+
+    fn tell_all_messages(&mut self, session: String) {
+        let messages: Vec<Message> = self.talks[&session].talk.messages.iter().map(translate::message).collect();
+        self.told.failed.remove(&session);
+        self.told.talks.insert(session.clone(), messages.clone());
+        let older = messages.len() >= PAGE;
+        self.news.push(Update::Messages { session, messages, older });
+    }
+}
+
+/// The smallest updates that make `now` out of `before`.
+fn difference(session: &str, before: &Message, now: &Message) -> Vec<Update> {
+    if before == now {
+        return Vec::new();
+    }
+    let whole = || vec![Update::Message { session: session.to_owned(), message: Box::new(now.clone()) }];
+    let (Message::Reply(old), Message::Reply(new)) = (before, now) else { return whole() };
+    let apart_from_parts = types::Reply { parts: old.parts.clone(), ..(**new).clone() };
+    if apart_from_parts != **old || new.parts.len() < old.parts.len() {
+        return whole();
+    }
+    let (session, message) = (|| session.to_owned(), || new.id.clone());
+    let changed = new.parts.iter().enumerate().filter(|(at, part)| old.parts.get(*at) != Some(*part));
+    let updates = changed.map(|(at, part)| match grown(old.parts.get(at), part) {
+        Some(text) => Update::Text { session: session(), message: message(), part: at, text: text.to_owned() },
+        None => Update::Part { session: session(), message: message(), part: at, content: Box::new(part.clone()) },
+    });
+    updates.collect()
+}
+
+/// What was added to a text, when nothing else changed about it.
+fn grown<'a>(old: Option<&Part>, new: &'a Part) -> Option<&'a str> {
+    match (old?, new) {
+        (Part::Text { text: old }, Part::Text { text: new }) => new.strip_prefix(old.as_str()),
+        (
+            Part::Reasoning { text: old, started: before, completed: open },
+            Part::Reasoning { text: new, started, completed },
+        ) if before == started && open == completed => new.strip_prefix(old.as_str()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

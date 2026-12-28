@@ -1,0 +1,142 @@
+{
+  "about": "What belongs to the messages of a session: its reactions, replies, bookmarks, reminders, edits and forwards. The task that the session does, a forward to it and a post to it aren't among them.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records?session=ses_lighthouse",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "revision": 13,
+      "records": [
+        {
+          "id": "reaction_1",
+          "revision": 7,
+          "made": {
+            "by": "user",
+            "at": 1798468551000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468551000
+          },
+          "kind": "reaction",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "emoji": "👍"
+          }
+        },
+        {
+          "id": "reply_1",
+          "revision": 8,
+          "made": {
+            "by": "user",
+            "at": 1798468552000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468552000
+          },
+          "kind": "reply",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "message": "msg_answer"
+          }
+        },
+        {
+          "id": "bookmark_1",
+          "revision": 9,
+          "made": {
+            "by": "user",
+            "at": 1798468553000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468553000
+          },
+          "kind": "bookmark",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "note": "The first room"
+          }
+        },
+        {
+          "id": "reminder_1",
+          "revision": 10,
+          "made": {
+            "by": "user",
+            "at": 1798468554000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468554000
+          },
+          "kind": "reminder",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "at": 1798555000000,
+            "note": "Look at the harbor",
+            "done": false
+          }
+        },
+        {
+          "id": "edit_1",
+          "revision": 11,
+          "made": {
+            "by": "user",
+            "at": 1798468555000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468555000
+          },
+          "kind": "edit",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "text": "The guide is on the display. The harbor is next."
+          }
+        },
+        {
+          "id": "forward_1",
+          "revision": 12,
+          "made": {
+            "by": "user",
+            "at": 1798468556000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468556000
+          },
+          "kind": "forward",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "text": "The guide is on the display.",
+            "to": "ses_first_room",
+            "note": "This is what I meant"
+          }
+        }
+      ]
+    }
+  }
+}

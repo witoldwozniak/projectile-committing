@@ -1,0 +1,40 @@
+{
+  "about": "Records of one kind and one project. Issues and tasks come in the order of their position.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records?kind=issue&project=project_1",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "revision": 13,
+      "records": [
+        {
+          "id": "issue_1",
+          "revision": 2,
+          "made": {
+            "by": "user",
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468546000
+          },
+          "kind": "issue",
+          "fields": {
+            "project": "project_1",
+            "title": "Light the second room",
+            "description": "It has no lamp yet.",
+            "size": "small",
+            "priority": "high",
+            "status": "open",
+            "position": 1.5
+          }
+        }
+      ]
+    }
+  }
+}

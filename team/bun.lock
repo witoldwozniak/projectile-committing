@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "command-center-team",
+      "name": "projectile-committing-team",
       "dependencies": {
         "@opencode/cli-linux-x64": "2.6.7",
       },

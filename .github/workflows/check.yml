@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The Rust version comes from rust-toolchain.toml: rustup installs it on first use.
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       # Compiling OpenCode and Rune takes most of the time, and they only change with Cargo.lock.
       - uses: actions/cache@v6
         with:
@@ -30,10 +30,55 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --features opencode/live --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # Every scene can be drawn, also without a graphics card.
+      - run: cargo run --package gallery --locked -- --all target/scenes
+
+  # The phone runs the app in its browser, so everything that draws, the types and the adapter have to build for one.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: browser-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: browser-
+      # All but the window, the gallery, and programs that run beside the window.
+      - run: >
+          cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery
+          --locked -- -D warnings
+
+  # A real OpenCode server with the stand-in model. It waits for the job above, to start from what that has built.
+  live:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: check-${{ runner.os }}-
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+        working-directory: team
+      - run: cargo test --package opencode --features live --test live --locked
 
   team:
     runs-on: ubuntu-latest

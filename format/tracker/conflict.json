@@ -1,0 +1,53 @@
+{
+  "about": "Someone else changed the record since. Nothing is saved, and the record comes as it is.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/records/issue_1",
+    "headers": {
+      "authorization": "Bearer window-token",
+      "content-type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "kind": "issue",
+      "fields": {
+        "project": "project_1",
+        "title": "Light all rooms",
+        "description": "It has no lamp yet.",
+        "size": "small",
+        "priority": "high",
+        "status": "open",
+        "position": 1.5
+      }
+    }
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "conflict",
+      "message": "issue_1 was changed since.",
+      "record": {
+        "id": "issue_1",
+        "revision": 15,
+        "made": {
+          "by": "user",
+          "at": 1798468546000
+        },
+        "changed": {
+          "by": "user",
+          "at": 1798468547000
+        },
+        "kind": "issue",
+        "fields": {
+          "project": "project_1",
+          "title": "Light the second room",
+          "description": "It has no lamp yet.",
+          "size": "small",
+          "priority": "high",
+          "status": "done",
+          "position": 1.5
+        }
+      }
+    }
+  }
+}

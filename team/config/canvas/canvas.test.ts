@@ -108,7 +108,7 @@ describe("files", () => {
 	let base: string
 	let project: string
 	beforeAll(() => {
-		base = realpathSync(mkdtempSync(join(tmpdir(), "command-center-canvas-")))
+		base = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-canvas-")))
 		project = join(base, "project")
 		mkdirSync(join(project, "docs"), { recursive: true })
 		writeFileSync(join(project, "docs/plan.md"), "plan")

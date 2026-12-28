@@ -1,0 +1,40 @@
+{
+  "about": "The next one goes to the right of it.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse",
+        "file": "docs/rooms.md"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "revision": 2,
+        "next": 4,
+        "root": {
+          "kind": "split",
+          "id": "3",
+          "along": "row",
+          "ratio": 0.5,
+          "first": {
+            "kind": "pane",
+            "id": "1",
+            "shown": 1,
+            "file": "docs/guide.md"
+          },
+          "second": {
+            "kind": "pane",
+            "id": "2",
+            "shown": 2,
+            "file": "docs/rooms.md"
+          }
+        }
+      }
+    }
+  }
+}

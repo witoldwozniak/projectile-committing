@@ -1,0 +1,11 @@
+{
+  "about": "The file tracker.json, which says where the tracker is and how to sign in.",
+  "file": {
+    "url": "http://127.0.0.1:4098",
+    "tokens": {
+      "window": "window-token",
+      "agents": "agents-token",
+      "delivery": "delivery-token"
+    }
+  }
+}

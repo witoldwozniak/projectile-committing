@@ -1,0 +1,25 @@
+{
+  "about": "A body that isn't in the format.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/records/issue_1",
+    "headers": {
+      "authorization": "Bearer window-token",
+      "content-type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "kind": "issue",
+      "fields": {
+        "title": "Half an issue"
+      }
+    }
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "error": "invalid",
+      "message": "An issue needs a project."
+    }
+  }
+}

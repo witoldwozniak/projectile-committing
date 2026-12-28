@@ -1,0 +1,14 @@
+[package]
+name = "display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+host.workspace = true
+look.workspace = true
+rune.workspace = true
+rune-core.workspace = true
+types.workspace = true
+serde_json.workspace = true

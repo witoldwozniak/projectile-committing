@@ -1,0 +1,14 @@
+{
+  "about": "Whether the tracker runs, and which version of the format it speaks. The only call without a sign-in.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/health"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "program": "projectile-committing-tracker",
+      "format": 1
+    }
+  }
+}

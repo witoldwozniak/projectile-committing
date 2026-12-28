@@ -1,7 +1,7 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -40,18 +40,18 @@ let script: string
 const started: Bun.Subprocess[] = []
 
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "command-center-start-"))
+	home = mkdtempSync(join(tmpdir(), "projectile-committing-start-"))
 	script = join(import.meta.dir, "start.ts")
 	port = 20_000 + Math.floor(Math.random() * 20_000)
 	mkdirSync(join(home, "bin"))
-	mkdirSync(join(home, ".local/share/command-center-team/project"), { recursive: true })
+	mkdirSync(join(home, ".local/share/projectile-committing/project"), { recursive: true })
 	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
 	program("gh", "exit 0")
 	program("pass-cli", "echo ghp_test")
 	program("notify-send", `printf '%s\\n' "$*" >> "$HOME/notices"`)
 	// A window: it writes down how it was opened, and stays until the test closes it.
 	program(
-		"command-center",
+		"projectile-committing",
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
 		echo "$*" >> "$HOME/windows"
@@ -82,8 +82,8 @@ function start(...given: (string | Record<string, string>)[]) {
 		env: {
 			PATH: `${join(home, "bin")}:${process.env.PATH}`,
 			HOME: home,
-			COMMAND_CENTER_PORT: String(port),
-			COMMAND_CENTER_QUIET_MS: "1500",
+			PROJECTILE_COMMITTING_PORT: String(port),
+			PROJECTILE_COMMITTING_QUIET_MS: "1500",
 			OPENCODE_DISABLE_MODELS_FETCH: "1",
 			OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
 			...extra,
@@ -100,7 +100,7 @@ function start(...given: (string | Record<string, string>)[]) {
 
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
 const windows = () => written("windows").split("\n").filter(Boolean)
-const project = () => join(home, ".local/share/command-center-team/project")
+const project = () => join(home, ".local/share/projectile-committing/project")
 const serverRuns = () =>
 	fetch(`http://127.0.0.1:${port}`).then(
 		() => true,
@@ -156,6 +156,15 @@ test("from the app menu: later starts open windows of the same team, which ends 
 	expect(written("problems")).toBe("")
 })
 
+test("the first start under the new name takes the old folder along", async () => {
+	renameSync(join(home, ".local/share/projectile-committing"), join(home, ".local/share/command-center-team"))
+	writeFileSync(join(home, ".local/share/command-center-team/kept"), "")
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(windows()).toEqual([project()])
+	expect(existsSync(join(home, ".local/share/projectile-committing/kept"))).toBe(true)
+})
+
 test("a team without a window stays until the commands that its agents left running are done", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -182,7 +191,7 @@ test("a command that a stop cut off doesn't keep the next team running", async (
 })
 
 test("closing one of two windows doesn't end the team", async () => {
-	program("command-center", `echo "$*" >> "$HOME/windows"; [ "$1" = --new ] && exit; while [ ! -e "$HOME/close" ]; do sleep 0.05; done`)
+	program("projectile-committing", `echo "$*" >> "$HOME/windows"; [ "$1" = --new ] && exit; while [ ! -e "$HOME/close" ]; do sleep 0.05; done`)
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
 	await start("--desktop", "--new").exited
@@ -192,7 +201,7 @@ test("closing one of two windows doesn't end the team", async () => {
 })
 
 test("a team that got a new window in time stays", async () => {
-	program("command-center", `echo "$*" >> "$HOME/windows"; [ "$1" = --new ] || exit 0; exec sleep 60`)
+	program("projectile-committing", `echo "$*" >> "$HOME/windows"; [ "$1" = --new ] || exit 0; exec sleep 60`)
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
 	await start("--desktop", "--new").exited
@@ -202,7 +211,7 @@ test("a team that got a new window in time stays", async () => {
 })
 
 test("a window opens in front with the desktop's token", async () => {
-	program("command-center", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
 	start({ XDG_ACTIVATION_TOKEN: "first" }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await start({ XDG_ACTIVATION_TOKEN: "second" }, "--desktop").exited
@@ -222,7 +231,7 @@ test("a click while the team stops opens a window of the next team", async () =>
 })
 
 test("a server that dies is said in a window, and the team's windows close", async () => {
-	program("command-center", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exit; fi; echo $$ >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exit; fi; echo $$ >> "$HOME/windows"; exec sleep 60`)
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
 	const [server] = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && commandOf(pid).includes(`--port\0${port}\0`))
@@ -234,7 +243,7 @@ test("a server that dies is said in a window, and the team's windows close", asy
 
 test("a second click during the start opens a second window", async () => {
 	start("--desktop")
-	await until("the socket", () => existsSync(join(home, ".local/share/command-center-team/control.sock")))
+	await until("the socket", () => existsSync(join(home, ".local/share/projectile-committing/control.sock")))
 	expect(await start("--desktop").exited).toBe(0)
 	await until("both windows", () => windows().length === 2)
 })
@@ -248,14 +257,14 @@ test("a problem during a start from the app menu gets a window of its own", asyn
 })
 
 test("an error that nobody expected gets a window too", async () => {
-	mkdirSync(join(home, ".local/share/command-center-team/gitconfig"))
+	mkdirSync(join(home, ".local/share/projectile-committing/gitconfig"))
 	expect(await start("--desktop").exited).toBe(1)
 	expect(written("problems")).toContain("EISDIR")
 })
 
 test("a problem's window doesn't hold up the next start", async () => {
 	program("pass-cli", `[ -e "$HOME/problems" ] && echo ghp_test`)
-	program("command-center", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exec sleep 60; fi; echo "$*" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exec sleep 60; fi; echo "$*" >> "$HOME/windows"; exec sleep 60`)
 	const failed = start("--desktop")
 	await until("the problem", () => written("problems") !== "")
 	start("--desktop")
@@ -266,13 +275,13 @@ test("a problem's window doesn't hold up the next start", async () => {
 
 test("a problem that no window can show becomes a notification", async () => {
 	program("pass-cli", "exit 1")
-	program("command-center", "exit 101")
+	program("projectile-committing", "exit 101")
 	expect(await start("--desktop").exited).toBe(1)
 	expect(written("notices")).toContain("pass-cli login")
 })
 
 test("a missing window program becomes a notification", async () => {
-	rmSync(join(home, "bin/command-center"))
+	rmSync(join(home, "bin/projectile-committing"))
 	expect(await start("--desktop").exited).toBe(1)
 	expect(written("notices")).toContain("cargo install")
 })
@@ -311,7 +320,7 @@ test("a stop during the start doesn't wait for a server that never answers", asy
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	const silent = `require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`
 	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${silent}'\n`)
 	chmodSync(opencode, 0o755)

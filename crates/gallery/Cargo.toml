@@ -1,0 +1,18 @@
+[package]
+name = "gallery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+approvals.workspace = true
+conversation.workspace = true
+display.workspace = true
+host.workspace = true
+look.workspace = true
+projects.workspace = true
+rune.workspace = true
+rune-theme-opencode.workspace = true
+text-box.workspace = true
+types.workspace = true

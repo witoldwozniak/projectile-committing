@@ -1,0 +1,612 @@
+use opencode::testing::{
+    Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
+    refused, session,
+};
+use opencode_pickers::PickerHost;
+use serde_json::json;
+use session_view::dock::DockHost;
+
+use super::*;
+use crate::parts::projects::{going_on, working};
+
+const ROOT: &str = "ses_root";
+
+/// The window on a conversation that nothing was sent from, and what is asked of the server. The tests say what comes in.
+fn asking_in(directory: &str, start: bool) -> (App, Asked) {
+    let (agents, asked) = opencode::testing::opencode();
+    let conversation = Conversation::Open(ROOT.into());
+    let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
+    let mut app = App::new(Launch { agents, directory: directory.into(), conversation, start, kept });
+    app.attach(std::sync::Arc::new(|| {}));
+    app.focused = true;
+    asked.take(&app.agents);
+    (app, asked)
+}
+
+fn asking() -> (App, Asked) {
+    asking_in("/work", false)
+}
+
+fn app() -> App {
+    asking().0
+}
+
+fn listen(app: &mut App) {
+    app.listen(&mut Tx::default());
+}
+
+/// The server says `message`.
+fn hear(app: &mut App, message: Incoming) {
+    app.agents.hear(message);
+    listen(app);
+}
+
+/// The server describes a session.
+fn knows(app: &mut App, info: SessionInfo) {
+    app.agents.hear_info(info);
+    listen(app);
+}
+
+/// Makes the open conversation one that exists on the server.
+fn exists(app: &mut App) {
+    knows(app, session(ROOT, None, "/work", 1));
+}
+
+fn say(app: &mut App, text: &str) -> String {
+    app.writing_mut().edit = TextEdit::new(text);
+    app.post().expect("something to send")
+}
+
+fn event(app: &mut App, ty: &str, mut data: Value) {
+    data["sessionID"] = data.get("sessionID").cloned().unwrap_or(json!(ROOT));
+    app.agents.hear_event(ty, &data);
+    listen(app);
+}
+
+/// What the server has when the window opens on it.
+fn arrive(app: &mut App, sessions: Vec<SessionInfo>) {
+    app.agents.hear_lists(sessions);
+    listen(app);
+}
+
+// Requests
+
+#[test]
+fn a_click_right_after_an_approval_appeared_is_ignored() {
+    let mut app = app();
+    event(&mut app, "permission.asked", approval(ROOT));
+    app.poll(0.0, &mut Tx::default());
+    app.dock_reply_permission("per_ses_root", "once");
+    assert!(!app.store.answering("per_ses_root"));
+    app.approvals.state.grow_old();
+    app.dock_reply_permission("per_ses_root", "once");
+    assert!(app.store.answering("per_ses_root"));
+}
+
+#[test]
+fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
+    let mut app = app();
+    knows(&mut app, session("ses_other", None, "/work", 1));
+    event(&mut app, "permission.asked", approval("ses_other"));
+    app.open("ses_other", &mut Tx::default());
+    app.dock_reply_permission("per_ses_other", "once");
+    assert!(!app.store.answering("per_ses_other"));
+}
+
+#[test]
+fn a_question_nobody_can_answer_here_is_said() {
+    let mut app = app();
+    assert!(app.chat_trouble().is_empty());
+    event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": ROOT, "fields": []}));
+    assert_eq!(app.chat_trouble().len(), 1);
+    event(&mut app, "form.cancelled", json!({"id": "frm_1", "sessionID": ROOT}));
+    assert!(app.chat_trouble().is_empty());
+}
+
+#[test]
+fn a_threads_request_shows_in_it_and_in_what_started_it() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
+    knows(&mut app, session("ses_other", None, "/work", 4));
+    event(&mut app, "permission.asked", approval("ses_thread"));
+    let shows = |session: &str| !app.dock_pending(session).is_empty();
+    assert!(shows(ROOT) && shows("ses_thread"));
+    assert!(!shows("ses_sibling") && !shows("ses_other"));
+    assert_eq!(app.state("ses_thread"), State::Waits);
+    assert_eq!(app.state(ROOT), State::Idle, "its thread waits, not the conversation itself");
+    assert_eq!(app.whole_state(ROOT), State::Waits);
+}
+
+// Switching
+
+#[test]
+fn a_conversation_keeps_its_text_and_stays_current_while_another_is_open() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    knows(&mut app, session("ses_other", None, "/elsewhere", 2));
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    asked.take(&app.agents);
+    app.open("ses_other", &mut Tx::default());
+    assert_eq!(
+        asked.take(&app.agents),
+        [
+            "display ses_other read {}",
+            "page ses_other",
+            "requests in /elsewhere",
+            "requests ses_other",
+            "threads ses_other"
+        ]
+    );
+    assert_eq!(app.writing().edit.text, "");
+    let model = json!({"id": "m", "providerID": "p"});
+    let step = json!({"sessionID": ROOT, "assistantMessageID": "msg_2", "agent": "build", "model": model});
+    event(&mut app, "session.step.started", step);
+    app.open(ROOT, &mut Tx::default());
+    assert_eq!(app.writing().edit.text, "half a thought");
+    assert_eq!(app.store.talk(ROOT).unwrap().messages.len(), 1);
+    assert!(!asked.has(&app.agents, "page ses_root"), "it was kept current");
+}
+
+#[test]
+fn a_message_that_was_not_sent_goes_back_where_it_was_written() {
+    let mut app = app();
+    exists(&mut app);
+    let id = say(&mut app, "hello");
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    app.open("ses_other", &mut Tx::default());
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert_eq!(app.writing().edit.text, "");
+    assert!(app.chat_trouble().is_empty(), "{:?}", app.chat_trouble());
+    app.open(ROOT, &mut Tx::default());
+    assert_eq!(app.writing().edit.text, "hello");
+    assert_eq!(app.chat_trouble().len(), 1);
+}
+
+#[test]
+fn a_project_opens_as_it_was_left() {
+    let mut app = app();
+    arrive(
+        &mut app,
+        vec![session("ses_old", None, "/a", 1), session("ses_new", None, "/a", 2), session("ses_b", None, "/b", 3)],
+    );
+    let tx = &mut Tx::default();
+    app.open_project("/a", tx);
+    assert_eq!(app.here(), "ses_new", "the latest one at first");
+    app.open("ses_old", tx);
+    app.open_project("/b", tx);
+    assert_eq!(app.home(), "/b");
+    app.open_project("/a", tx);
+    assert_eq!(app.here(), "ses_old");
+}
+
+#[test]
+fn a_new_conversation_starts_in_the_projects_folder_and_is_reused_while_it_is_empty() {
+    let (mut app, asked) = asking();
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    let tx = &mut Tx::default();
+    app.open_new("/a".into(), tx);
+    let id = app.here().to_owned();
+    app.open("ses_a", tx);
+    app.open_new("/a".into(), tx);
+    assert_eq!(app.here(), id);
+    say(&mut app, "hello");
+    assert!(asked.has(&app.agents, &format!("start {id} in /a")));
+    app.open_new("/a".into(), tx);
+    assert_ne!(app.here(), id);
+}
+
+#[test]
+fn projects_keep_their_order_and_the_started_folder_is_among_them() {
+    let mut app = app();
+    let sessions = vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2)];
+    hear(&mut app, Incoming::Sessions { sessions: sessions.clone(), epoch: 0 });
+    assert!(app.store.projects.order().is_empty(), "the projects aren't known yet");
+    arrive(&mut app, sessions);
+    assert_eq!(app.store.projects.order(), ["/b", "/a", "/work"]);
+    event(&mut app, "session.execution.started", json!({"sessionID": "ses_a"}));
+    knows(&mut app, session("ses_a", None, "/a", 9));
+    assert_eq!(app.store.projects.order(), ["/b", "/a", "/work"]);
+    assert_eq!((working(&app, "/a"), working(&app, "/b")), (1, 0));
+}
+
+#[test]
+fn a_folder_inside_the_started_repository_is_not_a_project_of_its_own() {
+    let mut app = app();
+    let repository = json!({"id": "p", "canonical": "/", "vcs": "git", "time": {}});
+    hear(&mut app, Incoming::Projects(vec![parse_project(&repository).unwrap()]));
+    hear(&mut app, Incoming::Sessions { sessions: Vec::new(), epoch: 0 });
+    assert_eq!(app.store.projects.order(), ["/"]);
+}
+
+#[test]
+fn a_reply_is_new_until_it_was_on_screen() {
+    let (mut app, asked) = asking();
+    let mut done = session("ses_a", None, "/a", 1);
+    done.idle = opencode::testing::OptTimestamp::from_option(Some(5));
+    arrive(&mut app, vec![done]);
+    assert_eq!(app.state("ses_a"), State::NewReply);
+    app.open("ses_a", &mut Tx::default());
+    app.mark_viewed();
+    assert_eq!(app.state("ses_a"), State::NewReply, "its messages aren't here yet");
+    hear(&mut app, Incoming::Messages { session: "ses_a".into(), messages: Vec::new() });
+    asked.take(&app.agents);
+    app.mark_viewed();
+    app.mark_viewed();
+    assert_eq!(asked.take(&app.agents), ["view ses_a"]);
+    assert_eq!(app.state("ses_a"), State::Idle);
+}
+
+// What goes away or fails while the person looks elsewhere
+
+fn delete(app: &mut App, session: &str) {
+    event(app, "session.deleted", json!({"sessionID": session}));
+    app.leave_deleted(&mut Tx::default());
+}
+
+#[test]
+fn a_threads_conversation_that_was_deleted_can_not_be_opened_and_says_so() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    knows(&mut app, session("ses_thread", Some("ses_a"), "/a", 2));
+    let tx = &mut Tx::default();
+    app.open("ses_thread", tx);
+    delete(&mut app, "ses_a");
+    assert!(!app.can_open("ses_a"));
+    app.open("ses_a", tx);
+    assert_eq!(app.here(), "ses_thread");
+    assert!(app.problem.is_some());
+}
+
+#[test]
+fn a_deleted_conversation_is_not_opened_again() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/a", 2)]);
+    let tx = &mut Tx::default();
+    app.open("ses_b", tx);
+    app.open_start(tx);
+    delete(&mut app, "ses_b");
+    assert_eq!(app.page, Page::Start);
+    assert!(app.text_box.state.draft("ses_b").is_none());
+    app.open("ses_a", tx);
+    app.open_project("/a", tx);
+    assert_eq!(app.here(), "ses_a");
+}
+
+#[test]
+fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
+    let mut app = app();
+    exists(&mut app);
+    let id = say(&mut app, "on its way");
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    delete(&mut app, ROOT);
+    assert_ne!(app.here(), ROOT);
+    assert_eq!(app.writing().edit.text, "on its way\n\nhalf a thought");
+    assert_eq!(app.chat_trouble().len(), 1);
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert!(app.info().is_none(), "the next message starts it");
+
+    exists(&mut app);
+    app.open(ROOT, &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("another thought");
+    app.open_new("/elsewhere".into(), &mut Tx::default());
+    delete(&mut app, ROOT);
+    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.edit.text).collect();
+    assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
+}
+
+#[test]
+fn a_conversation_deleted_out_of_sight_leaves_no_empty_one_behind() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/a", 2)]);
+    let tx = &mut Tx::default();
+    app.open("ses_b", tx);
+    app.open_start(tx);
+    delete(&mut app, "ses_b");
+    app.open_project("/a", tx);
+    assert_eq!(app.here(), "ses_a");
+}
+
+#[test]
+fn a_new_conversation_says_nothing_about_a_deleted_one() {
+    let mut app = app();
+    exists(&mut app);
+    delete(&mut app, ROOT);
+    assert_eq!(app.chat_trouble().len(), 1);
+    let instead = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("a new thought");
+    assert_eq!(app.state(&instead), State::Draft, "nothing was sent");
+    app.open_new("/work".into(), &mut Tx::default());
+    assert!(app.chat_trouble().is_empty());
+}
+
+#[test]
+fn a_deleted_thread_makes_way_for_its_conversation() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    app.open("ses_thread", &mut Tx::default());
+    delete(&mut app, "ses_thread");
+    assert_eq!(app.here(), ROOT);
+    app.open("ses_thread", &mut Tx::default());
+    assert_eq!(app.here(), ROOT);
+}
+
+#[test]
+fn a_thread_and_its_conversation_can_be_deleted_at_once() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    app.open("ses_thread", &mut Tx::default());
+    event(&mut app, "session.deleted", json!({"sessionID": "ses_thread"}));
+    delete(&mut app, ROOT);
+    assert!(app.info().is_none() && app.writes());
+}
+
+#[test]
+fn new_conversations_whose_message_was_not_sent_are_listed() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/a", 1)]);
+    let tx = &mut Tx::default();
+    let sent = ["one", "two"].map(|text| {
+        app.open_new("/a".into(), tx);
+        (app.here().to_owned(), say(&mut app, text))
+    });
+    app.open_start(tx);
+    for (session, id) in sent.clone() {
+        hear(&mut app, Incoming::SendFailed { session, id, error: refused() });
+    }
+    let listed: Vec<(String, State)> =
+        going_on(&app, "/a").into_iter().map(|(session, state)| (app.name(session), state)).collect();
+    let [one, two, a] = ["one", "two", "ses_a"].map(str::to_owned);
+    assert_eq!(listed, [(two, State::Unsent), (one, State::Unsent), (a, State::Idle)]);
+    app.open_new("/a".into(), tx);
+    assert!(!app.writing().has_text(), "the person asked for a new one");
+    app.open(&sent[0].0, tx);
+    assert_eq!(app.writing().edit.text, "one");
+}
+
+#[test]
+fn messages_that_could_not_be_read_again_are_said_to_be_missing() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    hear(&mut app, Incoming::Messages { session: ROOT.into(), messages: Vec::new() });
+    let page = "/api/session/ses_root/message?limit=80&order=desc";
+    hear(&mut app, Incoming::Failed(WireError::new("GET", page, WireKind::TimedOut)));
+    assert_eq!(app.chat_trouble().len(), 1);
+    assert!(app.agents.owes());
+    asked.take(&app.agents);
+    app.agents.alarm_rings();
+    app.agents.alarm_rings();
+    assert_eq!(asked.take(&app.agents), ["page ses_root"]);
+}
+
+#[test]
+fn an_error_the_person_has_seen_makes_room_for_news() {
+    let mut app = app();
+    let ended = |id: &str, viewed: Option<i64>, outcome| {
+        let mut ended = session(id, None, "/a", 1);
+        ended.outcome = outcome;
+        ended.idle = opencode::testing::OptTimestamp::from_option(Some(2));
+        ended.viewed = opencode::testing::OptTimestamp::from_option(viewed);
+        ended
+    };
+    arrive(
+        &mut app,
+        vec![
+            ended("ses_seen", Some(2), SessionOutcome::Failed),
+            ended("ses_reply", None, SessionOutcome::Succeeded),
+            ended("ses_error", None, SessionOutcome::Failed),
+        ],
+    );
+    let all = [("ses_error", State::Failed), ("ses_reply", State::NewReply), ("ses_seen", State::Idle)];
+    assert_eq!(going_on(&app, "/a"), all);
+}
+
+#[test]
+fn a_window_in_the_background_reads_nothing() {
+    let (mut app, asked) = asking();
+    let mut done = session("ses_a", None, "/a", 1);
+    done.idle = opencode::testing::OptTimestamp::from_option(Some(5));
+    arrive(&mut app, vec![done]);
+    app.open("ses_a", &mut Tx::default());
+    hear(&mut app, Incoming::Messages { session: "ses_a".into(), messages: Vec::new() });
+    app.focused = false;
+    app.mark_viewed();
+    assert!(!asked.has(&app.agents, "view ses_a"));
+    app.focused = true;
+    app.mark_viewed();
+    assert!(asked.has(&app.agents, "view ses_a"));
+    // The server may not have heard of it.
+    hear(&mut app, Incoming::Reconnected);
+    app.mark_viewed();
+    assert!(asked.has(&app.agents, "view ses_a"));
+}
+
+// Other projects
+
+#[test]
+fn a_new_conversation_does_not_run_with_what_another_project_offers() {
+    let mut app = app();
+    app.text_box.pickers.load_providers(&json!([{"id": "p", "name": "P"}]));
+    app.text_box.pickers.load_config(&json!([{"info": {"model": "p/m"}, "model": "p/m"}]));
+    let agents = json!([{"id": "only-here", "name": "only-here", "mode": "primary"}]);
+    app.text_box.pickers.load_live(&json!([{"id": "m", "providerID": "p", "name": "M"}]), &agents);
+    let here = app.picked_choice();
+    assert_eq!(here.0.as_deref(), Some("only-here"));
+    let tx = &mut Tx::default();
+    app.open_new("/b".into(), tx);
+    assert_eq!(app.picked_choice(), (None, None), "the server uses its defaults");
+    app.open_new("/work".into(), tx);
+    assert_eq!(app.picked_choice(), here);
+}
+
+#[test]
+fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
+    let mut app = asking_in("/repo/sub", true).0;
+    let repository = json!({"id": "p", "canonical": "/repo", "vcs": "git", "time": {}});
+    hear(&mut app, Incoming::Projects(vec![parse_project(&repository).unwrap()]));
+    let field = json!({"key": "k", "type": "string", "title": "Color", "description": "Which color?"});
+    let place = json!({"directory": "/repo"});
+    event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
+    app.open_request("frm_1", &mut Tx::default());
+    assert_eq!(app.dock_pending(app.here()).len(), 1);
+}
+
+#[test]
+fn a_pick_is_let_go_of_once_it_runs_even_in_the_background() {
+    let mut app = app();
+    exists(&mut app);
+    let model = opencode_kit::model::ModelRef { id: "x".into(), provider: "p".into(), variant: String::new() };
+    let effort = opencode_pickers::Effort::Chosen;
+    let pick = opencode_pickers::Selection { model, agent: "build".into(), effort };
+    app.text_box.pickers.selections.insert(ROOT.into(), pick);
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    app.open("ses_other", &mut Tx::default());
+    for model in ["x", "y"] {
+        knows(
+            &mut app,
+            parse_session(&json!({
+                "id": ROOT, "title": "t", "agent": "build", "model": {"id": model, "providerID": "p"},
+                "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1},
+            })),
+        );
+    }
+    app.open(ROOT, &mut Tx::default());
+    assert_eq!(app.selection().model.id, "y", "it was changed elsewhere");
+}
+
+// Threads
+
+#[test]
+fn a_thread_does_not_get_the_keyboard_when_its_request_was_answered() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    event(&mut app, "permission.asked", approval("ses_thread"));
+    let tx = &mut Tx::default();
+    app.open("ses_thread", tx);
+    event(&mut app, "permission.replied", json!({"sessionID": "ses_thread", "requestID": "per_ses_thread"}));
+    app.poll(0.0, tx);
+    assert!(!app.writing().edit.focused);
+}
+
+// The canvas
+
+fn canvas_event(app: &mut App, revision: u64, file: &str) {
+    let pane = json!({"kind": "pane", "id": "1", "shown": revision, "file": file});
+    let data = json!({"session": ROOT, "canvas": {"revision": revision, "next": 2, "root": pane}});
+    event(app, CHANGED, data);
+}
+
+const READ: &str = "display ses_root read {}";
+/// The event of the display's plugin (`team/config/canvas/index.ts`).
+const CHANGED: &str = "rpc.command-center.canvas.changed";
+
+#[test]
+fn a_canvas_is_read_when_its_conversation_opens_and_after_a_lost_connection() {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    assert!(asked.has(&app.agents, READ));
+    canvas_event(&mut app, 1, "a.md");
+    app.bring(ROOT.into(), &mut Tx::default());
+    assert!(!asked.has(&app.agents, READ), "events keep it current");
+    hear(&mut app, Incoming::Reconnected);
+    assert!(asked.has(&app.agents, READ));
+    assert_eq!(app.display.state.canvases.get(ROOT).unwrap().panes()[0].file, "a.md");
+}
+
+#[test]
+fn a_canvas_goes_with_its_conversation() {
+    let mut app = app();
+    exists(&mut app);
+    canvas_event(&mut app, 1, "a.md");
+    event(&mut app, "session.deleted", json!({}));
+    assert!(app.display.state.canvases.get(ROOT).is_none());
+}
+
+#[test]
+fn a_canvas_this_app_does_not_understand_is_said() {
+    let mut app = app();
+    let tv = json!({"session": ROOT, "canvas": {"revision": 1, "root": {"kind": "tv"}}});
+    event(&mut app, CHANGED, tv);
+    assert!(app.problem.unwrap().starts_with("The canvas didn't change"));
+}
+
+#[test]
+fn links_lead_to_the_web_or_into_the_project_and_nowhere_else() {
+    use opencode_feature_files::FilesHost;
+    let (mut app, asked) = asking();
+    let mut tx = Tx::default();
+    for link in ["/etc/passwd", "~/.ssh/id_ed25519", "file:///etc/passwd", "/work/../etc/passwd"] {
+        app.problem = None;
+        assert!(app.plugin_open_link(link, &mut tx), "{link}");
+        assert!(app.problem.as_ref().unwrap().contains(link));
+    }
+    for link in ["ssh://host", "javascript:alert(1)", "vscode://file/etc/passwd"] {
+        app.problem = None;
+        app.open_web(link, &mut tx);
+        assert!(app.problem.take().unwrap().contains(link));
+    }
+    for link in ["https://example.org", "/work/docs/a.md", "docs/a.md", "#rules"] {
+        assert!(!app.plugin_open_link(link, &mut tx), "{link}");
+    }
+    assert_eq!(app.problem, None);
+    let tab = format!("file:{}", opencode_feature_files::data::file_tab_id("docs/a.md"));
+    app.open_side_tab(ROOT, &tab, false, false, false, &mut tx);
+    assert!(asked.has(&app.agents, r#"display ses_root show {"file":"docs/a.md"}"#));
+}
+
+fn follow(app: &mut App, tab: &str) {
+    opencode_feature_files::FilesHost::open_side_tab(app, ROOT, tab, false, false, true, &mut Tx::default());
+}
+
+#[test]
+fn a_link_to_a_folder_says_that_the_canvas_shows_only_files() {
+    let (mut app, asked) = asking();
+    follow(&mut app, opencode_feature_files::data::OPEN_TAB_KEY);
+    assert!(app.problem.as_ref().unwrap().contains("folder"));
+    assert_eq!(asked.take(&app.agents), [""; 0]);
+}
+
+#[test]
+fn a_window_with_room_for_one_shows_the_file_a_person_opened_but_not_what_an_agent_shows() {
+    let mut app = app();
+    exists(&mut app);
+    canvas_event(&mut app, 1, "a.md");
+    app.page = Page::Talk;
+    assert!(app.place_files(&mut Tx::default()));
+    assert!(!app.projects.canvas_first);
+    follow(&mut app, &opencode_feature_files::data::file_tab_key("a.md"));
+    assert!(app.projects.canvas_first);
+}
+
+#[test]
+fn a_link_beside_a_file_may_name_lines() {
+    use opencode_feature_files::FilesHost;
+    let mut app = app();
+    for link in ["../src/app.rs:12", "app.rs:12-20", "app.rs:12:5", "../../outside.md"] {
+        assert!(!app.plugin_open_link(link, &mut Tx::default()), "{link}");
+    }
+    assert_eq!(app.problem, None);
+    assert!(app.plugin_open_link("/etc/passwd:3", &mut Tx::default()));
+    assert!(app.plugin_open_link("file:///etc/passwd:3", &mut Tx::default()));
+}
+
+#[test]
+fn an_old_canvas_that_could_not_be_read_again_is_said() {
+    let mut app = app();
+    exists(&mut app);
+    canvas_event(&mut app, 1, "a.md");
+    assert!(app.chat_trouble().is_empty(), "{:?}", app.chat_trouble());
+    app.display.state.canvases.gap();
+    let question = app.display.state.canvases.read(ROOT, "/work").expect("it isn't current any more");
+    app.display.state.canvases.asked(Ticket(1_000), question);
+    let failed = Err(types::agents::DisplayRefusal::Failed("no answer".into()));
+    app.display.state.canvases.answered(Ticket(1_000), &failed);
+    assert_eq!(app.chat_trouble(), ["The canvas may have changed since: no answer"]);
+    canvas_event(&mut app, 2, "a.md");
+    assert!(app.chat_trouble().is_empty());
+}

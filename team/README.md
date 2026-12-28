@@ -1,6 +1,6 @@
 # The team
 
-Three roles that work on this repository through the command center. You talk to the **coordinator**. It hands the work
+Three roles that work on this repository through the app. You talk to the **coordinator**. It hands the work
 to a **builder**, who opens a pull request, and to a **reviewer**, who reads it with fresh eyes. The coordinator merges
 it when the reviewer has approved and the tests have passed. Nobody waits for you on the way.
 
@@ -23,8 +23,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Pull requests | Read and write | Opening and reviewing pull requests |
    | Actions | Read | Seeing whether the tests passed |
 
-   Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` with a field `token`. The start
-   script reads it from there and doesn't write it down.
+   Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
+   old name) with a field `token`. The start script reads it from there and doesn't write it down.
 3. **Models.** Run `bun start connect` once for each provider and pick it from the list:
    - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
      *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
@@ -35,11 +35,11 @@ On the computer where you'll use it, Linux with an x64 processor:
      providers, because "Only your providers" blocks this one.
 
 4. **The app.** Run `bun run install-app`. It builds the window, which takes several minutes the first time, and puts
-   **Command center** in the app menu.
+   **Projectile Committing** in the app menu.
 
 ## Use it
 
-Open **Command center** from the app menu. It starts the team and opens the start screen, with the team's project in the
+Open **Projectile Committing** from the app menu. It starts the team and opens the start screen, with the team's project in the
 taskbar. Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 
@@ -50,12 +50,12 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
-The app is a copy in `~/.local/share/command-center-team/app`. After a `git pull`, run `bun install` and
-`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.command-center.desktop` in
-`~/.local/share/applications`, and `dev.witoldwozniak.command-center.svg` in
+The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
+`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
+`~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
 `~/.local/share/icons/hicolor/scalable/apps`.
 
-To run this folder as it is instead, install the window with `cargo install --path .. --locked` and start the team in a
+To run this folder as it is instead, install the window with `cargo install --path ../crates/app --locked` and start the team in a
 terminal:
 
 ```sh
@@ -68,9 +68,14 @@ There, the team keeps running when you close the window, and the terminal shows 
 subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. Only one team runs at a time: a second
 start opens a window of the one that runs.
 
-Everything the team keeps is in `~/.local/share/command-center-team`: its own copy of the repository, its conversations,
+Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
 OpenCode's sign-ins, and the server's log in `server.log`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+
+The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
+or installation under the new name moves that folder and leaves a link in its place, because old conversations name
+paths in it. The installation also replaces the old entry in the app menu. A window that was installed by itself is
+removed with `cargo uninstall command-center`.
 
 The team follows this repository's `CLAUDE.md` and your own `~/.config/opencode/AGENTS.md`. An `opencode.json` or
 `.opencode` folder in the repository doesn't count for it, because a builder could give itself more rights there.
@@ -98,12 +103,13 @@ change the tests' workflow file.
 | `config/agents/` | What each role is told and may use. `config/roles.test.ts` tests the rights in OpenCode itself |
 | `config/opencode.json` | The branch, the workflow and the number of rounds, and what no role may do |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
-| `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
+| `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `start.ts` | Starts the server and the window |
 | `control.ts` | How a second start reaches the team that runs |
+| `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
 
-`bun run check` checks the types and runs the tests. A change works after the team is started again, in the installed app
+`bun run check` checks the types and runs the tests, those of the stand-in model in `../dev` too. A change works after the team is started again, in the installed app
 after `bun run install-app`. One that the team merges reaches your checkout with `git pull`. The version of OpenCode in `package.json` should be the one that the
 window is built with (`Cargo.toml`).

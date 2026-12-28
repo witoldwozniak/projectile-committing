@@ -8,7 +8,7 @@ let folder: string
 let path: string
 
 beforeEach(() => {
-	folder = mkdtempSync(join(tmpdir(), "command-center-control-"))
+	folder = mkdtempSync(join(tmpdir(), "projectile-committing-control-"))
 	path = join(folder, "control.sock")
 })
 

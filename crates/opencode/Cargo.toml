@@ -1,0 +1,30 @@
+[package]
+name = "opencode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opencode-kit.workspace = true
+rune.workspace = true
+rune-core.workspace = true
+serde_json.workspace = true
+types.workspace = true
+
+[features]
+# Lets the window's own tests say what the server answers (`testing`).
+testing = []
+# Runs the tests against a real OpenCode server (tests/live.rs), which needs `bun` and `bun install` in team/.
+live = ["testing"]
+
+[dev-dependencies]
+opencode = { workspace = true, features = ["testing"] }
+
+[[example]]
+name = "record"
+required-features = ["testing"]
+
+[[test]]
+name = "live"
+required-features = ["live"]

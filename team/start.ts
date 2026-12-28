@@ -2,17 +2,19 @@
 // How to set it up and use it is in README.md.
 
 import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { busy, claim, send, type Request } from "./control.ts"
+import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
 
-/** Where Proton Pass keeps the GitHub token of the team. */
+/** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
+ * team up made it. */
 const TOKEN = "pass://Agents/command-center-github/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
-const PORT = Number(process.env.COMMAND_CENTER_PORT ?? 4097)
-/** They hold `review_pull` and `merge_pull`, and the canvas. */
+const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
+/** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
+ * have the program's old one. */
 const PLUGINS = ["command-center.pull-requests", "command-center.canvas"]
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
@@ -22,7 +24,6 @@ bun start --new     starts a new conversation with the coordinator
 bun start stop      stops the team
 bun start connect   connects a model provider, such as OpenCode Console or Claude Agent`
 
-const home = join(homedir(), ".local/share/command-center-team")
 const project = join(home, "project")
 const log = join(home, "server.log")
 const control = join(home, "control.sock")
@@ -33,7 +34,7 @@ const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin
 const DESKTOP = "--desktop"
 const desktop = process.argv.includes(DESKTOP)
 /** From the app menu, the team ends when it's had no window and no work for this long. The tests don't wait as long. */
-const QUIET_MS = Number(process.env.COMMAND_CENTER_QUIET_MS ?? 15_000)
+const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
@@ -46,11 +47,14 @@ type Env = Record<string, string | undefined>
 async function main(args: string[]) {
 	const [command, ...rest] = args.filter((arg) => arg !== DESKTOP)
 	if (rest.length > 0 || (command !== undefined && !["--new", "stop", "connect"].includes(command))) throw new Problem(USAGE)
-	mkdirSync(home, { recursive: true, mode: 0o700 })
 	if (command === "stop") {
-		if (await send(control, { kind: "stop" })) return
+		// The second is a team from before the program got its name.
+		if ((await send(control, { kind: "stop" })) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
-	} else if (command === "connect") await connect()
+	}
+	await moveOldHome()
+	mkdirSync(home, { recursive: true, mode: 0o700 })
+	if (command === "connect") await connect()
 	else await team({ kind: "open", fresh: command === "--new", token: process.env.XDG_ACTIVATION_TOKEN })
 }
 
@@ -86,7 +90,7 @@ async function start(signal?: AbortSignal) {
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
 async function team(first: Request) {
-	need("command-center", "Install it with `cargo install --path . --locked` in the folder above.")
+	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
 	const claimed = await claim(control, first, (request) => running.take(request))
@@ -166,10 +170,10 @@ class Team {
 
 	/** One window, until it's closed. */
 	async #window(request: Request & { kind: "open" }, password: string) {
-		const child = Bun.spawn(["command-center", ...(request.fresh ? ["--new"] : []), project], {
+		const child = Bun.spawn(["projectile-committing", ...(request.fresh ? ["--new"] : []), project], {
 			env: {
 				...process.env,
-				COMMAND_CENTER_GITHUB_TOKEN: undefined,
+				PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 				OPENCODE_SERVER_URL: url,
 				OPENCODE_SERVER_PASSWORD: password,
 				XDG_ACTIVATION_TOKEN: request.token,
@@ -200,7 +204,7 @@ class Team {
 			const agents = await ask<Record<string, unknown>>("session/active", password)
 			return commands.length > 0 || Object.keys(agents).length > 0
 		}
-		if (await working()) await notify("The team keeps working", "Open Command center again to see it.")
+		if (await working()) await notify("The team keeps working", "Open Projectile Committing again to see it.")
 		let since = Date.now()
 		while (this.#windows.size === 0) {
 			if (Date.now() - since >= QUIET_MS) return this.stop()
@@ -216,7 +220,7 @@ function need(program: string, advice: string) {
 
 /** The team's own GitHub token, never the one that `gh` is signed in with. */
 async function token(signal?: AbortSignal) {
-	const given = process.env.COMMAND_CENTER_GITHUB_TOKEN
+	const given = process.env.PROJECTILE_COMMITTING_GITHUB_TOKEN
 	if (given) return given
 	need("pass-cli", `The team's GitHub token is read from ${TOKEN}.`)
 	const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
@@ -254,7 +258,7 @@ async function environment(token: string, password: string): Promise<Env> {
 		GH_PROMPT_DISABLED: "1",
 		GIT_CONFIG_GLOBAL: gitconfig,
 		GIT_TERMINAL_PROMPT: "0",
-		COMMAND_CENTER_GITHUB_TOKEN: undefined,
+		PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 		GITHUB_TOKEN: undefined,
 		SSH_AUTH_SOCK: undefined,
 		// With a key here, Claude Code would bill the key instead of the subscription.
@@ -373,13 +377,13 @@ async function output(stream: ReadableStream<Uint8Array>) {
 async function tell(message: string) {
 	console.error(message)
 	if (!desktop) return
-	const shown = Bun.which("command-center") !== null && (await Bun.spawn(["command-center", "--problem", message]).exited) === 0
+	const shown = Bun.which("projectile-committing") !== null && (await Bun.spawn(["projectile-committing", "--problem", message]).exited) === 0
 	// What keeps the team's window from opening may keep this one from opening too.
-	if (!shown) await notify("Command center has a problem", message, "--urgency=critical")
+	if (!shown) await notify("Projectile Committing has a problem", message, "--urgency=critical")
 }
 
 async function notify(title: string, text: string, ...options: string[]) {
-	const command = ["notify-send", "--app-name=Command center", "--icon=dev.witoldwozniak.command-center", ...options, "--", title, text]
+	const command = ["notify-send", "--app-name=Projectile Committing", "--icon=dev.witoldwozniak.projectile-committing", ...options, "--", title, text]
 	const code = await Bun.spawn(command, { stdout: "ignore" }).exited
 	if (code !== 0) console.error(`notify-send failed with ${code}: ${title}. ${text}`)
 }
@@ -389,7 +393,7 @@ try {
 	process.exit(0)
 } catch (problem) {
 	if (problem instanceof Problem) await tell(problem.message)
-	else if (desktop) await tell(`Something went wrong that the command center didn't expect.\n\n${(problem as Error).stack ?? problem}`)
+	else if (desktop) await tell(`Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`)
 	else throw problem
 	process.exit(1)
 }

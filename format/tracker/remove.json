@@ -1,0 +1,13 @@
+{
+  "about": "Removes a record. Removing one that is gone already succeeds too.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/records/reaction_2",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 204
+  }
+}

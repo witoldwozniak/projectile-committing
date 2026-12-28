@@ -1,0 +1,44 @@
+{
+  "enter": "queued",
+  "web_links": "browser",
+  "file_links": "display",
+  "project_models": {
+    "/work/lighthouse": {
+      "provider": "standin",
+      "id": "standin",
+      "effort": "high"
+    }
+  },
+  "model": {
+    "provider": "standin",
+    "id": "standin"
+  },
+  "favorites": [
+    {
+      "provider": "standin",
+      "id": "standin"
+    }
+  ],
+  "notifications": "everything",
+  "notes_in_window": false,
+  "muted": [
+    "/work/garden"
+  ],
+  "sounds": false,
+  "silent": [
+    "message"
+  ],
+  "less_motion": true,
+  "colors": "lighter",
+  "stay_awake": false,
+  "go_on": false,
+  "look_for_updates": false,
+  "rest_when_locked": false,
+  "resets": {
+    "anthropic": [
+      {
+        "until": 1799000000000
+      }
+    ]
+  }
+}

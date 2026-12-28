@@ -1,0 +1,166 @@
+{
+  "about": "What belongs to a project: its issues, tasks, events, duels and reports. The project's own record isn't among them, and neither is a post to it.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records?project=project_1",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "revision": 13,
+      "records": [
+        {
+          "id": "issue_1",
+          "revision": 2,
+          "made": {
+            "by": "user",
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468546000
+          },
+          "kind": "issue",
+          "fields": {
+            "project": "project_1",
+            "title": "Light the second room",
+            "description": "It has no lamp yet.",
+            "size": "small",
+            "priority": "high",
+            "status": "open",
+            "position": 1.5
+          }
+        },
+        {
+          "id": "task_1",
+          "revision": 3,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468547000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468547000
+          },
+          "kind": "task",
+          "fields": {
+            "project": "project_1",
+            "issue": "issue_1",
+            "goal": "Put a lamp into the second room",
+            "agent": "builder",
+            "model": {
+              "provider": "standin",
+              "id": "standin",
+              "effort": "high"
+            },
+            "permissions": "accept_edits",
+            "place": {
+              "new_worktree": {
+                "of": "/work/lighthouse",
+                "branch": "lamp"
+              }
+            },
+            "check": "The guide names the lamp and the tests pass",
+            "state": "working",
+            "session": "ses_first_room",
+            "commits": [
+              "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+            ],
+            "pull_requests": [
+              "https://github.com/example/lighthouse/pull/7"
+            ],
+            "position": 1.0
+          }
+        },
+        {
+          "id": "event_1",
+          "revision": 4,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468548000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468548000
+          },
+          "kind": "event",
+          "fields": {
+            "project": "project_1",
+            "task": "task_1",
+            "who": {
+              "agent": "ses_first_room"
+            },
+            "what": "merged",
+            "text": "The first room has a lamp",
+            "why": "The check passed and the reviewer agreed",
+            "leads_to": {
+              "pull_request": "https://github.com/example/lighthouse/pull/7"
+            },
+            "at": 1798468545500
+          }
+        },
+        {
+          "id": "duel_1",
+          "revision": 5,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468549000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468549500
+          },
+          "kind": "duel",
+          "fields": {
+            "project": "project_1",
+            "task": "task_1",
+            "attempts": [
+              "task_2",
+              "task_3"
+            ],
+            "kind_of_work": "interface",
+            "choice": {
+              "winner": "task_3"
+            }
+          }
+        },
+        {
+          "id": "report_1",
+          "revision": 6,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468550000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468550000
+          },
+          "kind": "report",
+          "fields": {
+            "project": "project_1",
+            "now": "A Worker checks the lamp.",
+            "waits": "Which pictures the guide should have",
+            "next": "The harbor"
+          }
+        }
+      ]
+    }
+  }
+}

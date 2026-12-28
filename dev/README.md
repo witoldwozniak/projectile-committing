@@ -1,7 +1,41 @@
-# Trying the window without a paid model
+# Trying things without a paid model
 
-`model.ts` is a stand-in for a model. What you write to it decides what it does, such as `run`, `ask`, `subagent`,
-`slow` or `show README.md right line 10-20`. The full list is at the top of the file.
+`model.ts` is a stand-in for a model. A script decides what it answers: any text, any thoughts, any tool with any input,
+or a refusal, for as many models as you like. Only the coordinator changes it.
+
+## With a script
+
+```json
+{
+  "title": "Lamps",
+  "rules": [
+    { "said": "Check the lamp", "turns": [
+      { "think": "Where is it?", "tools": [{ "name": "read", "input": { "path": "rooms.md" } }] },
+      { "text": "It is lit." }
+    ] },
+    { "model": "small", "turns": [{ "text": "The small model says yes." }], "again": true }
+  ]
+}
+```
+
+A call takes the first rule that fits: the `model` that is called, words that the user `said` last, words in the
+`system` text. Each call takes the rule's next turn, so a turn with tools is followed by the turn for their results.
+After the last turn the rule doesn't fit any more, unless it may start `again` with the user's next message. A call that
+no rule fits fails and says why. With `"otherwise": "words"` it does what the words in it ask for (below). All fields are
+in `Script`, `Rule` and `Turn` in `model.ts`.
+
+- A test in Rust takes a script as JSON: `Live::start` in `crates/opencode/src/testing/live.rs` starts the model and a
+  real OpenCode server with it, with the models `standin` (efforts `low` and `high`) and `other`.
+- A test in TypeScript calls `standIn(script)`, and finds what was asked in `calls`.
+- By hand: `bun dev/model.ts --script dev/scripts/lighthouse.json`.
+
+What a subagent finds comes to the agent that started it as a new message of the user, which starts with
+`<background-result`. A script with subagents needs a rule for it.
+
+## With the window
+
+Without a script, the words of a message decide, such as `run`, `ask`, `subagent`, `slow` or
+`show README.md right line 10-20`. The full list is at `byWords` in `model.ts`.
 
 1. Give the server a home of its own, so nothing touches your OpenCode. In `$H/.config/opencode/opencode.json`:
 
@@ -23,15 +57,20 @@
    }
    ```
 
+   For the same model through two providers, add a second entry under `providers` with another name and the same
+   `baseURL`. For a limit that is used up, let a rule of a script fail with the status 429: `"fail": { "status": 429,
+   "message": "Usage limit reached" }`. How OpenCode takes that wasn't tried yet.
+
 2. Run `bun install` in `team/`, then start the model, the server and the window, each in a terminal of its own:
 
    ```sh
    bun dev/model.ts
-   cd "$PROJECT" && env -i PATH="$PATH" HOME="$H" OPENCODE_SERVER_PASSWORD=test \
+   cd "$PROJECT" && env -i PATH="$PATH" HOME="$H" OPENCODE_SERVER_PASSWORD=test OPENCODE_DISABLE_FREE_MODELS=1 \
      /path/to/this/repository/team/node_modules/@opencode/cli-linux-x64/bin/opencode serve --port 4556
    OPENCODE_SERVER_URL=http://127.0.0.1:4556 OPENCODE_SERVER_PASSWORD=test cargo run -- "$PROJECT"
    ```
 
-On a computer without a screen, such as a cloud session, start `Xvfb :7 -screen 0 1400x900x24` and run the window with
-`DISPLAY=:7 WAYLAND_DISPLAY=`, and with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` when it has no graphics
-card. `xdotool` clicks and types, and `import -window root window.png` takes a picture.
+On a computer without a screen, such as a cloud session, let the window draw itself (`--snap`, README.md, "Work on it").
+To use the real one there, start `Xvfb :7 -screen 0 1400x900x24` and run it with `DISPLAY=:7 WAYLAND_DISPLAY=`, and with
+`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` when it has no graphics card. `xdotool` clicks and types, and
+`import -window root window.png` takes a picture.

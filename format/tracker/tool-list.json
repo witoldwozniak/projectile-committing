@@ -1,0 +1,42 @@
+{
+  "about": "An agent lists records with a tool. The arguments are those of GET /v1/records.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer agents-token",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "tracker_list",
+        "arguments": {
+          "kind": "issue",
+          "project": "project_1"
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_first_room"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"revision\":16,\"records\":[{\"id\":\"issue_1\",\"revision\":2,\"made\":{\"by\":\"user\",\"at\":1798468545000},\"changed\":{\"by\":\"user\",\"at\":1798468545000},\"kind\":\"issue\",\"fields\":{\"project\":\"project_1\",\"title\":\"Light the second room\",\"description\":\"It has no lamp yet.\",\"size\":\"small\",\"priority\":\"high\",\"status\":\"open\",\"position\":1.5}}]}"
+          }
+        ]
+      }
+    }
+  }
+}

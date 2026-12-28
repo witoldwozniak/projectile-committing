@@ -5,8 +5,8 @@
 	"share": "disabled",
 	"instructions": [
 		"~/.config/opencode/AGENTS.md",
-		"~/.local/share/command-center-team/project/AGENTS.md",
-		"~/.local/share/command-center-team/project/CLAUDE.md"
+		"~/.local/share/projectile-committing/project/AGENTS.md",
+		"~/.local/share/projectile-committing/project/CLAUDE.md"
 	],
 	"plugins": [
 		{

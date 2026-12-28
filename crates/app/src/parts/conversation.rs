@@ -1,0 +1,110 @@
+//! The "Conversation" part: OpenCode's message view, until ours replaces it.
+
+use conversation::{ConversationHost, State};
+use opencode_kit::model::{ModelRef, Transcript};
+use opencode_ui::palette::Pal;
+use rune::{El, KeyEvent, Tx};
+use rune_knobs::Knobs;
+use session_view::TimelineHost;
+use session_view::working::Waiting;
+use types::{Ask, Command, Update, tracker};
+
+use crate::app::{App, Page, now_ms};
+
+#[derive(Default)]
+pub struct Part {
+    state: State,
+    /// What OpenCode's views are tuned with. All of them ask for it.
+    pub knobs: Knobs,
+}
+
+impl ConversationHost for App {
+    fn conversation(&self) -> &State {
+        &self.conversation.state
+    }
+    fn conversation_mut(&mut self) -> &mut State {
+        &mut self.conversation.state
+    }
+}
+
+pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    ::conversation::hear(s, update, tx);
+}
+
+pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    ::conversation::hear_tracker(s, update, tx);
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    ::conversation::poll(s, tx)
+}
+
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    ::conversation::key(s, ev, tx)
+}
+
+/// The messages of `session`, under `header`.
+pub fn view(s: &App, p: &Pal, session: &str, header: El) -> El {
+    session_view::timeline_area(s, p, session, s.agents.raw_transcript(session), Vec::new(), Some(header))
+}
+
+impl TimelineHost for App {
+    fn knobs(&self) -> &Knobs {
+        &self.conversation.knobs
+    }
+    fn clock(&self) -> f64 {
+        self.clock
+    }
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+    fn active_session_id(&self) -> Option<&str> {
+        (self.page == Page::Talk).then(|| self.here())
+    }
+    fn is_timeline_visible(&self) -> bool {
+        self.page == Page::Talk
+    }
+    /// `None` until the messages arrived.
+    fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
+        self.agents.raw_transcript(session).map(f)
+    }
+    fn loading_error(&self, session: &str) -> Option<&str> {
+        self.store.talk(session)?.problem.as_deref()
+    }
+    fn retry_loading(&mut self, session: &str, _tx: &mut Tx) {
+        self.ask(Command::Reload { session: session.to_owned() });
+    }
+    fn timeline_busy(&self, transcript: &Transcript) -> bool {
+        self.store.works(&transcript.session)
+    }
+    fn is_session_live(&self, session: &str) -> bool {
+        self.store.works(session)
+    }
+    fn session_directory(&self, session: &str) -> Option<&str> {
+        self.directory_of(session)
+    }
+    fn can_open_subagent(&self) -> bool {
+        true
+    }
+    fn open_subagent(&mut self, _parent: &str, child: &str, _title: &str, _agent: &str, tx: &mut Tx) {
+        self.open(child, tx);
+    }
+    fn subagent_waiting(&self, child: &str) -> bool {
+        let asks = |asker: &String| self.store.family.descends(asker, child);
+        self.store.requests().iter().any(|request| request.session.as_ref().is_some_and(asks))
+    }
+    fn session_waiting(&self, session: &str) -> Option<Waiting> {
+        super::approvals::first(self, session).map(|request| match request.ask {
+            Ask::Approval(_) => Waiting::Approval,
+            Ask::Questions(_) => Waiting::Answer,
+        })
+    }
+    fn model_name(&self, model: &ModelRef) -> String {
+        self.text_box.pickers.model_name(model)
+    }
+    /// A file of the project shows on the canvas.
+    fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        opencode_feature_files::open_reply_link(self, url, tx);
+    }
+    session_view::delegate_view_state!(view);
+}

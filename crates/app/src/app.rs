@@ -1,0 +1,627 @@
+//! The window as a whole: which page and which session is open, and what goes between the harness and the parts. What a
+//! part draws and does is in `parts/`.
+
+use std::collections::{HashMap, HashSet};
+
+use host::{Beside, Host, Insert, Place};
+use look::Look;
+use opencode::Opencode;
+use rune::{KeyEvent, TextEdit, Tx, Waker};
+use serde_json::Value;
+use session_view::ViewState;
+use text_box::Draft;
+use tracker::Nowhere;
+use types::agents::{Place as Folder, Start, When};
+use types::tracker::Tracker;
+use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, State, Store, Ticket, Time, Update};
+
+use crate::kept::Kept;
+use crate::launch::{Conversation, Launch};
+use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
+
+/// What the program is called.
+pub const NAME: &str = "Projectile Committing";
+
+/// What fills the window beside the taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Start,
+    Talk,
+}
+
+pub struct App {
+    /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
+    pub agents: Opencode,
+    tracker: Box<dyn Tracker>,
+    /// Everything that both said.
+    pub store: Store,
+    pub look: Look,
+    /// The settings, and what the parts keep for the next window.
+    kept: Kept,
+    /// What each part keeps.
+    pub conversation: conversation::Part,
+    /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
+    pub view: ViewState,
+    pub text_box: text_box_part::Part,
+    pub approvals: approvals::Part,
+    pub projects: projects::Part,
+    pub display: display::Part,
+    pub clock: f64,
+    pub page: Page,
+    /// The session that's on screen, or was last. It always has a draft.
+    open: String,
+    /// The session that was last open in each project, by the project's folder.
+    last: HashMap<String, String>,
+    /// The folder the window was started in. Its project is always shown.
+    directory: String,
+    /// The last thing that went wrong outside a conversation.
+    pub problem: Option<String>,
+    /// The person can see the window. The system says so when it changes.
+    pub focused: bool,
+    /// Whether all projects and all conversations were listed once.
+    lists: (bool, bool),
+    /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
+    gone: Vec<String>,
+    news: Vec<Update>,
+    /// What to show in place of the open conversation, which was deleted.
+    instead: Option<String>,
+    waker: Option<Waker>,
+}
+
+pub fn now_ms() -> Time {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.expect("the clock is before 1970").as_millis() as Time
+}
+
+fn colors(settings: &Settings) -> Look {
+    match settings.colors {
+        Colors::Dark => Look::dark(),
+        Colors::Lighter => Look::lighter(),
+    }
+}
+
+impl App {
+    pub fn new(launch: Launch) -> App {
+        let page = if launch.start { Page::Start } else { Page::Talk };
+        let mut agents = launch.agents;
+        let id = match launch.conversation {
+            Conversation::Open(id) => id,
+            Conversation::New => agents.session_id(),
+        };
+        agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
+        let mut app = App {
+            agents,
+            tracker: Box::new(Nowhere::default()),
+            store: Store::default(),
+            look: colors(launch.kept.settings()),
+            kept: launch.kept,
+            conversation: conversation::Part::default(),
+            view: ViewState::default(),
+            text_box: text_box_part::Part::default(),
+            approvals: approvals::Part::default(),
+            projects: projects::Part::default(),
+            display: display::Part::default(),
+            clock: 0.0,
+            page,
+            open: id.clone(),
+            last: HashMap::new(),
+            directory: launch.directory.clone(),
+            problem: None,
+            focused: false,
+            lists: (false, false),
+            gone: Vec::new(),
+            news: Vec::new(),
+            instead: None,
+            waker: None,
+        };
+        let mut draft = Draft::new(id, launch.directory);
+        draft.edit.focused = page == Page::Talk;
+        app.text_box.state.insert(draft);
+        app.take_in();
+        app
+    }
+
+    pub fn connect(&mut self, waker: Waker) {
+        self.agents.connect(waker.clone());
+        self.tracker.connect(waker.clone());
+        self.attach(waker);
+    }
+
+    fn attach(&mut self, waker: Waker) {
+        self.view.setup(waker.clone(), false);
+        self.projects.attach(&waker);
+        self.display.attach(&waker);
+        self.waker = Some(waker);
+    }
+
+    pub fn waker(&self) -> Waker {
+        self.waker.clone().expect("connected in setup")
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.clock = now;
+        let mut changed = self.listen(tx);
+        changed |= projects::poll(self, tx);
+        self.leave_deleted(tx);
+        changed |= display::poll(self, tx);
+        self.mark_viewed();
+        changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
+    }
+
+    /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
+    pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let talks = self.page == Page::Talk;
+        let taken = talks
+            && (text_box_part::picker_key(self, ev, tx)
+                || approvals::key(self, ev, tx)
+                || text_box_part::key(self, ev, tx)
+                || conversation::key(self, ev, tx)
+                || display::key(self, ev, tx));
+        taken || projects::key(self, ev, tx)
+    }
+
+    // What is heard
+
+    /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
+    fn listen(&mut self, tx: &mut Tx) -> bool {
+        self.take_in();
+        std::mem::take(&mut self.gone).iter().for_each(|session| self.deleted(session));
+        let news = std::mem::take(&mut self.news);
+        let mut changed = !news.is_empty();
+        news.iter().for_each(|update| self.hear(update, tx));
+        for update in self.tracker.poll() {
+            changed = true;
+            if let types::tracker::Update::Refused { why, .. } = &update {
+                self.problem = Some(why.words().to_owned());
+            }
+            self.store.records.apply(update.clone());
+            conversation::hear_tracker(self, &update, tx);
+            text_box_part::hear_tracker(self, &update, tx);
+            approvals::hear_tracker(self, &update, tx);
+            projects::hear_tracker(self, &update, tx);
+            display::hear_tracker(self, &update, tx);
+        }
+        changed | display::watch(self)
+    }
+
+    /// The store knows of everything at once, and the window acts on it when it draws next.
+    fn take_in(&mut self) {
+        for update in self.agents.poll() {
+            if let Update::Gone(session) = &update
+                && self.store.session(session).is_some()
+            {
+                self.gone.push(session.clone());
+            }
+            self.store.apply(update.clone());
+            self.news.push(update);
+        }
+    }
+
+    fn hear(&mut self, update: &Update, tx: &mut Tx) {
+        match update {
+            Update::Problem(problem) => self.problem = Some(problem.clone()),
+            Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
+            Update::Projects(_) => {
+                self.lists.0 = true;
+                self.arrange();
+            }
+            Update::AllSessions => {
+                self.lists.1 = true;
+                self.arrange();
+            }
+            Update::Session(_) | Update::Gone(_) => self.arrange(),
+            _ => {}
+        }
+        conversation::hear(self, update, tx);
+        text_box_part::hear(self, update, tx);
+        approvals::hear(self, update, tx);
+        projects::hear(self, update, tx);
+        display::hear(self, update, tx);
+    }
+
+    // What is open
+
+    /// What the person writes in the open session. Each session that was opened has a draft, most of them empty.
+    pub fn writing(&self) -> &Draft {
+        self.text_box.state.draft(&self.open).expect("the open session has a draft")
+    }
+
+    pub fn writing_mut(&mut self) -> &mut Draft {
+        self.text_box.state.draft_mut(&self.open).expect("the open session has a draft")
+    }
+
+    /// The open session.
+    pub fn here(&self) -> &str {
+        &self.open
+    }
+
+    /// The open conversation as the harness last described it. `None` until its first message created it.
+    pub fn info(&self) -> Option<&Session> {
+        self.store.session(&self.open)
+    }
+
+    /// The folder that a session which was opened works in.
+    pub fn directory_of(&self, session: &str) -> Option<&str> {
+        self.text_box.state.draft(session).map(|draft| &*draft.directory)
+    }
+
+    /// The folder of the open conversation's project.
+    pub fn home(&self) -> &str {
+        self.home_of(self.writing())
+    }
+
+    fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
+        match self.store.session(&draft.session) {
+            Some(session) => self.store.projects.home(session),
+            None => self.store.projects.around(&draft.directory),
+        }
+    }
+
+    /// Shows the conversation or thread `session`, as it was left. Says so when it can't: it may have been deleted since
+    /// the person last saw it, and an agent can name a thread that the harness hasn't described yet.
+    pub fn open(&mut self, session: &str, tx: &mut Tx) {
+        if self.text_box.state.draft(session).is_none() {
+            let Some(info) = self.store.session(session) else {
+                self.problem = Some(if self.store.is_gone(session) {
+                    "This conversation or thread was deleted.".into()
+                } else {
+                    "This conversation or thread is still loading. Try again in a moment.".into()
+                });
+                return;
+            };
+            let draft = Draft::new(session.to_owned(), info.directory.clone());
+            self.text_box.state.insert(draft);
+        }
+        self.bring(session.to_owned(), tx);
+    }
+
+    /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only.
+    pub fn writes(&self) -> bool {
+        self.store.family.parent(&self.open).is_none()
+    }
+
+    /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
+    pub fn open_new(&mut self, home: String, tx: &mut Tx) {
+        let blank = self.blank(|draft| self.home_of(draft) == home);
+        self.open_blank(blank, home, tx);
+    }
+
+    /// Starts a conversation in `directory` itself, not elsewhere in its project.
+    fn open_new_in(&mut self, directory: String, tx: &mut Tx) {
+        let blank = self.blank(|draft| draft.directory == directory);
+        self.open_blank(blank, directory, tx);
+    }
+
+    /// One that nothing was sent from yet is as good as new, and may hold text. One with a message that wasn't sent
+    /// isn't: the person asked for another.
+    fn blank(&self, fits: impl Fn(&Draft) -> bool) -> Option<String> {
+        let blank = |draft: &&Draft| {
+            self.store.session(&draft.session).is_none() && !draft.sending() && !draft.unsent() && fits(draft)
+        };
+        self.text_box.state.drafts().filter(blank).map(|draft| &draft.session).min().cloned()
+    }
+
+    fn open_blank(&mut self, blank: Option<String>, directory: String, tx: &mut Tx) {
+        let id = blank.unwrap_or_else(|| self.start_draft(directory));
+        self.bring(id, tx);
+    }
+
+    /// Makes room for a new conversation. Returns the id it will have.
+    fn start_draft(&mut self, directory: String) -> String {
+        let id = self.agents.session_id();
+        self.text_box.state.insert(Draft::new(id.clone(), directory.clone()));
+        self.ask(Command::Open { session: id.clone(), directory });
+        id
+    }
+
+    fn is_draft(&self, draft: &Draft) -> bool {
+        self.store.session(&draft.session).is_none() && draft.summary().words.is_some()
+    }
+
+    /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
+    /// the person wrote, the latest first.
+    pub fn drafts_in(&self, home: &str) -> Vec<&Draft> {
+        let ours = |draft: &&Draft| self.is_draft(draft) && self.home_of(draft) == home;
+        let mut found: Vec<&Draft> = self.text_box.state.drafts().filter(ours).collect();
+        // A later one's id comes first in the alphabet.
+        found.sort_by_key(|draft| &draft.session);
+        found
+    }
+
+    /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise a new one.
+    pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
+        let last = self.last.get(home).filter(|id| self.can_open(id));
+        match last.cloned().or_else(|| self.store.conversations(home).first().map(|session| session.id.clone())) {
+            Some(session) => self.open(&session, tx),
+            None => self.open_new(home.to_owned(), tx),
+        }
+    }
+
+    pub fn can_open(&self, session: &str) -> bool {
+        self.text_box.state.draft(session).is_some() || self.store.session(session).is_some()
+    }
+
+    pub fn open_start(&mut self, tx: &mut Tx) {
+        self.page = Page::Start;
+        self.writing_mut().edit.focused = false;
+        self.moved(tx);
+    }
+
+    /// Puts `session` on screen.
+    fn bring(&mut self, session: String, tx: &mut Tx) {
+        self.page = Page::Talk;
+        let before = self.writing().directory.clone();
+        let left = self.writing_mut();
+        left.edit.focused = false;
+        left.notice = None;
+        self.open = session;
+        let writes = self.writes();
+        self.writing_mut().edit.focused = writes;
+        let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
+        self.last.insert(home, self.open.clone());
+        if directory != before {
+            text_box_part::moved(self, before, &directory);
+        }
+        display::read_canvas(self);
+        self.ask(Command::Open { session: self.open.clone(), directory });
+        self.moved(tx);
+        if !approvals::focus(self, tx) && writes {
+            tx.focus("prompt", false);
+        }
+    }
+
+    /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
+    /// received moves into a new conversation.
+    fn deleted(&mut self, session: &str) {
+        self.display.forget(session);
+        display::forget_files(self, session);
+        self.last.retain(|_, last| last != session);
+        let Some(draft) = self.text_box.state.draft(session) else { return };
+        let (text, directory, open) = (draft.unarrived_text(), draft.directory.clone(), self.open == session);
+        let writes = self.store.family.parent(session).is_none();
+        let instead = (writes && (open || !text.is_empty())).then(|| {
+            let id = self.start_draft(directory);
+            let draft = self.text_box.state.draft_mut(&id).expect("just made");
+            draft.edit = TextEdit::new(&text);
+            let kept = if text.is_empty() { "" } else { " What you wrote and didn't send is here." };
+            draft.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
+            id
+        });
+        if open {
+            // The rest needs the window, see `leave_deleted`. A thread makes way for the conversation it came from.
+            let root = self.store.root(session).to_owned();
+            let home = (root != session && self.can_open(&root)).then_some(root);
+            let directory = self.writing().directory.clone();
+            self.instead = instead.or(home).or_else(|| Some(self.start_draft(directory)));
+        } else {
+            self.let_go(session);
+        }
+    }
+
+    fn let_go(&mut self, session: &str) {
+        self.text_box.state.remove(session);
+        self.ask(Command::Close { session: session.to_owned() });
+    }
+
+    /// Shows something else when the open conversation was deleted.
+    fn leave_deleted(&mut self, tx: &mut Tx) {
+        let Some(instead) = self.instead.take() else { return };
+        let gone = self.open.clone();
+        if self.page == Page::Start {
+            // Nobody looked at it, so its project opens on whatever is the latest there.
+            let kept = self.text_box.state.draft(&instead).is_some();
+            self.open = if kept { instead } else { self.start_draft(self.writing().directory.clone()) };
+        } else {
+            // It may have been deleted at the same time.
+            let found = self.can_open(&instead);
+            let instead = if found { instead } else { self.start_draft(self.writing().directory.clone()) };
+            self.open(&instead, tx);
+            if self.store.family.parent(&gone).is_some() {
+                self.problem = Some("This thread was deleted.".into());
+            }
+        }
+        self.let_go(&gone);
+    }
+
+    /// Something else is under the pointer now, so a click on its way isn't meant for it.
+    fn moved(&mut self, tx: &mut Tx) {
+        approvals::moved(self);
+        opencode_ui::popup::dismiss(self, tx);
+        if self.page == Page::Start || !self.writes() {
+            tx.blur();
+        }
+        tx.instant();
+        tx.set_title(self.title());
+    }
+
+    /// The window's title.
+    pub fn title(&self) -> String {
+        match self.page {
+            Page::Start => NAME.to_owned(),
+            Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
+        }
+    }
+
+    /// Shows the conversation or thread that waits for an answer to `request`.
+    pub fn open_request(&mut self, request: &str, tx: &mut Tx) {
+        let Some(Request { session, directory, .. }) = self.store.request(request).cloned() else { return };
+        if let Some(session) = session {
+            return self.open(&session, tx);
+        }
+        let directory = directory.unwrap_or_else(|| self.directory.clone());
+        let latest = self.store.all_conversations().into_iter().find(|session| session.directory == directory);
+        match latest.map(|session| session.id.clone()) {
+            Some(session) => self.open(&session, tx),
+            None => self.open_new_in(directory, tx),
+        }
+    }
+
+    // What there is to show
+
+    pub fn state(&self, session: &str) -> State {
+        self.store.state(session, self.draft(session).as_ref())
+    }
+
+    /// What the conversation `root` and its threads are up to together.
+    pub fn whole_state(&self, root: &str) -> State {
+        self.store.whole_state(root, self.draft(root).as_ref())
+    }
+
+    /// Everything to say about the harness and the window as a whole.
+    pub fn trouble(&self) -> Vec<String> {
+        self.store.offline.iter().chain(&self.store.trouble).cloned().collect()
+    }
+
+    /// Everything to say above the text box.
+    pub fn chat_trouble(&self) -> Vec<String> {
+        let draft = self.writing();
+        // Before the messages are here, the timeline says why they aren't.
+        let missing = self.store.talk(&self.open).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
+        let ours = [self.text_box.problem.clone(), missing, draft.problem.clone(), draft.notice.clone()];
+        let ours = ours.into_iter().flatten().chain(display::trouble(self));
+        self.trouble().into_iter().chain(ours).chain(approvals::trouble(self)).collect()
+    }
+
+    /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
+    pub fn arrange(&mut self) {
+        if self.lists != (true, true) {
+            return;
+        }
+        let shown = |draft: &&Draft| self.store.session(&draft.session).is_some() || self.is_draft(draft);
+        let drafts = self.text_box.state.drafts().filter(shown).map(|draft| self.home_of(draft).to_owned());
+        let around = self.store.projects.around(&self.directory).to_owned();
+        let open: HashSet<String> = drafts.filter(|home| *home != around).collect();
+        let mut open: Vec<String> = open.into_iter().collect();
+        open.sort_unstable();
+        open.insert(0, around);
+        self.store.arrange(&open);
+    }
+
+    /// Tells the harness that the person has the latest reply of the open conversation on screen.
+    fn mark_viewed(&mut self) {
+        // Every app on the server shares what was read, so a window in the background must not say it was.
+        let loaded = self.store.talk(&self.open).is_some_and(|talk| talk.loaded);
+        if !self.focused || self.page == Page::Start || !loaded || self.store.works(&self.open) {
+            return;
+        }
+        let Some(info) = self.info().filter(|info| info.parent.is_none() && info.unread()) else { return };
+        let until = info.idle.expect("an unread reply ended at some time");
+        self.ask(Command::Viewed { session: self.open.clone(), until });
+    }
+
+    // What the person does
+
+    /// Asks the harness for something. What that changes at once is in the store right after.
+    pub fn ask(&mut self, command: Command) -> Ticket {
+        let ticket = self.agents.send(command);
+        self.take_in();
+        // The rest is heard before the next frame.
+        self.waker.iter().for_each(|wake| wake());
+        ticket
+    }
+
+    /// Sends what's in the text box. Returns the message's id, or `None` when there was nothing to send.
+    pub fn post(&mut self) -> Option<String> {
+        let (agent, model) = text_box_part::choice(self);
+        let id = self.agents.message_id();
+        let text = self.writing_mut().post(id.clone())?;
+        self.problem = None;
+        let prompt = Prompt { id: id.clone(), text, agent, model, ..Prompt::default() };
+        let session = self.open.clone();
+        self.ask(if self.info().is_none() {
+            let place = Folder::Folder(self.writing().directory.clone());
+            Command::Start(Box::new(Start { session, place, parent: None, permissions: None, prompt }))
+        } else {
+            Command::Send { session, prompt, when: When::Now }
+        });
+        self.arrange();
+        Some(id)
+    }
+
+    pub fn stop(&mut self, tx: &mut Tx) {
+        self.ask(Command::Stop { session: self.open.clone() });
+        tx.instant();
+    }
+}
+
+impl Host for App {
+    fn look(&self) -> &Look {
+        &self.look
+    }
+    fn store(&self) -> &Store {
+        &self.store
+    }
+    fn drafts(&self) -> Vec<types::Draft> {
+        self.text_box.state.drafts().map(Draft::summary).collect()
+    }
+    fn draft(&self, session: &str) -> Option<types::Draft> {
+        self.text_box.state.draft(session).map(Draft::summary)
+    }
+    fn place(&self) -> Place {
+        match self.page {
+            Page::Start => Place::Home,
+            Page::Talk => Place::Session(self.open.clone()),
+        }
+    }
+    fn settings(&self) -> &Settings {
+        self.kept.settings()
+    }
+    fn kept(&self, part: &str) -> Option<&Value> {
+        self.kept.part(part)
+    }
+    fn clock(&self) -> f64 {
+        self.clock
+    }
+    fn now(&self) -> Time {
+        now_ms()
+    }
+    fn send(&mut self, command: Command) -> Ticket {
+        self.ask(command)
+    }
+    fn save(&mut self, change: types::tracker::Change) -> Ticket {
+        self.tracker.send(change)
+    }
+    fn change_settings(&mut self, settings: Settings) {
+        self.look = colors(&settings);
+        if let Err(problem) = self.kept.change_settings(settings) {
+            self.say(problem);
+        }
+    }
+    fn keep(&mut self, part: &str, what: Value) {
+        if let Err(problem) = self.kept.keep(part, what) {
+            self.say(problem);
+        }
+    }
+    fn message_id(&self) -> String {
+        self.agents.message_id()
+    }
+    fn go(&mut self, place: Place, tx: &mut Tx) {
+        match place {
+            Place::Home => self.open_start(tx),
+            Place::Project(home) => self.open_project(&home, tx),
+            Place::New(home) => self.open_new(home, tx),
+            // OpenCode's message view can't be told to scroll to one.
+            Place::Session(session) | Place::Message(types::tracker::MessageRef { session, .. }) => {
+                self.open(&session, tx)
+            }
+            Place::Request(request) => self.open_request(&request, tx),
+            // "Projects, channels and home" makes these pages.
+            Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
+        }
+    }
+    fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
+        display::show(self, item);
+    }
+    fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
+        text_box::insert(self, session, insert, tx);
+    }
+    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
+        display::follow(self, session, link, tx);
+    }
+    fn say(&mut self, problem: String) {
+        self.problem = Some(problem);
+    }
+}
+
+#[cfg(test)]
+mod tests;

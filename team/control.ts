@@ -45,7 +45,7 @@ export async function claim(path: string, request: Request, take: (request: Requ
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
-		const held = await lock(path)
+		const held = await hold(nameOf(path))
 		if (held) {
 			// Whatever is there belongs to a team that has ended.
 			rmSync(path, { force: true })
@@ -61,17 +61,18 @@ export async function claim(path: string, request: Request, take: (request: Requ
 
 /** Whether a team runs that takes no requests, because it's just starting or stopping. */
 export async function busy(path: string) {
-	const held = await lock(path)
+	const held = await hold(nameOf(path))
 	held?.close()
 	return held === undefined
 }
 
-/** Holds the name of `path`, unless another process does. Linux drops such a name with its process, while a file would
- * stay after a crash. */
-async function lock(path: string) {
-	const name = `\0command-center-${Bun.hash(path).toString(36)}`
+const nameOf = (path: string) => `projectile-committing-${Bun.hash(path).toString(36)}`
+
+/** Holds `name`, unless another process does. Linux drops such a name with its process, while a file would stay after a
+ * crash. */
+export async function hold(name: string): Promise<Server | undefined> {
 	try {
-		return await listen(createServer(), name)
+		return await listen(createServer(), `\0${name}`)
 	} catch (problem) {
 		if ((problem as NodeJS.ErrnoException).code === "EADDRINUSE") return undefined
 		throw problem

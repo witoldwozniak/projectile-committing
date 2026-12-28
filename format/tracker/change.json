@@ -1,0 +1,49 @@
+{
+  "about": "Changes a record. All fields are sent, with the revision that the change was made from.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/records/issue_1",
+    "headers": {
+      "authorization": "Bearer window-token",
+      "content-type": "application/json"
+    },
+    "body": {
+      "revision": 2,
+      "kind": "issue",
+      "fields": {
+        "project": "project_1",
+        "title": "Light the second room",
+        "description": "It has no lamp yet.",
+        "size": "small",
+        "priority": "high",
+        "status": "done",
+        "position": 1.5
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "issue_1",
+      "revision": 15,
+      "made": {
+        "by": "user",
+        "at": 1798468546000
+      },
+      "changed": {
+        "by": "user",
+        "at": 1798468547000
+      },
+      "kind": "issue",
+      "fields": {
+        "project": "project_1",
+        "title": "Light the second room",
+        "description": "It has no lamp yet.",
+        "size": "small",
+        "priority": "high",
+        "status": "done",
+        "position": 1.5
+      }
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "title": "coordinator",
+  "rules": [
+    {
+      "said": "Write a guide",
+      "turns": [
+        {
+          "think": "The guide has to say how to find the door, so the rooms come first.",
+          "text": "I'll look at the rooms first.",
+          "tools": [{ "name": "read", "input": { "path": "docs/rooms.md" } }]
+        },
+        { "tools": [{ "name": "shell", "input": { "command": "ls docs", "description": "List the documents" } }] },
+        {
+          "text": "The first room has no guide yet. I'll write one.",
+          "tools": [
+            {
+              "name": "write",
+              "input": {
+                "path": "docs/guide.md",
+                "content": "# The first room\n\nYou find the door where the path meets the sea. Bring a lamp.\n"
+              }
+            }
+          ]
+        },
+        {
+          "tools": [
+            {
+              "name": "edit",
+              "input": { "path": "docs/guide.md", "oldString": "Bring a lamp.", "newString": "Bring the small lamp." }
+            },
+            { "name": "read", "input": { "path": "docs/lamps.md" } }
+          ]
+        },
+        {
+          "tools": [
+            {
+              "name": "question",
+              "input": {
+                "questions": [
+                  {
+                    "header": "Lamp",
+                    "question": "Which lamp does the guide ask for?",
+                    "options": [
+                      { "label": "The small one", "description": "It fits in a pocket" },
+                      { "label": "The big one", "description": "It lights the whole room" }
+                    ]
+                  },
+                  {
+                    "header": "Pictures",
+                    "question": "Which pictures should it have?",
+                    "multiple": true,
+                    "options": [
+                      { "label": "The door", "description": "Seen from the path" },
+                      { "label": "The harbor", "description": "Seen from the window" }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "text": "Someone else can check the lamp.",
+          "tools": [
+            {
+              "name": "subagent",
+              "input": {
+                "agent": "general",
+                "description": "first-room",
+                "prompt": "Check that the lamp in the first room is lit."
+              }
+            }
+          ]
+        },
+        { "tools": [{ "name": "canvas_show", "input": { "file": "docs/guide.md" } }] },
+        {
+          "text": "The guide is on the display.\n\n| Room | Lamp | Checked |\n|---|---|---|\n| First | Small | Yes |\n| Second | None | No |\n\nThe lamp is lit from dusk on:\n\n```rust\nfn lamp_is_lit(hour: u32) -> bool {\n    hour >= 18 || hour < 6\n}\n```\n\nNext come:\n\n1. the **harbor**\n2. the stairs, see [the rooms](docs/rooms.md)\n"
+        }
+      ]
+    },
+    {
+      "said": "Check that the lamp",
+      "turns": [
+        { "tools": [{ "name": "read", "input": { "path": "docs/rooms.md" } }] },
+        { "text": "The lamp in the first room is lit." }
+      ]
+    },
+    {
+      "said": "Draw the harbor",
+      "turns": [{ "fail": { "status": 400, "message": "This model can't make pictures." } }]
+    },
+    { "said": "<background-result", "turns": [{ "text": "The Worker checked it: the lamp is lit." }] },
+    { "said": "Thank you", "turns": [{ "text": "You're welcome. The harbor is next." }] }
+  ]
+}

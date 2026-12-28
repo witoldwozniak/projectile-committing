@@ -1,0 +1,98 @@
+use rune::{El, Icon, col, el, icon, row};
+
+use crate::{Look, Tint, corner, letters, size, space, text};
+
+/// The round picture of a person or an agent.
+pub fn picture(look: &Look, name: &str, size: f32) -> El {
+    let letter = letters(name).chars().take(1).collect::<String>();
+    lettered(look, look.tint(name), letter, size).radius(size / 2.0)
+}
+
+/// The square icon of a project.
+pub fn project(look: &Look, name: &str, size: f32) -> El {
+    lettered(look, look.tint(name), letters(name), size).radius(corner::PROJECT)
+}
+
+fn lettered(look: &Look, tint: Tint, letters: String, size: f32) -> El {
+    let style = rune::TextStyle::new((size * 0.36).round(), 700.0);
+    let letters = rune::text(letters).font(style).color(look.on_fill);
+    el().size(size, size).shrink_by(0.0).center().fill(tint.fill).child(letters)
+}
+
+/// The small label behind a name: the model, or the project it comes from.
+pub fn badge(look: &Look, words: &str) -> El {
+    let words = rune::text(words.to_uppercase()).font(text::BADGE).color(look.text).nowrap();
+    el().shrink_by(0.0).px(5.0).py(1.0).radius(corner::ROW).fill(look.selected).child(words)
+}
+
+/// A button with words on it. Add `on_press`.
+pub fn button(look: &Look, key: &str, words: &str) -> El {
+    pressable(look, key, words)
+        .h(size::ROW)
+        .px(space::M)
+        .fill(look.raised)
+        .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap())
+}
+
+/// A button with a picture on it. `says` is what it does, for the tooltip and for a screen reader. Add `on_press`.
+pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
+    pressable(look, key, says).size(28.0, 28.0).help(says.to_owned()).child(icon(glyph, 16.0).color(look.muted))
+}
+
+fn pressable(look: &Look, key: &str, says: &str) -> El {
+    el().key(key.to_owned())
+        .role("button")
+        .label(says.to_owned())
+        .focusable(true)
+        .shrink_by(0.0)
+        .center()
+        .radius(corner::ROW)
+        .hover(look.selected)
+        .press(look.line)
+        .focus_ring(2.0, 0.0, look.accent)
+}
+
+/// An emoji under a message, with how many gave it. Add `key` and `on_press`.
+pub fn reaction(look: &Look, emoji: &str, count: usize) -> El {
+    row()
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::XS)
+        .px(space::S)
+        .h(24.0)
+        .radius(corner::MENU)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(rune::text(emoji.to_owned()).font(text::BODY))
+        .child(rune::text(count.to_string()).font(text::SMALL).color(look.muted))
+}
+
+/// What goes on, as a word at the end of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Waits,
+    Works,
+    Done,
+    Failed,
+    Quiet,
+}
+
+pub fn mark(look: &Look, mark: Mark, words: &str) -> El {
+    let color = match mark {
+        Mark::Waits => look.waits,
+        Mark::Done => look.done,
+        Mark::Failed => look.failed,
+        Mark::Works | Mark::Quiet => look.muted,
+    };
+    rune::text(words.to_owned()).font(text::SMALL).color(color).nowrap()
+}
+
+/// The line between two columns.
+pub fn line_down(look: &Look) -> El {
+    col().w(size::LINE).h_full().shrink_by(0.0).fill(look.line)
+}
+
+/// The line under a heading.
+pub fn line_across(look: &Look) -> El {
+    row().h(size::LINE).w_full().shrink_by(0.0).fill(look.line)
+}
