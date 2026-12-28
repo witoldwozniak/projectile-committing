@@ -44,7 +44,7 @@ mod written;
 
 pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
-pub use keep::{restore, save};
+pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use scenes::scenes;
 pub use submit::send;
@@ -55,6 +55,7 @@ pub struct State {
     drafts: HashMap<String, Draft>,
     /// The list that a button opened. There is one at a time.
     menu: Option<menu::Open>,
+    question: Option<menu::Question>,
     /// The row that Enter picks in the list for what is typed.
     at: usize,
     /// Escape closed that list, for this session and this text.
@@ -86,6 +87,7 @@ impl State {
         State {
             drafts: HashMap::new(),
             menu: None,
+            question: None,
             at: 0,
             closed: None,
             found: Found::default(),
@@ -134,6 +136,8 @@ enum Asked {
     Fork { from: String },
     /// If the harness refuses, what was written comes back as a message of its own.
     Rewrite { session: String, written: Written },
+    /// If files of the person would be overwritten, they are asked.
+    Rewind { session: String, to: String },
 }
 
 /// The files that were found for the last words.
@@ -174,6 +178,14 @@ pub trait TextBoxHost: Host {
 
     /// Wakes the window from any thread, so that [`poll`] runs.
     fn waker(&self) -> Waker;
+
+    /// Changes what `part` keeps in one step: `change` gets what is kept now, and no other window reads or writes between
+    /// that and the end. On an error nothing was changed.
+    fn take<T>(
+        &mut self,
+        part: &str,
+        change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
+    ) -> Result<T, String>;
 
     /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
     fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
@@ -604,11 +616,11 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             arrived(s, session, said(messages));
         }
         Update::Message { session, message } => arrived(s, session, said(std::slice::from_ref(message))),
-        Update::NotSent { session, message, text, files: _, why } => {
+        Update::NotSent { session, message, text, files, why } => {
             forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);
-            draft.into_iter().for_each(|draft| draft.give_back(message, text, why));
+            draft.into_iter().for_each(|draft| draft.give_back(message, text, files, why));
         }
         Update::Session(runs) => {
             let draft = s.text_box_mut().draft_mut(&runs.id);
@@ -653,6 +665,12 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     let draft = state.draft_mut(&session);
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
                 }
+                Some(Asked::Rewind { session, to }) => {
+                    if let types::Refusal::Overwrites { files, unclear, .. } = why {
+                        let (files, unclear) = (files.clone(), unclear.clone());
+                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear });
+                    }
+                }
                 Some(Asked::Fork { .. }) | None => {}
             }
         }
@@ -664,6 +682,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
     let state = s.text_box_mut();
     state.copy.take_if(|copy| copy == session);
+    state.question.take_if(|question| question.session == session);
     let instead = state.drafts.values().find(|draft| draft.instead_of.as_deref() == Some(session));
     let instead = instead.map(|draft| draft.session.clone());
     if let Some(instead) = &instead {
@@ -746,7 +765,9 @@ pub fn hear_tracker<H: TextBoxHost>(s: &mut H, update: &tracker::Update, _: &mut
 /// Lets go of what was thrown away, and of clicks on rows that stand still again.
 fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
-    let ticks: Vec<_> = s.text_box_mut().drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    let state = s.text_box_mut();
+    let mut ticks: Vec<_> = state.drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    ticks.extend(state.question.iter_mut().map(|question| (question.rows.tick(now), false)));
     if let Some(next) = ticks.iter().filter_map(|(next, _)| *next).min_by(f64::total_cmp) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
     }

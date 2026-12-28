@@ -168,7 +168,7 @@ impl World {
     fn step(&mut self) {
         let session = self.here();
         let tx = &mut Tx::default();
-        let aside: Vec<String> = keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect();
+        let aside: Vec<String> = keep::aside(&self.s).unwrap().values().flat_map(all_of).collect();
         let choice = self.dice.upto(34);
         let draft = self.s.part.draft(&session).unwrap();
         let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
@@ -211,7 +211,7 @@ impl World {
             10 => self.key(Key::Down, Mods::NONE),
             11 => aside::toggle(&mut self.s, &session, tx),
             12 => {
-                let names: Vec<String> = keep::aside(&self.s).unwrap().0.into_keys().collect();
+                let names: Vec<String> = keep::aside(&self.s).unwrap().into_keys().collect();
                 if !names.is_empty() {
                     let name = names[self.dice.upto(names.len())].clone();
                     aside::bring_back(&mut self.s, &session, &name);
@@ -318,7 +318,7 @@ impl World {
             commands::meant(&mut self.s, &session, &name, does, tx);
         }
         // What was put aside is for any conversation.
-        let still: Vec<String> = keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect();
+        let still: Vec<String> = keep::aside(&self.s).unwrap().values().flat_map(all_of).collect();
         for word in aside.into_iter().filter(|word| !still.contains(word)) {
             self.home.insert(word, session.clone());
         }
@@ -499,7 +499,7 @@ impl World {
             }
         }
         put(self.arrived.iter().cloned().collect(), None);
-        put(keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect(), None);
+        put(keep::aside(&self.s).unwrap().values().flat_map(all_of).collect(), None);
         put(self.s.part.reading.arriving().iter().flat_map(|name| said(name).collect::<Vec<_>>()).collect(), None);
         // What is still to be heard says the words again that are in the text box already.
         for heard in self.voice.0.borrow().iter() {
@@ -559,6 +559,8 @@ fn everything_that_was_written_is_in_one_place() {
         crate::save(&mut world.s);
         let mut next = harbor();
         next.kept = world.s.kept.clone();
+        next.part.keeping.window = "next".into();
+        next.part.keeping.is_open = |_| false;
         crate::poll(&mut next, &mut Tx::default());
         assert_eq!(sorted(&next), sorted(&world.s), "seed {seed}");
     }

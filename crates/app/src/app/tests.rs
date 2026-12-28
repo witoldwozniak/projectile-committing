@@ -17,7 +17,7 @@ const ROOT: &str = "ses_root";
 /// The window on a conversation that nothing was sent from, and what is asked of the server. The tests say what comes in.
 fn asking_in(directory: &str, start: bool) -> (App, Asked) {
     let (agents, asked) = opencode::testing::opencode();
-    let conversation = Conversation::Open(ROOT.into());
+    let conversation = Conversation::New(ROOT.into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let mut app = App::new(Launch {
         agents,
@@ -344,19 +344,78 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
     }
 }
 
-/// A window that opens after another one closed, with a draft for the existing conversation `ses_a`.
-fn after_a_crash() -> App {
+fn window_with(conversation: Conversation, kept: Kept) -> App {
+    let (agents, _) = opencode::testing::opencode();
+    let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    app.attach(std::sync::Arc::new(|| {}));
+    app
+}
+
+/// What a window kept that has a draft for the existing conversation `ses_a` and crashed.
+fn left_by_a_crash() -> Kept {
     let mut before = app();
     arrive(&mut before, vec![session("ses_a", None, "/work", 1)]);
     before.open("ses_a", &mut Tx::default());
     before.writing_mut().edit = TextEdit::new("half a thought");
     text_box::save(&mut before);
-    let (agents, _) = opencode::testing::opencode();
-    let conversation = Conversation::Open(ROOT.into());
+    // The process of this test goes on, so the draft gets the name of another one.
+    let crashed = before.kept.take("text-box", |entries| {
+        for draft in entries["drafts"].as_object_mut().unwrap().values_mut() {
+            let mut whole: Value = serde_json::from_str(draft.as_str().unwrap()).unwrap();
+            whole["window"] = "crashed".into();
+            *draft = whole.to_string().into();
+        }
+    });
+    crashed.unwrap();
+    before.kept
+}
+
+/// The window that opens next.
+fn after_a_crash() -> App {
+    window_with(Conversation::New(ROOT.into()), left_by_a_crash())
+}
+
+/// Both read the file before either of them took anything.
+#[test]
+fn a_draft_goes_to_one_of_two_windows_that_start_at_once() {
+    let left = left_by_a_crash();
+    let folder = left.folder().to_owned();
+    let mut windows = [(); 2].map(|()| Kept::read(folder.clone()).unwrap()).map(|kept| {
+        assert!(kept.part("text-box").unwrap().to_string().contains("half a thought"));
+        kept
+    });
+    let last = windows.last_mut().unwrap();
+    // It is about more than what each of them knows of.
+    last.keep("projects", json!({ "swapped": true })).unwrap();
+    let windows = windows.map(|kept| window_with(Conversation::New(ROOT.into()), kept));
+    let taken = windows.iter().map(|app| app.text_box.state.draft("ses_a").map(Draft::unarrived_text));
+    assert_eq!(taken.collect::<Vec<_>>(), [Some("half a thought".to_owned()), None]);
+    let file = std::fs::read_to_string(folder.join("window.json")).unwrap();
+    assert_eq!(file.matches("half a thought").count(), 1, "{file}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// The window opens on the latest conversation, and the person is faster than the server's list.
+#[test]
+fn a_message_to_a_conversation_that_exists_never_starts_one() {
+    let (agents, asked) = opencode::testing::opencode();
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept: before.kept });
+    let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
+    let conversation = Conversation::Open(ROOT.into());
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
-    app
+    asked.take(&app.agents);
+    let id = say(&mut app, "Hello");
+    let all = asked.take(&app.agents);
+    assert!(all.iter().any(|asked| asked == "send ses_root"), "{all:?}");
+    // Another one is never this one.
+    app.open_new("/work".into(), &mut Tx::default());
+    assert_ne!(app.here(), ROOT);
+    app.open(ROOT, &mut Tx::default());
+    // The server doesn't have it after all.
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert_eq!(app.writing().edit.text, "Hello");
 }
 
 /// The server's list comes after the drafts.
@@ -1102,14 +1161,33 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     app.page = Page::Talk;
     let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
     let kept = json!({"unsaved": unsaved, "pages": {}});
-    app.keep(display::PART, kept);
+    app.keep(::display::PART, kept);
     ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
     asked.take(&app.agents);
     let start = Instant::now();
     app.quit();
     assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
-    let left = app.kept.part(display::PART).expect("nobody answered, so it is kept");
+    let left = app.kept.part(::display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
+}
+
+/// The draft, the change for the tracker and the text of the file each have their place, and nobody answers.
+#[test]
+fn a_window_that_closes_keeps_all_three_that_are_on_their_way() {
+    let (mut app, _asked) = asking();
+    exists(&mut app);
+    canvas_event(&mut app, 1, "a.md");
+    app.page = Page::Talk;
+    app.tracker = Box::new(Told::new().0);
+    let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
+    app.keep(::display::PART, json!({"unsaved": unsaved, "pages": {}}));
+    ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
+    text_box::insert(&mut app, ROOT, host::Insert::Text("half a thought".into()), &mut Tx::default());
+    app.save(a_reaction());
+    app.quit();
+    assert!(app.kept.part("text-box").unwrap().to_string().contains("half a thought"));
+    assert_eq!(unsaved::kept(app.kept.part(UNSAVED).unwrap()).unwrap(), [a_reaction()]);
+    assert_eq!(app.kept.part(::display::PART).unwrap()["unsaved"][0]["text"], "mine");
 }
 
 #[test]
@@ -1117,9 +1195,86 @@ fn a_window_that_closes_before_its_first_connection_keeps_what_the_last_one_left
     let mut app = app();
     let left = json!({"unsaved": [{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}],
         "pages": {}});
-    app.keep(display::PART, left.clone());
+    app.keep(::display::PART, left.clone());
     app.quit();
-    assert_eq!(app.kept.part(display::PART), Some(&left));
+    assert_eq!(app.kept.part(::display::PART), Some(&left));
+}
+
+/// A window with a change that the tracker answers when `answers` says so.
+fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
+    struct Late(std::rc::Rc<std::cell::Cell<bool>>, Vec<Ticket>);
+    impl Tracker for Late {
+        fn connect(&mut self, _: types::Waker) {}
+        fn send(&mut self, _: types::tracker::Change) -> Ticket {
+            self.1.push(Ticket(1));
+            Ticket(1)
+        }
+        fn poll(&mut self) -> Vec<types::tracker::Update> {
+            if self.0.get() { self.1.drain(..).map(types::tracker::Update::Done).collect() } else { Vec::new() }
+        }
+    }
+    let mut app = app();
+    app.tracker = Box::new(Late(answers, Vec::new()));
+    app.save(a_reaction());
+    app
+}
+
+#[test]
+fn a_window_closes_at_once_when_all_is_saved() {
+    assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
+}
+
+#[test]
+fn a_window_that_still_saves_waits_says_so_and_closes_by_itself() {
+    let answers = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut app = closes_with_a_change(answers.clone());
+    let tx = &mut Tx::default();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_none(), "for a moment it says nothing");
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    answers.set(true);
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app), "it was saved");
+}
+
+#[test]
+fn a_window_that_closes_waits_for_the_files_that_the_user_typed_in() {
+    let mut app = app();
+    let left = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": "1"}]);
+    app.keep(::display::PART, json!({"unsaved": left, "pages": {}}));
+    let tx = &mut Tx::default();
+    ::display::hear(&mut app, &Update::Connected, tx);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    // Only the question that waits for it takes an answer, whichever its ticket is.
+    let mut answer = |app: &mut App, update: &dyn Fn(Ticket) -> Update| {
+        (0..1_000).for_each(|ticket| ::display::hear(app, &update(Ticket(ticket)), tx));
+        app.poll(0.0, tx);
+    };
+    let file = types::Attachment { data: Some(String::new()), ..Default::default() };
+    answer(&mut app, &|ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+    assert!(!closing::ends(&app), "it was read, and isn't written yet");
+    answer(&mut app, &|ticket| Update::Written { ticket, version: "2".into() });
+    assert!(closing::ends(&app));
+}
+
+#[test]
+fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
+    let mut app = closes_with_a_change(Default::default());
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Close);
+    for (waited, closes) in [(9, false), (10, true)] {
+        app.closing = Some(Instant::now() - Duration::from_secs(waited));
+        assert_eq!(closing::ends(&app), closes, "after {waited} seconds");
+    }
+    let start = Instant::now();
+    app.quit();
+    assert!(start.elapsed() < Duration::from_secs(1), "the person waited already");
+    assert!(app.kept.part(UNSAVED).is_some(), "and what is left is kept");
 }
 
 /// What a window left goes when one that took it over has saved it, and nothing that another window left goes with it.
@@ -1131,19 +1286,19 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     let window = || Kept::read(folder.clone()).unwrap();
     let (mut first, mut second) = (window(), window());
     let one = json!({"unsaved": [left("a.md")], "pages": {"page-1": page("https://example.org/1")}});
-    first.keep(display::PART, one).unwrap();
+    first.keep(::display::PART, one).unwrap();
     let two = json!({"unsaved": [left("b.md")], "pages": {"page-2": page("https://example.org/2")}});
-    second.keep(display::PART, two).unwrap();
+    second.keep(::display::PART, two).unwrap();
 
     let mut third = window();
-    let both = third.part(display::PART).unwrap().clone();
+    let both = third.part(::display::PART).unwrap().clone();
     assert_eq!(both["unsaved"], json!([left("a.md"), left("b.md")]));
     assert_eq!(both["pages"].as_object().unwrap().len(), 2);
     // It saves both, while a fourth leaves something.
     let mut fourth = window();
     let mut more = both.clone();
     more["unsaved"].as_array_mut().unwrap().push(left("c.md"));
-    fourth.keep(display::PART, more).unwrap();
-    third.keep(display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
-    assert_eq!(window().part(display::PART).unwrap()["unsaved"], json!([left("c.md")]));
+    fourth.keep(::display::PART, more).unwrap();
+    third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
+    assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }

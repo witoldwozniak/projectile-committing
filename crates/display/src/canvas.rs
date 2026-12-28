@@ -170,6 +170,11 @@ impl Canvases {
         self.known.iter()
     }
 
+    /// Whether what is known of it is still so, as far as anybody can tell.
+    pub fn is_current(&self, session: &str) -> bool {
+        self.current.contains(session)
+    }
+
     pub fn missing(&self, session: &str) -> Option<&Missing> {
         self.missing.get(session)
     }

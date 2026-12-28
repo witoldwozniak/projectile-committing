@@ -103,6 +103,9 @@ plugin's folder in the server's `opencode.json`:
 - A new conversation starts with OpenCode's default model, unless the settings name another.
 - The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
   description.
+- The viewer for PDFs, which the display doesn't use yet, reads each one in a process of its own. Only on Linux is that
+  process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
+  (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
