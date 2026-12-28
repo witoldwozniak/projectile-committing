@@ -101,11 +101,13 @@ export function builds(root, port) {
 
   let wanted = 0;
   let busy = false;
+  /** How many changes aren't saved yet. They go before pictures, which can take seconds. */
+  let saving = 0;
   /** One picture at a time: while Baku draws, only the last place that was looked from is remembered. */
   async function picture() {
     const mine = ++wanted;
     outline();
-    if (busy || !eye) return;
+    if (busy || saving || !eye) return;
     busy = true;
     stage.setAttribute("aria-busy", "true");
     const sharp = devicePixelRatio || 1;
@@ -260,6 +262,7 @@ export function builds(root, port) {
   const renamed = new Map();
   function change(what) {
     const before = picked;
+    saving++;
     last = last.then(async () => {
       let object = before;
       while (renamed.has(object)) object = renamed.get(object);
@@ -269,7 +272,6 @@ export function builds(root, port) {
         if (what.name) renamed.set(object, what.name);
         if (what.name && picked === object) picked = what.name;
         pick(picked);
-        picture();
       } catch (problem) {
         port.say(problem.message);
         await load();
@@ -283,6 +285,9 @@ export function builds(root, port) {
             if (typeof mine?.[axis] === "number") field.value = round(mine[axis] * by);
           });
         }
+      } finally {
+        saving--;
+        picture();
       }
     });
     return last;

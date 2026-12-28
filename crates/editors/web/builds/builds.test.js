@@ -121,3 +121,18 @@ test("a change that is refused stays in its fields", async () => {
   expect(await page.inputValue("[data-of=location] input:nth-of-type(3)")).toBe("3.5");
   await shut();
 });
+
+test("changes don't wait for pictures", async () => {
+  const program = baku({ wait: 400 });
+  const { page, shut } = await open("builds", undefined, { answer: program.answer });
+  await quiet(page);
+  await page.locator("li button").first().click();
+  const before = program.pictures.length;
+  await page.fill("[name=name]", "Plinth");
+  await page.keyboard.press("Enter");
+  await page.fill("[data-of=location] input:nth-of-type(3)", "3.5");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => editor.finish());
+  expect([program.at, program.pictures.length - before]).toEqual([2, 1]);
+  await shut();
+});
