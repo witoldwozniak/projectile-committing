@@ -2,8 +2,8 @@
 
 The window, the tools of agents and the tracker share this format and no code. Each file beside this one is an example
 of one exchange, and the tests of every side read the same files: `crates/types/tests/format.rs` and
-`crates/display/src/canvas.rs` for the window, `team/config/canvas/format.test.ts` for the display's plugin, and later
-the tracker's own. To change the format, change the example first, then both sides.
+`crates/display/src/canvas.rs` for the window, `team/config/canvas/format.test.ts` for the display's plugin, and
+`tracker/src/format_tests.blood` for the tracker. To change the format, change the example first, then both sides.
 
 | Between | How | Described in |
 |---|---|---|
@@ -20,14 +20,26 @@ fields it doesn't know.
 ## The tracker
 
 The tracker listens on `127.0.0.1` only. In an example, `request` is what it gets, and `response` what it answers, with
-`body` as JSON.
+`body` as JSON. The examples follow each other in the order of their revisions, on top of what `tracker/list.json` holds.
+
+### Newer and older programs
+
+The window, the tracker and the program that delivers to agents can be of different versions. `format` in `GET /v1/health`
+is the version of the format. A reader that knows another one says so and doesn't go on.
+
+- The version stays the same when a kind of record is added, or a field that can be left out. A reader leaves out the
+  records of a kind that it doesn't know, also in `/v1/changes`, and takes in the rest. A record of a known kind that it
+  can't read is an error that the user is told of.
+- The tracker refuses a kind that it doesn't know, and doesn't keep a field that it doesn't know.
+- Any other change, such as a new word for a status, makes it the next version.
 
 ### Finding it and signing in
 
-Whoever starts the tracker picks a free port and makes three tokens, each of at least 128 random bits. It gives them to
-the tracker, and writes them with the address to `tracker.json` in the data folder
-(`~/.local/share/projectile-committing`, with rights for the user only, `0600`): `tracker/access.json`. The file is
-removed when the tracker stops. A program that finds no file, or nobody at the address, looks again after a second.
+Whoever starts the tracker picks a free port and makes three tokens, each of at least 128 random bits and all
+different. It writes them with the address to `tracker.json` in the data folder
+(`~/.local/share/projectile-committing`, with rights for the user only, `0600`): `tracker/access.json`. Then it starts the
+tracker, which reads the same file ([tracker/README.md](../tracker/README.md)), and removes the file when the tracker is
+stopped. A program that finds no file, or nobody at the address, looks again after a second.
 
 Every call but `GET /v1/health` (`tracker/health.json`) needs `Authorization: Bearer <token>`. Which token it is decides
 who made a change, so nobody can sign a change with somebody else's name:
@@ -64,11 +76,12 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `rule` | What agents keep to from now on, for a project or for all, and the message it came from. Agents only suggest one |
 
 - Whoever makes a record chooses its `id`: the kind, `_`, and at least 16 random letters or digits. The ids in the
-  examples are shorter, to be read.
+  examples are shorter, to be read. The tracker refuses other characters.
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
-- A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel or a report of a
-  project that isn't there. It doesn't check sessions and messages, because it knows nothing of the harness.
+- A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or
+  a rule of a project that isn't there. When a project's own record is removed, the others stay. It doesn't check sessions
+  and messages, because it knows nothing of the harness.
 
 ### Calls
 
@@ -87,7 +100,8 @@ What narrows a list down:
   rules. The project's own record, a post to the project and a rule for all projects aren't among them.
 - `session` gives what is on a message of that session, so what has it in `on`. The task that the session does, a forward
   to it and a post to it aren't among them. `message` goes with `session` and gives what is on that one message.
-- Several at once give what fits all of them.
+- Several at once give what fits all of them. The tracker refuses anything else after the `?`, and a kind that it doesn't
+  know.
 
 With `kind=issue` or `kind=task`, a list is sorted by `position`, and with `kind=event` by `at`. Every other list is sorted
 by the time that the records were made, whatever kinds are in it. Two that are equal in that are sorted by `id`.
@@ -101,14 +115,17 @@ same author, from the same revision) answers like the first, so a caller that go
 comes only after the change is safely on disk.
 
 What goes wrong is said with a status, a name for the program and a message for the person: 400 `invalid`, 401
-`signed_out` (`tracker/signed-out.json`), 403 `not_allowed` (`tracker/not-allowed.json`), 404 `unknown`, 409 `conflict`.
+`signed_out` (`tracker/signed-out.json`), 403 `not_allowed` (`tracker/not-allowed.json`), 404 `unknown`, 409 `conflict`,
+and 500 `failed` when the tracker itself couldn't, such as on a full disk. A body can have at most 4 MiB.
 
 ### Changes as they happen
 
 `GET /v1/changes?after=N` first sends every change after number N, then each new one, as
 [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html). A reader lists the records, then
 listens from the list's `revision`, and misses nothing. After a break it goes on from the last id it saw, also with the
-`Last-Event-ID` header. A record that changed twice may come once, as it is now. A removed one comes with `null`. A
+`Last-Event-ID` header. A number that the tracker hasn't reached is `invalid`: its file is
+another one, such as an older backup, and the reader lists everything again. A record that changed twice may come once, as it
+is now. A removed one comes with `null`. A
 comment line comes every 15 seconds, so a reader that hears nothing for 30 connects again.
 
 The program that delivers to agents keeps the last number it is done with, and builds the id of the message for the agent
@@ -117,8 +134,8 @@ crash delivers nothing twice.
 
 ### The tools of agents
 
-OpenCode reaches the tracker as an MCP server at `/mcp` ("streamable HTTP", protocol version `2025-06-18`), with the
-`agents` token as a header in its settings. It puts the session that calls a tool into the call's `_meta`, under
+OpenCode reaches the tracker as an MCP server at `/mcp` ("streamable HTTP", with the protocol versions `2025-06-18` to
+`2026-07-28`), with the `agents` token as a header in its settings. It puts the session that calls a tool into the call's `_meta`, under
 `ai.opencode/sessionID`. That is how the tracker knows which agent it is. It refuses a call without it
 (`tracker/tool-nobody.json`). It doesn't know the agent's role: whoever needs that asks the harness about the session.
 

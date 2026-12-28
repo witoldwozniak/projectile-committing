@@ -23,14 +23,14 @@
     "status": 200,
     "body": {
       "id": "reaction_2",
-      "revision": 18,
+      "revision": 20,
       "made": {
         "by": "user",
-        "at": 1798468560000
+        "at": 1798468582000
       },
       "changed": {
         "by": "user",
-        "at": 1798468560000
+        "at": 1798468582000
       },
       "kind": "reaction",
       "fields": {

@@ -1,0 +1,243 @@
+/// The rules of `format/README.md` for reading and changing records, whoever asks and wherever they are kept.
+namespace tracker
+
+/// Why something wasn't done.
+pub enum Problem {
+    /// The request isn't in the format.
+    Invalid { message: str }
+    SignedOut
+    NotAllowed { message: str }
+    Unknown { message: str }
+    /// It was changed since. `None`: it was removed.
+    Conflict { message: str, record: Option<Record> }
+    /// The tracker itself couldn't.
+    Failed { message: str }
+}
+
+/// Makes the changes of one author.
+@derive(Eq, Show)
+pub enum Author {
+    User
+    Agent { session: str }
+    Program { name: str }
+}
+
+priv fn Author.as_json(author: Author) -> str {
+    match author {
+        .User => "\"user\""
+        .Agent { session } => "{\"agent\":${std.json.encode(session)}}"
+        .Program { name } => "{\"program\":${std.json.encode(name)}}"
+    }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+/// What a list is asked to be narrowed down to.
+pub struct Question {
+    pub kind: Option<str> = .None
+    pub project: Option<str> = .None
+    pub session: Option<str> = .None
+    pub message: Option<str> = .None
+}
+
+/// Takes one part of a question, as a call or a tool names it.
+pub fn Question.set(mut question: Question, name: str, value: str) fails { Problem } {
+    let place: Option<str> = .Some(value.clone())
+    match name {
+        "kind" => question.kind = place
+        "project" => question.project = place
+        "session" => question.session = place
+        "message" => question.message = place
+        _ => fail Problem.Invalid { message: "A list can't be narrowed down by \"$name\"." }
+    }
+}
+
+pub struct List {
+    pub revision: u64
+    pub records: Vec<Record>
+}
+
+pub fn list(question: Question) -> List needs { Store } fails { Problem } {
+    if question.message is .Some(_) && question.session is .None {
+        fail Problem.Invalid { message: "A message is only found together with its session." }
+    }
+    let in_order = false
+    if question.kind is .Some(name) {
+        let kind = kind_named(name) catch { Wrong { message } => fail Problem.Invalid { message } }
+        in_order = kind.sorted_by.is_some()
+    }
+    let wanted = Wanted {
+        kind: question.kind.clone()
+        project: question.project.clone()
+        session: question.session.clone()
+        message: question.message.clone()
+        in_order
+    }
+    try { List { revision: Store.latest()?, records: Store.list(wanted)? } } catch {
+        StoreError { message } => fail Problem.Failed { message }
+    }
+}
+
+priv fn entry(id: str) -> Option<Entry> needs { Store } fails { Problem } {
+    Store.find(id) catch { StoreError { message } => fail Problem.Failed { message } }
+}
+
+/// Nothing becomes a rule for agents without the user, so an agent only gets to suggested ones.
+priv fn only_suggested(kind: str, fields: std.json.Value, author: Author, move refusal: str) fails { Problem } {
+    if author is .Agent { .. } && kind == "rule" && text_in(fields, "state") != Option.Some("suggested") {
+        fail Problem.NotAllowed { message: refusal }
+    }
+}
+
+/// The same for a record that is there.
+priv fn still_suggested(record: Record, author: Author) fails { Problem } {
+    let fields = std.json.Value.parse(record.fields) catch {
+        _ => fail Problem.Failed { message: "What is kept of ${record.id} can't be read." }
+    }
+    only_suggested(record.kind, fields, author, "Only the user can change or remove a rule that was accepted.")?
+}
+
+pub fn get(id: str) -> Record needs { Store } fails { Problem } {
+    if entry(id)? is .Some(found) && found.record is .Some(record) { return record.clone() }
+    fail Problem.Unknown { message: "There is no record $id." }
+}
+
+/// An id is its kind, `_`, and letters or digits.
+priv fn fits(id: str, kind: str) -> bool {
+    if !id.starts_with("${kind}_") || id.len() > 128 { return false }
+    let rest = std.bytes.of_str(id[kind.len() + 1..])
+    if rest.is_empty() { return false }
+    for byte in rest {
+        let ok = (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+        if !ok { return false }
+    }
+    true
+}
+
+/// An id for a record that nobody chose one for.
+pub fn new_id(kind: str) -> str needs { std.sys.Random } fails { Problem } {
+    let bytes = std.sys.Random.bytes(16) catch {
+        _ => fail Problem.Failed { message: "The system gave no random numbers." }
+    }
+    let id = "${kind}_"
+    std.enc.push_hex(mut id, bytes.view_of(), 16)
+    id
+}
+
+/// What the record is found by.
+priv fn about(kind: Kind, fields: std.json.Value) -> About {
+    let on = fields.get_view("on")
+    About {
+        // A post to a project isn't one of its records, and has the project inside of `to`.
+        project: match fields.get_view("project") { .Some(id) => id.as_str(), .None => .None }
+        session: match on { .Some(on) => text_in(on, "session"), .None => .None }
+        message: match on { .Some(on) => text_in(on, "message"), .None => .None }
+        order: match kind.sorted_by {
+            .Some(name) => match fields.get_view(name) { .Some(number) => number.as_f64(), .None => .None }
+            .None => .None
+        }
+    }
+}
+
+priv fn text_in(value: std.json.Value, name: str) -> Option<str> {
+    match value.get_view(name) { .Some(text) => text.as_str(), .None => .None }
+}
+
+/// Makes the record `id`, or replaces what it holds. `from` is the revision that the change was made from, 0 for a new
+/// record.
+pub fn save(id: str, kind_name: str, fields: std.json.Value, from: u64, author: Author) -> Record
+    needs { Store, std.sys.Clock } fails { Problem }
+{
+    let (kind, kept): (Kind, str) = try {
+        let kind = kind_named(kind_name)?
+        let kept = check(kind, fields)?
+        (move kind, kept)
+    } catch { Wrong { message } => fail Problem.Invalid { message } }
+    if !fits(id, kind_name) {
+        fail Problem.Invalid { message: "The id of ${one(kind_name)} is \"${kind_name}_\" and letters or digits." }
+    }
+    only_suggested(kind_name, fields, author, "Only the user can switch a rule on or off. Suggest it instead.")?
+    let by = author.as_json()
+    let there: Option<Record> = match entry(id)? { .Some(found) => found.record.clone(), .None => .None }
+    if there is .Some(record) {
+        // The same change again: its author never got the answer.
+        if record.from == from && record.changed.by == by && record.fields == kept { return record.clone() }
+        if record.revision != from {
+            fail Problem.Conflict { message: "$id was changed since.", record: .Some(record.clone()) }
+        }
+        still_suggested(record, author)?
+    } else if from != 0 {
+        fail Problem.Conflict { message: "The record was removed.", record: .None }
+    }
+    let about = about(kind, fields)
+    if about.project is .Some(project) {
+        let found = entry(project)?
+        let is_there = if found is .Some(entry) && entry.record is .Some(record) { record.kind == "project" } else { false }
+        if !is_there { fail Problem.Invalid { message: "There is no project $project." } }
+    }
+    let changed = Mark { by, at: now_ms() }
+    let record = Record {
+        id: id.clone()
+        from
+        made: match there { .Some(record) => record.made.clone(), .None => changed.clone() }
+        changed: changed.clone()
+        kind: kind_name.clone()
+        fields: kept
+        about
+    }
+    record.revision = Store.write(record) catch { StoreError { message } => fail Problem.Failed { message } }
+    record
+}
+
+/// Removes the record. One that is gone already stays so.
+pub fn remove(id: str, author: Author) needs { Store } fails { Problem } {
+    if entry(id)? is .Some(found) && found.record is .Some(record) {
+        still_suggested(record, author)?
+        let _ = Store.remove(id) catch { StoreError { message } => fail Problem.Failed { message } }
+    }
+}
+
+// How they are written
+
+priv fn push_mark(mark: Mark, mut out: std.bytes.Bytes) {
+    out.push_str("{\"by\":")
+    out.push_str(mark.by)
+    out.push_str(",\"at\":")
+    out.push_i64(mark.at)
+    out.push_byte('}')
+}
+
+pub fn push_record(record: Record, mut out: std.bytes.Bytes) {
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, record.id)
+    out.push_str(",\"revision\":")
+    out.push_u64(record.revision)
+    out.push_str(",\"made\":")
+    push_mark(record.made, mut out)
+    out.push_str(",\"changed\":")
+    push_mark(record.changed, mut out)
+    out.push_str(",\"kind\":")
+    std.json.push_str(mut out, record.kind)
+    out.push_str(",\"fields\":")
+    out.push_str(record.fields)
+    out.push_byte('}')
+}
+
+pub fn Record.as_json(record: Record) -> str {
+    let out = std.bytes.Bytes.new()
+    push_record(record, mut out)
+    out.into_str_lossy()
+}
+
+pub fn List.as_json(list: List) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"revision\":")
+    out.push_u64(list.revision)
+    out.push_str(",\"records\":[")
+    for i in 0..list.records.len() {
+        if i > 0 { out.push_byte(',') }
+        push_record(list.records[i], mut out)
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
+}

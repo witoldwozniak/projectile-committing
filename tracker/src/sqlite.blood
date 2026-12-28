@@ -1,0 +1,153 @@
+/// Our own store: one table in a SQLite file.
+namespace tracker
+
+priv const COLUMNS: str = "id, revision, from_revision, made_by, made_at, changed_by, changed_at, kind, fields, project, session, message, place"
+
+/// `kind` and `fields` are null for what was removed.
+priv fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration {
+            version: 1
+            name: "records"
+            up: """
+                CREATE TABLE records(
+                    id TEXT PRIMARY KEY NOT NULL,
+                    revision INTEGER NOT NULL,
+                    from_revision INTEGER NOT NULL,
+                    made_by TEXT NOT NULL,
+                    made_at INTEGER NOT NULL,
+                    changed_by TEXT NOT NULL,
+                    changed_at INTEGER NOT NULL,
+                    kind TEXT,
+                    fields TEXT,
+                    project TEXT,
+                    session TEXT,
+                    message TEXT,
+                    place REAL
+                );
+                CREATE UNIQUE INDEX records_by_revision ON records(revision);
+                CREATE INDEX records_by_kind ON records(kind);
+                CREATE INDEX records_by_project ON records(project);
+                CREATE INDEX records_by_message ON records(session, message);
+                """
+        },
+    ]
+}
+
+@derive(sql.Row)
+priv struct Stored {
+    id: str
+    revision: u64
+    from_revision: u64
+    made_by: str
+    made_at: i64
+    changed_by: str
+    changed_at: i64
+    kind: Option<str>
+    fields: Option<str>
+    project: Option<str>
+    session: Option<str>
+    message: Option<str>
+    place: Option<f64>
+}
+
+priv fn entry_of(move row: Stored) -> Entry {
+    let Stored {
+        id, revision, from_revision, made_by, made_at, changed_by, changed_at, kind, fields, project, session, message, place,
+    } = move row
+    let record: Option<Record> = match (move kind, move fields) {
+        (.Some(kind), .Some(fields)) => .Some(Record {
+            id: id.clone()
+            revision
+            from: from_revision
+            made: Mark { by: made_by, at: made_at }
+            changed: Mark { by: changed_by, at: changed_at }
+            kind
+            fields
+            about: About { project, session, message, order: place }
+        })
+        _ => .None
+    }
+    Entry { id, revision, record }
+}
+
+priv fn broken(doing: str, error: sql.Error) -> StoreError {
+    StoreError { message: "The tracker's file couldn't be $doing: $error." }
+}
+
+/// Makes the table in a new file. Runs before anything else.
+pub fn prepare() needs { sql.Db } fails { StoreError } {
+    let _ = sql.migrate(migrations()) catch { error => fail broken("opened", error) }
+}
+
+/// Each commit is on disk before it is confirmed. The package opens a file with less than that, and does it again when
+/// it replaces a connection that broke, so this comes before every change.
+priv fn safely() needs { sql.sqlite.Sqlite } fails { sql.Error } { sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")? }
+
+priv fn next_revision(tx: sql.Tx) -> i64 needs { sql.Db } fails { sql.Error } {
+    tx.scalar<i64>(sql"SELECT coalesce(max(revision), 0) + 1 FROM records")?
+}
+
+pub layer Store.Sqlite: Store needs { sql.Db, sql.sqlite.Sqlite } {
+    fn latest() -> u64 fails { StoreError } {
+        sql"SELECT coalesce(max(revision), 0) FROM records".scalar<u64>() catch { error => fail broken("read", error) }
+    }
+
+    fn find(id: str) -> Option<Entry> fails { StoreError } {
+        let found = sql"SELECT ${sql.frag(COLUMNS)} FROM records WHERE id = $id".query_opt<Stored>() catch {
+            error => fail broken("read", error)
+        }
+        if move found is .Some(row) { .Some(entry_of(move row)) } else { .None }
+    }
+
+    fn list(wanted: Wanted) -> Vec<Record> fails { StoreError } {
+        let filter = sql.where_all([
+            sql.is_not_null(sql.ident("kind")),
+            sql.opt(wanted.kind, { kind => sql.eq(sql.ident("kind"), kind) }),
+            sql.opt(wanted.project, { project => sql.eq(sql.ident("project"), project) }),
+            sql.opt(wanted.session, { session => sql.eq(sql.ident("session"), session) }),
+            sql.opt(wanted.message, { message => sql.eq(sql.ident("message"), message) }),
+        ])
+        let order = sql.frag(if wanted.in_order { "place, id" } else { "made_at, id" })
+        let rows = sql"SELECT ${sql.frag(COLUMNS)} FROM records $filter ORDER BY $order".query_as<Stored>() catch {
+            error => fail broken("read", error)
+        }
+        let records: Vec<Record> = []
+        for row in move rows {
+            if entry_of(move row).record is .Some(record) { records.push(record.clone()) }
+        }
+        records
+    }
+
+    fn changes(after: u64, most: u64) -> Vec<Entry> fails { StoreError } {
+        let rows = sql"SELECT ${sql.frag(COLUMNS)} FROM records WHERE revision > $after ORDER BY revision LIMIT $most"
+            .query_as<Stored>() catch { error => fail broken("read", error) }
+        let entries: Vec<Entry> = []
+        for row in move rows { entries.push(entry_of(move row)) }
+        entries
+    }
+
+    fn write(record: Record) -> u64 fails { StoreError } {
+        try {
+            safely()?
+            sql.tx_write(|mut tx: sql.Tx| -> u64 {
+                let revision = next_revision(tx)?
+                let about = record.about
+                let _ = tx.exec(sql"DELETE FROM records WHERE id = ${record.id}")?
+                let _ = tx.exec(sql"INSERT INTO records(${sql.frag(COLUMNS)}) VALUES(${record.id}, $revision, ${record.from}, ${record.made.by}, ${record.made.at}, ${record.changed.by}, ${record.changed.at}, ${record.kind}, ${record.fields}, ${about.project}, ${about.session}, ${about.message}, ${about.order})")?
+                revision.to_u64()
+            })?
+        } catch { error => fail broken("written", error) }
+    }
+
+    fn remove(id: str) -> u64 fails { StoreError } {
+        try {
+            safely()?
+            sql.tx_write(|mut tx: sql.Tx| -> u64 {
+                let revision = next_revision(tx)?
+                let _ = tx.exec(sql"UPDATE records SET revision = $revision, from_revision = 0, made_by = '', made_at = 0, changed_by = '', changed_at = 0, kind = NULL, fields = NULL, project = NULL, session = NULL, message = NULL, place = NULL WHERE id = $id")?
+                revision.to_u64()
+            })?
+        } catch { error => fail broken("written", error) }
+    }
+}

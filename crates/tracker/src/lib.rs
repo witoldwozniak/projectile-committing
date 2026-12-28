@@ -1,13 +1,22 @@
 //! The window's connection to the tracker ([`types::tracker::Tracker`]). The tracker itself is a program of its own,
-//! written in Blood, and will live in `tracker/`. Both belong to the "Tracker" part of docs/plan.md. How they talk is in
+//! written in Blood, in `tracker/`. Both belong to the "Tracker" part of docs/plan.md. How they talk is in
 //! `format/README.md`.
 //!
-//! Until then there is [`Nowhere`], which keeps nothing and says so.
+//! [`Connection`] is the real one. A browser has neither threads nor files, so there and in tests is [`Nowhere`], which
+//! keeps nothing and says so.
+
+#[cfg(not(target_family = "wasm"))]
+mod connection;
+#[cfg(not(target_family = "wasm"))]
+mod http;
+
+#[cfg(not(target_family = "wasm"))]
+pub use connection::{Connection, access_file};
 
 use types::tracker::{Change, Tracker, Update};
 use types::{Refusal, Ticket, Waker};
 
-/// Stands in while there is no tracker. Every change is refused, so nothing looks saved that isn't.
+/// Stands in where there is no tracker. Every change is refused, so nothing looks saved that isn't.
 #[derive(Default)]
 pub struct Nowhere {
     tickets: u64,
@@ -20,7 +29,7 @@ impl Tracker for Nowhere {
     fn send(&mut self, _: Change) -> Ticket {
         self.tickets += 1;
         let ticket = Ticket(self.tickets);
-        let why = Refusal::NotSupported("This version has no work tracker yet, so it can't keep this.".into());
+        let why = Refusal::NotSupported("There is no work tracker here, so this can't be kept.".into());
         self.news.push(Update::Refused { ticket, why });
         ticket
     }

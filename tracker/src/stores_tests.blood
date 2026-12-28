@@ -1,0 +1,70 @@
+/// Both stores do the same, whatever happens to them.
+namespace tracker
+
+@derive(Copy, Show)
+enum Step {
+    Save { which: u64, position: u64, from: u64, by_agent: bool }
+    Remove { which: u64 }
+    List { in_order: bool }
+    Changes { after: u64 }
+}
+
+fn draw_step(mut dice: std.rand.Rng) -> Step {
+    match dice.below(6) {
+        0 => .Remove { which: dice.below(3) }
+        1 => .List { in_order: dice.below(2) == 0 }
+        2 => .Changes { after: dice.below(12) }
+        _ => .Save { which: dice.below(3), position: dice.below(3), from: dice.below(8), by_agent: dice.below(2) == 0 }
+    }
+}
+
+/// Carries out the steps, and writes down what came of each.
+fn carry_out(steps: Vec<Step>) -> Vec<str> needs { Store, std.sys.Clock, std.sys.Clock.TestControl } {
+    let said: Vec<str> = []
+    let _ = try save("project_1", "project", at(json_of(PROJECT), "fields"), 0, .User)
+    for step in steps {
+        said.push(match step {
+            .Save { which, position, from, by_agent } => {
+                let author: Author = if by_agent { .Agent { session: "ses_1" } } else { .User }
+                match (try save("issue_$which", "issue", json_of(issue("$position")), from, author)) {
+                    .Ok(record) => record.as_json()
+                    .Err(problem) => problem.words()
+                }
+            }
+            .Remove { which } => if (try remove("issue_$which", .User)) is .Ok(_) { "removed" } else { "not removed" }
+            .List { in_order } => {
+                match (try list(Question { kind: if in_order { .Some("issue") } else { .None } })) {
+                    .Ok(list) => list.as_json()
+                    .Err(problem) => problem.words()
+                }
+            }
+            .Changes { after } => {
+                let out = std.bytes.Bytes.new()
+                for entry in Store.changes(after, 3) ?? [] { push_change(entry, mut out) }
+                out.into_str_lossy()
+            }
+        })
+        std.sys.Clock.TestControl.advance(std.time.millis(1))
+    }
+    said
+}
+
+/// How many times it is tried for each seed, and with how many steps.
+const ROUNDS: u64 = 60
+const STEPS: u64 = 25
+
+// Blood's own generator of inputs runs only in its interpreter, and SQLite doesn't run there.
+test "both stores answer the same, whatever is asked in whatever order" (seed: u64) {
+    let dice = std.rand.seeded(seed)
+    for _ in 0..ROUNDS {
+        let steps = [draw_step(mut dice) for _ in 0..STEPS]
+        let ours = provide { std.sys.Clock.Test, sql.sqlite.Memory, Store.Sqlite } {
+            prepare()?
+            carry_out(steps)
+        }
+        let other = provide { std.sys.Clock.Test, Store.Memory } { carry_out(steps) }
+        for i in 0..steps.len() {
+            if ours[i] != other[i] { std.test.assert_eq("${std.text.show(steps[i])} is step $i of $steps", ours[i], other[i]) }
+        }
+    }
+}
