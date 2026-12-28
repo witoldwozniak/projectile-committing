@@ -1,8 +1,8 @@
 // What `bun run install-app` needs to build everything, all looked for before anything is built.
 
-import { existsSync, realpathSync, statfsSync } from "node:fs"
+import { existsSync, statfsSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 
 /** The version that tracker/package.blood names. Blood changes between versions, so no other one counts. */
 export const BLOOD = "0.0.25"
@@ -17,8 +17,8 @@ export interface Computer {
 	home: string
 	which(program: string): string | null
 	exists(path: string): boolean
-	/** What the file really is, behind every link. */
-	real(path: string): string
+	/** What it writes to its error output when it is run with this. */
+	complains(program: string, arg: string): string
 	/** How many bytes are free where `path` is, or will be. */
 	free(path: string): number
 	/** What `program --version` says, or nothing when it fails. */
@@ -29,7 +29,7 @@ export const computer: Computer = {
 	home: homedir(),
 	which: (program) => Bun.which(program),
 	exists: existsSync,
-	real: realpathSync,
+	complains: (program, arg) => Bun.spawnSync([program, arg], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, LC_ALL: "C" } }).stderr.toString(),
 	free(path) {
 		while (!existsSync(path)) path = dirname(path)
 		const { bavail, bsize } = statfsSync(path)
@@ -53,8 +53,8 @@ export function blood(computer: Computer) {
 export function missing(computer: Computer) {
 	const needs: { what: string; packages: string[] }[] = []
 	const cargo = computer.which("cargo")
-	// Only the one of rustup takes the version that rust-toolchain.toml names. It is a link to `rustup` itself.
-	const other = cargo && basename(computer.real(cargo)) !== "rustup" ? `. The one at ${cargo} always uses its own version of Rust` : ""
+	// Only the one of rustup takes the version that rust-toolchain.toml names. Any other takes `+` for a command of its own.
+	const other = cargo && /no such (sub)?command/.test(computer.complains(cargo, "+projectile-committing-asks")) ? `. The one at ${cargo} always uses its own version of Rust` : ""
 	if (!cargo || other) needs.push({ what: `Rust's \`cargo\`, as rustup installs it${other}`, packages: ["rustup"] })
 	if (!computer.which("cc")) needs.push({ what: "a C compiler, `cc`", packages: ["gcc"] })
 	const clang = computer.which("clang")
@@ -81,7 +81,8 @@ const AGAIN = 2 * GIGABYTE
 
 /** What the person should know before it begins, and whether there is too little space for it. */
 export function plan(computer: Computer, built: string) {
-	const again = computer.exists(join(built, "release"))
+	// It comes last, so a first build that was stopped is still a first one.
+	const again = computer.exists(join(built, "release/projectile-committing"))
 	const [time, space] = again ? ["a few minutes, and up to 20 after a bigger update", AGAIN] : ["about 15 minutes, and longer with a slow connection", FIRST]
 	const least = Math.min(computer.free(built), computer.free(computer.home))
 	const gigabytes = (bytes: number) => `${(bytes / GIGABYTE).toFixed(1).replace(".0", "")} GB`

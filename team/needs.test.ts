@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BLOOD, blood, installer, missing, noDownload, plan, type Computer } from "./needs.ts"
+import { BLOOD, blood, computer, installer, missing, noDownload, plan, type Computer } from "./needs.ts"
 
 /** A computer with these programs, and what each says of its version. */
 const having = (programs: Record<string, string>, files: string[] = []): Computer => ({
 	home: "/home/someone",
 	which: (program) => (program in programs ? `/usr/bin/${program}` : null),
 	exists: (path) => files.includes(path),
-	real: (path) => (path === "/usr/bin/cargo" ? "/home/someone/.cargo/bin/rustup" : path),
+	complains: () => "error: toolchain 'projectile-committing-asks' is not installed",
 	free: () => 100e9,
 	version: (path) => programs[path.slice("/usr/bin/".length)] ?? "",
 })
@@ -25,7 +25,7 @@ test("all that is missing is said at once, with the command for it", () => {
 })
 
 test("a cargo that isn't rustup's counts as missing, because it ignores the version that is needed", () => {
-	const fedoras = missing({ ...having(all), real: (path) => path })
+	const fedoras = missing({ ...having(all), complains: () => "error: no such command: `+projectile-committing-asks`\n\nhelp: invoke `cargo` through `rustup`" })
 	expect(fedoras).toContain("The one at /usr/bin/cargo always uses its own version of Rust")
 	expect(fedoras).toContain("`sudo dnf install rustup`, then `rustup-init`")
 })
@@ -35,8 +35,10 @@ test("the time and the space are said first, and too little space is found", () 
 	expect(first.said).toContain("about 15 minutes")
 	expect(first.said).toContain("up to 6 GB")
 	expect(first.tooLittle).toBeUndefined()
-	const again = plan(having(all, ["/repository/target/release"]), "/repository/target")
+	const again = plan(having(all, ["/repository/target/release/projectile-committing"]), "/repository/target")
 	expect(again.said).toContain("up to 2 GB")
+	// Stopped before it was through.
+	expect(plan(having(all, ["/repository/target/release"]), "/repository/target").said).toBe(first.said)
 	const full = (path: string) => ({ ...having(all), free: (at: string) => (at === path ? 1.5e9 : 100e9) })
 	for (const path of ["/repository/target", "/home/someone"]) expect(plan(full(path), "/repository/target").tooLittle).toBe("Only 1.5 GB are free.")
 })
@@ -76,4 +78,17 @@ test("a download that failed is said in one sentence, and other errors aren't ta
 	expect(noDownload(cargo)).toStartWith("A download from static.crates.io failed.")
 	expect(noDownload("error: Could not resolve host")).toStartWith("A download failed.")
 	expect(noDownload("error[E0308]: mismatched types\n --> src/main.rs:1:1\nerror: could not compile `x`")).toBeUndefined()
+})
+
+test("rustup's cargo counts however it is linked, and the one of a toolchain doesn't", () => {
+	const rustup = Bun.which("rustup")
+	if (!rustup) return
+	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-needs-"))
+	const linked = join(folder, "cargo")
+	copyFileSync(rustup, linked)
+	const lacks = (cargo: string) => missing({ ...computer, which: (program) => (program === "cargo" ? cargo : "/usr/bin/there"), version: () => "clang version 21.1.8" })
+	expect(lacks(linked)).toBe("")
+	const [plain] = Bun.spawnSync([rustup, "which", "cargo"], { cwd: join(import.meta.dir, "..") }).stdout.toString().split("\n")
+	expect(lacks(plain!)).toContain("always uses its own version of Rust")
+	rmSync(folder, { recursive: true })
 })
