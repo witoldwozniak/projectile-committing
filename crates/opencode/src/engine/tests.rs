@@ -171,6 +171,49 @@ fn a_session_is_shown_under_the_one_that_its_metadata_names() {
     }
 }
 
+/// A is shown under X, X was started by M, and M by A. Whatever arrives first, a list of conversations has one of them.
+#[test]
+fn a_circle_that_closes_with_a_real_parent_has_somebody_on_top() {
+    let row = |id: &str, more: Value| ran(id, 1, Some(2), more);
+    let a = row("ses_a", json!({"metadata": {"projectile-committing-parent": "ses_x"}}));
+    let all = [a, row("ses_x", json!({"parentID": "ses_m"})), row("ses_m", json!({"parentID": "ses_a"}))];
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let (mut code, mut window) = (new(), Window::default());
+        for (look, at) in (1..).zip(order) {
+            let details = crate::halts::Details::of(&all[at]);
+            let session = all[at]["id"].as_str().unwrap().to_owned();
+            code.hear_call(Heard::Details { session, look, details });
+            code.hear_info(theirs::parse_session(&all[at]));
+        }
+        let store = window.hear(&mut code);
+        for id in ["ses_a", "ses_x", "ses_m"] {
+            assert_eq!(store.family.root(id), Some("ses_a"), "{order:?}: only what the metadata says gives way");
+            assert_eq!(store.session(id).unwrap().parent.is_none(), id == "ses_a", "{order:?} {id}");
+        }
+    }
+}
+
+/// When it began nobody knew who works with which mode, and its first message wasn't there yet.
+#[test]
+fn a_session_that_an_agent_may_have_made_is_looked_at_once_at_its_next_step() {
+    let (mut code, asked) = asking();
+    let rules = crate::permissions::rules(PermissionMode::FullAccess, &[]);
+    for (id, rules) in [("ses_made", json!(rules)), ("ses_theirs", json!([rules[0]]))] {
+        event(&mut code, "session.created", json!({"sessionID": id, "permissions": rules}));
+        assert!(!asked.has(&code, &format!("guard {id}")));
+        let step = |code: &mut Opencode| {
+            let model = json!({"id": "m", "providerID": "p"});
+            event(
+                code,
+                "session.step.started",
+                json!({"sessionID": id, "assistantMessageID": "msg_1", "model": model}),
+            );
+            asked.has(code, &format!("guard {id}"))
+        };
+        assert_eq!((step(&mut code), step(&mut code)), (id == "ses_made", false), "{id}");
+    }
+}
+
 #[test]
 fn what_a_session_asks_shows_where_it_is_shown_until_that_one_is_gone() {
     let (mut code, asked) = asking();

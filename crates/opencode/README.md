@@ -74,7 +74,9 @@ What to know about the rest:
   this one. `parentID` comes first, and a copy (`Fork`) stands on its own.
 - **How a request ended** (`Ended`) comes right before its `Answered`. A dismissed question is `Unanswered`, whoever
   dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`. A refusal ends the other
-  approvals of the same step, and "always" all that it allows. Those ended the way the answered one did.
+  approvals of the same step too, and "always" those that it allows. Where the server says so for each, they ended the
+  way the answered one did. Those that it drops without a word, as it does when the refusal ends the run, are
+  `Unanswered`.
 - **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's
   client hands on a command without its folder and what stands around it, and a file without its change, so the adapter
   reads the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has
@@ -111,10 +113,12 @@ What to know about the rest:
   the server has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
   What the adapter writes ends with a rule about `projectile-committing`, which nothing asks for. What is denied or
   asked about behind that rule, or anywhere when it isn't there, is somebody else's and stays when the mode or the
-  settings change.
+  settings change. A session that an earlier build wrote doesn't have the rule, so it keeps all its denials for good,
+  also when the settings no longer have them.
 - **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched,
-  and shows no mode. The server takes the metadata only as a whole, so the adapter writes it only when the mode changes:
-  otherwise it could bring back what another window took out at that moment.
+  and shows no mode. A copy (`Fork`) has the mode of its original, but shows none until it is opened. The server takes
+  the metadata only as a whole, so the adapter writes it only when the mode changes: otherwise it could bring back what
+  another window took out at that moment.
 - **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What
   doesn't:** a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its
   own agent. The adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be

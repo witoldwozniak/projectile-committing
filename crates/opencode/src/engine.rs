@@ -1602,6 +1602,19 @@ impl Opencode {
             fits.then(|| under.to_owned())
         });
         self.family.learn(session, parent.as_deref());
+        if info.parent.is_none() {
+            return;
+        }
+        // Who really started it can close a circle with what the metadata of others says. Then that gives way.
+        let (mut above, mut seen) = (parent, HashSet::new());
+        while let Some(id) = above.filter(|id| seen.insert(id.clone())) {
+            above = self.family.parent(&id).map(str::to_owned);
+            let placed = above.is_some() && self.sessions.get(&id).is_some_and(|info| info.parent.is_none());
+            if placed && self.family.descends(&id, session) {
+                self.family.learn(&id, None);
+                self.tell_session(&id);
+            }
+        }
     }
 
     /// `parent` came or went, so those that want to be shown under it are placed anew.
