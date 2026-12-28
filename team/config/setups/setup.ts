@@ -13,6 +13,9 @@ export interface Setup {
 	/** References to secrets, by the variable that gets the value. */
 	secrets: Record<string, string>
 	commands: Record<string, { about: string; run: string }>
+	/** The general variables and secrets, and the general commands, that a project does without. */
+	without_variables?: string[]
+	without_commands?: string[]
 	worktree_made?: string[]
 	worktree_removed?: string[]
 	servers: Record<string, boolean>
@@ -55,8 +58,15 @@ export class SetupFile {
 
 	/** What holds in the project in the folder `home`, and what is its own. */
 	of(home: string): { all: Setup; own: Setup; general: Setup } {
-		const { general, projects } = this.setups()
+		const { general: every, projects } = this.setups()
 		const own = Object.hasOwn(projects, home) ? projects[home]! : empty()
+		const left = <T>(lines: Record<string, T>, without: string[] = []) => Object.fromEntries(Object.entries(lines).filter(([name]) => !without.includes(name)))
+		const general: Setup = {
+			...every,
+			variables: left(every.variables, own.without_variables),
+			secrets: left(every.secrets, own.without_variables),
+			commands: left(every.commands, own.without_commands),
+		}
 		const variables = { ...general.variables, ...own.variables }
 		const secrets = { ...general.secrets, ...own.secrets }
 		// One variable has one source: the project's own, whichever kind it is.
@@ -98,7 +108,7 @@ function parse(text: string, path: string): Setups {
 	const text_ = (value: unknown): value is string => typeof value === "string"
 	const list = (value: unknown, name: string) => {
 		if (value === undefined || value === null) return undefined
-		if (!Array.isArray(value) || !value.every(text_)) throw wrong(`\`${name}\` has to be a list of commands`)
+		if (!Array.isArray(value) || !value.every(text_)) throw wrong(`\`${name}\` has to be a list of texts`)
 		return value
 	}
 	const setup = (value: unknown, name: string): Setup => {
@@ -118,6 +128,8 @@ function parse(text: string, path: string): Setups {
 				(line): line is { about: string; run: string } => typeof line === "object" && line !== null && text_((line as any).about) && text_((line as any).run),
 				"an object with `about` and `run`",
 			),
+			without_variables: list(from.without_variables, "without_variables"),
+			without_commands: list(from.without_commands, "without_commands"),
 			worktree_made: list(from.worktree_made, "worktree_made"),
 			worktree_removed: list(from.worktree_removed, "worktree_removed"),
 			servers: each(from.servers, "servers", flag, "true or false"),

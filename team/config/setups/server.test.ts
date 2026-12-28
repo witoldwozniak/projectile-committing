@@ -40,23 +40,22 @@ test("a project's level wins over the general one, and can be put back", async (
 	expect((await server.shell(in_here, "gh pr merge 7")).output).toContain("gh did: pr merge 7")
 }, LIMIT)
 
-test("each level holds on the server, whatever the permission mode says", async () => {
+test("each level holds on the server, and the stricter rule wins", async () => {
 	const project = server.project("levels")
 	const all = await server.session(project)
 	const asks = await server.session(project, [{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "ask" }])
+	const strict = await server.session(project, [{ action: "shell", resource: "gh *", effect: "deny" }])
 	const set = (reach: string) => server.setups({ general: { tools: { gh: reach } } })
 	set("look_only")
 	expect((await server.shell(all, "gh pr merge 1")).asked).toContain("may only look with `gh`")
-	expect((await server.shell(asks, "gh pr view 1")).output).toContain("gh did: pr view 1")
-	// Setting something in front can make it do more than look.
-	expect((await server.shell(asks, "export GH_PAGER=evil; gh pr view 1")).asks).toBe(true)
-	expect((await server.shell(asks, "ls")).asks).toBe(true)
+	expect((await server.shell(all, "gh pr view 1")).output).toContain("gh did: pr view 1")
 	set("always_ask")
 	expect((await server.shell(all, "gh pr view 1")).asked).toContain("always asked for")
 	set("freely")
-	expect((await server.shell(asks, "gh pr merge 2")).output).toContain("gh did: pr merge 2")
-	// What another rule refuses stays refused.
-	const strict = await server.session(project, [{ action: "shell", resource: "gh *", effect: "deny" }])
+	expect((await server.shell(all, "gh pr merge 2")).output).toContain("gh did: pr merge 2")
+	expect((await server.shell(all, "gh repo delete a/b")).asked).toContain("always asked for")
+	// The thread's mode stays above it.
+	expect((await server.shell(asks, "gh pr merge 3")).asks).toBe(true)
 	expect((await server.shell(strict, "gh pr view 3")).output).toContain("permission.rejected")
 }, LIMIT)
 

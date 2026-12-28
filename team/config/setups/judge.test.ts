@@ -8,7 +8,7 @@ const LEVELS: Reach[] = ["freely", "look_only", "always_ask", "never"]
 function effect(command: string, tools: Record<string, Reach>, opaque?: string) {
 	return judge({ parts: [command], whole: command, opaque, tools: reaches({ ...none, ...tools }) }).effect
 }
-/** Nothing is limited but what a test limits. */
+/** Nothing is limited but what a test limits. Some things always ask, also then. */
 const none = Object.fromEntries(KNOWN.map(({ name }) => [name, "freely" as Reach]))
 
 const path = (look: (typeof KNOWN)[number]["looks"][number]) => (typeof look === "string" ? look : look.words)
@@ -16,9 +16,11 @@ const path = (look: (typeof KNOWN)[number]["looks"][number]) => (typeof look ===
 test.each(KNOWN.map((tool) => [tool.name, tool] as const))("each level allows, asks and refuses for %s", (name, tool) => {
 	const change = `${name} destroy everything`
 	const by = (command: string) => LEVELS.map((reach) => effect(command, { [name]: reach }))
-	expect(by(change)).toEqual(["allow", "ask", "ask", "deny"])
-	for (const look of tool.looks) expect([look, ...by(`${name} ${path(look)}`)]).toEqual([look, "allow", "allow", "ask", "deny"])
-	for (const other of tool.also ?? []) expect(by(`${other} destroy everything`)).toEqual(["allow", "ask", "ask", "deny"])
+	expect(by(change)).toEqual([undefined, "ask", "ask", "deny"])
+	for (const look of tool.looks) expect([look, ...by(`${name} ${path(look)}`)]).toEqual([look, undefined, undefined, "ask", "deny"])
+	for (const one of tool.always ?? []) expect([one, ...by(`${name} ${typeof one === "string" ? one : `${one.words} -X DELETE`} x`)]).toEqual([one, "ask", "ask", "ask", "deny"])
+	expect((tool.always === undefined) === (tool.always_says === undefined)).toBe(true)
+	for (const other of tool.also ?? []) expect(by(`${other} destroy everything`)).toEqual([undefined, "ask", "ask", "deny"])
 	// Every tool that is known says where it is written.
 	expect(tool.sources.every((source) => source.startsWith("https://"))).toBe(true)
 	if (tool.signed_in) expect(tool.signed_in.source).toStartWith("https://")
@@ -83,6 +85,8 @@ const AROUND = [
 	"alias g=gh; g pr merge 7",
 	"cp /usr/bin/gh x && ./x pr merge 7",
 	"ln -s /usr/bin/gh x",
+	"direnv exec . gh pr merge 7",
+	"pass-cli run -- gh pr merge 7",
 	"npx gh@latest pr merge 7",
 	"gh -R own/repo pr merge 7",
 	"gh pr -R own/repo merge 7",
@@ -111,7 +115,7 @@ test("a link to a tool is followed", () => {
 test("what only looks in one way and does more in another", () => {
 	const look = (command: string) => effect(command, { gh: "look_only", chezmoi: "look_only", cf: "look_only", "pass-cli": "look_only", just: "look_only" })
 	const only = ["gh pr view 7 --json title", "gh -R a/b pr view 7", "gh pr --repo=a/b view 7", "gh pr view $N", "gh pr merge --help", "gh api repos/a/b/pulls --jq '.[].title'", "gh api --paginate repos/a/b/pulls", "cf --profile work zones list", "chezmoi diff", "gh auth status"]
-	for (const command of only) expect([command, look(command)]).toEqual([command, "allow"])
+	for (const command of only) expect([command, look(command)]).toEqual([command, undefined])
 	const more = [
 		"gh",
 		"gh auth status --show-token",
@@ -143,7 +147,7 @@ test("what only looks in one way and does more in another", () => {
 })
 
 test("what isn't about a tool is left as it is", () => {
-	const all = Object.fromEntries(KNOWN.map(({ name }) => [name, "never" as Reach]))
+	const all = { ...Object.fromEntries(KNOWN.map(({ name }) => [name, "never" as Reach])), git: "freely" as Reach }
 	for (const command of [
 		"ls -la",
 		"cargo test",
@@ -162,26 +166,51 @@ test("what isn't about a tool is left as it is", () => {
 		expect([command, effect(command, all)]).toEqual([command, undefined])
 })
 
-test("a level gives nothing away that it isn't about", () => {
+test("a tool that is free still asks for what can't be taken back", () => {
+	const all = reaches({})
+	const by = (command: string) => judge({ parts: [command], whole: command, tools: all }).effect
 	for (const command of [
-		"gh pr view 7 > ~/.bashrc",
-		"gh pr view 7 && rm -rf x",
-		"gh pr view 7 | cat",
-		"GH_PAGER='sh -c evil' gh pr view 7",
-		"export GH_PAGER=evil; gh pr view 7",
-		"env gh pr view 7",
-		"gh pr view $(rm x)",
-		"source x; gh pr view 7",
+		"gh repo delete a/b --yes",
+		"gh -R a/b release create v1",
+		"gh release --notes x create v1",
+		"gh release --draft create v1",
+		"gh repo $X a/b",
+		"gh $X",
+		"env gh secret set TOKEN",
+		"sh -c 'gh repo edit --visibility public'",
+		"gh api -X DELETE repos/a/b",
+		"gh api -X DELETE repos/a/b -f x=repos/a/b/issues/1",
+		"gh api -X DELETE repos/a/b repos/a/b/issues/1",
+		"gh api -X DELETE https://api.github.com/repos/a/b",
+		"gh api -X PUT repos/a/b/collaborators/x",
+		"gh api -X DELETE repos/a/b/issues/../..",
+		"gh api graphql -f query='mutation { deleteRepository }'",
+		"gh api -X DELETE $X",
+		"gh alias set x '!gh repo delete'",
+		"direnv allow",
+		"direnv allow .",
+		"cd x && direnv permit",
 	])
-		expect([command, effect(command, { gh: "freely" }), effect(command, { gh: "look_only" })]).toEqual([command, undefined, undefined])
-	// Without the whole command, something could be missing from it.
-	expect(judge({ parts: ["gh pr view 7"], tools: reaches({}) }).effect).toBeUndefined()
-	expect(effect("gh pr view 7 2>&1", { gh: "look_only" })).toBe("allow")
-	expect(effect("gh pr view 7 2>/dev/null", { gh: "look_only" })).toBe("allow")
+		expect([command, by(command)]).toEqual([command, "ask"])
+	for (const command of [
+		"gh pr create --title 'Delete the release' --body x",
+		"gh pr merge 7 --squash",
+		"gh pr comment 7 --body 'repo delete'",
+		"gh api repos/a/b/issues/7/comments -f body='Done'",
+		'gh api "repos/a/b/pulls/$N/comments" -f body="$B"',
+		"gh api -X PATCH /repos/{owner}/{repo}/issues/7 -f state=closed",
+		"gh repo clone a/b",
+		"gh release view v1",
+		"gh workflow run check.yml",
+		"direnv exec . make",
+		"git push origin x",
+		"just deploy",
+	])
+		expect([command, by(command)]).toEqual([command, undefined])
 })
 
 test("a tool that isn't known has the level the user gave it, and no list of what looks", () => {
-	expect(LEVELS.map((reach) => effect("lamp list", { lamp: reach }))).toEqual(["allow", "ask", "ask", "deny"])
+	expect(LEVELS.map((reach) => effect("lamp list", { lamp: reach }))).toEqual([undefined, "ask", "ask", "deny"])
 })
 
 /** Any text is read to its end and never stops the judge, whatever stands in it. */

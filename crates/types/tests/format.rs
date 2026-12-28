@@ -145,6 +145,7 @@ fn setups_are_read() {
     let setups: Setups = same("setups", &example("setups.json"));
     let setup = setups.of("/work/lighthouse");
     assert_eq!((setup.tools.len(), setup.variables.len(), setup.secrets.len()), (3, 2, 1));
+    assert_eq!(setup.commands.keys().collect::<Vec<_>>(), ["light"]);
     assert_eq!(setup.worktree_made, Some(vec!["bun install".into()]));
     assert!(setup.servers["browser"] && !setups.of("/elsewhere").servers["browser"]);
 }

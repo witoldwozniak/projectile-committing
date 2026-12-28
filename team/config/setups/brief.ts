@@ -19,11 +19,12 @@ export function brief({ setup, reaches, tools, envrc, commands }: About): string
 	const parts: string[] = []
 	const lines = tools.flatMap(({ name, installed }) => {
 		const reach = reaches.get(name)!
+		const about = KNOWN.find((tool) => tool.name === name)
 		if (reach === "never") return [`- \`${name}\`: you may not use it in this project.`]
 		// What isn't there and nobody set needs no line.
 		if (!installed) return name in setup.tools ? [`- \`${name}\`: not installed. If you need it, tell the user.`] : []
 		const state = [installed.signed_in === false && "signed out, so tell the user before you begin work that needs it", installed.old && "too old for some of what is described here"].filter(Boolean)
-		return [`- \`${name}\`: ${HOW[reach]}${reach === "look_only" ? `: ${looksOf(name)}` : ""}.${state.length > 0 ? ` It is ${state.join(", and ")}.` : ""}`]
+		return [`- \`${name}\`: ${HOW[reach]}${reach === "look_only" ? `: ${looksOf(name)}` : ""}.${reach === "freely" && about?.always_says ? ` ${about.always_says} still needs the user's approval.` : ""}${state.length > 0 ? ` It is ${state.join(", and ")}.` : ""}`]
 	})
 	if (lines.length > 0) parts.push(`Command-line tools, and how far you may go with each. A command that needs the user's approval waits for it.\n${lines.join("\n")}`)
 	const secrets = Object.keys(setup.secrets)

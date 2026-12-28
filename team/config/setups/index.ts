@@ -112,7 +112,9 @@ const plugin: Plugin.Plugin = {
 				if (why) event.message = why
 			} catch (problem) {
 				// Whatever went wrong, nobody knows how far the agent may go.
-				refuse(problem instanceof Problem ? problem.message : `How far you may go with this command can't be told: ${problem}`)
+				if (problem instanceof Problem) return refuse(problem.message)
+				event.effect = "ask"
+				event.message = `How far agents may go with this command can't be told: ${problem}`
 			}
 		})
 		const realProgram = (program: string) => {

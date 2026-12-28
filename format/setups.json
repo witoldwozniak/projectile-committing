@@ -6,12 +6,18 @@
       "protonvpn": "always_ask"
     },
     "variables": {
-      "EDITOR": "true"
+      "EDITOR": "true",
+      "PAGER": "cat"
     },
     "secrets": {
       "MAP_TOKEN": "pass://agents/maps/token"
     },
-    "commands": {},
+    "commands": {
+      "sweep": {
+        "about": "Removes what builds leave behind",
+        "run": "git clean -dX --force"
+      }
+    },
     "worktree_made": [],
     "worktree_removed": [],
     "servers": {
@@ -28,12 +34,18 @@
         "LAMPS": "2"
       },
       "secrets": {},
+      "without_variables": [
+        "PAGER"
+      ],
       "commands": {
         "light": {
           "about": "Lights all lamps",
           "run": "just light"
         }
       },
+      "without_commands": [
+        "sweep"
+      ],
       "worktree_made": [
         "bun install"
       ],

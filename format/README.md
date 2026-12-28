@@ -169,7 +169,7 @@ value it starts with, and those are in `crates/types/src/settings.rs`. A file wi
 user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
-differ, and they win over the general ones. A secret is always a reference and never a value, and a reader refuses
+differ, and they win over the general ones. What it does without is in `without_variables` and `without_commands`. A secret is always a reference and never a value, and a reader refuses
 anything else. `crates/types/src/setup.rs` explains the fields.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
