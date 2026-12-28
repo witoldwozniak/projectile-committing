@@ -6,8 +6,8 @@ use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
 use types::{Change, Step, StepState};
 
-use crate::ConversationHost;
 use crate::view::{Drawing, fold};
+use crate::{ConversationHost, dense};
 
 /// The most lines of output that are drawn. The newest matter most.
 const LINES: usize = 200;
@@ -108,7 +108,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step) -> El {
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(24.0)
+        .min_h(dense(look, 24.0))
         .px(space::XS)
         .gap(space::S)
         .items_center()

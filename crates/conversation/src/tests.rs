@@ -294,6 +294,35 @@ fn nothing_sticks_out_of_a_narrow_column() {
     }
 }
 
+#[test]
+fn everything_to_press_is_large_enough_for_a_finger() {
+    let mut small = std::collections::BTreeSet::new();
+    let mut pressed = 0;
+    for (name, make) in made() {
+        let mut s = make(Look::dark().for_touch());
+        s.part.room_mut(ROOM).pointed = Some("m01".into());
+        let drawn = drawn_as(s, (360.0, 900.0), draw);
+        for element in drawn.elements() {
+            // A link in a sentence is as high as its line, and a field is measured with the frame around it. The view of
+            // a change is Rune's own. Its header folds a file, which the step around it does as well.
+            let Some(key) = element.key.filter(|_| !element.path.contains("-diff/")) else { continue };
+            let field = ["edit-m", "reply-m"].iter().any(|start| key.starts_with(start));
+            let ours = ["button", "menuitem"].contains(&element.role) || key.starts_with("answers-");
+            if !(field || ours && element.focusable) {
+                continue;
+            }
+            pressed += 1;
+            let [x, _, w, h] = element.rect;
+            assert!(x >= -0.5 && x + w <= 360.5, "{name}: {key} sticks out: {:?}", element.rect);
+            if h < 43.9 {
+                small.insert(format!("{name}: {key} is {h} high"));
+            }
+        }
+    }
+    assert!(pressed > 50, "{pressed}");
+    assert!(small.is_empty(), "{small:#?}");
+}
+
 // Long conversations
 
 #[test]

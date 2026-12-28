@@ -10,6 +10,7 @@
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
 
 use host::Host;
+use look::Look;
 use rune::{KeyEvent, LocalTime, Tx};
 use types::tracker;
 
@@ -37,6 +38,16 @@ pub trait ConversationHost: Host {
 /// How far the user's clock is ahead of UTC, in seconds.
 fn offset<H: ConversationHost>(s: &H) -> i32 {
     LocalTime::at(s.now()).offset
+}
+
+/// The height of something to press that is no higher than its line, so that a conversation stays dense. For fingers it
+/// is as high as everything else.
+fn dense(look: &Look, height: f32) -> f32 {
+    if for_fingers(look) { look.row } else { height }
+}
+
+fn for_fingers(look: &Look) -> bool {
+    look.row >= look::size::TOUCH
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already, and the window

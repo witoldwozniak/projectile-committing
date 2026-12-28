@@ -28,7 +28,7 @@ impl ConversationHost for Window {
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 13] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 14] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -41,6 +41,7 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 13] = [
     ("conversation/rule", "A rule that an agent suggests out of a correction", (760.0, 420.0), rule),
     ("conversation/menu", "The bar over a message and all that can be done", (760.0, 640.0), menu),
     ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
+    ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
 ];
 
@@ -199,6 +200,12 @@ pub(crate) fn chat(look: Look) -> Window {
     ];
     let mut s = with(look, messages, records);
     s.part.room_mut(ROOM).news = Some("m09".into());
+    s
+}
+
+fn phone(look: Look) -> Window {
+    let mut s = chat(look.for_touch());
+    s.part.room_mut(ROOM).pointed = Some("m08".into());
     s
 }
 

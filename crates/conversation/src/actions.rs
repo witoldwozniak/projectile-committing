@@ -15,7 +15,7 @@ use types::{Command, Message, Prompt, Time};
 
 use crate::page::{Marks, Page, Row, What, said};
 use crate::state::{Kind, Menu};
-use crate::{ConversationHost, icons, offset, when};
+use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
 const YES: &str = "👍";
@@ -269,11 +269,14 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
         let button = if is_menu { button.fill(look.selected) } else { button.matched(menu_id(on, kind)) };
         button.on_press(move |s: &mut H, _: &mut Tx| open(s, &to, kind))
     };
+    // Buttons for fingers don't all fit over a message on a phone. Those left out are under "More".
+    let all = !for_fingers(look);
     let kept = marks.is_some_and(|marks| marks.bookmark.is_some());
     let (yes, reply, keep) = (on.clone(), on.clone(), on.clone());
     row()
         .key(on.key("bar"))
-        .pin(None, Some(-14.0), Some(space::L), None)
+        // Half above the message, so that it ends where the words begin.
+        .pin(None, Some(-look.icon / 2.0), Some(space::L), None)
         .padding(2.0)
         .radius(corner::MENU)
         .fill(look.raised)
@@ -285,7 +288,7 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
                 .label("Give a thumbs up")
                 .help("Give a thumbs up")
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(look.icon, look.icon)
                 .center()
                 .radius(corner::ROW)
                 .hover(look.selected)
@@ -296,12 +299,12 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
         )
         .child(opens("emoji", "React", &icons::SMILE, Kind::Emoji))
         .child(button("reply-to", "Reply", &icons::REPLY).on_press(move |s: &mut H, _: &mut Tx| begin_reply(s, &reply)))
-        .child(opens("forward", "Forward", &icons::FORWARD, Kind::Forward))
+        .children(all.then(|| opens("forward", "Forward", &icons::FORWARD, Kind::Forward)))
         .child(
             button("bookmark", if kept { "Remove the bookmark" } else { "Bookmark" }, &icons::BOOKMARK)
                 .on_press(move |s: &mut H, _: &mut Tx| bookmark(s, &keep)),
         )
-        .child(opens("remind", "Remind me", &icons::CLOCK, Kind::Remind))
+        .children(all.then(|| opens("remind", "Remind me", &icons::CLOCK, Kind::Remind)))
         .child(opens("more", "More", &icons::MORE, Kind::More))
 }
 
@@ -367,7 +370,7 @@ fn item<H: ConversationHost>(
         .label(words.to_owned())
         .focusable(true)
         .w_full()
-        .min_h(size::ROW)
+        .min_h(look.row)
         .px(space::S)
         .py(space::XS)
         .gap(space::S)
@@ -391,7 +394,7 @@ fn emoji<H: ConversationHost>(look: &Look, on: &On) -> El {
             .role("button")
             .label(emoji)
             .focusable(true)
-            .size(33.0, 33.0)
+            .size(dense(look, 33.0), dense(look, 33.0))
             .center()
             .radius(corner::ROW)
             .hover(look.selected)
@@ -488,7 +491,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, menu: &Menu, kit: &Arc<Kit>) -
                 .label(words.clone())
                 .focusable(true)
                 .w_full()
-                .h(size::ROW)
+                .h(look.row)
                 .shrink_by(0.0)
                 .px(space::S)
                 .items_center()
@@ -514,6 +517,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, menu: &Menu, kit: &Arc<Kit>) -
         .width(None)
         .on_edit_opt(|s: &mut H| s.conversation_mut().menu.as_mut().map(|menu| &mut menu.note))
         .build(kit)
+        .min_h(look.row)
         .key("forward-note");
     let mut items =
         vec![row().padding(space::S).child(title(look, "Pass it on to")), el().w_full().padding(space::XS).child(note)];

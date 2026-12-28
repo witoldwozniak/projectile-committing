@@ -15,7 +15,7 @@ use crate::actions::{self, On};
 use crate::page::{Marks, Page, Row, Turn, What, said, when};
 use crate::state::{Kind, Older, Room};
 use crate::steps::{dots, is_running, lines, step};
-use crate::{ConversationHost, icons, offset, state};
+use crate::{ConversationHost, dense, icons, offset, state};
 
 /// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
 const NEAR_TOP: f32 = 1500.0;
@@ -183,7 +183,7 @@ fn small_button(look: &Look, key: &str, words: &str) -> El {
         .label(words.to_owned())
         .focusable(true)
         .shrink_by(0.0)
-        .h(22.0)
+        .h(dense(look, 22.0))
         .px(space::S)
         .center()
         .radius(corner::ROW)
@@ -426,6 +426,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, edit: &rune::TextEd
         .on_edit_opt(move |s: &mut H| s.conversation_mut().room_mut(&field).edit.as_mut().map(|(_, edit)| edit))
         .on_submit(move |s: &mut H, _: &mut Tx| actions::save_edit(s, &submit))
         .build(&d.kit)
+        .min_h(look.row)
         .key(format!("edit-{id}"));
     let about = rune::text("Enter saves it and tells the agent. Escape leaves it as it was.");
     col()
@@ -452,7 +453,7 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
         let name = rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate();
         row()
             .max_w(CARD)
-            .h(24.0)
+            .h(dense(look, 24.0))
             .px(space::S)
             .gap(space::XS)
             .items_center()
@@ -481,6 +482,7 @@ fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
             let (on, one) = (On::new(&d.session, id), emoji.clone());
             let mine = given.iter().any(|(by, _)| *by == Author::User);
             let chip = look::reaction(look, emoji, given.len())
+                .h(dense(look, 24.0))
                 .key(format!("reaction-{emoji}-{id}"))
                 .role("button")
                 .label(format!("{emoji} {}, by {}", given.len(), givers(s, given)))
@@ -498,7 +500,7 @@ fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
             .label("React with another emoji")
             .help("React")
             .focusable(true)
-            .h(24.0)
+            .h(dense(look, 24.0))
             .px(space::S)
             .center()
             .radius(corner::MENU)
@@ -533,6 +535,7 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
                 .on_edit_opt(move |s: &mut H| s.conversation_mut().room_mut(&field).rule.as_mut().map(|(_, it)| it))
                 .on_submit(does(actions::save_wording))
                 .build(&d.kit)
+                .min_h(look.row)
                 .key(format!("wording-{id}"));
             el().w_full()
                 .child(area)
@@ -603,6 +606,7 @@ fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) ->
     row()
         .key(format!("answers-{on}"))
         .role("link")
+        .min_h(dense(look, 0.0))
         .w_full()
         .gap(space::S)
         .items_center()
@@ -663,6 +667,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         .key(key.clone())
         .role("button")
         .label(format!("Thread, {count}"))
+        .min_h(dense(look, 0.0))
         .expanded(open)
         .focusable(true)
         .w_full()
@@ -694,7 +699,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
             .child(small(time, look.muted).nowrap())
     });
     let inside = room.draws(&key).then(|| {
-        let field = writing.map(|(_, edit)| composer::<H>(d, id, edit));
+        let field = writing.map(|(_, edit)| composer::<H>(d, look.row, id, edit));
         col().w_full().pt(space::S).children(rows.iter().map(|row| message(s, d, row, &INNER))).children(field)
     });
     let card = col()
@@ -723,7 +728,7 @@ fn last_of<'a>(talk: &'a Talk, row: &Row) -> Option<&'a Message> {
 }
 
 /// The field at the end of an open reply thread.
-fn composer<H: ConversationHost>(d: &Drawing, root: &str, edit: &rune::TextEdit) -> El {
+fn composer<H: ConversationHost>(d: &Drawing, row: f32, root: &str, edit: &rune::TextEdit) -> El {
     let (field, submit, other) = (d.session.clone(), d.session.clone(), d.session.clone());
     let area = TextArea::new(edit)
         .label("Reply in this thread")
@@ -740,6 +745,7 @@ fn composer<H: ConversationHost>(d: &Drawing, root: &str, edit: &rune::TextEdit)
         })
         .on_submit(move |s: &mut H, _: &mut Tx| actions::send_reply(s, &submit, false))
         .build(&d.kit)
+        .min_h(row)
         .key(format!("reply-{root}"));
     el().w_full().pt(space::S).child(area)
 }
@@ -778,7 +784,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
                 .expanded(open)
                 .focusable(true)
                 .self_start()
-                .h(20.0)
+                .h(dense(look, 20.0))
                 .gap(space::XS)
                 .items_center()
                 .radius(corner::ROW)
@@ -920,7 +926,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, took
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(24.0)
+        .min_h(dense(look, 24.0))
         .px(space::XS)
         .gap(space::S)
         .items_center()
@@ -1041,7 +1047,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
             .label(format!("Open {path}"))
             .focusable(true)
             .w_full()
-            .h(24.0)
+            .h(dense(look, 24.0))
             .px(space::XS)
             .gap(space::S)
             .items_center()
@@ -1096,7 +1102,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(24.0)
+        .min_h(dense(look, 24.0))
         .gap(space::L)
         .items_center()
         .focus_ring(2.0, 0.0, look.accent)
