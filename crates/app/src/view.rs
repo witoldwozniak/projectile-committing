@@ -1,6 +1,7 @@
 //! What the window draws, put together from its parts.
 
 use host::Host as _;
+use look::Look;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::{Pal, kit, pal};
 use opencode_ui::style::UI;
@@ -20,7 +21,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
-    let p: &Pal = &pal(cx.system_dark());
+    let p = &colors(s.look());
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
     let page = match s.page {
@@ -51,6 +52,20 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(display::layer(s))
         .children(popup)
         .children(closing)
+}
+
+/// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app
+/// has none, so nothing here asks for that.
+pub fn colors(look: &Look) -> Pal {
+    Pal {
+        bg_base: look.chat,
+        bg_deep: look.side,
+        text: look.text,
+        muted: look.muted,
+        icon_muted: look.muted,
+        hover: look.hover,
+        ..*pal(true)
+    }
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
@@ -104,4 +119,78 @@ pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El 
 
 pub fn button(p: &Pal, key: &str, label: &str, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     widgets::button(label, ButtonVariant::Neutral).build(&kit(p)).key(key.to_owned()).on_press(press)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use rune::{AppSpec, Color, Env, Runtime};
+    use types::{Colors, Settings};
+
+    use super::*;
+    use crate::kept::Kept;
+    use crate::launch::{Conversation, Launch};
+
+    /// The window on `page`, on a desktop that prefers dark windows or light ones.
+    fn drawn(page: Page, colors: Colors, dark: bool) -> Runtime<App> {
+        let (agents, _) = opencode::testing::opencode();
+        let mut app = App::new(Launch {
+            agents,
+            tracker: Box::new(tracker::Nowhere::default()),
+            directory: "/work".into(),
+            conversation: Conversation::New("ses_new".into()),
+            start: false,
+            kept: Kept::read(crate::kept::tests::nowhere()).unwrap(),
+        });
+        app.attach(std::sync::Arc::new(|| {}));
+        app.change_settings(Settings { colors, ..app.settings().clone() });
+        app.page = page;
+        app.problem = Some("Something is wrong".into());
+        // The dialog of a window that waits to close.
+        app.closing = Instant::now().checked_sub(Duration::from_secs(5));
+        let size = (1200.0, 700.0);
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            ..AppSpec::new("test", size, || unreachable!("the state is made above"), view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(dark, 1.0));
+        settle(&mut drawn);
+        drawn
+    }
+
+    fn settle(drawn: &mut Runtime<App>) {
+        (0..90).for_each(|_| {
+            drawn.frame(1.0 / 60.0);
+        });
+    }
+
+    /// Every color on screen, with where it is.
+    fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
+        let elements = drawn.elements().into_iter();
+        elements.map(|e| (e.path, [Some(e.fill), e.effective_fill, e.border_color, e.text_color])).collect()
+    }
+
+    #[test]
+    fn the_desktop_does_not_change_the_colors() {
+        for page in [Page::Start, Page::Talk, Page::Setup] {
+            for (colors, look) in [(Colors::Dark, Look::dark()), (Colors::Lighter, Look::lighter())] {
+                let mut dark = drawn(page, colors, true);
+                let mut light = drawn(page, colors, false);
+                let expected = colors_of(&dark);
+                assert!(expected.len() > 40 && expected.iter().any(|(path, _)| path.contains("closing")));
+                assert_eq!(colors_of(&light), expected);
+                // The preference changes while the window is open.
+                for (drawn, prefers_dark) in [(&mut dark, false), (&mut light, true)] {
+                    drawn.set_system_dark(prefers_dark);
+                    settle(drawn);
+                    assert_eq!(colors_of(drawn), expected);
+                }
+                let ground =
+                    expected.iter().find(|(path, _)| path.ends_with("window")).expect("the window has a ground");
+                assert_eq!(ground.1[0], Some(look.side));
+            }
+        }
+    }
 }
