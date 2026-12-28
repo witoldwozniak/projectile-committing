@@ -27,8 +27,10 @@ enum Content {
     /// The process is reading it.
     Opening(Process),
     Open(Box<Viewer>),
-    /// Why it can't be shown. With its content it can be tried again.
+    /// Why it can't be shown.
     Broken(String),
+    /// Its process ended. Another one may do better.
+    Ended(End),
 }
 
 /// A link that the person was asked about.
@@ -140,7 +142,7 @@ impl Pdf {
         match viewer.poll(tx) {
             Ok(changed) => changed || news,
             Err(end) => {
-                self.put(Content::Broken(ended(end).to_owned()));
+                self.put(Content::Ended(end));
                 true
             }
         }
@@ -167,10 +169,9 @@ impl Pdf {
                 return true;
             }
             Heard::Say(Say::Refused(why), _) => Content::Broken(refused(why).to_owned()),
-            // It is over after that.
-            Heard::Say(Say::Failed(_), _) => Content::Broken(ended(End::Failed).to_owned()),
-            Heard::Say(..) => Content::Broken(ended(End::Failed).to_owned()),
-            Heard::Ended(end, _) => Content::Broken(ended(end).to_owned()),
+            // An error in the engine, or something that doesn't fit.
+            Heard::Say(..) => Content::Ended(End::Failed),
+            Heard::Ended(end, _) => Content::Ended(end),
         };
         self.newer = None;
         self.put(content);
@@ -277,8 +278,14 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
         .on_unmount(move |s: &mut H, _: &mut Tx| s.pdf_mut(&goes).into_iter().for_each(|pdf| pdf.is_seen(false)));
     let Some(pdf) = s.pdf(key) else { return frame };
     match &pdf.content {
-        Content::Waiting | Content::Opening(_) => frame.child(note(look, "Opening the PDF …", &pdf.path)),
-        Content::Broken(problem) => frame.child(broken(look, &pdf.path, problem)),
+        Content::Waiting | Content::Opening(_) => frame.child(note(look, "Opening the PDF …", &pdf.path, None)),
+        Content::Broken(problem) => frame.child(broken(look, &pdf.path, problem, None)),
+        Content::Ended(end) => {
+            let mine = key.to_owned();
+            let again = look::button(look, &format!("pdf-again-{key}"), "Try again");
+            let again = again.on_press(move |s: &mut H, _: &mut Tx| s.pdf_mut(&mine).into_iter().for_each(Pdf::open));
+            frame.child(broken(look, &pdf.path, ended(*end), Some(again)))
+        }
         Content::Open(viewer) => {
             let bar = bar::<H>(look, viewer, key, pdf.finding);
             let find = pdf.finding.then(|| find_bar::<H>(look, pdf, viewer, key));
@@ -448,13 +455,17 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
     let doubt = pdf.doubt.as_ref()?;
     let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color);
     let (open, stay) = (key.to_owned(), key.to_owned());
-    let open = look::button(look, &format!("pdf-follow-{key}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
-        let Some(doubt) = s.pdf_mut(&open).and_then(|pdf| pdf.doubt.take()) else { return };
-        follow(s, &open, &doubt.address, doubt.other, tx);
-    });
-    let stay = look::button(look, &format!("pdf-stay-{key}"), "Cancel").on_press(move |s: &mut H, _: &mut Tx| {
-        s.pdf_mut(&stay).into_iter().for_each(|pdf| pdf.doubt = None);
-    });
+    let open = look::button(look, &format!("pdf-follow-{key}"), "Open it").fill(look.selected).on_press(
+        move |s: &mut H, tx: &mut Tx| {
+            let Some(doubt) = s.pdf_mut(&open).and_then(|pdf| pdf.doubt.take()) else { return };
+            follow(s, &open, &doubt.address, doubt.other, tx);
+        },
+    );
+    let stay = look::button(look, &format!("pdf-stay-{key}"), "Cancel").fill(look.selected).on_press(
+        move |s: &mut H, _: &mut Tx| {
+            s.pdf_mut(&stay).into_iter().for_each(|pdf| pdf.doubt = None);
+        },
+    );
     let words = rune::col()
         .grow(1.0)
         .min_w(0.0)

@@ -326,6 +326,12 @@ pub mod tests {
             };
             refused("the network", std::net::TcpStream::connect("127.0.0.1:9").map(drop));
             refused("another name", std::net::UdpSocket::bind("127.0.0.1:0").map(drop));
+            #[cfg(target_os = "linux")]
+            refused("a socket", {
+                // SAFETY: it only takes numbers.
+                let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+                if socket < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
             refused("a program", Command::new("/bin/true").status().map(drop));
             if std::env::var_os("LANDLOCK").is_some() {
                 refused(

@@ -25,6 +25,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("pdf/scan", "A scanned PDF, and what its search says", |look| window(look, scan())),
         scene("pdf/link", "A link whose text names another address, after a click", |look| window(look, link())),
         scene("pdf/given-up", "A page that ended its process, among others", |look| window(look, given_up())),
+        scene("pdf/ended", "A file that took too long to open", |look| window(look, ended_early())),
         scene("pdf/broken", "A file that isn't a PDF any more", |look| window(look, broken())),
     ]
 }
@@ -101,6 +102,12 @@ fn given_up() -> Pdf {
     viewer.give_up(1, End::Slow);
     viewer.go_to(1);
     pdf.settle(inside(false), SCALE);
+    pdf
+}
+
+fn ended_early() -> Pdf {
+    let mut pdf = opened(samples::long(1));
+    pdf.content = Content::Ended(End::Slow);
     pdf
 }
 

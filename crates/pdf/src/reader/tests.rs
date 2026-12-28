@@ -36,6 +36,7 @@ fn viewer(drawn: &Drawn) -> &Viewer {
     match &pdf_of(drawn).content {
         Content::Open(viewer) => viewer,
         Content::Broken(why) => panic!("{why}"),
+        Content::Ended(end) => panic!("{end:?}"),
         Content::Waiting | Content::Opening(_) => panic!("it is still opening"),
     }
 }
@@ -240,6 +241,7 @@ fn no_damage_stops_the_app() {
                 refused += 1;
                 assert!(!why.is_empty());
             }
+            Content::Ended(end) => panic!("case {case}: {end:?}"),
             Content::Waiting | Content::Opening(_) => panic!("case {case} is still opening"),
         }
     }
@@ -396,6 +398,10 @@ fn a_file_made_to_do_harm_does_none() {
             until(&mut drawn, what, |drawn| !viewer(drawn).is_busy());
         }
         let ended = if !open {
+            if matches!(pdf_of(&drawn).content, Content::Ended(_)) {
+                host::click(&mut drawn, &format!("pdf-again-{KEY}"));
+                assert!(matches!(pdf_of(&drawn).content, Content::Opening(_)), "{what} is tried again");
+            }
             Ends::Refused
         } else if !viewer(&drawn).trouble().is_empty() {
             // The other pages are there, and so is the way to try it again.
@@ -654,4 +660,35 @@ fn the_display_can_draw_one_whenever_it_has_the_content() {
         }
         assert!(drawn.state.part.wanted_nothing(), "it is opened once");
     }
+}
+
+#[test]
+fn one_that_nobody_sees_is_closed_after_a_while_and_comes_back_at_its_page() {
+    fn waker() -> Waker {
+        std::sync::Arc::new(|| {})
+    }
+    let bytes = samples::long(30);
+    let stage = || Stage::new(Pdfs::default(), Look::dark(), &[], host::Place::Home);
+    let file = |key| crate::File { key, session: "ses", path: "a.pdf", bytes: &bytes, version: 0 };
+    let mut stage = stage();
+    let poll = |stage: &mut Stage<Pdfs>, key: &str| {
+        stage.part.poll(&waker(), &mut Tx::default());
+        if let Some(pdf) = stage.part.get_mut(key) {
+            pdf.settle(SIZE, 1.0);
+        }
+    };
+    for key in ["a", "b"] {
+        crate::draw(&stage, &stage.part, file(key), &waker());
+        poll(&mut stage, key);
+    }
+    stage.part.get_mut("a").and_then(Pdf::viewer_mut).unwrap().go_to(20);
+    stage.part.get_mut("a").unwrap().is_seen(false);
+    poll(&mut stage, "b");
+    assert_eq!(stage.part.count(), 2, "it stays for a while");
+    std::thread::sleep(crate::limits::UNSEEN);
+    poll(&mut stage, "b");
+    assert_eq!(stage.part.count(), 1, "b is still seen");
+    crate::draw(&stage, &stage.part, file("a"), &waker());
+    poll(&mut stage, "a");
+    assert_eq!(stage.part.get_mut("a").and_then(Pdf::viewer_mut).unwrap().page(), 20);
 }

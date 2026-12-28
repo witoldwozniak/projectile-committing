@@ -51,17 +51,19 @@ fn frame(look: &Look, key: &str) -> El {
 }
 
 /// Words in the place of the pages.
-fn note(look: &Look, title: &str, words: &str) -> El {
+fn note(look: &Look, title: &str, words: &str, button: Option<El>) -> El {
     let title = rune::text(title.to_owned()).font(text::NAME).color(look.text);
     let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
     let words = col().max_w(420.0).gap(space::XS).items_center().child(title).child(words);
+    let button = button.map(|button| col().pt(space::M).child(button));
+    let words = words.children(button);
     col().grow(1.0).w_full().center().padding(space::XL).child(words)
 }
 
 /// Why the file `path` can't be shown.
-fn broken(look: &Look, path: &str, problem: &str) -> El {
+fn broken(look: &Look, path: &str, problem: &str, button: Option<El>) -> El {
     let title = format!("{} can't be shown", name(path));
-    note(look, &title, problem).role("alert").label(format!("{title}. {problem}"))
+    note(look, &title, problem, button).role("alert").label(format!("{title}. {problem}"))
 }
 
 fn name(path: &str) -> &str {

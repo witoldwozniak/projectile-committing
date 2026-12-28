@@ -9,4 +9,4 @@ pub const OPEN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 20 });
 /// For one thing on one page: to draw a tile, read its links, or search it.
 pub const PAGE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 10 });
 /// How long a document that nobody sees stays open.
-pub const UNSEEN: Duration = Duration::from_secs(180);
+pub const UNSEEN: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(180) };

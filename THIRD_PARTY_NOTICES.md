@@ -101,3 +101,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Color profiles for PDFs
+
+hayro also brings profiles that say how colors look: `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
+[Compact ICC Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles), and `LAB.icc`, which was made with Little
+CMS. All are under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), which asks for nothing.

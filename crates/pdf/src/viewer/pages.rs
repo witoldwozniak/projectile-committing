@@ -1,6 +1,6 @@
 //! Draws a page: its paper, its tiles, what the search found and what is selected.
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, corner, motion, space, text};
 use reader_core::Rect;
 use rune::{El, Spring, Tx, col, el};
 
@@ -97,7 +97,7 @@ pub fn page<S: 'static>(
     };
     if let Some(end) = viewer.trouble.get(&at) {
         let again = again.clone();
-        let button = look::button(look, &format!("pdf-again-{at}-{key}"), "Try again").h(size::ROW);
+        let button = look::button(look, &format!("pdf-again-{at}-{key}"), "Try again").fill(look.selected);
         let button = button.on_press(move |s: &mut S, _: &mut Tx| again(s, at));
         e = e.child(note(why(*end)).key("trouble").child(button));
     } else if read.is_some_and(|read| read.cut) || viewer.tiles.iter().any(|(tile, shown)| tile.page == at && shown.cut)

@@ -40,7 +40,7 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
     let frame = frame(s.look(), key);
     let words = "PDFs are only shown on the computer.";
     match s.pdf(key) {
-        Some(pdf) => frame.child(broken(s.look(), &pdf.path, words)),
+        Some(pdf) => frame.child(broken(s.look(), &pdf.path, words, None)),
         None => frame,
     }
 }
