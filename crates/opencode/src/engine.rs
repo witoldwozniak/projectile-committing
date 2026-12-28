@@ -23,7 +23,7 @@ use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsN
 use self::halts::Halts;
 use crate::approvals::{self, Rest};
 use crate::calls::{self, Begun, Call, Calls, Heard, Messages, New, Requeue, What};
-use crate::catalog::{Answers, Reader};
+use crate::catalog::Reader;
 use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
@@ -193,6 +193,8 @@ pub struct Opencode {
     watched: HashMap<(String, String), Instant>,
     halts: Halts,
     guards: Guards,
+    /// The folders that the server is still loading, and how many messages wait for each.
+    loading: HashMap<String, usize>,
     /// Files of the settings that can't be read, by the folder where they count.
     unreadable: HashMap<String, Vec<String>>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -226,8 +228,6 @@ pub struct Opencode {
     alarm_set: bool,
     /// By directory.
     readers: HashMap<String, Reader>,
-    pub(crate) answers: HashMap<String, Answers>,
-    pub(crate) events: Option<Vec<(String, Value)>>,
     tickets: u64,
     /// What to say at the next [`Agents::poll`].
     news: Vec<Update>,
@@ -329,6 +329,7 @@ impl Opencode {
             contexts: Flights::default(),
             watched: HashMap::new(),
             halts: Halts::default(),
+            loading: HashMap::new(),
             guards: Guards::default(),
             unreadable: HashMap::new(),
             open: HashSet::new(),
@@ -348,8 +349,6 @@ impl Opencode {
             alarm: channel(),
             alarm_set: false,
             readers: HashMap::new(),
-            answers: HashMap::new(),
-            events: None,
             tickets: 0,
             news: Vec::new(),
             told: Told::default(),
@@ -443,11 +442,13 @@ impl Opencode {
             Command::Stop { session } => {
                 self.forget_later(&session);
                 let on_way = self.talks.get(&session).map(Talk::on_way).unwrap_or_default();
-                if !on_way.is_empty() && self.runs.on(&session) {
+                let going = self.halts.going(&session);
+                if !(on_way.is_empty() && going.is_empty()) && self.runs.on(&session) {
                     // What takes back a message waits for it. What runs ends now.
-                    self.call(None, What::Stop { session: session.clone(), on_way: Vec::new() });
+                    let (on_way, going) = (Vec::new(), Vec::new());
+                    self.call(None, What::Stop { session: session.clone(), on_way, going });
                 }
-                self.call(Some(ticket), What::Stop { session, on_way });
+                self.call(Some(ticket), What::Stop { session, on_way, going });
             }
             Command::GoOn { session, model, at } => self.go_on(ticket, session, model, at),
             Command::GoOnAfterRestart(go_on) => {
@@ -676,7 +677,9 @@ impl Opencode {
             let (others, followed) = (HashSet::new(), Vec::new());
             self.decided.push(Decided { request, session, decision, at: Instant::now(), others, followed, how: None });
         }
-        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer });
+        let edits = matches!(&request, Pending::Permission { action, .. } if action == "edit");
+        let changes = edits && matches!(answer, Answer::Once | Answer::Always | Answer::Anyway);
+        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer, changes });
     }
 
     fn read_catalog(&mut self, directory: String) {
@@ -690,9 +693,6 @@ impl Opencode {
         let taken = self.readers.iter().filter_map(|(directory, reader)| Some((directory.clone(), reader.take()?)));
         for (directory, answers) in taken.collect::<Vec<_>>() {
             let catalog = answers.as_ref().map(translate::catalog).map_err(Clone::clone);
-            answers.into_iter().for_each(|answers| {
-                self.answers.insert(directory.clone(), answers);
-            });
             self.news.push(Update::Catalog { directory, catalog });
         }
     }
@@ -1118,6 +1118,14 @@ impl Opencode {
                 }
             }
             Heard::Incoming(message) => self.take(message),
+            Heard::Loads { directory, loads: true } => *self.loading.entry(directory).or_default() += 1,
+            Heard::Loads { directory, loads: false } => {
+                let waiting = self.loading.get_mut(&directory).expect("it was said before that something waits");
+                *waiting -= 1;
+                if *waiting == 0 {
+                    self.loading.remove(&directory);
+                }
+            }
             Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.forget(&id);
@@ -1222,7 +1230,7 @@ impl Opencode {
             }
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
-            Heard::WentOn { session, failed, asked_for } => self.went_on(&session, failed, asked_for),
+            Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),
         }
     }
 
@@ -1382,9 +1390,6 @@ impl Opencode {
     }
 
     pub(crate) fn take_event(&mut self, ty: &str, data: &Value) {
-        if let Some(events) = &mut self.events {
-            events.push((ty.to_owned(), data.clone()));
-        }
         match ty {
             "permission.asked" => {
                 let id = data["id"].as_str().unwrap_or_default().to_owned();
@@ -1392,7 +1397,7 @@ impl Opencode {
                 let again = self.rests_asked.contains_key(&id) || self.rests.contains_key(&id);
                 if whole.is_none() && !again && self.link.is_some() {
                     let session = data["sessionID"].as_str().unwrap_or_default().to_owned();
-                    self.ask_for_rest(session, id.clone());
+                    self.ask_for_rest(session, id.clone(), true);
                 }
                 if !again {
                     self.rests.insert(id, whole.unwrap_or_else(|| approvals::said(data)));
@@ -1748,11 +1753,17 @@ impl Opencode {
         let full = |id: &str| {
             self.halts.details.get(id).is_some_and(|details| details.permissions == Some(PermissionMode::FullAccess))
         };
+        let mut loading: Vec<&String> = self.loading.keys().collect();
+        loading.sort_unstable();
+        let loading = loading.into_iter().map(|directory| {
+            format!("OpenCode is still starting in {directory}. What you send there waits until it's ready.")
+        });
         let open = self
             .sessions
             .iter()
             .any(|info| self.open.contains(&*info.directory) && !info.is_archived() && full(&info.id));
-        let trouble: Vec<String> = trouble.into_iter().chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
+        let trouble: Vec<String> =
+            trouble.into_iter().chain(loading).chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
         if trouble != self.told.trouble {
             self.told.trouble = trouble.clone();
             self.news.push(Update::Trouble(trouble));
@@ -1794,15 +1805,16 @@ impl Opencode {
         let new: Vec<_> = new.map(|request| (request.session().to_owned(), request.id().to_owned())).collect();
         for (session, id) in new {
             if self.link.is_some() {
-                self.ask_for_rest(session, id);
+                self.ask_for_rest(session, id, false);
             }
         }
     }
 
     /// Asks for what the approval `id` is about. When its time is up, it is told with what is known by then.
-    fn ask_for_rest(&mut self, session: String, id: String) {
+    /// `is_new`: the agent asks this moment.
+    fn ask_for_rest(&mut self, session: String, id: String, is_new: bool) {
         self.rests_asked.insert(id.clone(), Instant::now());
-        self.call(None, What::Approval { session, id });
+        self.call(None, What::Approval { session, id, is_new });
         let waker = self.link().waker.clone();
         let rung = Box::pin(async move { waker() });
         spawn_boxed_after("whole-approval", WHOLE, rung).expect("no timer thread");
