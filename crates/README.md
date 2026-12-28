@@ -137,7 +137,8 @@ What other parts fill or connect later:
 - `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
-  "Projects, channels and home" makes the page. `Place::Usage` and `Place::Settings` say that they aren't there yet.
+  "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
+  they aren't there yet.
 - `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
   `Settings::go_on` sends it, and the window sends it once at its start.
 
