@@ -95,6 +95,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
+The phone draws the same views with `Look::for_touch`. So whatever can be pressed gets `look.row` or `look.icon` as its
+height, and nothing is reachable only by hovering or a right click.
+
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
 `crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
 in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
