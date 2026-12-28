@@ -148,8 +148,8 @@ What other parts fill or connect later:
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
   `Place::Setup` says that its page isn't there yet.
-- `Command::GoOnAfterRestart` is sent with each change of `Settings::go_on`, and once at the start when that is off. The
-  adapter still refuses it.
+- `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
+  adapter leaves the work alone that a restart cut off.
 
 One thing that is known:
 

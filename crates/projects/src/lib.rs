@@ -331,10 +331,9 @@ fn read<H: ProjectsHost>(s: &mut H) {
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
     }
-    // The harness goes on by itself unless it is told not to.
-    if !s.settings().go_on {
-        s.send(Command::GoOnAfterRestart(false));
-    }
+    // Until it hears this, the harness leaves the work alone that a restart cut off.
+    let go_on = s.settings().go_on;
+    s.send(Command::GoOnAfterRestart(go_on));
 }
 
 /// A thread that is on screen counts as read.

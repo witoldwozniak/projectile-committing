@@ -54,7 +54,11 @@ struct Limits {
     asked: Option<Ticket>,
     /// When they were read last.
     told: Option<Time>,
-    /// Why they couldn't be read since.
+    /// Something came for the last question. A refusal after that is about the rest.
+    answered: bool,
+    /// Why some of them couldn't be read, while the others are new.
+    missing: Option<String>,
+    /// Why none could be read since.
     refused: Option<String>,
 }
 
@@ -111,7 +115,7 @@ fn ask_limits<H: ProjectsHost>(s: &mut H) {
     let asked = Some(s.send(Command::Limits));
     // What was refused before stays true until an answer comes.
     let limits = &mut s.projects_mut().usage.limits;
-    (limits.next, limits.asked) = (next, asked);
+    (limits.next, limits.asked, limits.answered) = (next, asked, false);
 }
 
 /// Reads the limits again after a while, as long as the user is at the window.
@@ -161,12 +165,18 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
         // At the start, and when the harness is back.
         Update::Connected => usage.limits.next = Some(0),
         Update::Refused { ticket, why } if usage.limits.asked == Some(*ticket) => {
-            usage.limits.refused = Some(why.words().to_owned());
+            let limits = &mut usage.limits;
+            let why_not = if limits.answered { &mut limits.missing } else { &mut limits.refused };
+            *why_not = Some(why.words().to_owned());
             if let Refusal::NotSupported(_) = why {
                 usage.limits.next = None;
             }
         }
-        Update::Limits(_) => (usage.limits.told, usage.limits.refused) = (Some(now), None),
+        Update::Limits(_) => {
+            let limits = &mut usage.limits;
+            (limits.told, limits.answered) = (Some(now), true);
+            (limits.missing, limits.refused) = (None, None);
+        }
         Update::Usage { ticket, spent } => {
             if let Some(name) = usage.asked.remove(ticket) {
                 usage.told.insert(name, Some(Ok(spent.clone())));
@@ -245,10 +255,12 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     };
     let old = old(s).filter(|_| s.store().plans.is_some()).map(|from| {
         let why = state.limits.refused.as_ref().map(|why| format!(" They couldn't be read again: {why}"));
-        let words = format!("The limits are from {from}.{}", why.unwrap_or_default());
-        rune::text(words).font(text::SMALL).color(look.waits).wrap().role("alert")
+        format!("The limits are from {from}.{}", why.unwrap_or_default())
     });
-    let limits = col().w_full().gap(space::S).child(bits::title(look, "Limits")).children(old).children(limits);
+    let missing = state.limits.missing.as_ref().map(|why| format!("Not all limits could be read: {why}"));
+    let notes = [old, missing].into_iter().flatten();
+    let notes = notes.map(|words| rune::text(words).font(text::SMALL).color(look.waits).wrap().role("alert"));
+    let limits = col().w_full().gap(space::S).child(bits::title(look, "Limits")).children(notes).children(limits);
     let periods: Vec<(Period, &str)> = PERIODS.iter().map(|(period, words, _)| (*period, *words)).collect();
     let period = bits::choice(look, "period", &periods, state.period, |s: &mut H, period, _| {
         s.projects_mut().usage.period = period;

@@ -34,8 +34,9 @@ What it does today:
 - **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
   conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
   Alt+Up and Alt+Down go from channel to channel.
-- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the palette. The usage page
-  says "unknown" so far, because the app can't read limits, tokens and cost from OpenCode yet.
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
+  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
+  What nobody tells is "unknown".
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
@@ -92,8 +93,7 @@ plugin's folder in the server's `opencode.json`:
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
-- A new conversation starts with OpenCode's default model, unless `~/.config/projectile-committing/settings.json` names
-  another. There is no page for the settings yet.
+- A new conversation starts with OpenCode's default model, unless the settings name another.
 - The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
   Markdown file show only their description.
 - A pane of code starts at its first line again after you looked at another conversation.
