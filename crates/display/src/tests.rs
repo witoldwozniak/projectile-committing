@@ -1,0 +1,764 @@
+use super::*;
+use host::{Done, Insert, click, words};
+use rune::Runtime;
+use types::{FileLinks, WebLinks};
+
+const LONE: (f32, f32) = (740.0, 860.0);
+
+fn drawn(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = host::draw(stage, size, draw);
+    drawn.frame(1.0 / 60.0);
+    drawn
+}
+
+/// The names of the plugin's methods that were called, with what they got.
+fn asked(stage: &Window) -> Vec<(String, serde_json::Value)> {
+    let calls = stage.done.iter().filter_map(|done| match done {
+        Done::Sent(Command::Display { method, input, .. }) => Some((method.clone(), input.clone())),
+        _ => None,
+    });
+    calls.collect()
+}
+
+fn id(path: &str) -> files::Id {
+    ("/work/lighthouse".to_owned(), path.to_owned())
+}
+
+#[test]
+fn each_kind_of_thing_is_drawn() {
+    let thread = thread(&guide(Look::dark()));
+    for (item, says) in [
+        (a("docs/guide.md"), "Stand close to the window, and the harbor comes into view."),
+        (a("docs/rooms.csv"), "oak, with a bell"),
+        (Item::Folder { path: String::new() }, "Cargo.toml"),
+        (changes(), "src/lamp.rs"),
+        (thread.clone(), "will be here"),
+    ] {
+        let words = words(&mut drawn(one(Look::dark(), item.clone()), LONE));
+        assert!(words.contains(says), "{item:?} says: {words}");
+    }
+    let mut code = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    assert!(words(&mut code).contains("const TURN"));
+}
+
+#[test]
+fn what_is_not_there_is_said() {
+    let mut drawn = drawn(one(Look::dark(), a("gone.md")), LONE);
+    assert!(words(&mut drawn).contains("There is no file gone.md."));
+}
+
+#[test]
+fn another_part_draws_and_saves_its_files_and_agents_wait() {
+    let mut stage = one(Look::dark(), a("a.tide"));
+    let arrives = |stage: &mut Window, content: &[u8]| {
+        let file = Attachment { data: Some(kind::base64(content)), ..Attachment::default() };
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+    };
+    arrives(&mut stage, b"low");
+    let mut both = drawn(stage, LONE);
+    assert!(both.find("file-0-a.tide-source").is_none(), "only the other part changes it");
+    let typing = |s: &Window| {
+        let calls = asked(s).into_iter().filter(|(method, _)| method == "typing");
+        calls.map(|(_, input)| input["until"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let start = both.state.now;
+    // A letter every second: agents wait from the first until three minutes after the last, and nothing is saved here.
+    for _ in 0..150 {
+        click(&mut both, "higher");
+        both.update(|s, tx| {
+            poll(s, tx);
+            s.now += 1_000;
+        });
+        assert!(typing(&both.state).last().unwrap() >= &(both.state.now - 1_000 + QUIET));
+    }
+    assert_eq!(typing(&both.state).len(), 3, "not with every letter, since {start}");
+    assert!(!both.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))));
+
+    let mut stage = one(Look::dark(), a("a.tide"));
+    arrives(&mut stage, &[0, 159, 146]);
+    assert!(words(&mut drawn(stage, LONE)).contains("The tide has 3 bytes"));
+}
+
+#[test]
+fn a_split_folds_into_tabs_without_room_and_comes_back() {
+    let sides = |width: f32| {
+        let drawn = drawn(split(Look::dark()), (width, 700.0));
+        let tabs = (0..4).filter(|at| drawn.find(&format!("tab-{at}")).is_some()).count();
+        assert_eq!(tabs, 4, "all tabs are there at {width}");
+        drawn.find("side-1").is_some()
+    };
+    let both = 2.0 * look::size::BESIDE + 1.0;
+    assert!(sides(both + 1.0) && !sides(both - 1.0));
+    // What was opened last is in front.
+    let mut narrow = drawn(split(Look::dark()), (both - 1.0, 700.0));
+    assert!(words(&mut narrow).contains("const TURN"));
+    let seen = |s: &Window| super::super::seen(s).len();
+    narrow.state.part.rooms.insert(format!("display-{ROOT}"), [both - 1.0, 700.0]);
+    assert_eq!(seen(&narrow.state), 1);
+    narrow.state.part.rooms.insert(format!("display-{ROOT}"), [both, 700.0]);
+    assert_eq!(seen(&narrow.state), 2);
+}
+
+#[test]
+fn what_plus_opens_goes_to_its_own_side() {
+    let mut both = drawn(split(Look::dark()), (1240.0, 700.0));
+    assert_eq!(both.state.part.canvases.get(ROOT).unwrap().front, 1);
+    click(&mut both, "display-plus");
+    assert_eq!(words(&mut both).matches("New terminal").count(), 1, "one sheet");
+    assert_eq!(both.state.part.canvases.get(ROOT).unwrap().front, 0);
+    assert_eq!(asked(&both.state).last().unwrap().0, "open");
+    click(&mut both, "display-plus");
+    assert_eq!(words(&mut both).matches("New terminal").count(), 0);
+}
+
+#[test]
+fn a_page_of_the_project_says_that_it_is_alone() {
+    let mut stage = one(Look::dark(), a("docs/page.html"));
+    let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
+    stage.part.files.arrived(&id("docs/page.html"), &file, "1", false, std::sync::Arc::new(|| {}));
+    let mut page = drawn(stage, LONE);
+    assert!(words(&mut page).contains("Files beside this page aren't loaded"));
+    click(&mut page, "file-0-docs/page.html-source");
+    assert!(!words(&mut page).contains("Files beside"), "its source is whole");
+}
+
+#[test]
+fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    // The stand-in's program can't tell a paste from keys.
+    for (words, asks) in [("ls -l", false), ("ls\nrm door", true)] {
+        click(&mut drawn, "terminal-pty_1");
+        let mods = rune::Mods { ctrl: true, shift: true, ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: rune::Key::Command('v'), mods });
+        drawn.frame(1.0 / 60.0);
+        let asked = drawn.take_clipboard_read_requests();
+        assert_eq!(asked.len(), 1, "it asks for what was copied");
+        drawn.complete_clipboard_read(asked[0].id, rune::ClipboardContent::new(words));
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.find("terminal-paste").is_some(), asks, "{words}");
+    }
+    let says = words(&mut drawn);
+    assert!(says.contains("Paste 2 lines?") && says.contains("rm door"), "{says}");
+    click(&mut drawn, "paste-no");
+    assert!(drawn.find("terminal-paste").is_none());
+}
+
+#[test]
+fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    let asks = Done::Sent(Command::Terminals { session: ROOT.into() });
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.done.contains(&asks));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.done.contains(&asks));
+}
+
+#[test]
+fn the_open_tab_and_plus_stay_in_view_when_tabs_need_more_room() {
+    let paths: Vec<Item> = (0..9).map(|at| a(&format!("docs/a-long-name-{at}.md"))).collect();
+    let tabs: Vec<(Item, bool)> = paths.into_iter().enumerate().map(|(at, item)| (item, at == 8)).collect();
+    let mut drawn = drawn(shows(Look::dark(), &[&tabs]), (480.0, 700.0));
+    let inside = |drawn: &Runtime<Window>, key: &str| drawn.find(key).is_some_and(|(x, _)| x > 0.0 && x < 480.0);
+    for open in ["8", "0"] {
+        drawn.update(|s, tx| {
+            s.part.canvases.open(ROOT, open);
+            poll(s, tx);
+        });
+        for _ in 0..90 {
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(inside(&drawn, &format!("tab-{open}")), "{:?}", drawn.find(&format!("tab-{open}")));
+        assert!(inside(&drawn, "display-plus"));
+    }
+}
+
+#[test]
+fn what_plus_opens_wraps_in_a_narrow_display() {
+    let stage = shows(Look::dark(), &[]);
+    let Item::Chat { session } = thread(&stage) else { unreachable!() };
+    let thread = format!("open-chat-{session}");
+    let mut drawn = drawn(stage, (320.0, 700.0));
+    let at = |key: &str| drawn.find(key).expect("it is drawn");
+    assert!(at(&thread).0 < 320.0 && at(&thread).1 > at("open-files").1, "it is on a line below");
+    click(&mut drawn, &thread);
+    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+}
+
+#[test]
+fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    term::break_off(&mut stage, "pty_1");
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("The connection to it broke: Terminal disconnected"));
+    drawn.state.done.clear();
+    click(&mut drawn, "terminal-again");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("terminal-again").is_none(), "it is attached to again");
+    assert!(drawn.state.done.contains(&Done::Sent(Command::Terminals { session: ROOT.into() })));
+}
+
+#[test]
+fn the_address_of_a_pop_up_is_not_kept() {
+    let mut stage = shows(Look::dark(), &[]);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let kept = |stage: &Window| to_keep(stage).unwrap().to_string();
+    let mine = Item::Web { address: "https://example.org/mine".into(), profile: Profile::User };
+    show(&mut stage, ROOT, mine, Beside::Tab, &mut Tx::default());
+    web::opened(&mut stage, ROOT, "https://example.org/back?code=4711".into(), Profile::User);
+    // The answers aren't here yet, so nobody knows which tabs there are. That way, nothing else can be why it's gone.
+    stage.part.canvases.forget(ROOT);
+    assert!(kept(&stage).contains("https://example.org/mine"));
+    assert!(!kept(&stage).contains("4711"), "{}", kept(&stage));
+}
+
+#[test]
+fn a_window_that_never_had_a_connection_leaves_what_was_kept() {
+    let mut stage = shows(Look::dark(), &[]);
+    assert_eq!(to_keep(&stage), None);
+    // Neither does one that can't read it.
+    stage.keep(PART, json!({"unsaved": "odd"}));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("can't be read"))));
+    assert_eq!(to_keep(&stage), None);
+}
+
+/// OpenCode's terminals hold back all input until they were told a size.
+#[test]
+fn a_terminal_is_told_its_size_when_it_opens() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    stage.part.terminals = Default::default();
+    stage.part.rooms.insert("terminal-pty_1".into(), [1100.0, 700.0]);
+    poll(&mut stage, &mut Tx::default());
+    let start = std::time::Instant::now();
+    while term::columns(&stage, "pty_1") <= 100 {
+        assert!(start.elapsed().as_secs() < 10, "it has {} columns", term::columns(&stage, "pty_1"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_tab_answers_while_another_still_comes() {
+    for less in [false, true] {
+        let mut drawn = drawn(guide(Look::dark()), LONE);
+        drawn.set_system_reduced_motion(less);
+        let next = json!({"id": "9", "item": a("src/lamp.rs"), "by": "agent", "shown": 2});
+        let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 1});
+        let tabs = json!([tab("0", a("docs/guide.md")), tab("2", changes()), next]);
+        let canvas =
+            json!({"revision": 2, "next": 10, "front": 0, "ratio": 0.5, "sides": [{"open": "9", "tabs": tabs}]});
+        drawn.update(|s, _| s.part.canvases.changed(ROOT, &canvas).unwrap());
+        for _ in 0..4 {
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(drawn.find("tab-9").is_some(), "it is on its way");
+        click(&mut drawn, "tab-2");
+        assert_eq!(drawn.state.part.canvases.get(ROOT).unwrap().sides[0].open, "2", "with less motion: {less}");
+        assert_eq!(asked(&drawn.state).last().unwrap().0, "open");
+        let busy = (0..600).take_while(|_| drawn.frame(1.0 / 60.0)).count();
+        assert!(busy < 300, "it comes to rest");
+    }
+}
+
+/// Where `link` in the guide leads with these settings.
+fn follows(link: &str, web: WebLinks, file: FileLinks, other: bool) -> Window {
+    let mut stage = guide(Look::dark());
+    (stage.settings.web_links, stage.settings.file_links) = (web, file);
+    stage.done.clear();
+    follow(&mut stage, ROOT, link, Some("docs/guide.md"), other, &mut Tx::default());
+    stage
+}
+
+#[test]
+fn links_open_where_the_settings_say() {
+    let page = "https://example.org/lamps";
+    // In the built-in browser, or in the user's own. Ctrl does the other once.
+    for (web, other, inside) in [
+        (WebLinks::Display, false, true),
+        (WebLinks::Display, true, false),
+        (WebLinks::Browser, false, false),
+        (WebLinks::Browser, true, true),
+    ] {
+        let stage = follows(page, web, FileLinks::Dialog, other);
+        if inside {
+            // The user clicked it, so it opens with the user's sign-ins.
+            let (method, input) = &asked(&stage)[0];
+            let name = input["item"]["address"].as_str().unwrap();
+            assert_eq!((&**method, &input["item"]["profile"]), ("show", &json!("user")));
+            assert_eq!(stage.part.mine.address(name), Some(page));
+        } else {
+            assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
+        }
+    }
+    // Without the built-in browser, all go to the user's own.
+    for (web, other) in [(WebLinks::Display, false), (WebLinks::Browser, true)] {
+        let mut stage = guide(Look::dark());
+        stage.settings.web_links = web;
+        stage.part.web.fail();
+        stage.done.clear();
+        follow(&mut stage, ROOT, page, None, other, &mut Tx::default());
+        assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
+    }
+    let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
+    assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);
+    // A file over the window, so the display stays as it is, or as a tab.
+    let rooms = Item::File { path: "docs/rooms.csv".into(), lines: Some((2, 2)) };
+    let over = follows("rooms.csv:2", WebLinks::Display, FileLinks::Dialog, false);
+    assert_eq!((over.part.over.as_ref().map(|(_, item)| item), over.done.len()), (Some(&rooms), 0));
+    let tab = follows("rooms.csv:2", WebLinks::Display, FileLinks::Display, false);
+    assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+    // Anywhere else is refused, and said.
+    let out = follows("file:///etc/passwd", WebLinks::Display, FileLinks::Dialog, false);
+    assert!(matches!(&out.done[..], [Done::Said(why)] if why.contains("/etc/passwd")));
+}
+
+#[test]
+fn the_dialog_hands_its_file_to_the_display() {
+    let mut drawn = drawn(dialog(Look::dark()), (1240.0, 760.0));
+    assert!(drawn.find("over").is_some());
+    click(&mut drawn, "over-move");
+    assert!(drawn.state.part.over.is_none());
+    let (method, input) = asked(&drawn.state).pop().unwrap();
+    assert_eq!((&*method, &input["item"]["path"]), ("show", &json!("docs/rooms.csv")));
+
+    drawn.update(|s, tx| show(s, ROOT, a("docs/rooms.csv"), Beside::Over, tx));
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "over-close");
+    assert!(drawn.state.part.over.is_none());
+}
+
+#[test]
+fn comments_collect_in_the_text_box_and_nothing_is_sent() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    drawn.state.done.clear();
+    for (lines, words) in [((6, 6), "Make it 15."), ((20, 16), "Is this needed?")] {
+        drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", lines, tx));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "comment-words");
+        drawn.key(KeyEvent { key: rune::Key::Text(words.to_owned()), mods: rune::Mods::NONE });
+        click(&mut drawn, "comment-add");
+    }
+    let comment = |lines, text: &str| {
+        Done::Inserted(ROOT.into(), Insert::Comment { path: "src/lamp.rs".into(), lines, text: text.into() })
+    };
+    assert_eq!(drawn.state.done, [comment((6, 6), "Make it 15."), comment((16, 20), "Is this needed?")]);
+}
+
+#[test]
+fn what_the_user_types_is_written_over_the_version_it_came_from() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let text = LAMP.replace("from_secs(12)", "from_secs(15)");
+    files::typed(&mut stage, &id("src/lamp.rs"), &text);
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    let (method, input) = &asked(&stage)[0];
+    assert_eq!((&**method, input["until"].as_i64()), ("typing", Some(stage.now + QUIET)), "agents wait at once");
+    stage.now += 1_000;
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    let write = Command::Write {
+        directory: "/work/lighthouse".into(),
+        path: "src/lamp.rs".into(),
+        text: text.clone(),
+        from: Some("1".into()),
+    };
+    assert_eq!(stage.done, [Done::Sent(write)]);
+
+    // An agent was faster, and changed another line.
+    let ticket = Ticket(stage.done.len() as u64);
+    let refused = Update::Refused { ticket, why: Refusal::Changed("Somebody changed it.".into()) };
+    hear(&mut stage, &refused, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    let theirs = kind::base64(LAMP.replace("lit: bool", "on: bool").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    let arrived = Update::File { ticket: Ticket(stage.done.len() as u64), file, version: "2".into() };
+    hear(&mut stage, &arrived, &mut Tx::default());
+    stage.now += 1_000;
+    poll(&mut stage, &mut Tx::default());
+    let both = text.replace("lit: bool", "on: bool");
+    let last = stage.done.iter().rev().find_map(|done| match done {
+        Done::Sent(Command::Write { text, from, .. }) => Some((text.clone(), from.clone())),
+        _ => None,
+    });
+    assert_eq!(last, Some((both, Some("2".into()))));
+}
+
+#[test]
+fn the_user_is_asked_about_a_line_that_both_changed() {
+    let mut drawn = drawn(clash(Look::dark()), LONE);
+    assert!(words(&mut drawn).contains("An agent changed the same lines as you, to this:"));
+    // Not blind: the agent's lines are there. The user's are in the file.
+    assert!(words(&mut drawn).contains("const TURN: Duration = Duration::from_secs(20);"));
+    click(&mut drawn, "keep-both");
+    let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
+    assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
+    assert!(drawn.find("file-question").is_none());
+}
+
+fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
+    let file = Attachment { data: Some(kind::base64(content)), ..Attachment::default() };
+    stage.part.files.arrived(&id(path), &file, version, false, std::sync::Arc::new(|| {}));
+}
+
+#[test]
+fn a_file_with_hidden_characters_says_so() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", "let a = 1;\nlet b = \"\u{202e}\";\n".as_bytes(), "2");
+    let words = words(&mut drawn(stage, LONE));
+    assert!(words.contains("Characters that you can't see are on line 2."), "{words}");
+}
+
+#[test]
+fn typed_text_stays_when_its_file_stops_being_text() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    arrives(&mut stage, "src/lamp.rs", &[0, 159, 146], "2");
+    stage.now += 10_000;
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))), "nothing is overwritten");
+    let mut drawn = drawn(stage, LONE);
+    let words = words(&mut drawn);
+    assert!(words.contains("my words") && words.contains("isn't text any more"), "{words}");
+}
+
+#[test]
+fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_again() {
+    let mut stage = clash(Look::dark());
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    drawn.state.done.clear();
+    click(&mut drawn, "close-0");
+    let said = drawn.state.done.iter().find_map(|done| match done {
+        Done::Said(words) => Some(words.clone()),
+        _ => None,
+    });
+    assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
+
+    // The next window reads the file. An agent's line is still another one, so the user has to decide.
+    let kept = to_keep(&drawn.state).expect("everything was taken in");
+    let offers = |theirs: String| {
+        let mut next = shows(Look::dark(), &[]);
+        next.keep(PART, kept.clone());
+        next.done.clear();
+        hear(&mut next, &Update::Connected, &mut Tx::default());
+        poll(&mut next, &mut Tx::default());
+        let is = |done: &Done| matches!(done, Done::Sent(Command::Read { path, .. }) if path == "src/lamp.rs");
+        let read = next.done.iter().position(is).expect("the file is read") as u64 + 1;
+        let file = Attachment { data: Some(kind::base64(theirs.as_bytes())), ..Attachment::default() };
+        hear(&mut next, &Update::File { ticket: Ticket(read), file, version: "3".into() }, &mut Tx::default());
+        next.now += 1_000;
+        poll(&mut next, &mut Tx::default());
+        next
+    };
+    let next = offers(LAMP.replace("from_secs(12)", "from_secs(20)"));
+    let says =
+        |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
+    assert!(next.done.iter().any(says), "{:?}", next.done);
+    assert_eq!(to_keep(&next).unwrap()["unsaved"][0]["path"], "src/lamp.rs");
+    // Without a change in the same line, it is saved by itself.
+    let next = offers(LAMP.replace("lit: bool", "on: bool"));
+    let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
+    let writes = |done: &Done| matches!(done, Done::Sent(Command::Write { text, .. }) if *text == wanted);
+    assert!(next.done.iter().any(writes), "{:?}", next.done);
+}
+
+#[test]
+fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
+    let mine = Item::Web { address: "https://example.org/".into(), profile: Profile::User };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(mine.clone(), true)]]), LONE);
+    // Whoever put it there, nothing was loaded.
+    assert!(words(&mut drawn).contains("opens with your sign-ins, so it waits for you"));
+    poll(&mut drawn.state, &mut Tx::default());
+    assert!(drawn.find("web-allow").is_some());
+
+    // The one that the user opens needs no second click. Nobody else learns its address.
+    let mut stage = shows(Look::dark(), &[]);
+    show(&mut stage, ROOT, mine.clone(), Beside::Tab, &mut Tx::default());
+    let item = asked(&stage).last().unwrap().1["item"].clone();
+    assert!(!item.to_string().contains("example.org"), "{item}");
+    let mine: Item = serde_json::from_value(item).unwrap();
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    let tab = json!({"id": "1", "item": mine, "by": "user", "shown": 1});
+    let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let kept = to_keep(&stage).unwrap();
+    let mut drawn = self::drawn(stage, LONE);
+    assert!(drawn.find("web-allow").is_none());
+    assert!(words(&mut drawn).contains("example.org"), "the user sees it");
+
+    // The next window knows it, and waits. One that never heard of it says so.
+    for (kept, says) in
+        [(kept, "https://example.org/ opens with your sign-ins"), (json!(null), "opened in another window")]
+    {
+        let mut next = shows(Look::dark(), &[&[(mine.clone(), true)]]);
+        next.keep(PART, kept);
+        hear(&mut next, &Update::Connected, &mut Tx::default());
+        let words = words(&mut self::drawn(next, LONE));
+        assert!(words.contains(says), "{words}");
+    }
+}
+
+#[test]
+fn a_terminal_shows_what_its_program_printed() {
+    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into() }), LONE);
+    let words = words(&mut drawn);
+    assert!(words.contains("test result") || words.contains("running 3 tests"), "{words}");
+    assert!(words.contains("żółta łódź"));
+    click(&mut drawn, "terminal-end");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Sent(Command::EndTerminal { terminal: "pty_1".into() })));
+}
+
+#[test]
+fn a_new_terminal_gets_a_name_that_is_free() {
+    let mut stage = shows(Look::dark(), &[]);
+    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    stage.done.clear();
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, "open-terminal");
+    let started = Command::StartTerminal { session: ROOT.into(), name: "Terminal 2".into(), command: None };
+    assert_eq!(drawn.state.done[0], Done::Sent(started));
+}
+
+#[test]
+fn a_display_with_an_unknown_shape_is_said() {
+    let mut stage = guide(Look::dark());
+    let tv = json!({"revision": 1, "root": {"kind": "tv"}});
+    let odd = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(tv) };
+    stage.done.clear();
+    hear(&mut stage, &odd, &mut Tx::default());
+    assert!(matches!(&stage.done[..], [Done::Said(words)] if words.starts_with("The display didn't change")));
+}
+
+/// The real browser, on this computer. The first run downloads it.
+#[cfg(target_os = "linux")]
+mod browser {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+
+    /// Says in its title what it got: the cookie it has, and what was typed into its field.
+    const PAGE: &str = "<!doctype html><title>new</title><body style='margin:0'>\
+        <textarea id=t style='width:100%;height:100vh;box-sizing:border-box'></textarea><script>\
+        const mine = 'lamp' + location.port + '=lit';\
+        const had = document.cookie.includes(mine) ? 'lit' : 'none'; document.cookie = mine + '; max-age=60';\
+        const t = document.getElementById('t');\
+        const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
+        t.oninput = t.onfocus = say; onresize = say; say()</script>";
+
+    /// Goes to other apps, and is still there.
+    const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
+        setTimeout(() => { location.href = 'mailto:keeper@example.org' }, 200);\
+        setTimeout(() => { document.title = 'still here' }, 600)</script>";
+
+    /// Ways to send something out that leave the page where it is, by the names that [`serve_page`] tells. The page also
+    /// tries `preconnect` and `stun`, which the browser's settings close for every page.
+    const WAYS: [&str; 9] = ["fetch", "img", "frame", "script", "style", "prefetch", "beacon", "socket", "turn"];
+
+    /// A page that tries them all, and with `leave` also those that go to another address. Its title says in the end what
+    /// it could read.
+    fn sends(address: &str, connects: &str, stun: &str, turn: &str, leave: bool) -> String {
+        format!(
+            "<!doctype html><title>new</title><body><script>(async () => {{ const got = async (what) => {{ try {{ const r = \
+             await fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
+             const out = (way) => '{address}' + way; const add = (tag, set) => \
+             document.body.append(Object.assign(document.createElement(tag), set));\
+             const all = [await got(out('fetch')), await got('file:///etc/passwd'), await got('lamp.rs'), \
+             await got('../../src/lamp.rs'), document.cookie || 'none'];\
+             add('img', {{ src: out('img') }}); add('iframe', {{ src: out('frame') }}); add('script', {{ src: out('script') }});\
+             add('link', {{ rel: 'stylesheet', href: out('style') }}); add('link', {{ rel: 'prefetch', href: out('prefetch') }});\
+             add('link', {{ rel: 'preconnect', href: '{connects}' }}); add('link', {{ rel: 'dns-prefetch', href: \
+             '//secret.made-up-name.example' }}); navigator.sendBeacon(out('beacon'));\
+             try {{ new WebSocket(out('socket').replace('http', 'ws')) }} catch {{}}\
+             try {{ const peer = new RTCPeerConnection({{ iceServers: [{{ urls: 'stun:{stun}' }}, \
+             {{ urls: 'turn:{turn}?transport=tcp', username: 'out', credential: 'out' }}] }}); \
+             peer.createDataChannel('out'); await peer.setLocalDescription(await peer.createOffer()) }} catch {{}}\
+             if ({leave}) {{ window.open(out('popup')); const form = document.createElement('form'); \
+             form.action = out('form'); document.body.append(form); form.submit(); const a = document.createElement('a');\
+             a.href = out('click'); document.body.append(a); a.click();\
+             add('meta', {{ httpEquiv: 'refresh', content: '0;url=' + out('refresh') }}); location.href = out('move') }}\
+             setTimeout(() => {{ document.title = all.join('|') }}, 2500) }})()</script>"
+        )
+    }
+
+    /// What the test's servers got: the paths of requests, `preconnect`, `stun` and `turn`.
+    struct Served {
+        address: String,
+        connects: String,
+        stun: String,
+        turn: String,
+        got: std::sync::mpsc::Receiver<String>,
+    }
+
+    /// Serves [`PAGE`], and [`sends`] as `/sends`, for as long as the test runs.
+    fn serve_page() -> Served {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let only = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let connects = format!("http://{}/", only.local_addr().unwrap());
+        let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let stun = format!("127.0.0.1:{}", udp.local_addr().unwrap().port());
+        let (tell, got) = std::sync::mpsc::channel();
+        let told = tell.clone();
+        std::thread::spawn(move || while only.accept().is_ok() && told.send("preconnect".to_owned()).is_ok() {});
+        let told = tell.clone();
+        std::thread::spawn(move || while udp.recv(&mut [0; 2048]).is_ok() && told.send("stun".to_owned()).is_ok() {});
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let turn = relay.local_addr().unwrap().to_string();
+        let told = tell.clone();
+        std::thread::spawn(move || while relay.accept().is_ok() && told.send("turn".to_owned()).is_ok() {});
+        let sends = sends(&address, &connects, &stun, &turn, false);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut request = BufReader::new(stream.unwrap());
+                let mut lines = vec![String::new()];
+                while let Ok(1..) = request.read_line(lines.last_mut().unwrap()) {
+                    if lines.last().is_some_and(|line| line.trim().is_empty()) {
+                        break;
+                    }
+                    lines.push(String::new());
+                }
+                // Browsers open connections ahead of time and ask for icons.
+                let path = lines[0].split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+                let page = match &*path {
+                    "sends" => &*sends,
+                    "leaves" => LEAVES,
+                    _ => PAGE,
+                };
+                if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
+                    return;
+                }
+                let head =
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\naccess-control-allow-origin: *\r\nconnection: close";
+                let _ = write!(request.get_mut(), "{head}\r\ncontent-length: {}\r\n\r\n{page}", page.len());
+            }
+        });
+        Served { address, connects, stun, turn, got }
+    }
+
+    /// Lets the window run, with `each` before every frame, until the page's title is what `done` wants.
+    fn until(
+        drawn: &mut Runtime<Window>,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+        mut each: impl FnMut(&mut Runtime<Window>),
+    ) -> String {
+        let start = Instant::now();
+        loop {
+            each(drawn);
+            drawn.update(|s, tx| {
+                poll(s, tx);
+            });
+            drawn.frame(1.0 / 60.0);
+            let (title, state) = drawn.state.part.web.says();
+            if done(&title) {
+                return title;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}: {title:?}, {state}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn web(address: &str, profile: Profile) -> Runtime<Window> {
+        let mut stage = shows(Look::dark(), &[]);
+        stage.part.web.allow(ROOT, "0");
+        let item = Item::Web { address: address.to_owned(), profile };
+        let tab = json!({"id": "0", "item": item, "by": "user", "shown": 1});
+        let canvas =
+            json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "0", "tabs": [tab]}]});
+        stage.part.canvases.changed(ROOT, &canvas).unwrap();
+        drawn(stage, LONE)
+    }
+
+    #[test]
+    #[ignore = "downloads a browser of 139 MB and needs a display server: crates/display/README.md"]
+    fn pages_can_be_typed_in_and_resized_and_keep_to_their_profile() {
+        let served = serve_page();
+        let address = &*served.address;
+        let mut mine = web(address, Profile::User);
+        until(&mut mine, "the page loads", |title| title.starts_with("none|"), |_| ());
+        let area = mine.find("page-area").expect("the page is drawn");
+        // Chromium drops the clicks that come before a page's first picture, so one click may not be enough.
+        let mut clicks = 0;
+        until(
+            &mut mine,
+            "a click arrives",
+            |title| title.starts_with("none|on|"),
+            |mine| {
+                clicks += 1;
+                if clicks % 30 == 1 {
+                    mine.pointer_down(area.0, area.1);
+                    mine.pointer_up(area.0, area.1);
+                }
+            },
+        );
+        for letter in ["ż", "a", "r"] {
+            mine.key(KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+        }
+        let title = until(&mut mine, "typing arrives", |title| title.contains("|żar|"), |_| ());
+        assert!(title.ends_with("|740"), "{title}");
+        mine.set_viewport((620.0, 700.0), 1.0);
+        until(&mut mine, "the page gets its new width", |title| title.ends_with("|620"), |_| ());
+
+        // The sign-ins are in a folder of this app's own, not in that of OpenCode's.
+        let home = rune::dirs::AppDirs::new(web::HOME).unwrap().state().to_owned();
+        assert!(browser_pane::shared_profile_dir().starts_with(&home));
+
+        // The user's second page has the cookie, and the agents' hasn't.
+        let mut again = web(address, Profile::User);
+        until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
+        let mut agents = web(address, Profile::Agents);
+        until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
+
+        // A page that wants to open another app stays where it is, and that is said.
+        let mut leaves = web(&format!("{address}leaves"), Profile::Agents);
+        until(&mut leaves, "it goes on", |title| title == "still here", |_| ());
+        let says = words(&mut leaves);
+        assert!(says.contains("wanted to open another app") && !says.contains("doesn't open this page"), "{says}");
+        drop(leaves);
+
+        // A page of the project shows its new content.
+        let mut changes = one(Look::dark(), a("docs/page.html"));
+        arrives(&mut changes, "docs/page.html", b"<title>first</title><p>1", "2");
+        let mut changes = drawn(changes, LONE);
+        until(&mut changes, "the first", |title| title == "first", |_| ());
+        for (version, wanted) in [("3", "second"), ("4", "third")] {
+            changes.update(|s, _| {
+                arrives(s, "docs/page.html", format!("<title>{wanted}</title><p>{version}").as_bytes(), version);
+            });
+            until(&mut changes, "the new content", |title| title == wanted, |_| ());
+        }
+        drop(changes);
+
+        // An ordinary page gets through each way, so the servers would notice.
+        let mut ordinary = web(&format!("{address}sends"), Profile::Agents);
+        until(&mut ordinary, "an ordinary page sends", |title| title.starts_with("reached|"), |_| ());
+        let got: std::collections::HashSet<String> = served.got.try_iter().collect();
+        let missing: Vec<_> = WAYS.iter().filter(|way| !got.contains(**way)).collect();
+        assert!(missing.is_empty(), "the test can't tell for {missing:?}");
+        drop(ordinary);
+        std::thread::sleep(Duration::from_millis(500));
+
+        // A page of the project reaches neither the network, nor files, nor sign-ins.
+        while served.got.try_recv().is_ok() {}
+        let script = sends(address, &served.connects, &served.stun, &served.turn, true);
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
+        stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
+        let mut alone = drawn(stage, LONE);
+        until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
+        // One way is open, a known limit: README.md of this crate, "The browser".
+        let reached: Vec<String> = served.got.try_iter().filter(|way| way != "turn").collect();
+        assert!(reached.is_empty(), "it reached the network: {reached:?}");
+    }
+}

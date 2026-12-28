@@ -1,12 +1,12 @@
 {
-  "about": "The person closed a pane.",
+  "about": "The user closed the only tab of a side, so the other one has all the room.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/close?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
         "session": "ses_lighthouse",
-        "pane": "1"
+        "tab": "3"
       }
     }
   },
@@ -14,14 +14,39 @@
     "status": 200,
     "body": {
       "output": {
-        "revision": 4,
+        "revision": 6,
         "next": 4,
-        "root": {
-          "kind": "pane",
-          "id": "2",
-          "shown": 2,
-          "file": "docs/rooms.md"
-        }
+        "sides": [
+          {
+            "open": "1",
+            "tabs": [
+              {
+                "id": "1",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/guide.md"
+                },
+                "by": "user",
+                "shown": 1
+              },
+              {
+                "id": "2",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/rooms.md",
+                  "lines": [
+                    2,
+                    3
+                  ]
+                },
+                "by": "user",
+                "shown": 2
+              }
+            ]
+          }
+        ],
+        "front": 0,
+        "ratio": 0.25
       }
     }
   }
