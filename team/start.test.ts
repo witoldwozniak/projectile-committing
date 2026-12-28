@@ -35,6 +35,26 @@ const config = {
 	},
 }
 
+/** Stands in for the program that delivers, and for the tracker that it starts: a moment later it says where that is, and
+ * then it writes down who asks for the tools of agents. */
+const DELIVERY = `
+import { appendFileSync, writeFileSync } from "node:fs"
+const { HOME, OPENCODE_SERVER_URL, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN } = process.env
+const early = await fetch(OPENCODE_SERVER_URL).then(() => "late", () => "early")
+appendFileSync(HOME + "/deliveries", [process.pid, early, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN ?? "none"].join(" ") + "\\n")
+await Bun.sleep(300)
+const tracker = Bun.serve({
+	hostname: "127.0.0.1",
+	port: 0,
+	async fetch(request) {
+		if (new URL(request.url).pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker" })
+		appendFileSync(HOME + "/calls", new URL(request.url).pathname + " " + request.headers.get("authorization") + "\\n")
+		return new Response(null, { status: 503 })
+	},
+})
+writeFileSync(HOME + "/.local/share/projectile-committing/tracker.json", JSON.stringify({ url: "http://127.0.0.1:" + tracker.port, tokens: { agents: "agents-token" } }))
+`
+
 let home: string
 let port: number
 let script: string
@@ -50,6 +70,9 @@ beforeEach(async () => {
 	program("gh", "exit 0")
 	program("pass-cli", "echo ghp_test")
 	program("notify-send", `printf '%s\\n' "$*" >> "$HOME/notices"`)
+	program("projectile-committing-tracker", "exit 1")
+	writeFileSync(join(home, "delivery.ts"), DELIVERY)
+	program("projectile-committing-delivery", `exec ${process.execPath} "$HOME/delivery.ts"`)
 	// A window: it writes down how it was opened, and stays until the test closes it.
 	program(
 		"projectile-committing",
@@ -294,6 +317,39 @@ test("a window that crashes says why, and the team ends without other windows", 
 	expect(written("problems")).toContain("the reason")
 	expect(code).toBe(0)
 	expect(await serverRuns()).toBe(false)
+})
+
+const deliveries = () => written("deliveries").split("\n").filter(Boolean).map((line) => line.split(" "))
+
+test("the program that delivers starts before the server, which then finds the tracker, and ends with the team", async () => {
+	const team = start("--desktop", { PROJECTILE_COMMITTING_PASS_TOKEN: "secret" })
+	await until("the window", () => windows().length === 1)
+	const [pid, when, ...rest] = deliveries()[0]!
+	expect([when, ...rest]).toEqual(["early", join(home, ".local/share/projectile-committing/control.sock"), "none"])
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	await until("a call from OpenCode", () => written("calls").includes("/mcp Bearer agents-token"))
+	expect(await start("stop").exited).toBe(0)
+	expect(await team.exited).toBe(0)
+	expect(commandOf(pid!)).toBe("")
+	expect(deliveries()).toHaveLength(1)
+})
+
+test("the program that delivers is started again when it ends by itself", async () => {
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	process.kill(Number(deliveries()[0]![0]), "SIGKILL")
+	await until("the next one", () => deliveries().length === 2)
+	expect(await serverRuns()).toBe(true)
+	expect(written("problems")).toBe("")
+})
+
+test("a tracker that doesn't start is said, and no server starts", async () => {
+	program("projectile-committing-delivery", 'echo $$ >> "$HOME/deliveries"; exec sleep 600')
+	expect(await start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "1000" }).exited).toBe(1)
+	expect(written("problems")).toContain("The work tracker doesn't answer")
+	expect(await serverRuns()).toBe(false)
+	expect(commandOf(deliveries()[0]![0]!)).toBe("")
+	expect(windows()).toEqual([])
 })
 
 test("stop closes the window and the server", async () => {

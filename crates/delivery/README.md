@@ -26,7 +26,7 @@ What goes wrong is written to standard error and said to every open window.
 | `memory.rs` | What has to survive a kill |
 | `files.rs` | Files that are whole at any moment |
 | `tracker.rs`, `keeper.rs` | The connection to the tracker, and the tracker's own life |
-| `harness.rs`, `tell.rs`, `http.rs` | OpenCode through the adapter. The last two go when the adapter carries out `Command::Tell` |
+| `harness.rs` | OpenCode through the adapter, also before its server is there |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
 | `windows.rs` | The socket for windows, and `Connection` for their end of it |
 | `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages and the rules |

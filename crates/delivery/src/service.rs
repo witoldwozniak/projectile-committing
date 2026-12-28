@@ -158,8 +158,6 @@ pub struct Service {
     since: Option<Time>,
     /// It told of all conversations at least once.
     listed: bool,
-    /// Since when it is connected to the harness, or was the last time.
-    since: Option<Time>,
     letters: HashMap<Key, Letter>,
     /// How many times a letter was sent in vain, and how many times of these it was refused.
     tries: HashMap<Key, (u32, u32)>,
@@ -230,7 +228,6 @@ impl Service {
             tries: HashMap::new(),
             looks: HashMap::new(),
             watched: HashMap::new(),
-            since: None,
             asked_for_user: HashMap::new(),
             idle: HashMap::new(),
             maybe: Vec::new(),

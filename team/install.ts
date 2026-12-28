@@ -33,12 +33,23 @@ try {
 	console.error(problem.message)
 	process.exit(1)
 }
+if (!Bun.which("blood")) {
+	console.error("`blood` isn't installed, and it builds the tracker. tracker/README.md says how to install it. Nothing was installed.")
+	process.exit(1)
+}
 rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
-run(["cargo", "install", "--path", "../crates/app", "--locked", "--root", fresh], import.meta.dir)
+for (const program of ["app", "delivery"]) run(["cargo", "install", "--path", `../crates/${program}`, "--locked", "--root", fresh], import.meta.dir)
 for (const part of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
+// `config/opencode.json` names it by its place in the repository.
+const plugin = "crates/delivery/plugin"
+cpSync(join(import.meta.dir, "..", plugin), join(fresh, plugin), { recursive: true })
+// Blood's own tools build the tracker. It has no other way to be installed.
+const tracker = join(import.meta.dir, "../tracker")
+run(["blood", "pkg", "fetch"], tracker)
+run(["blood", "build", "tracker.main", "-o", join(fresh, "bin/projectile-committing-tracker")], tracker)
 run([process.execPath, "install", "--frozen-lockfile", "--production"], team)
 const program = join(app, "projectile-committing")
 writeFileSync(join(fresh, "projectile-committing"), launcher(app, process.execPath))

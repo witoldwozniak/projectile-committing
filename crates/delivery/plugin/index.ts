@@ -1,6 +1,6 @@
 // The OpenCode plugin behind reactions and replies by agents. It says the id of each message of the user to the agent, and
 // gives it two tools that name a message by that id. What they do is kept by the tracker, like what the user does. It also
-// tells each agent the rules that the user made out of corrections. It needs nothing but OpenCode, so there is nothing to
+// tells each agent the rules that the user made out of corrections, and gives it the tracker's own tools. It needs nothing but OpenCode, so there is nothing to
 // install for it.
 
 import type { Plugin } from "@opencode/plugin"
@@ -32,11 +32,31 @@ const plugin: Plugin.Plugin = {
 		const data = ctx.options.data ?? join(homedir(), ".local/share/projectile-committing")
 		if (typeof data !== "string") throw new Error('messages: the option "data" is the path of the data folder')
 
+		/** Read again each time, because the tracker's keeper may write it anew. */
+		const find = async () => JSON.parse(await readFile(join(data, "tracker.json"), "utf8")) as Access
+
+		// The tracker's own tools. `team/start.ts` starts the server when the tracker answers. While a provider is connected
+		// there is none, and no agent that could use it.
+		const tracker = await find().catch((problem: NodeJS.ErrnoException) => {
+			if (problem.code === "ENOENT") return
+			throw problem
+		})
+		if (tracker)
+			await ctx.mcp.transform((servers) =>
+				servers.set("tracker", {
+					type: "remote",
+					url: `${tracker.url}/mcp`,
+					headers: { authorization: `Bearer ${tracker.tokens.agents}` },
+					oauth: false,
+					codemode: false,
+				}),
+			)
+
 		/** Saves a record as the agent of `session`, through the same call as the tracker's own tools. */
 		const save = async (session: string, kind: string, fields: object) => {
 			let access: Access
 			try {
-				access = JSON.parse(await readFile(join(data, "tracker.json"), "utf8"))
+				access = await find()
 			} catch (problem) {
 				throw new Error("The tracker isn't running, so nothing was saved.", { cause: problem })
 			}

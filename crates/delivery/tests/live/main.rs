@@ -4,6 +4,7 @@
 
 #[path = "../stand_in/desktop.rs"]
 mod desktop;
+mod http;
 mod proxy;
 
 use std::fs;
@@ -13,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
 use std::time::{Duration, Instant};
 
-use delivery::http::{self, Call};
 use delivery::letters;
 use delivery::windows::{Connection, Said, Told};
+use http::Call;
 use opencode::testing::live::Live;
 use proxy::Moment;
 use serde_json::{Value, json};
@@ -134,8 +135,11 @@ impl Team {
 
     /// Starts a conversation with a message of the given id.
     fn say(&mut self, message: &str, text: &str) -> String {
+        self.say_in(self.live.folder(), message, text)
+    }
+
+    fn say_in(&mut self, directory: String, message: &str, text: &str) -> String {
         let session = self.live.opencode.session_id();
-        let directory = self.live.folder();
         self.live.send(Command::Open { session: session.clone(), directory: directory.clone() });
         let prompt = Prompt { id: message.into(), text: text.into(), ..Prompt::default() };
         let (place, parent, permissions) = (Place::Folder(directory), None, None);
@@ -442,6 +446,27 @@ fn agents_that_only_start_each_other_are_held_until_the_user_writes_there() {
         team.live.listen();
         team.letters(&a).len() + team.letters(&b).len() == 22
     });
+}
+
+/// The plugin tells OpenCode of the tracker, so an agent has the tracker's own tools.
+#[test]
+fn an_agent_saves_a_record_with_the_tools_of_the_tracker() {
+    let fields = json!({ "on": { "session": "ses_other", "message": "msg_other" }, "emoji": "👀" });
+    let save = json!({ "name": "tracker_save", "input": { "kind": "reaction", "fields": fields } });
+    let mut team = Team::start(json!([
+        { "said": "First words", "turns": [{ "tools": [save] }, { "text": "Saved." }] },
+    ]));
+    let _delivery = team.deliver();
+    until("the tracker", || team.track("GET", "/v1/records", None).is_some());
+    // OpenCode loads the plugins for each folder, so this one is told of a tracker that is there, as in `team/start.ts`.
+    let folder = team.home.join("second");
+    fs::create_dir(&folder).unwrap();
+    fs::copy(team.live.project.join("opencode.json"), folder.join("opencode.json")).unwrap();
+    let session = team.say_in(folder.to_str().unwrap().to_owned(), "msg_first", "First words");
+    assert_eq!(team.last_answer(&session), "Saved.");
+    let records = team.records();
+    assert_eq!((records.len(), &records[0]["fields"]["emoji"]), (1, &json!("👀")), "{records:?}");
+    assert_eq!(records[0]["made"]["by"], json!({ "agent": session }));
 }
 
 #[test]

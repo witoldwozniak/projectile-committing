@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { busy, claim, send, type Request } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
@@ -13,9 +13,9 @@ import { REPOSITORY } from "./repository.ts"
 const TOKEN = "pass://Agents/command-center-github/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
-/** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
- * have the program's old one. */
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas"]
+/** They hold `review_pull` and `merge_pull`, the canvas, and what agents do with messages and the tracker. OpenCode keeps
+ * what the first two store under these names, so they have the program's old one. */
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.messages"]
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
 const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]
@@ -26,6 +26,7 @@ bun start connect   connects a model provider, such as OpenCode Console or Claud
 
 const project = join(home, "project")
 const log = join(home, "server.log")
+const deliveryLog = join(home, "delivery.log")
 const control = join(home, "control.sock")
 const url = `http://127.0.0.1:${PORT}`
 const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -39,6 +40,8 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
+/** How long the tracker may take to answer. The tests don't wait as long. */
+const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 20_000)
 /** How much of a program's error output a message holds. */
 const ERRORS = 2000
 
@@ -70,8 +73,9 @@ async function connect() {
 	}
 }
 
-/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing. */
-async function start(signal?: AbortSignal) {
+/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
+ * right before the server starts. */
+async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
 	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
@@ -85,12 +89,16 @@ async function start(signal?: AbortSignal) {
 		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
 		renameSync(partial, project)
 	}
-	return { server: await serve(env, signal), env, password }
+	await free(signal)
+	await before?.(password)
+	return { server: serve(env), env, password }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
 async function team(first: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
+	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
+	need("projectile-committing-tracker", "`bun run install-app` installs it with the app. tracker/README.md says how to build it alone.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
 	const claimed = await claim(control, first, (request) => running.take(request))
@@ -115,8 +123,10 @@ class Team {
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
+	#delivery: Bun.Subprocess | undefined
 	/** Set when the server is ready. */
 	#password: string | undefined
+	#ending = false
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
 
@@ -146,19 +156,46 @@ class Team {
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
+			// Its end is the tracker's end too, so it comes after the last window's.
+			this.#ending = true
+			this.#delivery?.kill()
 			this.#server?.kill()
-			await this.#server?.exited
+			await Promise.all([this.#server?.exited, this.#delivery?.exited])
 		}
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password } = await start(signal)
+		const { server, password } = await start(signal, async (password) => {
+			void this.#deliver(password).catch(this.#end.reject)
+			await tracked(signal)
+		})
 		this.#server = server
 		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
 		await ready(server, password, signal)
 		this.#password = password
 		for (const request of this.#early.splice(0)) this.take(request)
 		if (!desktop) this.#typed().catch(this.#end.reject)
+	}
+
+	/** Runs the program beside the window (crates/delivery), and starts it again when it ends by itself. It starts the
+	 * tracker, tells agents what is done with their messages, and tells the user what waits for them. */
+	async #deliver(password: string) {
+		const output = openSync(deliveryLog, "w", 0o600)
+		while (!this.#ending) {
+			this.#delivery = Bun.spawn(["projectile-committing-delivery"], {
+				env: {
+					...process.env,
+					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
+					OPENCODE_SERVER_URL: url,
+					OPENCODE_SERVER_PASSWORD: password,
+					PROJECTILE_COMMITTING_CONTROL: control,
+				},
+				stdio: ["ignore", output, output],
+			})
+			await this.#delivery.exited
+			if (!this.#ending) await Bun.sleep(1000)
+		}
 	}
 
 	/** Enter in the terminal opens the window again, and Ctrl+D there stops the team once the window is closed. */
@@ -266,13 +303,35 @@ async function environment(token: string, password: string): Promise<Env> {
 	}
 }
 
-async function serve(env: Env, signal?: AbortSignal) {
+/** Makes sure that no other server is at the address. */
+async function free(signal?: AbortSignal) {
 	const taken = await fetch(url, { signal }).then(
 		() => true,
 		() => false,
 	)
 	if (taken) throw new Problem(`Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`)
 	signal?.throwIfAborted()
+}
+
+/** Waits until the tracker answers. OpenCode is told only at its start where it is, and connects to it then. */
+async function tracked(signal: AbortSignal) {
+	const end = Date.now() + TRACKER_MS
+	while (Date.now() < end) {
+		signal.throwIfAborted()
+		try {
+			const access = JSON.parse(readFileSync(join(home, "tracker.json"), "utf8")) as { url: string }
+			const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal])
+			const health = (await (await fetch(`${access.url}/v1/health`, { signal: patience })).json()) as { program?: string }
+			if (health.program === "projectile-committing-tracker") return
+		} catch {
+			// It isn't there yet. Whatever else is wrong is in the log.
+		}
+		await Bun.sleep(50)
+	}
+	throw new Problem(`The work tracker doesn't answer, and without it the agents can't work. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`)
+}
+
+function serve(env: Env) {
 	const output = openSync(log, "w", 0o600)
 	return Bun.spawn([opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
 		cwd: project,
