@@ -321,7 +321,7 @@ pub struct Left {
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table, hidden: Vec::new() }
+        Words { edit: TextEdit::new(shared.text()), shared, rows: Vec::new(), table, hidden: Vec::new() }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.

@@ -390,6 +390,92 @@ fn below_a_short_text_is_still_the_text() {
     assert_eq!(text, "use lamp;x");
 }
 
+#[test]
+fn undo_goes_back_to_the_file_as_it_was_opened_and_no_further() {
+    let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    let key = |page: &mut Runtime<Window>, key: rune::Key, mods| {
+        page.key(KeyEvent { key, mods });
+        page.frame(1.0 / 60.0);
+    };
+    let text =
+        |page: &Runtime<Window>| page.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0.to_owned();
+    let undo = |page: &mut Runtime<Window>| {
+        key(page, rune::Key::Text("z".into()), rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE })
+    };
+    let opened = text(&page);
+    page.pointer_down(300.0, 300.0);
+    page.pointer_up(300.0, 300.0);
+    page.frame(1.0 / 60.0);
+    undo(&mut page);
+    assert_eq!(text(&page), opened, "nobody changed it");
+    key(&mut page, rune::Key::Text("x".into()), rune::Mods::NONE);
+    assert_ne!(text(&page), opened);
+    (0..3).for_each(|_| undo(&mut page));
+    assert_eq!(text(&page), opened);
+}
+
+/// Every view of something long gets to its end, by the wheel alone.
+#[test]
+fn each_kind_of_long_thing_scrolls_to_its_end() {
+    let long = |line: &dyn Fn(u32) -> String| (1..=80).map(line).collect::<String>() + &line(81).replace("81", "last");
+    let markdown = long(&|at| format!("Room {at}\n\n"));
+    let table = "Room,Lamp\n".to_owned() + &long(&|at| format!("Room {at},small\n"));
+    let changes_of = |s: &mut Window| {
+        let patch = "@@ -0,0 +1,81 @@\n".to_owned() + &long(&|at| format!("+Room {at}\n"));
+        let change = types::Change {
+            path: "docs/harbor.md".into(),
+            change: types::ChangeKind::Added,
+            added: 81,
+            removed: 0,
+            patch: Some(patch),
+        };
+        s.part.changes.arrived(&("/work/lighthouse".into(), Since::LastCommit), &[change]);
+    };
+    let folder_of = |s: &mut Window| {
+        let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
+        let entries: Vec<_> =
+            (1..=80).map(entry).chain([types::agents::Entry { path: "zz-last".into(), folder: false }]).collect();
+        s.part.folders.gap();
+        poll(s, &mut Tx::default());
+        s.part.folders.listed(&("/work/lighthouse".into(), String::new()), &entries);
+    };
+    type Fill<'a> = &'a dyn Fn(&mut Window);
+    let cases: [(Item, Fill); 4] = [
+        (a("docs/guide.md"), &|s| arrives(s, "docs/guide.md", markdown.as_bytes(), "2")),
+        (a("docs/rooms.csv"), &|s| arrives(s, "docs/rooms.csv", table.as_bytes(), "2")),
+        (changes(), &changes_of),
+        (Item::Folder { path: String::new() }, &folder_of),
+    ];
+    for (item, fill) in cases {
+        let mut stage = one(Look::dark(), item.clone());
+        fill(&mut stage);
+        let mut page = drawn(stage, (740.0, 300.0));
+        // Whether the last line is whole inside the window.
+        let ends = |page: &Runtime<Window>| {
+            let tree = page.accessibility_tree();
+            let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+            let above: HashMap<_, _> =
+                tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+            let mut last = tree.nodes.iter().filter(|(_, node)| {
+                node.label().or(node.value()).is_some_and(|words| words.trim_end().ends_with("last"))
+            });
+            last.any(|(id, node)| {
+                // Each says where it stands in the one around it.
+                let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+                let down: f64 = around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[5])).sum();
+                node.bounds().is_some_and(|at| at.y0 + down > 0.0 && at.y1 + down <= 300.0)
+            })
+        };
+        assert!(!ends(&page), "{item:?} is longer than the window");
+        for _ in 0..80 {
+            page.wheel(300.0, 200.0, -120.0);
+            page.frame(1.0 / 60.0);
+        }
+        (0..60).for_each(|_| _ = page.frame(1.0 / 60.0));
+        assert!(ends(&page), "{item:?} gets to its end: {}", words(&mut page));
+    }
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
