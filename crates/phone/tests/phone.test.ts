@@ -279,8 +279,10 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	await until("its words", async () => (await text()).includes("Lit since 1870"))
 	await page.touchscreen.tap(150, 152)
 	await page.keyboard.insertText("typed")
-	await Bun.sleep(1000)
-	expect(await text()).not.toContain("typed")
+	// What was typed stands in the field with the keyboard, and what can't be saved is said a moment later.
+	await Bun.sleep(2500)
+	expect(await page.evaluate(() => (document.activeElement as HTMLTextAreaElement | null)?.value ?? "")).not.toContain("typed")
+	expect(await words(page)).not.toContain("Not saved")
 	expect(readFileSync(join(world.project, "lamp.txt"), "utf8")).toBe("Lit since 1870\n")
 	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-beside.png` })
 	await touch(page, "button", "Back to the chat")
