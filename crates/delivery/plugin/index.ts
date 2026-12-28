@@ -105,7 +105,7 @@ const plugin: Plugin.Plugin = {
 			})
 			const { canonical, directory } = ctx.location.project
 			const ours = (JSON.parse(text) as Rule[]).filter(({ project }) => project === null || project === canonical || project === directory)
-			return ours.map((rule) => `- ${rule.text.trim().replaceAll("\n", "\n  ")}`)
+			return ours.map((rule) => `- ${rule.text.trim().split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).join("\n  ")}`)
 		}
 
 		// Only what is sent to the model changes. The conversation stays as it was written.

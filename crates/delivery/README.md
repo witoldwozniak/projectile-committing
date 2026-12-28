@@ -24,6 +24,7 @@ What goes wrong is written to standard error and said to every open window.
 | `letters.rs` | What an agent is told, and the id of it |
 | `notices.rs` | Which setting lets through what, in which way, and with which sound |
 | `memory.rs` | What has to survive a kill |
+| `files.rs`, `http.rs` | Files that are whole at any moment, and HTTP on this computer |
 | `tracker.rs`, `keeper.rs` | The connection to the tracker, and the tracker's own life |
 | `harness.rs`, `tell.rs` | OpenCode through the adapter. `tell.rs` goes when the adapter carries out `Command::Tell` |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
@@ -36,16 +37,32 @@ A letter is a record of the tracker that an agent has to be told of.
 
 1. The record goes into `waiting` in `delivery.json`, together with the number of the change. The file is replaced as a
    whole. Killed before that, the program hears of the change again from the tracker.
-2. The letter is sent with an id made from the record's id and its revision, so it is the same however often it is sent.
-   OpenCode adds a message with an id that it has only once.
+2. The letter is sent with an id made from the tracker's `history`, the record's id and its revision, so it is the same
+   however often it is sent. OpenCode adds a message with an id that it has only once. Where a post to a project goes is
+   written down before that too, because an id works in one conversation only.
 3. The record leaves `waiting` when OpenCode said that it has the letter.
 
 A kill between any two of these leads to the same letter being sent again. Letters to one session go one after the other,
 those to others don't wait for them. One without an answer is sent until there is one. One that is refused five times is
-given up, and the user is told.
+given up. That is always said, whatever the settings are: to every window for a day, in the timeline and on standard error.
+
+When the tracker has another `history`, an older file took the place of its records. Then none of them is news, and only
+what changes from then on is told.
 
 Notifications and sounds can't have that: the desktop doesn't say what it has shown before. The file holds what the user
-was told, so a restart repeats nothing, apart from what was shown in the few milliseconds before a kill.
+was told, so a restart repeats nothing, apart from what was shown in the few milliseconds before a kill. It also knows what
+is still on the screen (`notifications.json`), and takes it back when it was dealt with.
+
+All waiting is counted with a clock that only goes forward. The time of day, which can be set to anything, is used for
+reminders and banked resets, and a time in the file that is still to come counts as now.
+
+## Agents that start each other
+
+At most 20 letters within an hour may start an agent between the same two conversations, and 60 from one agent to all others
+(`policy.rs`). Anything from the user in one of the conversations starts the count again: a message, an answer, or
+something done with a message. Beyond that the letters are kept and the user is asked. "Let them go on" sends them. "Stop"
+drops them, and all that follow until the user does something in one of the conversations. The question is a
+notification with two buttons, and a note with `choices` in every window, also when notifications are off.
 
 ## The tracker's life
 
@@ -57,8 +74,12 @@ ends with a message.
 
 ## What an agent reads
 
-- A letter says who did what to which message, with the message's id and its first 300 characters. What others wrote is
-  marked with `>` on each line.
+- A letter begins with a line that says from whom it is: the user, or an agent by its id. It says what was done to which
+  message, with the message's id and its first 300 characters. Everything that somebody else wrote, a title too, stands
+  behind `>` on each line, so nobody can write a line like the first one.
+- Some records are told to nobody: one that somebody else than its author changed, one with something else than an emoji
+  or an id where these belong, and a correction by an agent of what another one said. A correction by the user of what
+  they didn't write isn't told either, and they hear why.
 - The plugin adds `<message-id>msg_…</message-id>` to each message of the user, in what the model gets and not in the
   conversation. So an agent can name any of them.
 - To stay quiet, an agent answers `(quiet)`. An empty answer doesn't work: OpenCode asks again, and lets the run fail the
@@ -78,6 +99,10 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 
 - A window says whether it has the focus and which sessions are on screen, when it opens and with each change. Without
   that, everything goes to the desktop.
+- When a window closes with an approval or a question that nobody answered, that becomes a notification.
+- While the screen is locked, nobody looks at a window, whatever it says. Notifications say only which project and thread
+  waits then, unless the setting `words_when_locked` is on.
+- A note with `choices` is answered with `chose`.
 - With the focus, it gets `note` instead of a notification, and `note_gone` when that was dealt with elsewhere.
 - `open` says what a click on a notification is to open. Without a window one is started, and gets it as soon as it said
   where the user is.
@@ -94,3 +119,6 @@ cargo test -p delivery --features live --test live     # with a real OpenCode se
 The second uses a stand-in for the tracker (`tests/tracker.ts`), or the program that `PROJECTILE_COMMITTING_TRACKER` names,
 such as the real one. Two of its tests kill the program: again and again at odd moments, and at the two that matter the most,
 right before a letter arrives and right after.
+
+Three things are asked of the adapter that it doesn't do yet, and are tested only with a stand-in for it: limits, new
+versions, and going on after a restart.

@@ -173,11 +173,11 @@ fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
     assert!(world.done().contains(&Did::Told(1, Told::Problems(vec![]))));
     let unreadable = delivery::tracker::News::Unreadable { id: "post_1".into(), why: "broken".into() };
     let last = |world: &mut World| -> Option<Vec<String>> {
-        let told = world.done().into_iter().filter_map(|did| match did {
+        let mut told = world.done().into_iter().filter_map(|did| match did {
             Did::Told(1, Told::Problems(problems)) => Some(problems),
             _ => None,
         });
-        told.last()
+        told.next_back()
     };
     world.tracker(unreadable.clone());
     assert_eq!(last(&mut world), Some(vec!["broken".into()]));
