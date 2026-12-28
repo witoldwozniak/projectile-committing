@@ -1,6 +1,7 @@
 // The OpenCode plugin behind reactions and replies by agents. It says the id of each message of the user to the agent, and
-// gives it two tools that name a message by that id. What they do is kept by the tracker, like what the user does. It
-// needs nothing but OpenCode, so there is nothing to install for it.
+// gives it two tools that name a message by that id. What they do is kept by the tracker, like what the user does. It also
+// tells each agent the rules that the user made out of corrections. It needs nothing but OpenCode, so there is nothing to
+// install for it.
 
 import type { Plugin } from "@opencode/plugin"
 import { readFile } from "node:fs/promises"
@@ -14,6 +15,13 @@ const PATIENCE_MS = 10_000
 interface Access {
 	url: string
 	tokens: { agents: string }
+}
+
+/** An entry of `rules.json`, which the program that delivers writes into the data folder. */
+interface Rule {
+	/** The folder of the project that it is for, or null for all. */
+	project: string | null
+	text: string
 }
 
 const id = { type: "string", pattern: "^msg_", description: "The id of the message, such as msg_0123" } as const
@@ -44,7 +52,7 @@ const plugin: Plugin.Plugin = {
 					jsonrpc: "2.0",
 					id: 1,
 					method: "tools/call",
-					params: { name: "tracker_save", arguments: { kind, fields }, _meta: { "ai.opencode/sessionID": session } },
+					params: { name: "save", arguments: { kind, fields }, _meta: { "ai.opencode/sessionID": session } },
 				}),
 			})
 			const text = await response.text()
@@ -89,8 +97,22 @@ const plugin: Plugin.Plugin = {
 			})
 		})
 
+		/** Those for the agents of this project, as they are now. */
+		const rules = async () => {
+			const text = await readFile(join(data, "rules.json"), "utf8").catch((problem: NodeJS.ErrnoException) => {
+				if (problem.code === "ENOENT") return "[]"
+				throw problem
+			})
+			const { canonical, directory } = ctx.location.project
+			const ours = (JSON.parse(text) as Rule[]).filter(({ project }) => project === null || project === canonical || project === directory)
+			return ours.map((rule) => `- ${rule.text.trim().replaceAll("\n", "\n  ")}`)
+		}
+
 		// Only what is sent to the model changes. The conversation stays as it was written.
-		await ctx.session.hook("context", (request) => {
+		await ctx.session.hook("context", async (request) => {
+			const kept = await rules()
+			if (kept.length > 0)
+				request.system.push({ type: "text", text: `The user made these rules out of earlier corrections. Keep to them:\n${kept.join("\n")}` })
 			for (const message of request.messages) {
 				if (message.role !== "user" || !message.id?.startsWith("msg_")) continue
 				const mark = { type: "text", text: `\n\n<message-id>${message.id}</message-id>` } as const

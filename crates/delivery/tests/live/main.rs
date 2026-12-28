@@ -1,9 +1,10 @@
 //! The whole program against a real OpenCode server with the stand-in model, and a stand-in for the tracker
-//! (`tests/tracker.ts`). They need `bun` and `bun install` in `team/`:
+//! (`tests/tracker.ts`), or the tracker that `PROJECTILE_COMMITTING_TRACKER` names. They need `bun` and `bun install` in `team/`:
 //! `cargo test -p delivery --features live --test live`.
 
 #[path = "../stand_in/desktop.rs"]
 mod desktop;
+mod proxy;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -15,6 +16,7 @@ use delivery::http::{self, Call};
 use delivery::windows::{Connection, Said, Told};
 use delivery::{letters, tracker};
 use opencode::testing::live::Live;
+use proxy::Moment;
 use serde_json::{Value, json};
 use types::agents::{Place, Start};
 use types::tracker::{
@@ -42,6 +44,8 @@ struct Team {
     live: Live,
     home: PathBuf,
     server: String,
+    /// Where the program finds the server.
+    address: String,
     /// The address of the desktop's bus, when the test has one.
     bus: String,
 }
@@ -70,19 +74,21 @@ impl Team {
             fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        Team { live, home, server, bus: String::new() }
+        Team { live, home, address: server.clone(), server, bus: String::new() }
     }
 
     fn deliver(&self) -> Delivery {
         let log = fs::OpenOptions::new().create(true).append(true).open(self.home.join("delivery.log")).unwrap();
+        let real = std::env::var_os("PROJECTILE_COMMITTING_TRACKER");
+        let tracker = real.unwrap_or_else(|| self.home.join("tracker").into());
         let program = Program::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"))
             .env_clear()
             .env("PATH", format!("{}:{}", self.home.join("bin").display(), std::env::var("PATH").unwrap()))
             .env("DBUS_SESSION_BUS_ADDRESS", &self.bus)
             .env("HOME", &self.home)
-            .env("OPENCODE_SERVER_URL", &self.server)
+            .env("OPENCODE_SERVER_URL", &self.address)
             .env("OPENCODE_SERVER_PASSWORD", "test")
-            .env("PROJECTILE_COMMITTING_TRACKER", self.home.join("tracker"))
+            .env("PROJECTILE_COMMITTING_TRACKER", tracker)
             .stdin(Stdio::null())
             .stderr(log)
             .spawn();
@@ -145,7 +151,7 @@ impl Team {
         parts.collect()
     }
 
-    /// Calls the tracker as the window does, or as the agents do. `None` while it isn't there.
+    /// Calls the tracker as the window does. `None` while it isn't there.
     fn track(&self, method: &str, path: &str, body: Option<&str>) -> Option<Value> {
         let access = self.access()?;
         let sign_in = format!("Bearer {}", access.tokens.window);
@@ -167,6 +173,18 @@ impl Team {
             saved.is_some()
         });
         serde_json::from_value(saved.unwrap()).unwrap()
+    }
+
+    /// Makes a record or changes it, and returns its revision.
+    fn put(&self, id: &str, revision: u64, kind: &str, fields: &Value) -> u64 {
+        let body = json!({ "revision": revision, "kind": kind, "fields": fields }).to_string();
+        let path = format!("/v1/records/{id}");
+        let mut saved = None;
+        until(&format!("the tracker to take {id}"), || {
+            saved = self.track("PUT", &path, Some(&body));
+            saved.is_some()
+        });
+        saved.unwrap()["revision"].as_u64().unwrap()
     }
 
     fn records(&self) -> Vec<Value> {
@@ -256,6 +274,92 @@ fn killing_the_program_never_makes_anything_arrive_twice_or_not_at_all() {
     });
     until("the end of the run", || team.quiet(&session));
     assert_eq!(team.letters(&session), wanted);
+}
+
+/// The two moments at which it matters the most: a letter that was written down and didn't go, and one that arrived
+/// without the program knowing it.
+#[test]
+fn a_kill_right_before_and_right_after_a_letter_arrives_changes_nothing() {
+    let mut team = Team::start(json!([
+        { "said": "First words", "turns": [{ "text": "Yes." }] },
+        { "said": "reacted with", "turns": [{ "text": "Seen." }], "again": true },
+    ]));
+    let session = team.say("msg_first", "First words");
+    let proxy = proxy::Proxy::start(&team.server);
+    team.address.clone_from(&proxy.address);
+    let mut wanted = Vec::new();
+    for moment in [Moment::BeforeItArrives, Moment::BeforeTheAnswer] {
+        let mut delivery = team.deliver();
+        until("the tracker", || team.track("GET", "/v1/records", None).is_some());
+        let pid = delivery.0.id();
+        let kept = team.data().join("delivery.json");
+        let reaction = Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji: "👍".into() });
+        proxy.kill_at(
+            moment,
+            Box::new(move || {
+                // It is written down by then, as something that still has to arrive.
+                until("the file", || fs::read_to_string(&kept).is_ok_and(|kept| kept.contains("👍")));
+                assert!(Program::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+            }),
+        );
+        wanted.push(letters::id(&team.save(reaction)));
+        until("the kill", || proxy.killed() && delivery.0.try_wait().unwrap().is_some());
+        let has = team.letters(&session);
+        let arrived = if moment == Moment::BeforeItArrives { wanted.len() - 1 } else { wanted.len() };
+        assert_eq!(has, wanted[..arrived], "{moment:?}: the kill came at another moment");
+        assert!(fs::read_to_string(team.data().join("delivery.json")).unwrap().contains("👍"));
+
+        let _delivery = team.deliver();
+        until("nothing left to tell", || {
+            !fs::read_to_string(team.data().join("delivery.json")).unwrap().contains("👍")
+        });
+        until("the end of the run", || team.quiet(&session));
+        assert_eq!(team.letters(&session), wanted, "{moment:?}");
+    }
+}
+
+#[test]
+fn an_accepted_rule_is_told_to_the_agents_that_it_is_for_from_their_next_message_on() {
+    let answers = |system: &str, text: &str| json!({ "system": system, "turns": [{ "text": text }], "again": true });
+    let mut team = Team::start(json!([
+        answers("Only elsewhere", "Another project's rule."),
+        answers("Only an idea", "A suggestion."),
+        answers("Keep to them:\n- Say it short\n- Light it first\n  and then look", "Both."),
+        answers("", "None."),
+    ]));
+    let _delivery = team.deliver();
+    let session = team.say("msg_1", "Which rules?");
+    assert_eq!(team.last_answer(&session), "None.");
+    let project = |directory: &str| json!({ "name": "A project", "directory": directory, "state": "active" });
+    let (here, elsewhere) = ("project_00000000000000a1", "project_00000000000000a2");
+    team.put(here, 0, "project", &project(&team.live.folder()));
+    team.put(elsewhere, 0, "project", &project("/elsewhere"));
+    let rule = |project: Option<&str>, text: &str, state: &str| json!({ "project": project, "text": text, "state": state, "from": on(&session, "msg_1") });
+    let ids = ["rule_00000000000000b1", "rule_00000000000000b2", "rule_00000000000000b3", "rule_00000000000000b4"];
+    let short = team.put(ids[0], 0, "rule", &rule(None, "Say it short", "on"));
+    let light = team.put(ids[1], 0, "rule", &rule(Some(here), "Light it first\nand then look", "on"));
+    team.put(ids[2], 0, "rule", &rule(Some(elsewhere), "Only elsewhere", "on"));
+    team.put(ids[3], 0, "rule", &rule(None, "Only an idea", "suggested"));
+    let kept = || fs::read_to_string(team.data().join("rules.json")).unwrap_or_default();
+    until("the rules", || kept().contains("Light it first") && kept().contains("Only elsewhere"));
+    let ask = |live: &mut Live, message: &str| {
+        let prompt = Prompt { id: message.into(), text: "Which rules now?".into(), ..Prompt::default() };
+        live.send(Command::Send { session: session.clone(), prompt, when: types::agents::When::Now });
+    };
+    ask(&mut team.live, "msg_2");
+    until("an answer by the rules", || {
+        team.live.listen();
+        team.last_answer(&session) == "Both."
+    });
+    let kept = || fs::read_to_string(team.home.join(".local/share/projectile-committing/rules.json")).unwrap();
+    team.put(ids[0], short, "rule", &rule(None, "Say it short", "off"));
+    team.put(ids[1], light, "rule", &rule(Some(here), "Light it first", "off"));
+    until("no rules", || !kept().contains("Say it short") && !kept().contains("Light it first"));
+    ask(&mut team.live, "msg_3");
+    until("an answer without them", || {
+        team.live.listen();
+        team.last_answer(&session) == "None."
+    });
 }
 
 #[test]

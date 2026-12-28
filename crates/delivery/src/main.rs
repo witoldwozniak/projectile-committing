@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use delivery::awake::{Awake as _, Inhibit};
 use delivery::desktop::{self, Desktop as _};
 use delivery::harness::Harness;
-use delivery::service::{Heard, Outside, Service};
+use delivery::service::{self, Heard, Outside, Service};
 use delivery::sounds::{self, Player};
 use delivery::windows::{self, Starter};
 use delivery::{files, keeper, memory, tracker};
@@ -83,7 +83,7 @@ fn run() -> Result<(), String> {
     let program = variable("PROJECTILE_COMMITTING_TRACKER").unwrap_or_else(|| TRACKER.into());
     let _keeper = keeper::keep(program, folder.clone(), {
         let hear = hear.clone();
-        move |why| hear(Heard::Problem("keeper", why))
+        move |why| hear(Heard::Problem(service::TRACKER, why))
     });
     let problem = |part: &'static str| {
         let hear = hear.clone();
@@ -116,15 +116,15 @@ fn run() -> Result<(), String> {
         speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))?),
         awake: Box::new(Inhibit::new(problem("awake"))),
     };
-    let mut service = Service::new(outside, folder.join(memory::FILE), settings, now())?;
+    let mut running = Service::new(outside, folder.join(memory::FILE), settings, now())?;
     watch(file, hear);
 
     loop {
-        let wait = service.next(now()).map_or(WAIT, |at| Duration::from_millis((at - now()).max(0).cast_unsigned()));
+        let wait = running.next(now()).map_or(WAIT, |at| Duration::from_millis((at - now()).max(0).cast_unsigned()));
         match all.recv_timeout(wait.min(WAIT)) {
-            Ok(Some(heard)) => service.hear(heard, now()),
+            Ok(Some(heard)) => running.hear(heard, now()),
             Ok(None) => return Ok(()),
-            Err(RecvTimeoutError::Timeout) => service.tick(now()),
+            Err(RecvTimeoutError::Timeout) => running.tick(now()),
             Err(RecvTimeoutError::Disconnected) => unreachable!("this function holds a sender"),
         }
     }

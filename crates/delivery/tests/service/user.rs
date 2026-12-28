@@ -453,3 +453,14 @@ fn no_sound_while_somebody_talks_or_wants_quiet_or_when_it_is_off() {
     world.set(everything());
     assert_eq!(plays(&mut world, 8), 1);
 }
+
+#[test]
+fn a_tracker_that_does_not_run_is_said_also_without_a_window() {
+    let mut world = World::new(Settings::default());
+    let problem = |why: Option<&str>| Heard::Problem(delivery::service::TRACKER, why.map(str::to_owned));
+    world.hear(problem(Some("It stopped.")));
+    world.hear(problem(Some("It stopped again.")));
+    assert_eq!(world.shown(), ["The tracker doesn't run"]);
+    world.hear(problem(None));
+    assert_eq!(world.done(), [Did::Closed("tracker".into())]);
+}

@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use types::tracker::{Content, Event, Happened, LeadsTo, MessageRef, Record, Records, Reminder, Update as Written};
+use serde::Serialize;
+use types::tracker::{
+    Content, Event, Happened, LeadsTo, MessageRef, Record, Records, Reminder, RuleState, Update as Written,
+};
 use types::{
     Agents, BankedReset, Command, Halt, Message, Outcome, Refusal, Session, Settings, Sound, Store, Ticket, Time,
     Update, UsedUp, Versions, Waits,
@@ -12,6 +15,7 @@ use types::{
 
 use crate::awake::Awake;
 use crate::desktop::{self, Desktop};
+use crate::files;
 use crate::letters::{self, Quote, To, shorten};
 use crate::memory::{Known, Memory};
 use crate::notices::{self, Kind, Looking, Notice, Opens, Way};
@@ -42,6 +46,10 @@ pub enum Heard {
     /// What is wrong with one of the parts, by its name. `None` when it is well again.
     Problem(&'static str, Option<String>),
 }
+
+/// The part of [`Heard::Problem`] whose problem the user is told of also when no window is open: without the tracker,
+/// nothing that is done with a message is kept.
+pub const TRACKER: &str = "keeper";
 
 /// How far a letter is. One that isn't here hasn't been started.
 enum Letter {
@@ -94,12 +102,25 @@ struct Window {
     focused_at: Time,
 }
 
+/// The file beside the memory with the rules that hold. The plugin reads it for each request of an agent.
+pub const RULES: &str = "rules.json";
+
+/// A rule that the user accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Rule {
+    /// The folder of the project that it is for. `None`: all projects.
+    project: Option<String>,
+    text: String,
+}
+
 pub struct Service {
     outside: Outside,
     memory: Memory,
     settings: Settings,
     store: Store,
     records: Records,
+    /// The file with the rules that hold, and what it says. `None`: that isn't known yet.
+    rules: (PathBuf, Option<Vec<Rule>>),
 
     /// The harness is there.
     connected: bool,
@@ -149,6 +170,7 @@ impl Service {
     /// `file` is where it keeps what it has to know after it was killed.
     pub fn new(outside: Outside, file: PathBuf, settings: Settings, now: Time) -> Result<Service, String> {
         Ok(Service {
+            rules: (file.with_file_name(RULES), None),
             outside,
             memory: Memory::read(file, now)?,
             settings,
@@ -203,7 +225,12 @@ impl Service {
             Heard::Settings(Err(why)) => self.problem("settings", Some(why)),
             Heard::Desktop(news) => self.hear_desktop(news, now),
             Heard::Windows(news) => self.hear_window(news, now),
-            Heard::Problem(part, why) => self.problem(part, why),
+            Heard::Problem(part, why) => {
+                if part == TRACKER {
+                    self.tell_tracker(why.as_deref(), now);
+                }
+                self.problem(part, why);
+            }
         }
         self.tick(now);
     }
@@ -309,6 +336,7 @@ impl Service {
                 let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
                 self.known().reminders.retain(|id, _| open.contains(id));
                 self.marking.clear();
+                self.write_rules();
             }
             tracker::News::Changed { revision, id, record } => {
                 self.marking.remove(&id);
@@ -324,6 +352,7 @@ impl Service {
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.write_rules();
             }
             tracker::News::Offline(why) => self.problem("tracker", Some(why)),
             tracker::News::Unreadable(why) => self.problem("record", Some(why)),
@@ -354,6 +383,48 @@ impl Service {
         {
             self.tell_event(&record.id, event, now);
         }
+    }
+
+    /// Writes the rules down when they changed, in the order that they were made. From then on every agent that they are for
+    /// gets them with its next request.
+    fn write_rules(&mut self) {
+        let rules = self.records.iter().filter_map(|record| {
+            let Content::Rule(rule) = &record.content else { return None };
+            let project = match &rule.project {
+                None => None,
+                Some(project) => match &self.records.get(project)?.content {
+                    Content::Project(project) => Some(project.directory.clone()),
+                    _ => return None,
+                },
+            };
+            (rule.state == RuleState::On).then(|| Rule { project, text: rule.text.clone() })
+        });
+        let rules: Vec<Rule> = rules.collect();
+        let (file, written) = &mut self.rules;
+        if written.as_ref() == Some(&rules) {
+            return;
+        }
+        let done = files::write(file, &rules);
+        *written = done.is_ok().then_some(rules);
+        self.problem("rules", done.err());
+    }
+
+    fn tell_tracker(&mut self, why: Option<&str>, now: Time) {
+        const KEY: &str = "tracker";
+        let Some(why) = why else { return self.take_back(|notice| notice.key == KEY) };
+        if self.shown.contains_key(KEY) {
+            return;
+        }
+        let notice = Notice {
+            key: KEY.into(),
+            kind: Kind::Failure,
+            title: "The tracker doesn't run".into(),
+            text: why.to_owned(),
+            opens: Opens::Home,
+            session: None,
+            home: None,
+        };
+        self.notify(notice, now);
     }
 
     /// Doesn't tell of the record any more, unless that is on its way.

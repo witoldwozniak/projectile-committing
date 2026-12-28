@@ -21,6 +21,8 @@ const LOOK: Duration = Duration::from_millis(500);
 /// The wait before a new start. It doubles with each start that didn't last.
 const AGAIN: Duration = Duration::from_millis(500);
 const AGAIN_AT_MOST: Duration = Duration::from_secs(30);
+/// The user is told of so many ends in a row. Fewer are only written to standard error, because it runs again at once.
+const TOLD: u32 = 3;
 /// A tracker that ran for this long was a good start.
 const LASTED: Duration = Duration::from_secs(60);
 /// How long the tracker may take to stop.
@@ -55,10 +57,12 @@ fn goes_on(stopped: &Receiver<()>, time: Duration) -> bool {
 
 fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn(Option<String>)) {
     let mut again = AGAIN;
+    let mut ends = 0;
     loop {
         let started = Instant::now();
-        let why = match start(program, folder) {
-            Err(why) => why,
+        match start(program, folder) {
+            // It doesn't get better by itself.
+            Err(why) => tell(Some(why)),
             Ok(mut child) => {
                 let mut said = false;
                 let ended = loop {
@@ -71,18 +75,19 @@ fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn
                     if let Some(ended) = child.try_wait().expect("the tracker is our own process") {
                         break ended;
                     }
-                    if !said && started.elapsed() >= 2 * LOOK {
+                    if started.elapsed() >= LASTED {
+                        (ends, again) = (0, AGAIN);
+                    }
+                    if !said && ends < TOLD && started.elapsed() >= 2 * LOOK {
                         said = true;
                         tell(None);
                     }
                 };
-                if started.elapsed() >= LASTED {
-                    again = AGAIN;
-                }
-                stopped_words(ended, folder)
+                ends += 1;
+                let why = stopped_words(ended, folder);
+                if ends >= TOLD { tell(Some(why)) } else { eprintln!("{why}") }
             }
-        };
-        tell(Some(why));
+        }
         if !goes_on(stopped, again) {
             return;
         }
@@ -117,9 +122,18 @@ fn end(child: &mut Child) {
 fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
     fs::create_dir_all(folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
     let access = match tracker::access(folder)? {
-        // OpenCode was given its token at its start, so a new tracker has to be where the last one was.
+        // OpenCode was told of it at its start, so a new tracker has to be where the last one was.
         Some(access) if gets_free(&access) => access,
-        _ => new_access()?,
+        Some(access) => {
+            let file = folder.join(tracker::ACCESS);
+            return Err(format!(
+                "The tracker can't start, because another program is at its address, {}. The agents that run were told of that \
+                 address, so it can't take another one. End that program, or stop the team, delete {} and start it again.",
+                access.url,
+                file.display()
+            ));
+        }
+        None => new_access()?,
     };
     files::write(&folder.join(tracker::ACCESS), &access)?;
     let log_file = log(folder);
@@ -215,14 +229,29 @@ mod tests {
         let access = tracker::access(&folder).unwrap().unwrap();
         assert!([&access.tokens.window, &access.tokens.agents].iter().all(|token| token.len() == 64));
         assert_ne!(access.tokens.window, access.tokens.agents);
-        // SAFETY: it is the stand-in that this test started.
-        unsafe { libc::kill(pids(&folder)[0], libc::SIGKILL) };
-        until("the second start", || pids(&folder).len() == 2);
-        assert_eq!(tracker::access(&folder).unwrap().unwrap(), access);
+        for ends in 1..=3 {
+            assert!(!said.lock().unwrap().iter().any(Option::is_some), "it ended {} times", ends - 1);
+            // SAFETY: it is the stand-in that this test started.
+            unsafe { libc::kill(*pids(&folder).last().unwrap(), libc::SIGKILL) };
+            until("the next start", || pids(&folder).len() == ends + 1);
+            assert_eq!(tracker::access(&folder).unwrap().unwrap(), access);
+        }
         assert!(said.lock().unwrap().iter().flatten().any(|why| why.contains("stopped")));
         drop(keeper);
-        assert!(!runs(pids(&folder)[1]), "it ends with its keeper");
+        assert!(!runs(*pids(&folder).last().unwrap()), "it ends with its keeper");
         assert_eq!(tracker::access(&folder), Ok(None));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_address_that_somebody_else_took_is_said_and_not_changed() {
+        let folder = nowhere();
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let access = Access { url: format!("http://{}", taken.local_addr().unwrap()), ..new_access().unwrap() };
+        files::write(&folder.join(tracker::ACCESS), &access).unwrap();
+        let why = start(&stand_in(&folder), &folder).unwrap_err();
+        assert!(why.contains(&access.url), "{why}");
+        assert_eq!((tracker::access(&folder), pids(&folder).len()), (Ok(Some(access)), 0));
         fs::remove_dir_all(folder).unwrap();
     }
 

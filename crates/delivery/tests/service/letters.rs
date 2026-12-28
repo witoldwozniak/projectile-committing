@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use delivery::tracker::News;
-use types::tracker::{Address, Author, Content, Edit, Forward, Post, Project, ProjectState, Reaction, Record, Reply};
+use serde_json::json;
+use types::tracker::{
+    Address, Author, Content, Edit, Forward, Post, Project, ProjectState, Reaction, Record, Reply, RuleState,
+};
 use types::{Command, Refusal, Session, Settings, Ticket, Update};
 
 use crate::world::{Did, HOME, World, answered, on, record, said, session, unsure};
@@ -288,4 +291,32 @@ fn everything_arrives_once_however_often_the_program_is_killed() {
             assert_eq!(harness.has.remove(name).unwrap_or_default(), wanted, "seed {seed}, {name}");
         }
     }
+}
+
+/// Which rules reach whom is the plugin's part: `tests/live`.
+#[test]
+fn only_rules_that_the_user_accepted_are_handed_on_while_they_are_on() {
+    let project = Project { name: "Lighthouse".into(), directory: HOME.into(), state: ProjectState::Active };
+    let rule = |revision, id: &str, project: Option<&str>, text: &str, state| {
+        let from = on("ses_a", "msg_1");
+        let fields = json!({ "from": from, "project": project, "state": state, "text": text });
+        record(revision, id, Author::User, serde_json::from_value(json!({ "kind": "rule", "fields": fields })).unwrap())
+    };
+    let mut world = World::new(Settings::default());
+    let kept = |world: &World| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(world.folder.join("rules.json")).unwrap()).unwrap()
+    };
+    assert_eq!(kept(&world), json!([]));
+    world.record(record(1, "project_1", Author::User, Content::Project(project)));
+    world.record(rule(2, "rule_1", None, "Say it short", RuleState::Suggested));
+    assert_eq!(kept(&world), json!([]));
+    world.record(rule(3, "rule_1", None, "Say it short", RuleState::On));
+    world.record(rule(4, "rule_2", Some("project_1"), "Light it first", RuleState::On));
+    let short = json!({ "project": null, "text": "Say it short" });
+    let first = json!({ "project": HOME, "text": "Light it first" });
+    assert_eq!(kept(&world), json!([short, first]));
+    world.record(rule(5, "rule_1", None, "Say it short", RuleState::Off));
+    assert_eq!(kept(&world), json!([first]));
+    world.tracker(News::Changed { revision: 6, id: "rule_2".into(), record: None });
+    assert_eq!(kept(&world), json!([]));
 }
