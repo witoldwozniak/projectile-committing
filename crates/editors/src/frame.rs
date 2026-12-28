@@ -211,6 +211,7 @@ impl File {
         self.changed = None;
     }
 
+    /// Only a page can fail to start.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shut(&mut self, why: String) {
         self.stands = Stands::Shut(why);

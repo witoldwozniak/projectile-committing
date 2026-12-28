@@ -21,6 +21,12 @@ impl Editor for Slides {
     fn blank(&self) -> String {
         include_str!("../web/slides/new.html").to_owned()
     }
+    fn about(&self) -> &'static str {
+        "HTML. Each <section> is one slide of 1280 by 720, and nothing else is shown. Styles go into a <style> in the head. \
+         Scripts don't run and nothing loads, not even a file beside it: put pictures in as data: addresses or as SVG. \
+         Close every element, and give each text an element of its own, so that the user can change it. For the PDF, give \
+         the page the same size with @page { size: 1280px 720px; margin: 0 }."
+    }
     /// Every text is an HTML page. A change goes to the place of one text, and what the page can't tell apart it leaves to
     /// the agent, so nothing can be lost.
     fn check(&self, _: &str) -> Result<(), String> {

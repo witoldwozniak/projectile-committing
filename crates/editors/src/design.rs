@@ -21,6 +21,11 @@ impl Editor for Design {
     fn blank(&self) -> String {
         include_str!("../web/design/new.html").to_owned()
     }
+    fn about(&self) -> &'static str {
+        "One HTML page, which the user looks at 390, 820 and 1280 wide. Styles go into a <style> in the head. Scripts don't \
+         run and nothing loads, not even a file beside it: put pictures in as data: addresses or as SVG. Close every \
+         element, and give each text an element of its own, so that the user can change it."
+    }
     /// As for [`crate::slides::Slides`]: every text is an HTML page, and a change goes to the place of one text.
     fn check(&self, _: &str) -> Result<(), String> {
         Ok(())

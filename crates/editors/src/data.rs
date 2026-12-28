@@ -36,6 +36,11 @@ impl Editor for Data {
     fn blank(&self) -> String {
         "Name,Value\nFirst,1\n".to_owned()
     }
+    fn about(&self) -> &'static str {
+        "CSV with the names of the columns in the first row, a JSON list of objects, JSON with one object on each line, or a \
+         SQLite database. The user sees a table and can draw charts by any column. Write numbers without separators for \
+         thousands, and dates like 2026-12-28. The user can change CSV and JSON up to 8 MB, and only look at a database."
+    }
     fn check(&self, _: &str) -> Result<(), String> {
         Ok(())
     }

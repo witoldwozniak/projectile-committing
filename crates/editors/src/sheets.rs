@@ -35,6 +35,13 @@ impl Editor for Sheets {
         });
         merge::pretty(&blank, "\n")
     }
+    fn about(&self) -> &'static str {
+        "Univer's JSON. \"sheets\" has each sheet under its id, with the same \"id\" and a \"name\" inside, and \"sheetOrder\" \
+         names all of them. \"cellData\" has the cells by row and column, both counted from 0: {\"0\": {\"1\": {\"v\": 5}}} is \
+         B1. A cell has a value \"v\", or a formula \"f\" such as \"=SUM(B1:B3)\". Leave out the \"v\" of a formula: it is \
+         calculated when the sheet is open and saved with the user's next change. A style \"s\" can be {\"bl\": 1} for \
+         bold."
+    }
     fn check(&self, text: &str) -> Result<(), String> {
         let file = merge::parse(text)?;
         if file["id"].as_str().is_none_or(str::is_empty) {
