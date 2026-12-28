@@ -44,7 +44,7 @@ mod written;
 
 pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
-pub use keep::{restore, save};
+pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use scenes::scenes;
 pub use submit::send;
@@ -134,6 +134,8 @@ enum Asked {
     Fork { from: String },
     /// If the harness refuses, what was written comes back as a message of its own.
     Rewrite { session: String, written: Written },
+    /// If files of the person would be overwritten, they are asked.
+    Rewind { session: String, to: String },
 }
 
 /// The files that were found for the last words.
@@ -174,6 +176,14 @@ pub trait TextBoxHost: Host {
 
     /// Wakes the window from any thread, so that [`poll`] runs.
     fn waker(&self) -> Waker;
+
+    /// Changes what `part` keeps in one step: `change` gets what is kept now, and no other window reads or writes between
+    /// that and the end. On an error nothing was changed.
+    fn take<T>(
+        &mut self,
+        part: &str,
+        change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
+    ) -> Result<T, String>;
 
     /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
     fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
@@ -604,11 +614,11 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             arrived(s, session, said(messages));
         }
         Update::Message { session, message } => arrived(s, session, said(std::slice::from_ref(message))),
-        Update::NotSent { session, message, text, files: _, why } => {
+        Update::NotSent { session, message, text, files, why } => {
             forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);
-            draft.into_iter().for_each(|draft| draft.give_back(message, text, why));
+            draft.into_iter().for_each(|draft| draft.give_back(message, text, files, why));
         }
         Update::Session(runs) => {
             let draft = s.text_box_mut().draft_mut(&runs.id);
@@ -652,6 +662,12 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     // A conversation that was deleted handed its messages on.
                     let draft = state.draft_mut(&session);
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
+                }
+                Some(Asked::Rewind { session, to }) => {
+                    if let types::Refusal::Overwrites { files, unclear, .. } = why {
+                        let (files, unclear) = (files.clone(), unclear.clone());
+                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear }, tx);
+                    }
                 }
                 Some(Asked::Fork { .. }) | None => {}
             }

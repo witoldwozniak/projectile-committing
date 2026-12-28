@@ -4,6 +4,7 @@
 use opencode_ui::palette::Pal;
 use opencode_ui::style::DOCK_SIDE;
 use rune::{El, KeyEvent, TextEdit, Transition, Tx, Waker, col};
+use serde_json::{Map, Value};
 use session_view::composer::{self, ComposerHost};
 use session_view::dock;
 use text_box::{State, TextBoxHost};
@@ -28,6 +29,9 @@ impl TextBoxHost for App {
     }
     fn waker(&self) -> Waker {
         App::waker(self)
+    }
+    fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
+        self.kept.take(part, change)
     }
     fn sent(&mut self, session: &str, message: &str, tx: &mut Tx) {
         self.problem = None;

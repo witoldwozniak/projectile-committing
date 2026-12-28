@@ -4,7 +4,7 @@ use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::agents::PermissionMode;
-use types::{ModelChoice, Prompt, Refusal, Session};
+use types::{Attachment, ModelChoice, Prompt, Refusal, Session};
 
 use crate::written::{Attached, Written};
 
@@ -205,6 +205,11 @@ impl Draft {
     /// Whether the harness had this conversation when it was last heard of.
     pub fn has_begun(&self) -> bool {
         self.begun
+    }
+
+    /// The harness has this conversation, whatever its list says.
+    pub fn begin(&mut self) {
+        self.begun = true;
     }
 
     /// Whether a message is on its way.
@@ -544,7 +549,7 @@ impl Draft {
     }
 
     /// Message `id` didn't get to the harness.
-    pub(crate) fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
+    pub(crate) fn give_back(&mut self, id: &str, text: &str, files: &[Attachment], why: &Refusal) {
         let words = why.words();
         let unsure = matches!(why, Refusal::Unsure(_));
         if let Some(unsent) = self.unsent.iter_mut().find(|unsent| unsent.maybe.as_deref() == Some(id)) {
@@ -559,9 +564,10 @@ impl Draft {
         if !self.back.insert(id.to_owned()) {
             return;
         }
-        // One that this window didn't send has only its text.
+        // One that this window didn't send has only its text and files.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
-        let back = self.outbox.remove(id).or(taken).unwrap_or_else(|| Written::plain(text));
+        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
+        let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
         if unsure {
             // It may run with what went out with it.
             self.list(back, format!("The server didn't confirm it ({words}). {LOOK}"), Some(id.to_owned()));
@@ -575,7 +581,7 @@ impl Draft {
     pub(crate) fn take_back(&mut self, id: &str, why: &Refusal) {
         // It may have come back already.
         if self.outbox.contains_key(id) {
-            self.give_back(id, "", why);
+            self.give_back(id, "", &[], why);
         }
     }
 
@@ -695,10 +701,10 @@ impl Draft {
         }
         self.begun |= saved.begun;
         self.unknown.extend(saved.unknown);
-        if self.box_is_empty() && self.ready().is_ok() {
+        if self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing() {
             self.fill(saved.written);
         } else if !saved.written.is_empty() {
-            self.list(saved.written, "You wrote it in an earlier window.".into(), None);
+            self.list(saved.written, "You wrote it in another window.".into(), None);
         }
         if self.pick == Picked::default() {
             self.pick = saved.pick;
@@ -744,7 +750,6 @@ fn settle<T: PartialEq>(pick: &mut Option<T>, expected: &mut Option<T>, runs: &O
 mod tests {
     use super::*;
     use crate::written::Chip;
-    use types::Attachment;
 
     fn draft() -> Draft {
         Draft::new("ses_root".into(), "/work".into())
@@ -782,10 +787,10 @@ mod tests {
     fn a_message_comes_back_into_an_empty_text_box_and_otherwise_beside_it() {
         let mut draft = draft();
         ["one", "two", "three"].into_iter().for_each(|text| say(&mut draft, text));
-        draft.give_back("one", "one", &refused());
+        draft.give_back("one", "one", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft).len()), ("one", 0));
         assert!(draft.problem.as_ref().is_some_and(|problem| problem.contains("wasn't sent")));
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("one", vec!["two".to_owned()]));
         assert!(draft.sending() && draft.unsent());
         assert_eq!(draft.unarrived_text(), "two\n\nthree\n\none");
@@ -802,12 +807,12 @@ mod tests {
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
         write(&mut draft, "typed since");
         draft.edit.set_caret(3);
-        draft.give_back("one", "one", &refused());
+        draft.give_back("one", "one", &[], &refused());
         assert_eq!((draft.edit.range(), &*draft.edit.text), ((3, 3), "typed since"));
         draft.edit.undo();
         assert_eq!(draft.edit.text, "");
         // In an empty one what was undone can be redone after what came back is undone.
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!(draft.edit.text, "two");
         draft.edit.undo();
         assert_eq!(draft.edit.text, "");
@@ -817,11 +822,11 @@ mod tests {
     fn a_message_that_may_have_arrived_says_so() {
         let mut draft = draft();
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
-        draft.give_back("one", "one", &Refusal::Unsure("no answer".into()));
+        draft.give_back("one", "one", &[], &Refusal::Unsure("no answer".into()));
         // It would go out twice with the next Enter if it were in the text box.
         assert!(draft.box_is_empty() && draft.unsent());
         assert!(draft.listed()[0].why.contains("didn't confirm"));
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned()]));
         // Then it turns out that the harness has it.
         draft.arrived(&["other"]);
@@ -839,8 +844,8 @@ mod tests {
             draft.attach(picture());
             say(&mut draft, "one");
             write(&mut draft, "mine");
-            draft.give_back("one", "one", &first);
-            draft.give_back("one", "one", &second);
+            draft.give_back("one", "one", &[], &first);
+            draft.give_back("one", "one", &[], &second);
             assert_eq!((texts(&draft), &*draft.edit.text), (vec!["one".to_owned()], "mine"));
             // The last word counts.
             let definite = !matches!(second, Refusal::Unsure(_));
@@ -848,13 +853,13 @@ mod tests {
             if definite {
                 // Nor when it isn't in the list any more.
                 draft.take_unsent(draft.listed()[0].id).unwrap();
-                draft.give_back("one", "one", &second);
+                draft.give_back("one", "one", &[], &second);
                 assert_eq!(texts(&draft), [""; 0]);
             } else {
                 // It arrived after all, and then the person stopped the agent before it read it.
                 draft.arrived(&["one"]);
                 assert_eq!(texts(&draft), [""; 0]);
-                draft.give_back("one", "one", &refused());
+                draft.give_back("one", "one", &[], &refused());
                 assert_eq!((texts(&draft), draft.listed()[0].written.files.len()), (vec!["one".to_owned()], 1));
             }
         }
@@ -870,7 +875,7 @@ mod tests {
         let prompt = draft.post("one".into(), Picked::default(), None).unwrap();
         assert_eq!((&*prompt.text, prompt.files.len()), ("See @docs/guide.md", 1));
         assert!(draft.box_is_empty() && !draft.is_empty());
-        draft.give_back("one", &prompt.text, &refused());
+        draft.give_back("one", &prompt.text, &[], &refused());
         assert_eq!(draft.written(), was);
     }
 
@@ -892,7 +897,7 @@ mod tests {
         draft.start_change("msg_1", "queued").unwrap();
         draft.attach(picture());
         draft.write_behind(|edit| edit.insert("a comment"));
-        draft.give_back("sent", "sent", &refused());
+        draft.give_back("sent", "sent", &[], &refused());
         write(&mut draft, ", and more");
         assert_eq!((draft.written().text.as_str(), draft.files.len()), ("queued, and more", 0));
         assert_eq!(draft.bring(Written::plain("put aside")), Err(CHANGES));
@@ -938,7 +943,7 @@ mod tests {
         let mut draft = draft();
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
         write(&mut draft, "mine");
-        ["one", "two"].into_iter().for_each(|text| draft.give_back(text, text, &refused()));
+        ["one", "two"].into_iter().for_each(|text| draft.give_back(text, text, &[], &refused()));
         draft.bring_unsent(draft.listed()[1].id).unwrap();
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned(), "mine".to_owned()]));
         assert!(draft.problem.is_some());

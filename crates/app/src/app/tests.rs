@@ -17,7 +17,7 @@ const ROOT: &str = "ses_root";
 /// The window on a conversation that nothing was sent from, and what is asked of the server. The tests say what comes in.
 fn asking_in(directory: &str, start: bool) -> (App, Asked) {
     let (agents, asked) = opencode::testing::opencode();
-    let conversation = Conversation::Open(ROOT.into());
+    let conversation = Conversation::New(ROOT.into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let mut app = App::new(Launch {
         agents,
@@ -352,7 +352,7 @@ fn after_a_crash() -> App {
     before.writing_mut().edit = TextEdit::new("half a thought");
     text_box::save(&mut before);
     let (agents, _) = opencode::testing::opencode();
-    let conversation = Conversation::Open(ROOT.into());
+    let conversation = Conversation::New(ROOT.into());
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
     let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept: before.kept });
     app.attach(std::sync::Arc::new(|| {}));

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use serde_json::{Map, Value};
+
 use host::Stage;
 use rune::{Cx, TextEdit, spacer};
 use types::agents::PermissionMode;
@@ -23,6 +25,16 @@ impl TextBoxHost for Window {
     }
     fn waker(&self) -> Waker {
         Arc::new(|| {})
+    }
+    fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
+        let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
+        let taken = change(entries.as_object_mut().ok_or("It has no names.")?);
+        #[cfg(test)]
+        self.part.keeping.written.push(entries.clone());
+        if !entries.as_object().is_some_and(Map::is_empty) {
+            self.kept.insert(part.to_owned(), entries);
+        }
+        Ok(taken)
     }
 }
 
@@ -69,6 +81,8 @@ pub fn scenes() -> Vec<Scene> {
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
+        scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
+        scene("text-box/overwrites", "Going back would overwrite files of the person", WIDE, overwrites),
         scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
         scene("text-box/dictation", "Words appear while the user speaks", (760.0, 110.0), speaks),
         scene("text-box/no-hex", "The microphone without Hex", (760.0, 110.0), deaf),
@@ -258,7 +272,7 @@ fn unsent(look: Look) -> Window {
     let long = "Then look at the harbor wall, the crane and the two boats that came in with the last tide";
     let sent = Written::plain(long);
     draft.send("msg_maybe".into(), sent, Default::default(), None);
-    draft.give_back("msg_maybe", long, &types::Refusal::Unsure("no answer".into()));
+    draft.give_back("msg_maybe", long, &[], &types::Refusal::Unsure("no answer".into()));
     stage
 }
 
@@ -285,6 +299,23 @@ fn put_aside(look: Look) -> Window {
         aside::put(&mut stage, SESSION);
     }
     opened(stage, SESSION, Kind::Aside)
+}
+
+fn broken(look: Look) -> Window {
+    let mut stage = empty(look);
+    let draft = r#"{"window":"old","mood":1,"written":{"text":"Ask the keeper whether the lamp has to be lit before dusk in winter, and who does it when nobody is there."}}"#;
+    stage.kept.insert(
+        "text-box".into(),
+        serde_json::json!({ "drafts": { "ses_a old": draft.replace("}}", "},\"pick\":7}") } }),
+    );
+    let (broken, _) = crate::keep::unreadable(&stage).pop().expect("just made");
+    opened(stage, SESSION, Kind::Broken(broken))
+}
+
+fn overwrites(look: Look) -> Window {
+    let files = vec!["src/lamp.rs".into(), "docs/a guide for everybody who keeps the lamp.md".into()];
+    let kind = Kind::Overwrites { to: "msg_1".into(), files, unclear: vec!["notes.md".into()] };
+    opened(empty(look), SESSION, kind)
 }
 
 fn rewind(look: Look) -> Window {

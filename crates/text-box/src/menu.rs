@@ -1,7 +1,7 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use host::Insert;
+use host::{Insert, Place};
 use look::{Look, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
@@ -10,8 +10,9 @@ use types::agents::PermissionMode;
 use types::{Command as Ask, Item, ModelChoice, Time};
 
 use crate::commands::{self, Own, What};
+use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{TextBoxHost, aside, choice, focus, least, ready, submit};
+use crate::{Asked, TextBoxHost, aside, choice, focus, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,14 @@ pub enum Kind {
     Rewind,
     /// Whether the files go back too, for this message.
     RewindFiles(String),
+    /// Whether going back to before `to` may overwrite these files.
+    Overwrites {
+        to: String,
+        files: Vec<String>,
+        unclear: Vec<String>,
+    },
+    /// What to do with a draft that can't be read.
+    Broken(Broken),
     /// Commands with this name, when what was typed fits several of them.
     Which(String),
 }
@@ -50,6 +59,8 @@ pub(crate) struct Row {
     pub says: String,
     /// `says` is a warning.
     pub warns: bool,
+    /// The title is shown whole, on several lines if need be.
+    pub whole: bool,
     /// At the end, such as where it comes from.
     pub tag: String,
     pub checked: bool,
@@ -72,6 +83,7 @@ impl Row {
             title: title.into(),
             says: says.into(),
             warns: false,
+            whole: false,
             tag: String::new(),
             checked: false,
             star: None,
@@ -101,7 +113,11 @@ pub(crate) enum Does {
     BringBack(String),
     /// Writes this into the text box, behind what is there.
     Write(String),
-    Rewind(String, bool),
+    /// To before this message, whether the files go back too, and whether those of the person may be overwritten.
+    Rewind(String, bool, bool),
+    ThrowAway(Broken),
+    /// Leaves everything as it is.
+    Nothing,
 }
 
 /// What is being typed.
@@ -269,13 +285,37 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             [Row::note("used", used, "")].into_iter().chain(compact).collect()
         }
         Kind::RewindFiles(to) => {
-            let row =
-                |key: &str, title: &str, says: &str, files| Row::new(key, title, says, Does::Rewind(to.clone(), files));
+            let row = |key: &str, title: &str, says: &str, files| {
+                Row::new(key, title, says, Does::Rewind(to.clone(), files, false))
+            };
             vec![
                 row("messages", "Only the messages", "The files stay as they are now", false),
                 row("files", "The messages and the files", "The files go back to what they were then", true),
             ]
         }
+        Kind::Overwrites { to, files, unclear } => {
+            let does = |files, overwrite| Does::Rewind(to.clone(), files, overwrite);
+            let list = |key: &str, head: &str, files: &[String]| -> Vec<Row> {
+                let row = |(nth, file): (usize, &String)| Row {
+                    head: (nth == 0).then(|| head.to_owned()),
+                    whole: true,
+                    ..Row::note(format!("{key}-{nth}"), file.clone(), "")
+                };
+                files.iter().enumerate().map(row).collect()
+            };
+            let mut rows = vec![
+                Row::new("leave", "Leave everything as it is", "", Does::Nothing),
+                Row::new("messages", "Only the messages", "The files stay as they are now", does(false, false)),
+                Row {
+                    warns: true,
+                    ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))
+                },
+            ];
+            rows.extend(list("yours", "You changed these since", files));
+            rows.extend(list("unclear", "You or the agent changed these since", unclear));
+            rows
+        }
+        Kind::Broken(broken) => aside::broken_rows(s, broken),
         Kind::Which(name) => {
             let same = commands::every(s, session).into_iter().filter(|command| command.name == *name);
             same.map(command_row).collect()
@@ -345,6 +385,14 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
         tx.focus_when_shown(format!("menu-search-{session}"), false);
     } else {
         tx.focus_when_shown(format!("menu-{session}"), false);
+    }
+}
+
+/// Opens a list with a question that came up by itself. It doesn't take the keyboard from another text box or list: then
+/// the reason stands above the text box, as for anything that was refused.
+pub(crate) fn ask<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
+    if s.text_box().menu.is_none() && s.place() == Place::Session(session.to_owned()) {
+        open(s, session, kind, tx);
     }
 }
 
@@ -446,7 +494,13 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::PutAside => aside::put(s, session),
         Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
-        Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files, overwrite: false }),
+        Does::Rewind(to, files, overwrite) => {
+            let session = session.to_owned();
+            let ticket = s.send(Ask::Rewind { session: session.clone(), to: to.clone(), files, overwrite });
+            s.text_box_mut().asked.insert(ticket, Asked::Rewind { session, to });
+        }
+        Does::ThrowAway(broken) => aside::throw_away(s, &broken),
+        Does::Nothing => {}
     }
 }
 
@@ -470,6 +524,8 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         Kind::Full => "How full this thread is",
         Kind::Rewind => "Go back to before",
         Kind::RewindFiles(_) => "What goes back",
+        Kind::Overwrites { .. } => "Files would be overwritten",
+        Kind::Broken(_) => "A draft that can't be read",
         Kind::Which(_) => "Several have this name",
     });
     let nothing = rows.is_empty().then(|| {
@@ -530,7 +586,8 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
     if row.title.is_empty() {
         return head.into_iter().collect();
     }
-    let title = rune::text(row.title.clone()).font(text::BODY).color(look.text).truncate();
+    let title = rune::text(row.title.clone()).font(text::BODY).color(look.text);
+    let title = if row.whole { title.wrap() } else { title.truncate() };
     // The name matters more than what it says.
     let title = if row.says.is_empty() { title.shrink().min_w(0.0) } else { title.shrink_by(0.0).max_w_frac(0.6) };
     let color = if row.warns { look.waits } else { look.muted };

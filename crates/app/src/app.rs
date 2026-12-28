@@ -43,7 +43,7 @@ pub struct App {
     pub store: Store,
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
-    kept: Kept,
+    pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
@@ -90,9 +90,9 @@ impl App {
     pub fn new(launch: Launch) -> App {
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
-        let id = match launch.conversation {
-            Conversation::Open(id) => id,
-            Conversation::New => agents.session_id(),
+        let (id, begun) = match launch.conversation {
+            Conversation::Open(id) => (id, true),
+            Conversation::New(id) => (id, false),
         };
         agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
         let mut app = App {
@@ -123,6 +123,9 @@ impl App {
         };
         let mut draft = Draft::new(id, launch.directory);
         draft.edit.focused = page == Page::Talk;
+        if begun {
+            draft.begin();
+        }
         app.text_box.state.insert(draft);
         text_box::restore(&mut app);
         app.take_in();
@@ -161,6 +164,15 @@ impl App {
         };
         if let Some(told) = told {
             self.problem = Some(told);
+        }
+    }
+
+    /// The person comes to the window, or leaves it.
+    pub fn looks(&mut self, focused: bool) {
+        self.focused = focused;
+        if focused {
+            // They may come from another one that they closed.
+            text_box::restore(self);
         }
     }
 
@@ -331,7 +343,8 @@ impl App {
                 });
                 return;
             };
-            let draft = Draft::new(session.to_owned(), info.directory.clone());
+            let mut draft = Draft::new(session.to_owned(), info.directory.clone());
+            draft.begin();
             self.text_box.state.insert(draft);
         }
         self.bring(session.to_owned(), tx);
