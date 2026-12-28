@@ -1,12 +1,16 @@
 {
-  "about": "A file that isn't there. The message is for the person.",
+  "about": "A file that isn't there. The message is for the user.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
         "session": "ses_lighthouse",
-        "file": "gone.md"
+        "item": {
+          "kind": "file",
+          "path": "gone.md"
+        },
+        "beside": false
       }
     }
   },

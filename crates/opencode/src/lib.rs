@@ -21,6 +21,7 @@ mod runs;
 mod server;
 mod sessions;
 mod talk;
+#[cfg(not(target_arch = "wasm32"))]
 mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
