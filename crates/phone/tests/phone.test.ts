@@ -230,6 +230,26 @@ test("code is drawn in colors", async () => {
 	await context.close()
 })
 
+test("Polish, Japanese and emoji are drawn", async () => {
+	const { page, context } = await world.paired()
+	for (const [words, one, other] of [["Pchnąć w tę łódź jeża", "ż", "ł"], ["灯台を点ける", "灯", "台"], ["Świetnie 👍🎉", "👍", "🎉"]]) {
+		const session = await world.say([words, one, other].join("\n\n"))
+		// The answer must not move the letters while they are looked at.
+		await until("the answer", async () => (await (await world.opencode("GET", `/api/session/${session}/message`)).text()).includes("it works") && !(await works()).includes(session))
+		await open(page, session)
+		await says(page, words!)
+		await says(page, "it works")
+		// A letter that no font has is drawn as a box, and every box looks the same.
+		const picture = async (letter: string) => {
+			const { x, y } = (await page.locator("[data-rune-a11y]").getByText(letter, { exact: true }).first().boundingBox())!
+			return (await page.screenshot({ clip: { x, y, width: 20, height: 20 } })).toString("base64")
+		}
+		const empty = (await page.screenshot({ clip: { x: 200, y: 60, width: 20, height: 20 } })).toString("base64")
+		await until(`${one} and ${other} to be drawn`, async () => new Set([await picture(one!), await picture(other!), empty]).size === 3)
+	}
+	await context.close()
+})
+
 // Last, because it is about all of the above. The adapter goes on without the answer to some calls, and then a session can
 // get more rights than the settings give it.
 test("the app never asked for anything that is refused", () => {
