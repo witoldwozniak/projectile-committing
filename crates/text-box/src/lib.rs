@@ -262,8 +262,10 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .on_key_preview(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| submit::preview(s, &keys, ev, tx))
         .on_input_paste(move |s: &mut H, pasted: &ClipboardContent, _: &mut Tx| files::paste(s, &pastes, pasted))
         .build(&look.kit());
+    // F6 leads here. The text area can't be marked itself, but a group of only it can.
+    let area = area.key(PROMPT).focus_group().landmark_entry();
     // Below this width the buttons go to a line of their own.
-    area.key(PROMPT).min_h(line(look)).justify_center().grow(1000.0).flex_basis(220.0).min_w(0.0)
+    area.min_h(line(look)).justify_center().grow(1000.0).flex_basis(220.0).min_w(0.0)
 }
 
 fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {

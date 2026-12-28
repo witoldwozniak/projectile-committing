@@ -886,6 +886,23 @@ fn two_text_boxes_on_screen_do_not_mix() {
 }
 
 #[test]
+fn f6_leads_to_the_text_and_not_to_the_first_button() {
+    let mut stage = window(Look::dark(), SESSION);
+    let writes = stage.part.draft_mut(SESSION).unwrap();
+    writes.files.push(picture());
+    writes.edit.focused = false;
+    let mut drawn = draw(stage, SIZE, crate::scenes::draw);
+    press(&mut drawn, Key::Function(6));
+    type_in(&mut drawn, "Hello");
+    // The arrows still move in the text only.
+    for key in [Key::Left, Key::Home, Key::Down, Key::End] {
+        press(&mut drawn, key);
+    }
+    type_in(&mut drawn, "!");
+    assert_eq!(text(&drawn), "Hello!");
+}
+
+#[test]
 fn everything_fits_a_narrow_column() {
     for width in [300.0, 340.0, 480.0, 760.0] {
         let mut drawn = draw(with(Look::dark(), HARBOR, "Hello"), (width, 500.0), crate::scenes::draw);
