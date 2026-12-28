@@ -32,6 +32,13 @@ The style follows Discord. The picture shows it.
 - The user and the agents can both open things. A pane that the user types in is locked for agents, until the text is saved and nothing was typed for a few minutes.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
+### Where links open
+
+- **Web links** open in the built-in browser, as a tab on the display. A setting changes that to the user's own browser. Ctrl and a click does the opposite once.
+- **File links** open in a dialog over the window, so the display stays as it is. A setting changes that to a tab on the display, and the dialog has a button that moves the file there.
+- The built-in browser has two profiles, the user's and the agents', so agents never get the user's sign-ins. A link that the user clicks opens in the user's.
+- Only web, mail and project file links open at all. Mail goes to the user's mail program.
+
 ### Files made on the display
 
 - They are plain files in open formats, so no program or company is needed to read them.
@@ -288,7 +295,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Display**
 
 - Problem: the canvas shows files with OpenCode Desktop's viewer. It has no tabs, changes, terminal, browser or chat, and nothing can be written in it.
-- Check: scenes for tabs, a split, the same split in a window that is too narrow, code, Markdown, a table, a picture, a tree of files, changes in the code, a terminal, a web page and the place for a thread's chat. Tests that an agent can open each kind of thing, a thread included, that an agent can't replace a pane the user types in, that comments on lines arrive in the text box as one message, and that a page an agent wrote can't reach files or sign-ins. One file changed by the user and an agent at the same moment keeps both changes or asks.
+- Check: scenes for tabs, a split, the same split in a window that is too narrow, code, Markdown, a table, a picture, a tree of files, changes in the code, a terminal, a web page and the place for a thread's chat. Tests that links go where "Where links open" says, that an agent can't reach the user's browser profile, that an agent can open each kind of thing, a thread included, that an agent can't replace a pane the user types in, that comments on lines arrive in the text box as one message, and that a page an agent wrote can't reach files or sign-ins. One file changed by the user and an agent at the same moment keeps both changes or asks.
 - Scope: the frame, and everything in the list except the seven editors. First of all, a web page in the browser pane on Wayland, with typing, copy and paste and resizing. Web pages use OpenCode's `browser-pane` crate and the terminal its `terminal` crate, each behind a wrapper: this part's two lasting entries on the list of OpenCode crates. It also builds the one way in which the user and an agent edit the same file.
 - Pointers: `src/canvas.rs`, `src/panes.rs`, `src/files.rs`, `team/config/canvas/`; OpenCode's `browser-pane` crate.
 - Carries out: what the display shows.
