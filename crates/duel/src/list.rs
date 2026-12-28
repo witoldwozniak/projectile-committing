@@ -2,7 +2,7 @@
 
 use look::{Mark, corner, space};
 use rune::{El, Tx, col, row, spacer};
-use types::blind::is_open;
+use types::blind::{is_open, is_part};
 use types::tracker::{Change, Content, Duel, Record, TaskState};
 
 use crate::{DuelHost, bits, compare, stands, start, table, task, was_read};
@@ -110,7 +110,8 @@ fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
 /// One that an agent suggests. It is there once all of its tasks are.
 fn suggested<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> Option<El> {
     let look = s.look();
-    if std::iter::once(&duel.task).chain(&duel.attempts).any(|id| task(s, id).is_none()) {
+    let own = |id: &String| s.store().records.get(id).is_some_and(|part| is_part(record, part));
+    if !std::iter::once(&duel.task).chain(&duel.attempts).all(own) {
         return None;
     }
     let name = format!("suggested-{}", record.id);
@@ -128,12 +129,13 @@ fn suggested<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> Option<El> {
 
 /// Takes a suggestion away, with its tasks.
 pub fn remove<H: DuelHost>(s: &mut H, id: &str) {
-    let Some((_, duel)) = crate::duel(s, id) else { return };
+    let Some((record, duel)) = crate::duel(s, id) else { return };
+    // An agent can name any task in it, also one of the user's.
+    let parts = duel.attempts.iter().chain([&duel.task]).filter_map(|id| s.store().records.get(id));
+    let parts = parts.filter(|part| is_part(record, part));
     // The duel last: as long as it is there, its tasks count as parts of it.
-    let all: Vec<String> = duel.attempts.iter().chain([&duel.task]).cloned().chain([id.to_owned()]).collect();
-    for id in all {
-        if let Some(revision) = s.store().records.get(&id).map(|record| record.revision) {
-            s.save(Change::Remove { id, revision });
-        }
+    let all: Vec<(String, u64)> = parts.chain([record]).map(|record| (record.id.clone(), record.revision)).collect();
+    for (id, revision) in all {
+        s.save(Change::Remove { id, revision });
     }
 }

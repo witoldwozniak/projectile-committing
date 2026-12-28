@@ -187,10 +187,6 @@ fn attempt_with<H: DuelHost>(s: &H, session: &str) -> Option<String> {
 
 // What the user does
 
-/// A click that comes this many seconds after something appeared was meant for what stood there before. The approvals have
-/// the same.
-const TOO_SOON: f64 = 0.5;
-
 /// Notes when `el`, which has something to press, first stands on screen as `name`. It needs a name of its own for each
 /// thing that can take its place: Rune tells only of what is new or has another size.
 fn stands<H: DuelHost>(el: El, name: String) -> El {
@@ -202,7 +198,7 @@ fn stands<H: DuelHost>(el: El, name: String) -> El {
 
 /// Whether it stood there long enough for the user to have read it.
 fn was_read<H: DuelHost>(s: &H, name: &str) -> bool {
-    s.duels().since.get(name).is_some_and(|since| s.clock() - since >= TOO_SOON)
+    s.duels().since.get(name).is_some_and(|since| s.clock() - since >= look::motion::TOO_SOON.as_secs_f64())
 }
 
 fn choose<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict) {

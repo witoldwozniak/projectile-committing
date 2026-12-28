@@ -1170,7 +1170,7 @@ export class Manager {
 		const own = session === undefined ? undefined : await this.duels.attemptOf(session)
 		const alone = own && tasks.findLast(({ fields }) => fields.session === own)
 		if (alone && (await this.duels.isSilent(alone.id))) return { tasks: [alone], settled: [] }
-		const hidden = await this.duels.hidden()
+		const hidden = await this.duels.hidden(tasks)
 		const ours = tasks.filter(({ id, fields }) => fields.project === project.id && !hidden.has(id))
 		const workers = new Set(ours.map(({ fields }) => fields.session).filter(Boolean))
 		const between = events.filter(({ fields }) => fields.project === project.id && fields.what === "wrote" && workers.has(fields.who.agent) && workers.has(fields.leads_to?.session))

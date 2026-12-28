@@ -153,7 +153,11 @@ fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
 pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String {
     let how =
         |wanted: Happened| entries.iter().filter(|entry| entry.at() > line && entry.ends() == Some(wanted)).count();
-    let waits = s.store().requests().len() + s.store().used_up().len() + notes::questions(s) + asks::waiting(s).count();
+    let waits = s.store().requests().len()
+        + s.store().used_up().len()
+        + notes::questions(s)
+        + asks::waiting(s).count()
+        + types::blind::waiting(s.store());
     let said = [
         (how(Happened::Merged), "merged"),
         (how(Happened::Finished), "finished"),

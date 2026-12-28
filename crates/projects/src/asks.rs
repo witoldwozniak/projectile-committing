@@ -258,7 +258,8 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> impl Iterator<Item = (&Record, &Task)>
         Content::Task(task) => Some((record, &**task)),
         _ => None,
     });
-    tasks.filter(|(record, task)| waits(task) && !starting(s, record))
+    let duels = types::blind::parts(&s.store().records);
+    tasks.filter(move |(record, task)| waits(task) && !starting(s, record) && !duels.contains_key(&*record.id))
 }
 
 /// The task was started long ago, and nobody took it.
@@ -267,7 +268,14 @@ pub fn left<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 }
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    (task.state == TaskState::Next || waits(task) || left(s, record, task)) && !starting(s, record)
+    let fits = task.state == TaskState::Next || waits(task) || left(s, record, task);
+    fits && !starting(s, record) && !in_duel(s, record)
+}
+
+/// The task belongs to a duel that isn't decided, which stands under "Duels" with all that it needs. A duel that an agent
+/// wrote takes in nobody else's task.
+fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+    types::blind::parts(&s.store().records).contains_key(&*record.id)
 }
 
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so

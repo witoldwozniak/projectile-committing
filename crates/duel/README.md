@@ -25,12 +25,16 @@ none. The choices add up to a table.
    one is the fastest. One that needs the user is shown as "Attempt B" with what it needs.
 5. **The user chooses,** with a second click, because it can't be changed afterwards. Then the names, times and costs are shown. The
    winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
-   duel. A duel can be given up earlier, which counts as none.
+   duel. A duel can be given up earlier, which counts as none. What each attempt took and
+   cost is written down at that moment, because the winner's grows afterwards.
 6. **The others** are kept for a week. Then their worktrees are removed, unless something in them isn't committed or somebody still
    uses them. Their commits stay on a branch `duel/<duel>-<letter>` on this computer. The timeline and the duel say so.
 
 A second choice is refused by the tracker, because it was made from an older revision of the record. Two windows that start the
 same suggestion make one duel, because the ids of its records follow from the suggestion.
+
+Every agent can write a duel, and name any task in it. Such a record changes nothing about somebody else's task: only the user's own
+duel counts, and of a suggestion only what its maker wrote for it (`is_part` in `blind.rs`, and `#with` in the plugin).
 
 ## What is hidden, and what isn't
 

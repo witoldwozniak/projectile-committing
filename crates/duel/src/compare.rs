@@ -95,7 +95,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
     let mut inside = vec![head];
     let state = found.map(|task| task.state);
     if let Some(task) = found.filter(|_| !open) {
-        inside.push(whose(s, task));
+        inside.push(whose(s, id, task));
     }
     match (found, state) {
         (Some(task), Some(TaskState::NeedsUser)) if open => inside.extend(wants(s, id, task, letter)),
@@ -132,7 +132,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
                 asks(s, &duel, Verdict::Winner(id.clone()));
             }
         });
-        row().w_full().padding(space::M).child(button)
+        row().key("choose").w_full().padding(space::M).child(button)
     });
     col()
         .key(format!("duel-attempt-{letter}"))
@@ -146,7 +146,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         .border_sides([0.0, size::LINE, 0.0, 0.0], look.line)
         .child(
             col()
-                .key(format!("duel-said-{id}"))
+                .key("said")
                 .w_full()
                 .shrink_by(1.0)
                 .max_h_frac(if shown { 0.5 } else { 1.0 })
@@ -155,7 +155,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
                 .gap(space::S)
                 .children(inside),
         )
-        .children(changes.map(|changes| col().w_full().grow(1.0).min_h(0.0).child(changes)))
+        .children(changes.map(|changes| col().key("changes").w_full().grow(1.0).min_h(0.0).child(changes)))
         .children(choose)
 }
 
@@ -180,17 +180,13 @@ fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
 }
 
 /// Whose it was, how long it took and what it cost. Only after the choice.
-fn whose<H: DuelHost>(s: &H, task: &Task) -> El {
+fn whose<H: DuelHost>(s: &H, id: &str, task: &Task) -> El {
     let look = s.look();
     let name =
         task.model.as_ref().map_or_else(|| "The model isn't known yet".to_owned(), |model| bits::model(s, model));
-    let session = task.session.as_ref().and_then(|id| s.store().session(id));
-    let spent = session.map(|session| {
-        let time = session.idle.map(|idle| format!("Took {}", bits::length(session.created, idle)));
-        let cost = (session.cost > 0.0).then(|| format!("${:.2}", session.cost));
-        time.into_iter().chain(cost).collect::<Vec<_>>().join(", ")
-    });
-    let spent = spent.filter(|spent| !spent.is_empty()).map(|spent| bits::note(look, spent));
+    // The program for tasks wrote it down at the choice. The winner's conversation has gone on since.
+    let spent = event(s, id, |event| event.what == Happened::Decided && event.text.starts_with("Attempt "));
+    let spent = spent.and_then(|event| event.why.clone()).map(|why| bits::note(look, why).wrap());
     let name = rune::text(name).font(text::NAME).color(look.link).wrap();
     let open = task.session.clone().map(|session| {
         look::button(look, &format!("duel-chat-{session}"), "Open its conversation")
@@ -372,7 +368,9 @@ fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
         None => "An agent suggested this duel, and it hasn't begun.".to_owned(),
     };
     // What the program for tasks says of the worktrees: that one stays and why, or on which branch its commits are.
-    let kept = duel.attempts.iter().filter_map(|id| event(s, id, |event| event.what == Happened::Decided));
+    let kept = duel.attempts.iter().filter_map(|id| {
+        event(s, id, |event| event.what == Happened::Decided && event.text.starts_with("The worktree "))
+    });
     let kept: Vec<String> = kept
         .map(|event| {
             [Some(event.text.as_str()), event.why.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(". ")

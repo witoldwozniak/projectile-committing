@@ -100,7 +100,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
     let unplaced = s.store().requests().iter().filter(|one| s.store().home_of_request(one).is_none()).count();
-    let all = Sum::waits(&sums) + unplaced + notes::questions(s) + asks::waiting(s).count();
+    let all = Sum::waits(&sums)
+        + unplaced
+        + notes::questions(s)
+        + asks::waiting(s).count()
+        + types::blind::waiting(s.store());
     let says = match all {
         0 => "Home".to_owned(),
         1 => "Home: 1 waits for you".to_owned(),

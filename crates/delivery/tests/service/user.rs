@@ -539,3 +539,51 @@ fn what_was_shown_before_a_restart_is_taken_back() {
     world.desktop(desktop::News::Clicked { key: "request per_2".into(), token: None });
     assert_eq!(world.done(), [Did::Told(1, Told::Open { opens: Opens::Session("ses_a".into()), token: None })]);
 }
+
+#[test]
+fn a_duel_tells_that_it_waits_and_never_which_attempt_did_what() {
+    let task = |revision, id: &str, session: Option<&str>| {
+        let task = types::tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "The lamp".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder(HOME.into()),
+            check: String::new(),
+            state: types::tracker::TaskState::Failed,
+            session: session.map(str::to_owned),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        record(revision, id, Author::User, Content::Task(Box::new(task)))
+    };
+    let duel = types::tracker::Duel {
+        project: "project_1".into(),
+        task: "task_given".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    let mut world = World::new(everything());
+    world.record(project());
+    world.record(record(2, "duel_1", Author::User, Content::Duel(duel)));
+    world.record(task(3, "task_given", None));
+    world.record(task(4, "task_a", Some("ses_duel_a")));
+    world.record(task(5, "task_b", Some("ses_duel_b")));
+    world.done();
+    let now = world.now;
+    // Its last words name the model, and so does the error.
+    world.run_ends(ended("ses_duel_a", now, Outcome::Failed), vec![answered("msg_1", "I am Heron 2")]);
+    world.pass(10_000);
+    world.record(event(6, Happened::Failed, Some("task_a"), now));
+    world.record(event(7, Happened::Finished, Some("task_b"), now));
+    world.pass(10_000);
+    assert_eq!(titles(&world.done()), Vec::<String>::new());
+    world.record(event(8, Happened::Asked, Some("task_given"), now));
+    world.window(1, true, &[]);
+    world.pass(1000);
+    assert_eq!(titles(&world.done()).len(), 1, "that the choice waits is said once");
+}

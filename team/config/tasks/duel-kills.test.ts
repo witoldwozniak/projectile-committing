@@ -94,7 +94,7 @@ test("the choice, until the winner is through once more", async () => {
 		expect((await heard(world, sessions[1]!)).filter((text) => text.includes("chose yours"))).toHaveLength(1)
 		expect((await heard(world, sessions[0]!)).some((text) => text.includes("chose yours"))).toBe(false)
 		expect((await Promise.all(attempts.map((id) => world.task(id)))).map(({ fields }) => fields.model)).toEqual(MODELS)
-		expect((await world.events(task)).filter(({ what }) => what === "decided")).toHaveLength(1)
+		for (const id of [task, ...attempts]) expect((await world.events(id)).filter(({ what }) => what === "decided")).toHaveLength(1)
 		expect((await heard(world, coordinator)).filter((text) => text.includes("> It is there."))).toHaveLength(1)
 		return killed
 	})

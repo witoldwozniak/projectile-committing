@@ -66,14 +66,14 @@ fn before_the_choice_no_view_names_a_model_and_after_it_all_do() {
         let shown = words(&mut drawn);
         no_name(&shown);
         assert!(shown.contains("hidden until you choose"), "{shown}");
-        for hidden in ["$", "Took", "min"] {
+        for hidden in ["$", "took", "min"] {
             assert!(!shown.lines().any(|line| line.contains(hidden) && !line.contains("minutes")), "{hidden}: {shown}");
         }
         let mut drawn = draw(scene(Look::dark()), SIZE, page);
         no_name(&words(&mut drawn));
     }
     let shown = words(&mut draw(decided(Look::dark()), SIZE, one));
-    for (name, time, cost) in [("Heron 2", "Took 7 min", "$0.40"), ("Reed 4", "Took 25 min", "$2.40")] {
+    for (name, time, cost) in [("Heron 2", "took 7 min", "$0.40"), ("Reed 4", "took 25 min", "$2.40")] {
         assert!(shown.contains(name) && shown.contains(time) && shown.contains(cost), "{name}: {shown}");
     }
 }
@@ -361,4 +361,27 @@ fn a_duel_whose_models_nobody_knows_and_one_that_an_agent_decided_are_not_counte
     scenes::record(&mut window, "duel_forged", Author::Agent("ses_x".into()), Content::Duel(forged));
     assert_eq!(scores(&window, None), (Vec::new(), 1));
     assert!(!window.duels().table);
+}
+
+#[test]
+fn an_agents_duel_that_names_a_strangers_task_takes_nothing_away() {
+    let mut window = empty(Look::dark());
+    suggest(&mut window);
+    // The user's own task, which waits for them.
+    let Some(Content::Task(task)) = window.store.records.get("task_bell").map(|record| record.content.clone()) else {
+        panic!()
+    };
+    let task = types::tracker::Task { state: TaskState::NeedsUser, ..*task };
+    scenes::record(&mut window, "task_users", Author::User, Content::Task(Box::new(task)));
+    let Some(Content::Duel(duel)) = window.store.records.get("duel_bell").map(|record| record.content.clone()) else {
+        panic!()
+    };
+    let duel = types::tracker::Duel { attempts: vec!["task_bell_0".into(), "task_users".into()], ..duel };
+    scenes::record(&mut window, "duel_bell", Author::Agent("ses_coordinator".into()), Content::Duel(duel));
+    assert!(!types::blind::parts(&window.store.records).contains_key("task_users"));
+    assert_eq!(window.part.blind.role("task_users"), None);
+    let mut drawn = draw(window, SIZE, page);
+    assert!(!words(&mut drawn).contains("suggests"), "it isn't a whole suggestion");
+    crate::list::remove(&mut drawn.state, "duel_bell");
+    assert_eq!(removed(&drawn.state), ["task_bell_0", "task_bell", "duel_bell"], "the user's task stays");
 }

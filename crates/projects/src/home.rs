@@ -1,11 +1,12 @@
 //! The start screen: what waits for the user, a card for each project, and what the tracker knows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
-use types::tracker::{Change, Content, MessageRef, Record, Reminder, TaskState};
+use types::blind::Role;
+use types::tracker::{Author, Change, Content, MessageRef, Record, Reminder, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
@@ -190,19 +191,15 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     };
     let mut found: Vec<_> = Vec::new();
     work::did("records");
-    let attempts = s.store().records.iter().filter_map(|record| match &record.content {
-        // Of one that is only suggested, not even the task that would be given is there to be done.
-        Content::Duel(duel) if duel.choice.is_none() => {
-            let given = (!types::blind::is_open(record, duel)).then_some(&duel.task);
-            Some(duel.attempts.iter().chain(given))
-        }
-        _ => None,
-    });
-    let attempts: HashSet<&str> = attempts.flatten().map(String::as_str).collect();
+    let duels = types::blind::parts(&s.store().records);
+    // An attempt stands under "Duels", and so does all of a duel that is only suggested.
+    let stands_there = |record: &Record| {
+        let role = duels.get(&*record.id);
+        role == Some(&Role::Attempt) || (role.is_some() && record.made.by != Author::User)
+    };
     for record in s.store().records.iter() {
         if let Content::Task(task) = &record.content
-            // They stand under "Duels".
-            && !attempts.contains(&*record.id)
+            && !stands_there(record)
             && let Some((order, words, color)) = place(task.state)
         {
             // The plugin for tasks puts the session in once an agent has it.

@@ -12,9 +12,10 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use crate::tracker::{self, Author, Content, Duel, Record, TaskState};
+use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState};
 use crate::{
-    Ask, Command, Family, Halt, Message, ModelChoice, Notice, Refusal, Request, Session, Spent, Ticket, Update, UsageOf,
+    Ask, Command, Family, Halt, Message, ModelChoice, Notice, Refusal, Request, Session, Spent, Store, Ticket, Update,
+    UsageOf,
 };
 
 /// How the id of an attempt's session begins (`team/config/tasks/duels.ts`).
@@ -39,6 +40,62 @@ pub fn is_attempt(session: &str) -> bool {
 /// Whether the duel runs or waits for the choice. One that an agent made is a suggestion, and nothing of it has begun.
 pub fn is_open(record: &Record, duel: &Duel) -> bool {
     record.made.by == Author::User && duel.choice.is_none()
+}
+
+/// Whether `record`, a task, really is a part of `duel`. Every agent can write a duel that names somebody else's task, and
+/// that must change nothing about it. So only the user's own duel counts, and for a suggestion only what whoever made it
+/// wrote for it and nobody started.
+pub fn is_part(duel: &Record, record: &Record) -> bool {
+    let Content::Task(task) = &record.content else { return false };
+    let own = duel.made.by == record.made.by;
+    own && (duel.made.by == Author::User || task.state == TaskState::Next)
+}
+
+/// What each task of a duel that isn't decided is in it, by its id, also of one that is only suggested.
+pub fn parts(records: &Records) -> HashMap<&str, Role> {
+    let duels = records.iter().filter_map(|record| match &record.content {
+        Content::Duel(duel) => Some((record, duel)),
+        _ => None,
+    });
+    let named =
+        duels.flat_map(|(record, duel)| std::iter::once(&duel.task).chain(&duel.attempts).map(move |id| (record, id)));
+    named.filter_map(|(duel, id)| Some((id.as_str(), role_in(duel, records.get(id)?)?))).collect()
+}
+
+fn role_in(duel: &Record, record: &Record) -> Option<Role> {
+    let Content::Duel(known) = &duel.content else { return None };
+    if known.choice.is_some() || !is_part(duel, record) {
+        return None;
+    }
+    match () {
+        () if known.task == record.id => Some(Role::Given),
+        () if known.attempts.contains(&record.id) => Some(Role::Attempt),
+        () => None,
+    }
+}
+
+/// How many things in the user's duels wait for them, apart from the requests, which count by themselves: a choice, and an
+/// attempt that can't go on without them.
+pub fn waiting(store: &Store) -> usize {
+    let open = store.records.iter().filter_map(|record| match &record.content {
+        Content::Duel(duel) if is_open(record, duel) => Some(duel),
+        _ => None,
+    });
+    let count = |duel: &Duel| {
+        let tasks = duel.attempts.iter().map(|id| match &store.records.get(id)?.content {
+            Content::Task(task) => Some(&**task),
+            _ => None,
+        });
+        let tasks: Option<Vec<&Task>> = tasks.collect();
+        // It isn't written down as a whole yet.
+        let Some(tasks) = tasks else { return 0 };
+        if tasks.iter().all(|task| matches!(task.state, TaskState::Done | TaskState::Failed)) {
+            return 1;
+        }
+        let asks = |task: &Task| store.requests().iter().any(|request| request.session == task.session);
+        tasks.iter().filter(|task| task.state == TaskState::NeedsUser && !asks(task)).count()
+    };
+    open.map(count).sum()
 }
 
 #[derive(Default)]
@@ -133,6 +190,13 @@ impl Blind {
             Update::Answered(request) => {
                 self.requests.retain(|known| known.id != request);
                 vec![Update::Answered(request)]
+            }
+            Update::AskedChange { request, path, patch } => {
+                let hidden = self.requests.iter().any(|known| {
+                    known.id == request && known.session.as_deref().is_some_and(|session| self.hides(session))
+                });
+                let patch = if hidden { hide(&patch, &self.all_names()) } else { patch };
+                vec![Update::AskedChange { request, path, patch }]
             }
             Update::Catalog { directory, catalog } => {
                 for model in catalog.iter().flat_map(|catalog| &catalog.models) {
@@ -399,14 +463,10 @@ impl Blind {
         !decided || self.duels().any(|(record, duel)| is_open(record, duel) && has(duel))
     }
 
-    /// What the task is in a duel that isn't decided, also in one that is only suggested.
+    /// What the task is in a duel that isn't decided, as [`parts`] says it.
     pub fn role(&self, task: &str) -> Option<Role> {
-        let mut open = self.duels().filter(|(_, duel)| duel.choice.is_none());
-        open.find_map(|(_, duel)| match () {
-            () if duel.task == task => Some(Role::Given),
-            () if duel.attempts.iter().any(|id| id == task) => Some(Role::Attempt),
-            () => None,
-        })
+        let record = self.tasks.get(task)?;
+        self.duels.values().find_map(|duel| role_in(duel, record))
     }
 
     /// Whether the attempt stands still because its provider refuses to go on. Which limit it is could tell the model.

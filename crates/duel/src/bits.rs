@@ -2,7 +2,7 @@
 
 use look::{Look, text};
 use rune::El;
-use types::{Change, ChangeKind, ModelChoice, Time, blind};
+use types::{Change, ChangeKind, ModelChoice, blind};
 
 use crate::DuelHost;
 
@@ -45,15 +45,6 @@ pub fn listed(words: &[String]) -> String {
         [] => String::new(),
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
-}
-
-pub fn length(from: Time, to: Time) -> String {
-    let minutes = (to - from).max(0) / 60_000;
-    match minutes {
-        0 => "less than a minute".into(),
-        1..60 => format!("{minutes} min"),
-        _ => format!("{} h {} min", minutes / 60, minutes % 60),
     }
 }
 

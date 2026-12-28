@@ -25,6 +25,8 @@ export interface Session {
 	location: { directory: string }
 	metadata?: Record<string, unknown>
 	permissions?: Rule[]
+	/** In US dollars. */
+	cost?: number
 	outcome?: "succeeded" | "failed" | "interrupted"
 	time: { created: number; updated: number; busy?: number; idle?: number }
 }

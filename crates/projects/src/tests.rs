@@ -1832,3 +1832,32 @@ fn a_report_is_asked_for_and_waited_for() {
     }
     assert!(words(&mut drawn).contains("The ropes, report_new.") && drawn.find(&key).is_some());
 }
+
+/// Any agent can write a duel, and name any task in it.
+#[test]
+fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits() {
+    let with = |by: tracker::Author, session: Option<&str>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| {
+            (task.state, task.session) = (tracker::TaskState::NeedsUser, session.map(str::to_owned));
+        };
+        let mut stage = waiting_task(change, vec![duel]);
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+        stage.hear(Update::Waits(types::Waits::Known));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        (says(&drawn, "Home").concat(), drawn.find("start-task_next_0").is_some())
+    };
+    let one = "Home: 1 waits for you".to_owned();
+    assert_eq!(with(tracker::Author::Agent("ses_any".into()), None), (one.clone(), true), "it is still there to start");
+    // What an attempt needs is said under "Duels", and counts all the same.
+    assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
+}

@@ -284,10 +284,10 @@ styles, pictures, fonts, sound and films. Files and folders whose names begin wi
 `read` or ask for. This works on a server on Linux only, and another one says so.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
-other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
-its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
-there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins, and its `address` is only a name, `page-…`: which page it is, the
+window alone knows, and the plugin refuses a real address there. Agents hear of it as "a page of the user's". The plugin
+never gives an agent such a page: without a profile it is the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
 name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this

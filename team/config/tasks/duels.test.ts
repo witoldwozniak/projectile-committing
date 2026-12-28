@@ -86,6 +86,7 @@ test("one task runs three times, nobody can tell whose an attempt is, and the wi
 	expect((await heard(sessions[1]!)).filter((text) => text.includes("chose yours"))).toHaveLength(1)
 	expect((await heard(sessions[0]!)).some((text) => text.includes("chose yours"))).toBe(false)
 	expect((await heard(coordinator)).filter((text) => text.includes("Attempt B won the duel"))).toHaveLength(1)
+	for (const [nth, model] of THREE.entries()) expect((await world.events(attempts[nth])).filter(({ what }) => what === "decided")).toMatchObject([{ text: `Attempt ${"ABC"[nth]} was ${model.provider}/${model.id}`, why: "It took less than a minute." }])
 	expect((await world.events(task)).at(-1)).toMatchObject({ what: "decided", text: `Attempt B won the duel, and its work goes on to review: ${goal}` })
 	expect(await world.use(coordinator, "task_go_on", { task: attempts[0], text: "Go" })).toContain("belongs to a duel")
 }, LIMIT)
@@ -217,7 +218,7 @@ test("only the user starts a duel: several models by an agent are a suggestion, 
 	const coordinator = await world.session(folder)
 	const said = await world.use(coordinator, "task_start", { goal: "Compare them", models: THREE, kind_of_work: "tests", why: "Nobody knows who is good at it" })
 	expect(said).toContain("The user sees the suggestion")
-	const { id, made, fields } = (await world.records("duel")).at(-1)!
+	const { id, made, fields, revision: suggested } = (await world.records("duel")).at(-1)!
 	expect(made.by).toEqual({ agent: coordinator })
 	expect([fields.kind_of_work, fields.attempts.length]).toEqual(["tests", 3])
 	const tasks = await Promise.all([fields.task, ...fields.attempts].map((one: string) => world.task(one)))
@@ -227,6 +228,13 @@ test("only the user starts a duel: several models by an agent are a suggestion, 
 	for (const task of tasks) await world.use(coordinator, "tracker_save", { id: task.id, revision: task.revision, kind: "task", fields: { ...task.fields, state: "working" } })
 	await Bun.sleep(2000)
 	expect((await Promise.all([fields.task, ...fields.attempts].map((one: string) => world.task(one)))).map(({ fields }) => fields.session)).toEqual([undefined, undefined, undefined, undefined])
-	expect((await world.records("duel")).find((one) => one.id === id)!.revision).toBe((await world.records("duel")).at(-1)!.revision)
+	// One that names somebody else's task changes nothing about that.
+	const { id: project } = (await world.records("project")).find(({ fields }) => fields.directory === folder)!
+	attempt("standin", "Mine alone", end("done", "Done alone."))
+	await world.use(coordinator, "tracker_save", { id: "duel_forged0123456789", revision: 0, kind: "duel", fields: { project, task: "task_strangers01234567", attempts: ["task_strangers01234567"], kind_of_work: "tests" } })
+	await world.save("task_strangers01234567", { project, goal: "Mine alone", place: { folder }, check: "", state: "working", position: 9 })
+	await until("the user's task to be done", async () => (await state("task_strangers01234567")) === "done")
+	expect(await world.use(coordinator, "task_list", {})).toContain("task_strangers01234567")
+	expect((await world.records("duel")).find((one) => one.id === id)!.revision).toBe(suggested)
 	expect(await world.use(coordinator, "task_start", { goal: "Compare", models: [HERON, WAGTAIL], kind_of_work: "tests", where: "folder", why: "x" })).toContain("can't work in the same folder")
 }, LIMIT)

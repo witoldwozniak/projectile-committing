@@ -296,6 +296,8 @@ pub(crate) fn decide(window: &mut Window, name: &str, lot: [usize; 3], verdict: 
         };
         let task = Task { model: Some(choice(model)), ..*task };
         record(window, &id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
+        let why = format!("It took {} min and cost ${}.40.", 7 + 9 * model, model);
+        says(window, name, at, Happened::Decided, &format!("Attempt {} was one", types::blind::letter(at)), Some(&why));
     }
 }
 

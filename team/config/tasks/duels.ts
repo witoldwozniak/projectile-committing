@@ -122,18 +122,27 @@ export class Duels {
 		return found !== undefined && (!isChosen(found.duel) || found.duel.winner !== task)
 	}
 
+	/** The duels that really have the task. Every agent can write a duel that names somebody else's task, and that must change
+	 * nothing about it: only the user's own duel counts, and in a suggestion only what its maker wrote for it. The window has the
+	 * same rule (`is_part` in crates/types/src/blind.rs). */
+	async #with(task: Kept<Task> | undefined): Promise<Kept<Duel>[]> {
+		if (!task) return []
+		const same = ({ made }: Kept<Duel>) => (isUser(made.by) ? isUser(task.made.by) : JSON.stringify(made.by) === JSON.stringify(task.made.by) && task.fields.state === "next")
+		return (await this.around.tracker.all<Duel>("duel")).filter((duel) => (duel.fields.task === task.id || duel.fields.attempts.includes(task.id)) && same(duel))
+	}
+
 	/** Whether the task belongs to a duel in any way that isn't over, also one that only is suggested. */
 	async holds(task: string): Promise<boolean> {
 		if (await this.isSilent(task)) return true
-		const duels = await this.around.tracker.all<Duel>("duel")
 		const known = await this.#all()
-		return duels.some(({ id, fields }) => (fields.task === task || fields.attempts.includes(task)) && known.get(id)?.stage !== "over")
+		return (await this.#with(await this.around.task(task))).some(({ id }) => known.get(id)?.stage !== "over")
 	}
 
-	/** Tasks of duels that `task_list` doesn't show: the attempts, until the choice. */
-	async hidden(): Promise<Set<string>> {
-		const [duels, known] = [await this.around.tracker.all<Duel>("duel"), await this.#all()]
-		return new Set(duels.flatMap(({ id, fields }) => (known.has(id) && isChosen(known.get(id)!) ? [] : fields.attempts)))
+	/** The tasks of duels that `task_list` doesn't show: the attempts, until the choice. */
+	async hidden(tasks: Kept<Task>[]): Promise<Set<string>> {
+		const known = await this.#all()
+		const open = await Promise.all(tasks.map(async (task) => (await this.#with(task)).some(({ id, fields }) => fields.attempts.includes(task.id) && !(known.has(id) && isChosen(known.get(id)!)))))
+		return new Set(tasks.filter((_, at) => open[at]).map(({ id }) => id))
 	}
 
 	/** An event about an attempt. It would say when which one was through, so it is kept back, and all are told together. */
@@ -149,7 +158,7 @@ export class Duels {
 	async waits(task: string): Promise<boolean> {
 		const found = await this.of(task)
 		if (found) return found.duel.stage !== "runs"
-		return (await this.around.tracker.all<Duel>("duel")).some(({ fields }) => fields.task === task || fields.attempts.includes(task))
+		return (await this.#with(await this.around.task(task))).length > 0
 	}
 
 	async look() {
@@ -265,6 +274,15 @@ export class Duels {
 		await this.#keep(known)
 		const as = await this.#as(fields.project)
 		const parent = as === "tasks" ? undefined : as
+		// Before anybody goes on, because the winner's time and cost grow from then on.
+		for (const [nth, task] of known.attempts.entries()) {
+			const model = known.models[task]
+			const session = (await this.around.task(task))?.fields.session
+			const { cost, time } = (session && (await harness.session(session))) || {}
+			if (!model || !time) continue
+			const why = `It took ${length((time.idle ?? changed.at) - time.created)}${cost ? ` and cost $${cost.toFixed(2)}` : ""}.`
+			await this.#tell(as, idOf("event", id, nth, "whose"), { project: fields.project, task, who: { agent: as }, what: "decided", text: `Attempt ${LETTERS[nth]} was ${[model.provider, model.id, model.effort].filter(Boolean).join("/")}`, why, at: changed.at })
+		}
 		for (const task of known.attempts) {
 			await this.around.one(`task:${task}`, async () => {
 				// One on its way to its first message doesn't begin any more.
@@ -431,6 +449,12 @@ function ended(said: Said | undefined, words: { summary: string; check?: string 
 }
 
 const isChosen = ({ stage }: Known) => stage === "chosen" || stage === "over"
+
+function length(ms: number): string {
+	const minutes = Math.floor(Math.max(0, ms) / 60_000)
+	if (minutes === 0) return "less than a minute"
+	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
 
 const cut = (text: string) => (text.length > MOST ? `${text.slice(0, MOST)}…` : text)
 
