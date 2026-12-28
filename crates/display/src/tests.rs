@@ -632,6 +632,33 @@ fn a_change_stays_while_only_the_dialog_has_it() {
 }
 
 #[test]
+fn a_move_is_told_by_what_the_server_sends() {
+    let folder = "/work/lighthouse";
+    let request = types::Request {
+        id: "per_first_lamp".into(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval::default()),
+    };
+    for (old, says) in [("src/old.rs", true), ("src/lamp.rs", false)] {
+        let mut stage = asked_change(Look::dark());
+        stage.store.apply(Update::Asked(request.clone()));
+        let patch = format!("Index: {folder}/{old}\n===\n--- {folder}/{old}\n+++ {folder}/{old}\n{HUNKS}");
+        let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+        hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+        let words = words(&mut drawn(stage, LONE));
+        assert_eq!(words.contains("src/old.rs goes away"), says, "{words}");
+        assert_eq!(words.contains("The file moves") || words.contains("its heading names"), says, "{words}");
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_told_above_the_change() {
+    let mut page = asked_with(&format!("{HUNKS}rm -rf docs\n"), LONE);
+    assert!(words(&mut page).contains("A part of this change can't be read here"));
+}
+
+#[test]
 fn a_long_path_stands_there_whole() {
     let path = format!("{}lamp.rs", "a_long_folder/".repeat(12));
     let item = Item::Asked { request: "per_1".into(), path: path.clone() };
@@ -680,6 +707,23 @@ fn no_part_of_a_line_is_out_of_sight() {
             // A word that is cut at the edge takes less room than its letters need.
             let rows = (letters * 7.0 / f64::from(width)).floor().max(1.0);
             assert!(height >= rows * 18.0, "at {width}: {height} high for {rows} rows of {between}");
+        }
+    }
+}
+
+#[test]
+fn large_line_numbers_take_their_room() {
+    // Whatever the length of the word, Rune draws it only where it has room for it.
+    for (line, width) in [(9, 480.0), (50_000, 480.0), (5_000_000, 480.0), (5_000_000, 700.0)] {
+        for letters in 30..90 {
+            let mut page =
+                asked_with(&format!("@@ -{line} +{line} @@\n-a\n+{}\n", "x".repeat(letters)), (width, 400.0));
+            let gutter = 2.0 * 8.0 * f64::from(line.to_string().len() as u32) + 30.0;
+            let (_, _, height) = edges(&page, &"x".repeat(letters));
+            let fits = gutter + letters as f64 * 7.8 <= f64::from(width);
+            // Ours has the sign behind the number, and breaks where it must.
+            let ours = words(&mut page).lines().any(|words| words == format!("{line} +"));
+            assert!(fits || height > 30.0 || ours, "{letters} letters in line {line} at {width}");
         }
     }
 }

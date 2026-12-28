@@ -38,6 +38,8 @@ struct Changes {
     notes: Vec<String>,
     /// The lines that Rune would cut, by their file and their numbers in the old and the new one.
     long: HashMap<(usize, Option<u32>, Option<u32>), Long>,
+    /// How long its line numbers are.
+    digits: u32,
 }
 
 struct Long {
@@ -71,13 +73,15 @@ impl All {
         let entry = self.0.entry(id.clone()).or_default();
         let files: Vec<_> = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
         entry.long = HashMap::new();
+        let mut lines = Vec::new();
         for (at, file) in files.iter().enumerate() {
-            for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
-                if let Some(long) = long(line.kind, &line.text) {
-                    entry.long.insert((at, line.old, line.new), long);
-                }
-            }
+            lines.extend(file.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| ((at, line.old, line.new), line)));
         }
+        entry.long.extend(lines.iter().filter_map(|(at, line)| Some((*at, long(line.kind, &line.text)?))));
+        // A row is known by its numbers alone. With two of the same, the wrong line would stand there.
+        let twice = lines.iter().filter(|(at, _)| entry.long.contains_key(at)).count() > entry.long.len();
+        entry.digits =
+            lines.iter().filter_map(|((_, old, new), _)| *old.max(new)).max().map_or(1, |last| last.ilog10() + 1);
         match &mut entry.here {
             // Where the user reads stays.
             Some(state) => state.set_files(files),
@@ -91,19 +95,27 @@ impl All {
         entry.counts = changes.iter().fold((0, 0), |(more, less), change| (more + change.added, less + change.removed));
         entry.hidden = changes.iter().filter_map(hidden).collect();
         (entry.problem, entry.asked) = (None, false);
-        (entry.unread, entry.notes) = (false, changes.iter().filter_map(endings).collect());
+        (entry.unread, entry.notes) = (twice, changes.iter().filter_map(endings).collect());
     }
 
     /// The whole of what a request would change. It comes as a patch alone.
-    pub fn arrived_asked(&mut self, request: &str, path: &str, patch: &str) {
+    /// `folder` is where the session that asks works.
+    pub fn arrived_asked(&mut self, request: &str, path: &str, patch: &str, folder: Option<&str>) {
         let id = Id::Asked(request.to_owned(), path.to_owned());
-        let Parts { parts, notes, all } = parts(patch);
+        let Parts { parts, mut notes, names, all } = parts(patch);
+        for (before, after) in &names {
+            let told = moved((before, after), path, folder);
+            notes.extend(told.filter(|told| !notes.contains(told)));
+        }
+        if parts.is_empty() && !names.is_empty() {
+            notes.push("None of its lines changes.".to_owned());
+        }
         // Something without lines is still a change.
         let whole = [patch.to_owned()];
         let parts = if parts.is_empty() { &whole } else { &parts[..] };
         self.arrived(&id, &parts.iter().map(|part| of_patch(path, part)).collect::<Vec<_>>());
         let entry = self.0.get_mut(&id).expect("it arrived");
-        entry.unread = !all;
+        entry.unread |= !all;
         entry.notes.splice(0..0, notes);
     }
 
@@ -146,6 +158,8 @@ struct Parts {
     parts: Vec<String>,
     /// What the headings say that isn't in the lines.
     notes: Vec<String>,
+    /// The names of the file before and after, as each heading has them.
+    names: Vec<(String, String)>,
     /// Whether that is all of it.
     all: bool,
 }
@@ -172,7 +186,7 @@ fn parts(patch: &str) -> Parts {
     let mut read = Parts { all: true, ..Parts::default() };
     // How many lines of the old and the new file the hunk still has, and where the last one ended.
     let (mut old, mut new, mut ended) = (0, 0, 0);
-    let (mut begins, mut from) = (true, None);
+    let (mut begins, mut from) = (true, None::<&str>);
     for line in patch.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\r', '\n']);
         if bare == NO_END && !begins {
@@ -209,7 +223,7 @@ fn parts(patch: &str) -> Parts {
         // The names of the file before and after stand one behind the other.
         if let Some(before) = from.take() {
             match bare.strip_prefix("+++ ") {
-                Some(after) => read.notes.extend(moved(before, after)),
+                Some(after) => read.names.push((before.to_owned(), after.to_owned())),
                 None => read.all = false,
             }
         } else if let Some(before) = bare.strip_prefix("--- ") {
@@ -224,31 +238,41 @@ fn parts(patch: &str) -> Parts {
     read
 }
 
-/// Says when the file has another name afterward.
-fn moved(before: &str, after: &str) -> Option<String> {
+/// Says when the change is made from another file than `path`, which it is written to. OpenCode then names the old one in both
+/// lines of the heading, by its full path. `folder` is where the session works. `None`: that isn't known.
+fn moved((before, after): (&str, &str), path: &str, folder: Option<&str>) -> Option<String> {
     let name = |name: &str| name.split('\t').next().unwrap_or_default().to_owned();
     let (before, after) = (name(before), name(after));
-    let plain = |name: &str, side: &str| name.strip_prefix(side).map(str::to_owned);
+    let plain =
+        |name: &str, side: &str| name.strip_prefix(side).or((name == "/dev/null").then_some(name)).map(str::to_owned);
     // Git writes a letter before each.
     let (before, after) = match (plain(&before, "a/"), plain(&after, "b/")) {
         (Some(before), Some(after)) => (before, after),
         _ => (before, after),
     };
-    let same = before == after || before == "/dev/null" || after == "/dev/null";
-    let words = || {
-        format!("The file moves: {} goes away, and it is {} then.", unseen::spelled(&before), unseen::spelled(&after))
-    };
-    (!same).then(words)
+    let whole = folder.map(|folder| format!("{}/{path}", folder.trim_end_matches('/')));
+    let other = |name: &&String| *name != "/dev/null" && *name != path && Some(*name) != whole.as_ref();
+    let old = [&before, &after].into_iter().find(other)?;
+    let (from, to) = (unseen::spelled(old), unseen::spelled(path));
+    // "/work/x/a.md" can be "a.md" in another folder, or the same one by another way to it.
+    Some(if old.ends_with(&format!("/{path}")) {
+        format!("This is written to {to}, and its heading names {from}. If that is another file, it goes away.")
+    } else {
+        format!(
+            "The file moves: {from} goes away. {to} gets all of its content, not only these lines, and replaces a file \
+             that is there."
+        )
+    })
 }
 
 /// Says when lines end in another way afterward. The lines themselves look the same.
 fn endings(change: &Change) -> Option<String> {
     let patch = change.patch.as_deref()?;
-    let ends = |first: char, with: bool| {
+    let ends = |first: &[char], with: bool| {
         let lines = patch.split_inclusive('\n').filter(|line| line.starts_with(first) && line.ends_with('\n'));
         lines.filter(|line| line.ends_with("\r\n") == with).count() > 0
     };
-    let other = (ends('-', true) && ends('+', false)) || (ends('-', false) && ends('+', true));
+    let other = [true, false].iter().any(|with| ends(&['-', ' '], *with) && ends(&['+'], !with));
     other.then(|| format!("Some lines of {} end in another way afterward (CRLF or LF).", unseen::spelled(&change.path)))
 }
 
@@ -350,7 +374,8 @@ fn whole<H: DisplayHost>(s: &H, id: &Id, row_of: DiffRowMeta, room: &str) -> Opt
     // Each letter of the code is about six tenths as wide as it is high. The rest is for the numbers.
     // Before the first frame nobody knows how wide it is.
     let across = s.display().rooms.get(room).map_or(320.0, |[across, _]| *across);
-    let room = (across - 100.0) / (text::CODE.size * 0.62);
+    let letter = text::CODE.size * 0.62;
+    let room = (across - 60.0) / letter - 2.0 * changes.digits.max(3) as f32;
     if room > 0.0 && (line.run as f32) < room {
         return None;
     }
@@ -543,7 +568,7 @@ mod tests {
 
     fn asked(patch: &str) -> All {
         let mut all = All::default();
-        all.arrived_asked("per_1", "a.md", patch);
+        all.arrived_asked("per_1", "a.md", patch, Some("/work"));
         all
     }
 
@@ -586,6 +611,9 @@ mod tests {
             "@@ -1,2 +1,2 @@\n-a\n+b\n\\ odd\n c\n".into(),
             "@@ -1,1 +1,3 @@\n-a\n+b\n@@ -9 +9 @@\n-a\n+b\n".into(),
             "@@ -4294967295,2 +1 @@\n-a\n+b\n".into(),
+            // Two long lines, or a long and a short one, with the same number.
+            format!("@@ -1,0 +1 @@\n+{0}\n@@ -5,0 +1 @@\n+{0}b\n", "a".repeat(300)),
+            format!("@@ -1,0 +1 @@\n+{0}\n@@ -5,0 +1 @@\n+b\n", "a".repeat(300)),
         ] {
             let all = asked(&odd);
             assert!(all.0[&id()].unread, "{odd}");
@@ -598,20 +626,32 @@ mod tests {
         let one = "@@ -1 +1 @@\n-a\n+b\n";
         let told = |heading: &str| asked(&format!("{heading}{one}")).0[&id()].told().join("|");
         for (before, after) in
-            [("/work/old.txt", "/work/new.txt"), ("a/old.txt", "b/new.txt"), ("old.txt\t2026", "new.txt\t2026")]
-        {
-            let told = told(&format!("--- {before}\n+++ {after}\n"));
-            assert!(told.contains("old.txt goes away") && told.contains("new.txt then"), "{told}");
-        }
-        for (before, after) in
             [("a/a.md", "b/a.md"), ("/work/a.md\tx", "/work/a.md\ty"), ("/dev/null", "b/a.md"), ("a/a.md", "/dev/null")]
         {
             assert_eq!(told(&format!("--- {before}\n+++ {after}\n")), "");
         }
+        // As OpenCode writes it when "old.txt" moves here: it names the old file in each line.
+        let real = "Index: /work/old.txt\n===================================================================\n\
+            --- /work/old.txt\n+++ /work/old.txt\n";
+        for heading in [real, "--- a/old.txt\n+++ b/a.md\n", "--- old.txt\t2026\n+++ a.md\t2026\n"] {
+            let told = told(heading);
+            assert!(told.contains("old.txt goes away") && told.contains("a.md gets all of its content"), "{told}");
+        }
+        // The same name in another folder of the project, and a folder that nobody knows.
+        let other = "--- /work/x/a.md\n+++ /work/x/a.md\n";
+        assert!(told(other).contains("names /work/x/a.md"), "{}", told(other));
+        let mut unknown = All::default();
+        unknown.arrived_asked("per_1", "a.md", &format!("--- /work/a.md\n+++ /work/a.md\n{one}"), None);
+        assert!(unknown.0[&id()].told()[0].contains("names /work/a.md"));
+        // Only the name changes, and it is said once.
+        let all = asked(&format!("{real}{real}"));
+        assert_eq!(all.0[&id()].told().len(), 2, "{:?}", all.0[&id()].told());
+        assert!(all.0[&id()].told()[1].contains("None of its lines"));
         assert_eq!(told("old mode 100644\nnew mode 100755\n"), "It says: old mode 100644|It says: new mode 100755");
         assert!(told("rename from \u{202e}a\nrename to b\n").contains("rename from ⟨U+202E⟩a"));
         assert!(asked("@@ -1 +1 @@\n-a\r\n+a\n").0[&id()].told()[0].contains("end in another way"));
         assert!(asked("@@ -1 +1 @@\n-a\r\n+b\r\n").0[&id()].told().is_empty());
+        assert!(asked("@@ -1 +1,2 @@\n a\n+b\r\n").0[&id()].told()[0].contains("end in another way"));
     }
 
     #[test]
