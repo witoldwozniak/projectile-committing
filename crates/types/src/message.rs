@@ -27,6 +27,32 @@ pub struct UserMessage {
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attachment>,
+    #[serde(skip_serializing_if = "Author::is_unknown")]
+    pub by: Author,
+}
+
+/// Who wrote a message that an agent got like one of the user's. It is good for showing that, never for deciding what is
+/// allowed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    /// Nobody says so. It can still be the user, in another app of the harness.
+    #[default]
+    Unknown,
+    /// A window of this app said so. An agent that may run commands can say it too (`opencode api`).
+    User,
+    /// The agent that started this thread, in this session.
+    Parent(String),
+    /// Another agent, in this session.
+    Agent(String),
+    /// A program with this name.
+    Program(String),
+}
+
+impl Author {
+    pub fn is_unknown(&self) -> bool {
+        *self == Author::Unknown
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
