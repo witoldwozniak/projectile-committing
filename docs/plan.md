@@ -58,6 +58,13 @@ All springs, times and distances are values in one place, like the colors, and e
 - They are plain files in open formats, so no program or company is needed to read them.
 - A new one is temporary: it lives outside Git and goes to a trash folder for a week when its thread has ended. The user or the Coordinator can keep it, which moves it into the project folder. A link to it from an issue or a report keeps it too.
 
+### What happened while the user was away
+
+- Home has a timeline of what all agents did: tasks started, finished and failed, merges, decisions and why they were made, messages between agents, questions and approvals, and what the user did about them.
+- It opens where the user left off, with a line at that place and a short count on top, such as "4 merged, 1 failed, 2 wait for you". What waits for the user stays on top until it's dealt with.
+- What belongs together is one entry that can be opened: a task from its start to its merge, and not twenty steps. A click goes to the message, the change or the thread.
+- It can be narrowed to a project, an agent or a kind of event, and searched.
+
 ### What can be done with a message
 
 - **React with an emoji.** The agent gets it at once and decides whether to act, answer or stay quiet. It can react to the user's messages too.
@@ -73,6 +80,21 @@ All springs, times and distances are values in one place, like the colors, and e
 - Work is given as tasks. A task names its goal and the provider and model that do it, and can name an effort, a permission mode, a folder or new worktree, and a check that shows it is done.
 - Workers of one project write to each other directly. The Coordinator is told of it afterwards and doesn't have to approve it. A Worker's result goes to its Coordinator.
 - Agents of other projects may post on a project's main channel when they need to.
+- **Undoing a task** is asked of the Coordinator in plain words. The tracker knows which commits and pull requests belong to each task, so the Coordinator can take back all of it in a new change, which is reviewed like any other. It first says what later work builds on it and what can't be taken back, such as a sent message or a deployment.
+
+### Corrections that stick
+
+- When the user corrects an agent in a way that should hold later too, the agent suggests a rule. It stands as a small note below the message and interrupts nothing.
+- The user accepts it for this project or for all, changes the wording or waves it away. Nothing becomes a rule without that.
+- Accepted rules are told to every agent they are for, from its next message on. When one contradicts another, both are shown and the user picks.
+- They stand in a list, where each can be changed, switched off or deleted and leads back to the message it came from. A button writes a project's rules into its `AGENTS.md`.
+
+### Duel
+
+- One task goes to two or more models at once, each in a worktree of its own. The app says beforehand that this uses the limits that many times.
+- The results stand side by side on the display: what each one changed, whether its check passed and what it said. They are called A, B and so on. Model, provider, time and cost stay hidden everywhere until the user has chosen.
+- The user picks a winner, a tie or none. The winner's work goes on to review, and the others are kept for a week.
+- The choices add up to a table: which model wins how often at which kind of work, and with how many duels behind it. The model picker shows it. With few duels it says that this means little.
 
 ### What agents have to work with
 
@@ -132,6 +154,13 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 - They also arrive when the window is closed. While the window has focus, a small note inside it takes their place, which can be turned off, and nothing is said about the thread that is on screen.
 - A project can be muted.
 
+### Sounds
+
+- A few small ones go with what happens: a merge, a question, a failure, a finished task, a message from an agent. Each is short, quiet and easy to tell from the others.
+- They follow the settings for notifications, so a muted project is silent. While the user or an agent talks, and while the system asks not to be disturbed, there are none. Several at once become one.
+- One click in the user panel turns them off, and each can be turned off by itself.
+- They are made for this app or have a license that allows them here.
+
 ### Usage
 
 - **Limits:** how much of each subscription is left and when it renews. Where a provider doesn't tell, the app says "unknown" and never guesses.
@@ -157,7 +186,9 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 |---|---|
 | Project | Name, state |
 | Issue | Project, title, description, size, priority, status |
-| Task | Project, issue, goal, provider, model, effort, permission mode, folder, check, state, session |
+| Task | Project, issue, goal, provider, model, effort, permission mode, folder, check, state, session, commits and pull requests |
+| Event | Project, task, who, what happened, why, the message or change it leads to, time |
+| Duel | Task, its attempts, the user's choice, kind of work |
 | Report | Project, time, what happens now, what waits for the user, what is next |
 | Reaction, reply thread, bookmark, reminder, edit | The message it belongs to, who made it, when |
 
@@ -289,6 +320,9 @@ flowchart LR
   p --> i
   v --> h["Pointing at the display"]
   t --> h
+  j --> w["Duel"]
+  v --> w
+  w --> i
   e --> u["Tools and project setups"]
   t --> u
   n --> u
@@ -310,7 +344,7 @@ flowchart LR
   o --> i
 ```
 
-First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Then the Overview assistant, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
+First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Then the Overview assistant and Duel, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
 
 ### The parts
 
@@ -377,8 +411,8 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Projects, channels and home**
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
-- Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
+- Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, home with what waits and a card per project, and the timeline after a night with 200 events in three projects; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
+- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `src/start.rs`, `src/threads.rs`, `src/view.rs`, `src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
@@ -417,7 +451,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tracker**
 
 - Problem: there is no place for issues, tasks and reports that outlives a conversation.
-- Check: tests create, change, order and list projects, issues, tasks, reports, reactions, reply threads, bookmarks and reminders through its interface and through its tools for agents; a second storage used only in tests passes the same tests, which proves that the interface doesn't depend on ours; a backup taken with the original SQLite's own backup command during a write opens cleanly and passes its integrity check; after the program is killed during a write, nothing that was confirmed is missing.
+- Check: tests create, change, order and list projects, issues, tasks, events, duels, reports, reactions, reply threads, bookmarks and reminders through its interface and through its tools for agents; a second storage used only in tests passes the same tests, which proves that the interface doesn't depend on ours; a backup taken with the original SQLite's own backup command during a write opens cleanly and passes its integrity check; after the program is killed during a write, nothing that was confirmed is missing.
 - Scope: our own storage only. GitHub Issues and Linear come later behind the same interface. Agents reach it with MCP over HTTP, one tracker for all projects. Blood's `mcp` package only speaks over standard input and output, so this part adds HTTP to it with Blood's `http` package. A tool call has to show which agent makes it, and one that doesn't is refused.
 - Pointers: `docs/decisions/0002-work-tracker-as-its-own-program.md`; "What the tracker holds"; Blood's packages `http`, `mcp`, `sql` and `bsqlite`, at Blood 0.0.25.
 - Adds a job to `check.yml` that installs Blood and runs its tests.
@@ -428,8 +462,8 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Delivery to agents**
 
 - Problem: reactions, replies, forwards and edits are only stored. Nothing tells the agent, and nothing tells the user what waits for them while the window is closed.
-- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due. With stand-ins for the system, everything under "While agents work" happens with its switch on and not with it off, and each banked reset is announced twice before it expires and never used.
-- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications, and it keeps the computer awake.
+- Check: on a real OpenCode server with the stand-in model, each action under "What can be done with a message" reaches the right agent once, also when the window is closed, and killing this program in the middle never makes it arrive twice. The agent can stay quiet, answer, react with an emoji of its own, and name the message it means. With a stand-in for the desktop, each setting under "Notifications" sends what it should, once, with the window open, in the background and closed, and a reminder comes when it is due. With stand-ins for the system, everything under "While agents work" happens with its switch on and not with it off, and each banked reset is announced twice before it expires and never used. Each event under "Sounds" plays its sound once, and none plays where that section says so.
+- Scope: a small program without a model, beside the window. It listens to the tracker's events and passes them on through the adapter's part for the server, so the tracker itself knows nothing of OpenCode. It starts the tracker and starts it again when it stops. What agents read carries message IDs, and they get a tool to react. It is the only one that sends system notifications, and it keeps the computer awake. It also owns the sounds.
 - Pointers: OpenCode's `session.synthetic`; `team/start.ts`, which starts this program.
 - Carries out: what can be done with a message, notifications.
 - Order: after Tracker and OpenCode adapter.
@@ -438,7 +472,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tasks and messages between agents**
 
 - Problem: the three roles are fixed, all use the coordinator's model, and a coordinator exists only for this repository.
-- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
+- Check: with the stand-in model, a task that names a goal, a provider, a model, an effort, a permission mode, a folder or new worktree and a check starts a session with exactly those, shows its state on the home screen, and ends as done, failed or waiting for the user; the same task can be started with several models at once. A coordinator can be started for any project folder, and "Update now" makes it store a report in the tracker. Every start, end, merge, failure and decision is stored as an event with its reason. Asked to undo a merged task, the Coordinator makes a change that takes back exactly its commits. A Worker's post on another project's main channel reaches that Coordinator and shows who sent it. A Worker's message to another Worker of its project wakes that one alone, and the Coordinator finds it in its list of what was settled without it. Two agents that keep writing without any change in files, tasks or answers are stopped, and the Coordinator is told. The existing rules against a bad merge still hold in a test against a stand-in for GitHub.
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.
@@ -458,11 +492,21 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Tools and project setups**
 
 - Problem: agents get whatever the server's surroundings happen to hold, the same for every project, and learn only by failing that a tool is missing or signed out.
-- Check: with stand-ins for the tools, on a real OpenCode server with the stand-in model: a project's line wins over the general one and can be put back; a tool that is missing, old or signed out is shown as such; each of the four levels allows, asks for and refuses what it should, for each known tool; a variable from an allowed `.envrc` reaches a command and one from a file that isn't allowed doesn't; two projects at once don't see each other's variables; a secret reaches the command and is in no log, no message, no stored file and no picture; an agent can't change the setup; a `just` recipe runs from the slash commands; a new worktree runs its commands before the agent starts and shows when they fail. Scenes for the general page, a project's page and a missing sign-in.
-- Scope: the pages, the lists for known tools, the plugin for OpenCode that puts the variables in, and the text that agents get. It installs no tools and signs in to nothing by itself.
+- Check: with stand-ins for the tools, on a real OpenCode server with the stand-in model: a project's line wins over the general one and can be put back; a tool that is missing, old or signed out is shown as such; each of the four levels allows, asks for and refuses what it should, for each known tool; a variable from an allowed `.envrc` reaches a command and one from a file that isn't allowed doesn't; two projects at once don't see each other's variables; a secret reaches the command and is in no log, no message, no stored file and no picture; an agent can't change the setup; a rule that an agent suggests reaches no other agent until the user accepts it, and then those it is for; a `just` recipe runs from the slash commands; a new worktree runs its commands before the agent starts and shows when they fail. Scenes for the general page, a project's page and a missing sign-in.
+- Scope: the pages, the rules under "Corrections that stick" with the agents' tool to suggest one, the lists for known tools, the plugin for OpenCode that puts the variables in, and the text that agents get. It installs no tools and signs in to nothing by itself.
 - Pointers: "Tools and project setups" under "Facts for builders"; `team/config/opencode.json`; `src/projects.rs`.
-- Carries out: what agents have to work with.
+- Carries out: what agents have to work with, corrections that stick.
 - Order: after OpenCode adapter, Text box, and Projects, channels and home. Before Tasks and messages between agents, which starts each task with its project's setup.
+- Open questions: none.
+
+**Duel**
+
+- Problem: a task can be started with several models, but comparing them is left to the user, who sees the names.
+- Check: with three model names of the stand-in: one task runs three times without the attempts seeing each other; nothing on the screen, in the chat, the timeline or the usage page names a model before the choice; a failed attempt doesn't stop the others; the winner goes to review and nothing of the others is merged; the table counts wins, ties and none. Scenes for a duel that runs, one that waits for the choice, one that is decided, and the table.
+- Scope: starting, comparing, choosing and counting. Reviewing and merging stay as they are.
+- Pointers: the display's changes view; "Tasks and messages between agents".
+- Carries out: duel.
+- Order: after Display, and Tasks and messages between agents.
 - Open questions: none.
 
 **Voice**
