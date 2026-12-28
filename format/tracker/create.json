@@ -23,7 +23,8 @@
     "status": 200,
     "body": {
       "id": "reaction_2",
-      "revision": 15,
+      "revision": 17,
+      "changed_from": 0,
       "made": {
         "by": "user",
         "at": 1798468559000

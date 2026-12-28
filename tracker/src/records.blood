@@ -286,6 +286,8 @@ pub fn push_record(record: Record, mut out: std.bytes.Bytes) {
     std.json.push_str(mut out, record.id)
     out.push_str(",\"revision\":")
     out.push_u64(record.revision)
+    out.push_str(",\"changed_from\":")
+    out.push_u64(record.from)
     out.push_str(",\"made\":")
     push_mark(record.made, mut out)
     out.push_str(",\"changed\":")

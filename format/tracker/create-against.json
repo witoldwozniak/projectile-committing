@@ -26,7 +26,8 @@
     "status": 200,
     "body": {
       "id": "rule_2",
-      "revision": 21,
+      "revision": 23,
+      "changed_from": 0,
       "made": {
         "by": "user",
         "at": 1798468583000
