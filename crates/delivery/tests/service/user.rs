@@ -5,8 +5,8 @@ use delivery::notices::{Kind, Notice, Opens};
 use delivery::service::Heard;
 use delivery::tracker::News;
 use delivery::windows::{self, Said, Told};
-use types::tracker::{Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Reminder, Task, TaskState};
 use types::agents::Place;
+use types::tracker::{Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Reminder, Task, TaskState};
 use types::{Halt, Halted, Notifications, Outcome, Session, Settings, Sound, Update};
 
 use crate::world::{Did, HOME, START, World, answered, asks, ended, on, record, said, session};
@@ -86,8 +86,14 @@ const TITLES: [&str; 6] = [
     "Title of ses_m answered in lighthouse",
     "Reminder in lighthouse",
 ];
-const SOUNDS: [Option<Sound>; 6] =
-    [Some(Sound::Question), Some(Sound::Failure), Some(Sound::Merge), Some(Sound::Finished), Some(Sound::Message), None];
+const SOUNDS: [Option<Sound>; 6] = [
+    Some(Sound::Question),
+    Some(Sound::Failure),
+    Some(Sound::Merge),
+    Some(Sound::Finished),
+    Some(Sound::Message),
+    None,
+];
 
 /// Each setting, with the window closed, in the background and in front: what comes, how, and once.
 #[test]
@@ -184,9 +190,11 @@ fn an_agent_that_stays_quiet_or_goes_on_is_not_told_of() {
     let mut world = World::new(everything());
     let now = world.now;
     let before = answered("msg_2", "An older answer");
-    let quiet = vec![before.clone(), said("msg_3", "👍"), answered("msg_4", "")];
-    world.run_ends(ended("ses_a", now, Outcome::Succeeded), quiet);
-    assert_eq!(world.shown(), [] as [&str; 0], "it said nothing");
+    for (later, text) in (0..).zip(["", "(quiet)", " (quiet)\n"]) {
+        let quiet = vec![before.clone(), said("msg_3", "👍"), answered("msg_4", text)];
+        world.run_ends(ended("ses_a", now + later, Outcome::Succeeded), quiet);
+        assert_eq!(world.shown(), [] as [&str; 0], "it said nothing");
+    }
 
     let ends = |at| Update::Session(Box::new(ended("ses_a", at, Outcome::Succeeded)));
     world.agents(vec![ends(world.now)]);

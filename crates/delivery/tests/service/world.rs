@@ -146,7 +146,8 @@ impl World {
 
     /// The harness connects and tells of these sessions.
     pub fn arrive(&mut self, sessions: Vec<Session>) {
-        let project = Project { id: "p".into(), name: "lighthouse".into(), directory: HOME.into(), ..Project::default() };
+        let project =
+            Project { id: "p".into(), name: "lighthouse".into(), directory: HOME.into(), ..Project::default() };
         let mut updates = vec![Update::Connected, Update::Projects(vec![project])];
         updates.extend(sessions.into_iter().map(|session| Update::Session(Box::new(session))));
         updates.push(Update::AllSessions);
@@ -240,10 +241,7 @@ impl World {
     /// `session` ended a run, and its messages are read if that is asked for.
     pub fn run_ends(&mut self, session: Session, messages: Vec<Message>) {
         let id = session.id.clone();
-        self.agents(vec![
-            Update::Works { session: id.clone(), works: false },
-            Update::Session(Box::new(session)),
-        ]);
+        self.agents(vec![Update::Works { session: id.clone(), works: false }, Update::Session(Box::new(session))]);
         self.pass(2000);
         self.messages(&id, messages);
     }

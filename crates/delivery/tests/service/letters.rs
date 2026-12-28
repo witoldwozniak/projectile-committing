@@ -44,9 +44,27 @@ fn each_thing_that_is_done_with_a_message_reaches_the_right_agent() {
     let post = Post { to: Address::Session("ses_b".into()), text: "Hi".into() };
     let agent = Author::Agent("ses_a".into());
     let all = [
-        (Author::User, Content::Reaction(Reaction { on: on("ses_a", "msg_2"), emoji: "👍".into() }), "ses_a", true, "👍 to your message msg_2, which says:\n> It is lit."),
-        (Author::User, Content::Reply(Reply { on: on("ses_a", "msg_2"), message: "msg_3".into() }), "ses_a", false, "msg_3 answers your message msg_2, which says:\n> It is lit."),
-        (Author::User, edit(Some("Light both")), "ses_a", true, "the user's message msg_1, which says:\n> Light the lamp\nIt should have said:\n> Light both"),
+        (
+            Author::User,
+            Content::Reaction(Reaction { on: on("ses_a", "msg_2"), emoji: "👍".into() }),
+            "ses_a",
+            true,
+            "👍 to your message msg_2, which says:\n> It is lit.",
+        ),
+        (
+            Author::User,
+            Content::Reply(Reply { on: on("ses_a", "msg_2"), message: "msg_3".into() }),
+            "ses_a",
+            false,
+            "msg_3 answers your message msg_2, which says:\n> It is lit.",
+        ),
+        (
+            Author::User,
+            edit(Some("Light both")),
+            "ses_a",
+            true,
+            "the user's message msg_1, which says:\n> Light the lamp\nIt should have said:\n> Light both",
+        ),
         (Author::User, edit(None), "ses_a", false, "deleted the user's message msg_1, which says:\n> Light the lamp"),
         (Author::User, Content::Forward(forward), "ses_b", true, "> It is lit."),
         (agent, Content::Post(post), "ses_b", true, "The agent \"Title of ses_a\" (ses_a) writes to you:\n> Hi"),
@@ -77,7 +95,11 @@ fn a_message_that_is_far_back_is_looked_for_and_the_letter_goes_without_it_in_th
     world.record(reaction(1, "ses_a", "👍"));
     world.done();
     let page = |messages, older| Update::Older { session: "ses_a".into(), messages, older };
-    world.agents(vec![Update::Messages { session: "ses_a".into(), messages: vec![answered("msg_9", "Late")], older: true }]);
+    world.agents(vec![Update::Messages {
+        session: "ses_a".into(),
+        messages: vec![answered("msg_9", "Late")],
+        older: true,
+    }]);
     assert!(matches!(&world.sent()[..], [(_, Command::Older { .. })]));
     world.agents(vec![page(vec![said("msg_1", "Early")], true)]);
     let sent = world.sent();
@@ -229,7 +251,11 @@ fn everything_arrives_once_however_often_the_program_is_killed() {
                 2 => world.pass(30_000),
                 3 | 4 if records.len() < 12 => {
                     let revision = records.len() as u64 + 1;
-                    records.push(reaction(revision, ["ses_x", "ses_y"][usize::try_from(random.below(2)).unwrap()], "👍"));
+                    records.push(reaction(
+                        revision,
+                        ["ses_x", "ses_y"][usize::try_from(random.below(2)).unwrap()],
+                        "👍",
+                    ));
                     world.record(records.last().unwrap().clone());
                 }
                 5 => world.agents(vec![Update::Offline("gone".into())]),

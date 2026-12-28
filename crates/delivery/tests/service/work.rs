@@ -110,8 +110,7 @@ fn nothing_that_can_wait_is_looked_for_while_the_screen_is_locked_or_power_is_sa
         let of = |wanted: Command| all.iter().filter(|command| **command == wanted).count();
         (of(Command::Limits) > 0, of(Command::Versions) > 0)
     };
-    for (rests, wakes) in
-        [(News::Locked(true), News::Locked(false)), (News::SavesPower(true), News::SavesPower(false))]
+    for (rests, wakes) in [(News::Locked(true), News::Locked(false)), (News::SavesPower(true), News::SavesPower(false))]
     {
         let mut world = World::new(Settings::default());
         world.window(1, false, &[]);

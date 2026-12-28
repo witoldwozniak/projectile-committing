@@ -1177,7 +1177,7 @@ fn last_answer(messages: &[Message]) -> Option<(String, String)> {
         Message::Reply(reply) => Some((reply.id.clone(), reply.text())),
         _ => None,
     })
-    .find(|(_, text)| !text.trim().is_empty())
+    .find(|(_, text)| !["", letters::QUIET].contains(&text.trim()))
 }
 
 fn failure(message: &Message) -> Option<String> {

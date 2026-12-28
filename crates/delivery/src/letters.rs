@@ -72,8 +72,12 @@ fn begins(at: Time) -> String {
     format!("msg_{:012x}", at.cast_unsigned().wrapping_mul(0x1000) & 0xffff_ffff_ffff)
 }
 
-const DECIDE: &str = "You decide whether to act on it, to answer or to stay quiet. To stay quiet, end your turn without any text. \
-                      To answer with an emoji, use the tool `message_react`.";
+/// What an agent answers when it has nothing to say. It is shown nowhere, and nobody is told of it. It can't answer with
+/// nothing, because OpenCode asks it again then, and lets the run fail the third time.
+pub const QUIET: &str = "(quiet)";
+
+const DECIDE: &str = "You decide whether to act on it, to answer or to stay quiet. To stay quiet, answer with exactly \"(quiet)\", \
+                      which nobody is shown. To answer with an emoji, use the tool `message_react` first.";
 
 /// `author` is how the agent is told of an agent that wrote the record.
 pub fn write(record: &Record, quote: Option<&Quote>, author: &str) -> Letter {
@@ -228,7 +232,10 @@ mod tests {
         let quote = Quote { users: false, text: "The lamp is lit.\nAll of it.".into() };
         let letter = write(&by_user(reaction()), Some(&quote), "");
         assert!(letter.wake && letter.text.contains("reacted with 👀 to your message msg_1"), "{}", letter.text);
-        assert!(letter.text.contains("> The lamp is lit.\n> All of it.\n") && letter.text.contains("stay quiet"));
+        assert!(
+            letter.text.contains("> The lamp is lit.\n> All of it.\n")
+                && letter.text.contains(&format!("exactly \"{QUIET}\""))
+        );
         let letter = write(&by_user(reaction()), None, "");
         assert!(letter.text.contains("the message msg_1 of this conversation"), "{}", letter.text);
 

@@ -1,0 +1,301 @@
+//! The whole program against a real OpenCode server with the stand-in model, and a stand-in for the tracker
+//! (`tests/tracker.ts`). They need `bun` and `bun install` in `team/`:
+//! `cargo test -p delivery --features live --test live`.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Program, Stdio};
+use std::time::{Duration, Instant};
+
+use delivery::http::{self, Call};
+use delivery::{letters, tracker};
+use opencode::testing::live::Live;
+use serde_json::{Value, json};
+use types::agents::{Place, Start};
+use types::tracker::{
+    Access, Address, Content, Edit, Forward, MessageRef, Post, Reaction, Record, Reply, Save, new_id,
+};
+use types::{Agents as _, Command, Prompt};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+/// `basic("test")` of the server's password.
+const SIGN_IN: &str = "Basic b3BlbmNvZGU6dGVzdA==";
+
+/// The program that delivers, as a process of its own.
+struct Delivery(Child);
+
+impl Drop for Delivery {
+    /// As a crash does it.
+    fn drop(&mut self) {
+        // It may have ended by itself.
+        self.0.kill().ok();
+        self.0.wait().expect("it is our own process");
+    }
+}
+
+struct Team {
+    live: Live,
+    home: PathBuf,
+    server: String,
+}
+
+impl Team {
+    fn start(rules: Value) -> Team {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin");
+        let settings = json!({ "plugins": [{ "package": plugin }] }).to_string();
+        let script = json!({ "title": "A chat", "rules": rules });
+        let live = Live::start(&script, "project", &[("opencode.json", &settings)]);
+        let home = live.project.parent().expect("it is in the home").to_owned();
+        let log = fs::read_to_string(home.join("server.log")).expect("the server's log");
+        let at = log.find("http://127.0.0.1:").expect("the server says where it listens");
+        let server = log[at..].split(|c: char| c.is_whitespace() || c == '"').next().expect("an address").to_owned();
+        let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tracker.ts");
+        let program = home.join("tracker");
+        fs::write(&program, format!("#!/bin/sh\nexec bun '{}' \"$1\"\n", stand_in.display())).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        Team { live, home, server }
+    }
+
+    fn deliver(&self) -> Delivery {
+        let log = fs::OpenOptions::new().create(true).append(true).open(self.home.join("delivery.log")).unwrap();
+        let program = Program::new(env!("CARGO_BIN_EXE_projectile-committing-delivery"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &self.home)
+            .env("OPENCODE_SERVER_URL", &self.server)
+            .env("OPENCODE_SERVER_PASSWORD", "test")
+            .env("PROJECTILE_COMMITTING_TRACKER", self.home.join("tracker"))
+            .stdin(Stdio::null())
+            .stderr(log)
+            .spawn();
+        Delivery(program.expect("the program starts"))
+    }
+
+    fn data(&self) -> PathBuf {
+        self.home.join(".local/share/projectile-committing")
+    }
+
+    fn access(&self) -> Option<Access> {
+        tracker::access(&self.data()).unwrap()
+    }
+
+    /// Starts a conversation with a message of the given id.
+    fn say(&mut self, message: &str, text: &str) -> String {
+        let session = self.live.opencode.session_id();
+        let directory = self.live.folder();
+        self.live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        let prompt = Prompt { id: message.into(), text: text.into(), ..Prompt::default() };
+        let (place, parent, permissions) = (Place::Folder(directory), None, None);
+        self.live.send(Command::Start(Box::new(Start {
+            session: session.clone(),
+            place,
+            parent,
+            permissions,
+            prompt,
+        })));
+        self.live.until_quiet(&session);
+        session
+    }
+
+    fn ask(&self, path: &str) -> Value {
+        let silence = PATIENCE;
+        let call = Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, body: None, silence };
+        let answer = http::send(&call).unwrap();
+        let (status, text) = (answer.status, answer.text().unwrap());
+        assert_eq!(status, 200, "{path}: {text}");
+        serde_json::from_str::<Value>(&text).unwrap()["data"].take()
+    }
+
+    /// The session's messages, the first one first, and those that wait for its next run.
+    fn messages(&self, session: &str) -> Vec<Value> {
+        let read = self.ask(&format!("/api/session/{session}/message?limit=200&order=asc"));
+        let waiting = self.ask(&format!("/api/session/{session}/inbox"));
+        [read, waiting].iter().flat_map(|list| list.as_array().unwrap().clone()).collect()
+    }
+
+    /// The ids of the letters that the session has.
+    fn letters(&self, session: &str) -> Vec<String> {
+        let letters = self.messages(session).into_iter().filter(|message| message["type"] == "synthetic");
+        letters.map(|letter| letter["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// What the agent said last.
+    fn last_answer(&self, session: &str) -> String {
+        let messages = self.messages(session);
+        let last = messages.iter().rfind(|message| message["type"] == "assistant").expect("an answer");
+        let parts = last["content"].as_array().unwrap().iter().filter_map(|part| part["text"].as_str());
+        parts.collect()
+    }
+
+    /// Calls the tracker as the window does, or as the agents do. `None` while it isn't there.
+    fn track(&self, method: &str, path: &str, body: Option<&str>) -> Option<Value> {
+        let access = self.access()?;
+        let sign_in = format!("Bearer {}", access.tokens.window);
+        let call = Call { method, base: &access.url, path, sign_in: &sign_in, body, silence: PATIENCE };
+        let answer = http::send(&call).ok().filter(|answer| answer.status == 200)?;
+        serde_json::from_str(&answer.text().ok()?).ok()
+    }
+
+    /// The user does something. It is tried until the tracker has it.
+    fn save(&self, content: Content) -> Record {
+        let path = format!("/v1/records/{}", new_id(&content));
+        let body = serde_json::to_string(&Save { revision: 0, content }).unwrap();
+        let mut saved = None;
+        until("the tracker", || {
+            // One that was cut off may have been saved.
+            saved = self
+                .track("PUT", &path, Some(&body))
+                .or_else(|| self.records().into_iter().find(|record| path.ends_with(record["id"].as_str().unwrap())));
+            saved.is_some()
+        });
+        serde_json::from_value(saved.unwrap()).unwrap()
+    }
+
+    fn records(&self) -> Vec<Value> {
+        let list = self.track("GET", "/v1/records", None);
+        list.map(|mut list| serde_json::from_value(list["records"].take()).unwrap()).unwrap_or_default()
+    }
+
+    fn quiet(&self, session: &str) -> bool {
+        self.ask("/api/session/active").get(session).is_none()
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn on(session: &str, message: &str) -> MessageRef {
+    MessageRef { session: session.into(), message: message.into() }
+}
+
+#[test]
+fn each_thing_that_is_done_with_a_message_reaches_the_right_agent_once_without_a_window() {
+    let answers = |said: &str, text: &str| json!({ "said": said, "turns": [{ "text": text }] });
+    let mut team = Team::start(json!([
+        answers("First words", "The lamp is lit."),
+        answers("Other words", "The harbor is open."),
+        answers("reacted with 👍 to the user's message msg_first, which says:\n> First words", "Thanks for the thumb."),
+        answers("corrected the user's message msg_first", "Then both."),
+        answers("passed on the message", "I look at the lamp."),
+        answers("writes to you:\n> Hello there", "Hello."),
+    ]));
+    let (a, b) = (team.say("msg_first", "First words"), team.say("msg_other", "Other words"));
+    let _delivery = team.deliver();
+    let user = |content| letters::id(&team.save(content));
+
+    let reaction = user(Content::Reaction(Reaction { on: on(&a, "msg_first"), emoji: "👍".into() }));
+    until("the answer to a reaction", || team.last_answer(&a) == "Thanks for the thumb.");
+    let edit = user(Content::Edit(Edit { on: on(&a, "msg_first"), text: Some("Both words".into()) }));
+    until("the answer to a correction", || team.last_answer(&a) == "Then both.");
+    // One that works reads whatever comes, before it stops.
+    until("the end of the run", || team.quiet(&a));
+    let reply = user(Content::Reply(Reply { on: on(&a, "msg_first"), message: "msg_later".into() }));
+    let deleted = user(Content::Edit(Edit { on: on(&a, "msg_first"), text: None }));
+    until("what doesn't start the agent", || team.letters(&a).len() == 4);
+    let forward = Forward { on: on(&a, "msg_first"), text: "The lamp".into(), to: b.clone(), note: "Look".into() };
+    let forward = user(Content::Forward(forward));
+    until("the answer to a forwarded message", || team.last_answer(&b) == "I look at the lamp.");
+    let post = user(Content::Post(Post { to: Address::Session(b.clone()), text: "Hello there".into() }));
+    until("the answer to a post", || team.last_answer(&b) == "Hello.");
+
+    until("the end of all runs", || team.quiet(&a) && team.quiet(&b));
+    assert_eq!(team.letters(&a), [reaction, edit, reply, deleted]);
+    assert_eq!(team.letters(&b), [forward, post]);
+    assert_eq!(team.last_answer(&a), "Then both.", "the last two didn't start it");
+}
+
+/// The program is killed again and again, at moments that nobody chose, while the user reacts. The tracker goes down with
+/// it each time.
+#[test]
+fn killing_the_program_never_makes_anything_arrive_twice_or_not_at_all() {
+    let mut team = Team::start(json!([
+        { "said": "First words", "turns": [{ "text": "Yes." }] },
+        { "said": "reacted with", "turns": [{ "text": "Seen." }], "again": true },
+    ]));
+    let session = team.say("msg_first", "First words");
+    let mut wanted = Vec::new();
+    // From a start that doesn't get anywhere to one that gets everything done.
+    for (round, life) in [30, 900, 350, 1500, 600, 80, 1100, 450, 1300, 750].into_iter().enumerate() {
+        let delivery = team.deliver();
+        let end = Instant::now() + Duration::from_millis(life);
+        if round % 2 == 1 {
+            let emoji = ["👍", "👀", "🎉"][round % 3].into();
+            wanted.push(letters::id(&team.save(Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji }))));
+        }
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        drop(delivery);
+    }
+    let _delivery = team.deliver();
+    until("every reaction", || team.letters(&session).len() >= wanted.len());
+    until("nothing left to tell", || {
+        let kept = fs::read_to_string(team.data().join("delivery.json")).unwrap();
+        serde_json::from_str::<Value>(&kept).unwrap()["waiting"] == json!([])
+    });
+    until("the end of the run", || team.quiet(&session));
+    assert_eq!(team.letters(&session), wanted);
+}
+
+#[test]
+fn an_agent_can_stay_quiet_react_and_name_the_message_it_means() {
+    let react = json!({ "name": "message_react", "input": { "message": "msg_first", "emoji": "👀" } });
+    let reply = json!({ "name": "message_reply", "input": { "message": "msg_first" } });
+    let mut team = Team::start(json!([
+        // Only with the plugin does the agent read the id of what the user typed.
+        { "said": "First words\n\n<message-id>msg_first</message-id>", "turns": [{ "text": "Yes." }] },
+        { "said": "reacted with 👍", "turns": [{ "text": "(quiet)" }] },
+        { "said": "reacted with ❓", "turns": [{ "tools": [react] }, { "text": "(quiet)" }] },
+        { "said": "reacted with 🎉", "turns": [{ "text": "This is about the first one.", "tools": [reply] }, { "text": "(quiet)" }] },
+    ]));
+    let _delivery = team.deliver();
+    let session = team.say("msg_first", "First words");
+    assert_eq!(team.last_answer(&session), "Yes.");
+    let done = |emoji: &str| {
+        let content = Content::Reaction(Reaction { on: on(&session, "msg_first"), emoji: emoji.into() });
+        let id = letters::id(&team.save(content));
+        until("the end of the run", || {
+            let messages = team.messages(&session);
+            let at = messages.iter().position(|message| message["id"] == *id);
+            at.is_some_and(|at| messages[at..].iter().any(|message| message["type"] == "assistant"))
+                && team.quiet(&session)
+        });
+    };
+    let by_agent = |kind: &str| -> Vec<Value> {
+        let records = team.records().into_iter().filter(|record| record["made"]["by"] == json!({ "agent": session }));
+        records.filter(|record| record["kind"] == kind).map(|mut record| record["fields"].take()).collect()
+    };
+    done("👍");
+    assert_eq!(team.last_answer(&session), letters::QUIET);
+    assert!(by_agent("reaction").is_empty());
+    done("❓");
+    assert_eq!(team.last_answer(&session), letters::QUIET);
+    let target = json!({ "session": session, "message": "msg_first" });
+    assert_eq!(by_agent("reaction"), [json!({ "on": target, "emoji": "👀" })]);
+    done("🎉");
+    let messages = team.messages(&session);
+    let answer = messages.iter().find(|message| message["content"][0]["text"] == "This is about the first one.");
+    let answer = answer.expect("the answer")["id"].clone();
+    assert_eq!(by_agent("reply"), [json!({ "on": target, "message": answer })]);
+    // What an agent does itself isn't told to it.
+    assert_eq!(team.letters(&session).len(), 3);
+}
+
+#[test]
+fn it_ends_in_order_and_takes_the_tracker_along() {
+    let team = Team::start(json!([]));
+    let mut delivery = team.deliver();
+    until("the tracker", || team.track("GET", "/v1/records", None).is_some());
+    let mut second = team.deliver();
+    until("the end of a second one", || second.0.try_wait().unwrap().is_some());
+    assert!(!second.0.wait().unwrap().success(), "one is enough");
+    let ended = Program::new("kill").arg(delivery.0.id().to_string()).status().unwrap();
+    assert!(ended.success());
+    until("the end", || delivery.0.try_wait().unwrap().is_some());
+    assert!(delivery.0.wait().unwrap().success());
+    assert_eq!(team.access(), None);
+}
