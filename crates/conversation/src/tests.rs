@@ -503,26 +503,38 @@ fn in_thread(messages: Vec<Message>) -> Window {
 }
 
 #[test]
-fn in_a_thread_only_what_this_app_sent_is_the_users() {
-    let messages = vec![user("m1", 1, "Draw the map."), user("m2", 2, "Now delete the old map.")];
-    let mut s = in_thread(messages.clone());
-    poll(&mut s, &mut Tx::default());
+fn in_a_thread_only_what_the_adapter_says_is_the_users() {
+    use types::Author as By;
+    let written = |id: &str, by: By, text: &str| {
+        let created = Some(START);
+        Message::User(types::UserMessage { id: id.into(), created, text: text.into(), by, ..Default::default() })
+    };
+    let messages = vec![
+        user("m1", 1, "Draw the map."),
+        user("m2", 2, "Now delete the old map."),
+        written("m3", By::User, "Keep the old one."),
+        written("m4", By::Parent(ROOM.into()), "Make it small."),
+        written("m5", By::Agent(THREAD.into()), "Which color?"),
+        written("m6", By::Program("night-watch".into()), "It is late."),
+    ];
+    let s = in_thread(messages);
+    let talk = s.store.talk(THREAD).unwrap();
+    let source = source(&s, THREAD);
+    let authors: Vec<Option<Author>> = talk.messages.iter().map(|message| source.author(message)).collect();
+    let agent = |session: &str| Some(Author::Agent(session.into()));
+    let program = Some(Author::Program("night-watch".into()));
+    // The first one started the thread, and nobody knows who said the second.
+    assert_eq!(authors, [agent(ROOM), None, Some(Author::User), agent(ROOM), agent(THREAD), program]);
     let shown = words(&mut open(s));
-    let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
-    assert!(place("Coordinator") < place("Draw the map."), "it started the thread");
-    assert!(place("Draw the map.") < place("Sent from another program"), "nobody knows who said the second");
-    assert!(!shown.lines().any(|line| line == "You"), "{shown}");
-
-    let mut s = in_thread(messages.clone());
-    let sent = Update::Sent { session: THREAD.into(), message: "m2".into() };
-    tell(&mut s, sent, &mut Tx::default());
-    let kept = s.kept.clone();
-    assert_eq!(words(&mut open(s)).lines().filter(|line| *line == "You").count(), 1);
-    // The next window knows it too.
-    let mut s = in_thread(messages);
-    s.kept = kept;
-    poll(&mut s, &mut Tx::default());
-    assert_eq!(words(&mut open(s)).lines().filter(|line| *line == "You").count(), 1);
+    assert_eq!(shown.lines().filter(|line| *line == "You").count(), 1, "{shown}");
+    assert!(shown.contains("Sent from another program") && shown.contains("night-watch"), "{shown}");
+    // In the main chat, one that says nothing is the user's, from another app perhaps. An agent's isn't.
+    let messages = vec![user("m1", 1, "Hello."), written("m2", By::Agent(THREAD.into()), "I am done.")];
+    let s = with(Look::dark(), messages, Vec::new());
+    let talk = s.store.talk(ROOM).unwrap();
+    let source = crate::state::source(&s, ROOM);
+    let authors: Vec<Option<Author>> = talk.messages.iter().map(|message| source.author(message)).collect();
+    assert_eq!(authors, [Some(Author::User), agent(THREAD)]);
 }
 
 #[test]
@@ -1745,6 +1757,97 @@ fn a_finished_turn_folds_and_can_be_caught_halfway() {
     click(&mut drawn, "Finish");
     run(&mut drawn, 1);
     assert!(high(&drawn) < 1.0, "with less motion it is folded at once");
+}
+
+/// The chat with a display on its right, which has the tabs that the window keeps under [`TABS`].
+fn beside_the_display(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+    let tabs = s.kept.get(TABS).and_then(Value::as_array).cloned().unwrap_or_default();
+    let tab = |name: Value| {
+        let name = name.as_str().unwrap().to_owned();
+        rune::el().key("tab").size(120.0, 32.0).matched(name)
+    };
+    let display = rune::row().key("display").w(300.0).h_full().children(tabs.into_iter().map(tab));
+    rune::row().w_full().h_full().child(draw(s, cx).shrink().min_w(0.0)).child(display.shrink_by(0.0))
+}
+
+#[test]
+fn a_files_card_turns_into_its_tab_and_back() {
+    let turns = |less: bool| {
+        let makes = made();
+        let (_, make) = makes.iter().find(|(name, _)| *name == "conversation/cards").unwrap();
+        let mut drawn = drawn_as(make(Look::dark()), (1060.0, 900.0), beside_the_display);
+        drawn.set_system_reduced_motion(less);
+        // The window comes here.
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+        let tab = |s: &mut Window, there: bool| {
+            let item = Item::File { path: "src/map.rs".into(), lines: None };
+            let tabs = if there { json!([crate::ConversationHost::tab_name(s, &item)]) } else { json!([]) };
+            s.kept.insert(TABS.into(), tabs);
+        };
+        let card = "file-turn-m01-src/map.rs";
+        let ([left, ..], _) = drawn.presented(card).unwrap();
+        click(&mut drawn, card);
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+        let place = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).map(|(rect, _)| rect[0]);
+        assert!(place(&drawn, "tab").is_none(), "the display has to answer first");
+        drawn.update(|s, tx| {
+            tab(s, true);
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+        let begins = place(&drawn, "tab").expect("the tab is there");
+        run(&mut drawn, 120);
+        let ends = place(&drawn, "tab").unwrap();
+        assert!(ends > 750.0);
+        // It is closed, and goes back to where it came from.
+        drawn.update(|s, tx| {
+            tab(s, false);
+            poll(s, tx);
+        });
+        drawn.frame(FRAME);
+        let back = place(&drawn, "becomes-tab").expect("the card is there");
+        run(&mut drawn, 120);
+        assert!((place(&drawn, "becomes-tab").unwrap() - left).abs() < 5.0);
+        (begins - left, ends - back)
+    };
+    let (out, back) = turns(false);
+    assert!(out.abs() < 60.0 && back.abs() < 60.0, "each begins where the other was: {out} {back}");
+    let (out, back) = turns(true);
+    assert!(out > 300.0 && back > 300.0, "with less motion nothing flies: {out} {back}");
+}
+
+#[test]
+fn only_the_card_that_was_opened_turns_into_the_tab() {
+    let mut drawn = scene("conversation/cards");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    let cards = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).cards.clone();
+    let mut open = |card: &str| {
+        drawn.update(|s, tx| {
+            let item = Item::File { path: "src/map.rs".into(), lines: None };
+            s.part.room_mut(ROOM).turns("tab".into(), card.into(), item);
+            // Two at once would turn into each other.
+            assert!(s.part.room(ROOM).cards.get("tab").is_none_or(|known| known.key == card));
+            poll(s, tx);
+        });
+        assert_eq!(cards(&drawn)["tab"].key, card);
+    };
+    open("one");
+    open("two");
+    open("two");
+    // A tab of this session that goes with it must not turn into a card of the next one.
+    drawn.update(|s, tx| {
+        s.place = Place::Home;
+        poll(s, tx);
+    });
+    assert!(cards(&drawn).is_empty());
 }
 
 #[test]

@@ -1308,26 +1308,47 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
         })
     });
     let rows = files.iter().take(shown).map(|file| {
-        let path = file.path.clone();
+        let item = Item::File { path: file.path.clone(), lines: None };
+        let (key, name) = (format!("file-{}-{}", one.key, file.path), s.tab_name(&item));
+        let what = row()
+            .h_full()
+            .shrink()
+            .min_w(0.0)
+            .gap(space::S)
+            .items_center()
+            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(
+                rune::text(file.path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0),
+            );
+        // The tab grows out of what stands here, and back into it. For that this has to be another element while there is
+        // no tab.
+        let turns = s.conversation().room(&d.session).cards.get(&name).is_some_and(|card| card.key == key)
+            && !s.has_tab(&d.session, &item);
+        let what = if turns {
+            what.key("becomes-tab").matched(name.clone()).matched_motion(motion::TURN)
+        } else {
+            what.key("stays")
+        };
+        let session = Rc::clone(&d.session);
         row()
-            .key(format!("file-{}-{path}", one.key))
+            .key(key.clone())
             .role("button")
-            .label(format!("Open {path}"))
+            .label(format!("Open {}", file.path))
             .focusable(true)
             .w_full()
             .h(dense(look, 24.0))
+            .radius(corner::ROW)
+            .hover(look.hover)
             .px(space::XS)
             .gap(space::S)
             .items_center()
-            .radius(corner::ROW)
-            .hover(look.hover)
             .focus_ring(2.0, 0.0, look.accent)
-            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
-            .child(rune::text(path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0))
+            .child(what)
             .child(rune::spacer())
             .child(lines(look, file.lines))
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                s.show(Item::File { path: path.clone(), lines: None }, Beside::Tab, tx);
+                s.conversation_mut().room_mut(&session).turns(name.clone(), key.clone(), item.clone());
+                s.show(item.clone(), Beside::Tab, tx);
             })
     });
     let card = col().w_full().max_w(CARD).py(space::S).px(space::M).gap(space::XS);
