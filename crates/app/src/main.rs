@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
     };
     spec.with_state(app)
-        .on_focus(|s, focused, _| s.focused = focused)
+        .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_quit(|s, _| s.quit())
         .run();

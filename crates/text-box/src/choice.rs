@@ -21,6 +21,22 @@ pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     }
 }
 
+/// `pick` in words. Empty when nothing was picked.
+pub(crate) fn words<H: TextBoxHost>(s: &H, session: &str, pick: &Picked) -> String {
+    let catalog = commands::catalog(s, session);
+    let agent = pick.agent.as_ref().map(|id| {
+        let known = catalog.and_then(|catalog| catalog.agents.iter().find(|agent| agent.id == *id));
+        known.map_or_else(|| id.clone(), |agent| agent.name.clone())
+    });
+    let model = pick.model.as_ref().map(|choice| {
+        let known = catalog.and_then(|catalog| catalog.model(choice));
+        let name = known.map_or(&choice.id, |model| &model.name);
+        choice.effort.iter().fold(name.clone(), |name, effort| format!("{name} ({effort})"))
+    });
+    let mode = pick.permissions.map(|mode| mode_name(mode).to_owned());
+    agent.into_iter().chain(model).chain(mode).collect::<Vec<_>>().join(", ")
+}
+
 /// What has to go out with the next message. A new conversation starts with what the user set for the project or the app,
 /// and what neither names is left to the harness.
 pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
