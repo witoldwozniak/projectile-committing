@@ -1,0 +1,39 @@
+{
+  "about": "Someone changed the record since, so it stays, and comes as it is.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/records/issue_1?revision=2",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "conflict",
+      "message": "issue_1 was changed since.",
+      "record": {
+        "id": "issue_1",
+        "revision": 17,
+        "made": {
+          "by": "user",
+          "at": 1798468546000
+        },
+        "changed": {
+          "by": "user",
+          "at": 1798468580000
+        },
+        "kind": "issue",
+        "fields": {
+          "project": "project_1",
+          "title": "Light the second room",
+          "description": "It has no lamp yet.",
+          "size": "small",
+          "priority": "high",
+          "status": "done",
+          "position": 1.5
+        }
+      }
+    }
+  }
+}

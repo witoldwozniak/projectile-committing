@@ -1,0 +1,186 @@
+/// The tools of agents: MCP over HTTP. Each request stands alone, so a restart of the tracker breaks no agent.
+namespace tracker
+
+/// Where a call carries the session of the agent that makes it.
+priv const SESSION_META: str = "ai.opencode/sessionID"
+
+priv const HANDSHAKE: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tracker","version":"0"}}}"#
+
+/// The most records that an agent gets at once. More would fill its context.
+priv const MOST: u64 = 100
+
+priv fn list_schema() -> str {
+    """
+    {"type":"object","properties":{
+    "kind":{"type":"string","description":"Only records of this kind"},
+    "project":{"type":"string","description":"Only the issues, tasks, events, duels and reports of the project with this id"},
+    "session":{"type":"string","description":"Only what is on messages of this session"},
+    "message":{"type":"string","description":"With session: only what is on this message"},
+    "limit":{"type":"integer","minimum":1,"maximum":$MOST,"description":"At most so many records, $MOST if you don't say"},
+    "skip":{"type":"integer","minimum":0,"description":"How many records to leave out at the start, to get the next ones"}}}
+    """
+}
+
+priv const SAVE_SCHEMA: str = """
+    {"type":"object","required":["kind","fields"],"properties":{
+    "kind":{"type":"string","description":"What the record is"},
+    "fields":{"type":"object","description":"All fields of the record, also those that stay as they are"},
+    "id":{"type":"string","description":"Only to change a record: its id"},
+    "revision":{"type":"integer","description":"Only to change a record: the revision that you read"}}}
+    """
+
+priv const REMOVE_SCHEMA: str = """
+    {"type":"object","required":["id","revision"],"properties":{
+    "id":{"type":"string","description":"The id of the record"},
+    "revision":{"type":"integer","description":"The revision of it that you read"}}}
+    """
+
+priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    [
+        mcp.Tool.new(
+            "list",
+            "Lists what the work tracker keeps: projects, issues, tasks, events, duels, reports, and what is on messages. Narrow it down to what you need. You get at most $MOST records at once. If there are more, the answer has their total and what to skip for the next ones.",
+            mcp.Schema.parse(list_schema())?,
+        ),
+        mcp.Tool.new(
+            "save",
+            "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts, winner and against hold the ids of records. You can change issues and tasks of everybody, and of the rest only what you made yourself. You can suggest a rule, and only the user can switch it on. Projects are made by the user, and so is the choice in a duel. The kinds and their fields:\n${explained()}",
+            mcp.Schema.parse(SAVE_SCHEMA)?,
+        ),
+        mcp.Tool.new("remove", "Removes a record that you made from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),
+    ]
+}
+
+/// Answers one message of an MCP client. `None`: it was a notification, which gets no answer.
+pub fn answer_tools(body: [u8]) -> Option<str>
+    needs { Store, std.sys.Clock, std.sys.Random } fails { mcp.Error }
+{
+    let config = mcp.Session.Config.new("projectile-committing-tracker", "0.1.0")
+    let session = mcp.Session.new(move config, mcp.Catalog.new(tools: tools()?)?)?
+    // With the older protocols, the package expects a handshake at the start of a connection. Here every request is one.
+    if !needs_no_handshake(body) {
+        let _ = session.feed(HANDSHAKE)
+        let _ = session.take_outbound()
+    }
+    if session.feed(body) is .Some(event) {
+        if event is .CallTool(call) {
+            let result = match caller(body) {
+                .Some(agent) => call_tool(call, agent)
+                .None => mcp.Tool.Result.error(
+                    if call.name == "save" { "This call doesn't say which agent makes it, so nothing was saved." }
+                    else { "This call doesn't say which agent makes it, so nothing was done." },
+                )
+            }
+            let _ = session.reply_tool(call.id, move result)
+        }
+    }
+    let answers = session.take_outbound()
+    if answers.len() == 0 { return .None }
+    .Some(answers[0].bytes.to_str() ?? "")
+}
+
+/// Whether it is a handshake itself, or from a client of the newer protocol, which has none.
+priv fn needs_no_handshake(body: [u8]) -> bool {
+    let message = std.json.Value.parse_bytes(body) ?? return false
+    if text_in(message, "method") is .Some(method) && (method == "initialize" || method == "server/discover") { return true }
+    let .Some(params) = message.get_view("params") else { return false }
+    let .Some(meta) = params.get_view("_meta") else { return false }
+    meta.get_view("io.modelcontextprotocol/protocolVersion") is .Some(_)
+}
+
+/// The session of the agent that calls, which the harness puts into `_meta`.
+priv fn caller(body: [u8]) -> Option<str> {
+    let message = std.json.Value.parse_bytes(body) ?? return .None
+    let .Some(params) = message.get_view("params") else { return .None }
+    let .Some(meta) = params.get_view("_meta") else { return .None }
+    let session = text_in(meta, SESSION_META)
+    if session is .Some(id) && id.is_empty() { .None } else { session }
+}
+
+priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { Store, std.sys.Clock, std.sys.Random } {
+    let agent: Author = .Agent { session: session.clone() }
+    try {
+        let arguments = std.json.Value.parse(call.arguments_raw)?
+        let text = match call.name {
+            "list" => list_tool(arguments)?
+            "save" => save_tool(arguments, agent)?
+            "remove" => {
+                let .Some(id) = text_in(arguments, "id") else { fail Problem.Invalid { message: "Name the id of the record." } }
+                let .Some(revision) = revision_in(arguments)? else {
+                    fail Problem.Invalid { message: "Name the revision of the record that you read." }
+                }
+                remove(id, revision, agent)?
+                "$id is removed."
+            }
+            _ => fail Problem.Unknown { message: "There is no tool ${call.name}." }
+        }
+        mcp.Tool.Result.text(text)
+    } catch {
+        std.json.Bad { .. } => mcp.Tool.Result.error("The arguments aren't JSON.")
+        Problem.Conflict { message, record } => mcp.Tool.Result.error(
+            if record is .Some(now) { "$message Nothing was changed. This is how it is now: ${now.as_json()}" }
+            else { "$message Nothing was changed." },
+        )
+        problem => mcp.Tool.Result.error(problem.words())
+    }
+}
+
+priv fn list_tool(arguments: std.json.Value) -> str needs { Store } fails { Problem } {
+    let question = Question {}
+    let (limit, skip): (u64, u64) = (MOST, 0)
+    if arguments is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            let .Some(value) = arguments.get_view(name) else { continue }
+            if value.is_null() { continue }
+            if name == "limit" || name == "skip" {
+                let .Some(number) = value.as_u64() else { fail Problem.Invalid { message: "\"$name\" has to be a whole number." } }
+                if name == "skip" { skip = number } else { limit = number }
+                continue
+            }
+            let .Some(text) = value.as_str() else { fail Problem.Invalid { message: "\"$name\" has to be a text." } }
+            question.set(name, text)?
+        }
+    }
+    if limit == 0 || limit > MOST { fail Problem.Invalid { message: "\"limit\" is a number from 1 to $MOST." } }
+    let all = list(question)?
+    let total = all.records.len()
+    if skip == 0 && total <= limit { return all.as_json() }
+    let start = std.num.min(skip, total)
+    let end = start + std.num.min(limit, total - start)
+    let out = std.bytes.Bytes.new()
+    push_head(all, mut out)
+    out.push_str("\"total\":$total,")
+    if end < total { out.push_str("\"next\":{\"skip\":$end},") }
+    out.push_str("\"records\":[")
+    for i in start..end {
+        if i > start { out.push_byte(',') }
+        push_record(all.records[i], mut out)
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
+}
+
+priv fn save_tool(arguments: std.json.Value, agent: Author) -> str
+    needs { Store, std.sys.Clock, std.sys.Random } fails { Problem }
+{
+    let .Some(kind) = text_in(arguments, "kind") else { fail Problem.Invalid { message: "Name the kind of the record." } }
+    let .Some(fields) = arguments.get_view("fields") else { fail Problem.Invalid { message: "Name the fields of the record." } }
+    let id = text_in(arguments, "id")
+    let revision = revision_in(arguments)?
+    let record = match (id, revision) {
+        (.None, .None) => save(new_id(kind)?, kind, fields, 0, agent)?
+        (.Some(id), .Some(revision)) => save(id, kind, fields, revision, agent)?
+        _ => fail Problem.Invalid { message: "To change a record, name both its id and the revision that you read." }
+    }
+    record.as_json()
+}
+
+priv fn revision_in(value: std.json.Value) -> Option<u64> fails { Problem } {
+    let .Some(revision) = value.get_view("revision") else { return .None }
+    if revision.is_null() { return .None }
+    let .Some(number) = revision.as_u64() else {
+        fail Problem.Invalid { message: "A revision is a whole number, and 0 for a new record." }
+    }
+    .Some(number)
+}
