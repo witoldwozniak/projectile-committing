@@ -60,7 +60,7 @@ struct Hears {
     told: std::sync::mpsc::Receiver<folder::Told>,
     wanted: std::sync::Arc<folder::Wanted>,
     /// Those that came while no more could wait: at most two, one on its way and one that the thread had read.
-    held: Vec<Box<Pointed>>,
+    held: Vec<Pointed>,
 }
 
 /// A recording that waits for the user to decide.
@@ -151,8 +151,8 @@ fn hear<H: PointingHost>(s: &mut H) -> bool {
         match told {
             folder::Told::Problem(why) => s.say(why),
             folder::Told::Pointed(pointed) => match arrived.iter_mut().find(|one| one.id == pointed.id) {
-                Some(before) => **before = *pointed,
-                None => arrived.push(pointed),
+                Some(before) => *before = *pointed,
+                None => arrived.push(*pointed),
             },
         }
     }
@@ -162,7 +162,7 @@ fn hear<H: PointingHost>(s: &mut H) -> bool {
         let known = state.offers.iter().any(|offer| offer.pointed.id == pointed.id);
         if known || state.offers.len() < MOST {
             any = true;
-            take_in(s, *pointed);
+            take_in(s, pointed);
         } else {
             // It was on its way when the last place was taken.
             held.push(pointed);
