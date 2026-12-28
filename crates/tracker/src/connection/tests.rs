@@ -7,6 +7,8 @@ use types::tracker::Tokens;
 
 use super::*;
 
+const PROOF: &str = "proof-0123456789abcdef";
+
 fn tokens() -> Tokens {
     Tokens { window: "w".into(), agents: "a".into(), delivery: "d".into() }
 }
@@ -28,7 +30,7 @@ fn proving(proves: Proves, answers: Vec<Option<String>>) -> (tempfile::Folder, t
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let folder = tempfile::Folder::new();
-    let access = Access { url: format!("http://127.0.0.1:{port}"), tokens: tokens(), proof: "p".into() };
+    let access = Access { url: format!("http://127.0.0.1:{port}"), tokens: tokens(), proof: PROOF.into() };
     std::fs::write(folder.access(), serde_json::to_string(&access).unwrap()).unwrap();
     let asked = thread::spawn(move || {
         let mut calls = Vec::new();
@@ -43,9 +45,9 @@ fn proving(proves: Proves, answers: Vec<Option<String>>) -> (tempfile::Folder, t
             assert!(!first.to_lowercase().contains("authorization"), "{first}");
             let challenge = first.split("challenge=").nth(1).unwrap().split(' ').next().unwrap();
             let (key, port, format) = match proves {
-                Proves::Well(format) => ("p", port, format),
+                Proves::Well(format) => (PROOF, port, format),
                 Proves::Badly => ("another", port, FORMAT),
-                Proves::ForAnother => ("p", port ^ 1, FORMAT),
+                Proves::ForAnother => (PROOF, port ^ 1, FORMAT),
             };
             let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
             let proof = ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes());
@@ -226,7 +228,7 @@ fn asked_of(answer: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> (
         assert!(caller.read(&mut asked).unwrap() > 0);
         answer(&mut caller);
     });
-    let (start, access) = (Instant::now(), Access { url, tokens: tokens(), proof: "p".into() });
+    let (start, access) = (Instant::now(), Access { url, tokens: tokens(), proof: PROOF.into() });
     (http::open(&access).err().expect("nobody proved anything"), start.elapsed())
 }
 
@@ -263,6 +265,34 @@ fn a_stranger_cannot_take_for_ever() {
     });
     assert!(matches!(broken, Broken::Nobody(_)), "{broken:?}");
     assert!(took > Duration::from_secs(4) && took < Duration::from_secs(7), "{took:?}");
+}
+
+#[test]
+fn a_proof_that_anybody_could_work_out_is_not_asked_for() {
+    for proof in ["", "0123456789abcdef01234"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let refused = http::open(&Access { url, tokens: tokens(), proof: proof.into() }).err().unwrap();
+        assert!(refused.to_string().contains("too short"), "{refused}");
+        assert!(listener.accept().is_err(), "nobody called");
+    }
+}
+
+#[test]
+fn nothing_but_one_call_can_be_put_into_a_call() {
+    let bad = ["", "a b", "a\r\nx-forged: 1", "a\n", "a\0", "a\u{7f}", "ä"];
+    let calls =
+        bad.iter().flat_map(|bad| [("w", "GET", *bad), ("w", *bad, "/v1/records"), (*bad, "GET", "/v1/records")]);
+    for (token, method, path) in calls {
+        // It would fail if a second call came.
+        let (folder, asked) = proving(Proves::Well(FORMAT), vec![None]);
+        let access = read(&folder.access()).unwrap();
+        let (line, _) = http::open(&access).unwrap();
+        let refused = line.call(token, method, path, "").err();
+        assert!(matches!(refused, Some(Broken::Nobody(_))), "{token:?} {method:?} {path:?}");
+        asked.join().unwrap();
+    }
 }
 
 #[test]
