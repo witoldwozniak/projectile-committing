@@ -262,4 +262,21 @@ mod tests {
         assert_eq!(next.kept("text-box"), Some(&"a draft".into()));
         assert_eq!(next.kept(projects::PART), Some(&"an order".into()));
     }
+
+    #[test]
+    fn a_conversation_that_is_not_on_the_list_is_asked_for() {
+        let told = || vec![Update::Connected, Update::Waits(Waits::Known), Update::AllSessions];
+        let (mut app, asked) = hears(told(), Memory::default());
+        let mut tx = Tx::default();
+        app.follow_address("#session/ses_old");
+        app.poll(0.0, &mut tx);
+        app.poll(1.0, &mut tx);
+        let looked_up = |command: &&Command| matches!(command, Command::LookUp { session } if session == "ses_old");
+        assert_eq!(asked.borrow().iter().filter(looked_up).count(), 1, "{:?}", asked.borrow());
+
+        let (mut app, _) = hears([told(), vec![Update::Gone("ses_old".into())]].concat(), Memory::default());
+        app.follow_address("#session/ses_old");
+        app.poll(0.0, &mut tx);
+        assert_eq!(app.problem.as_deref(), Some("This conversation isn't there any more."));
+    }
 }

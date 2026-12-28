@@ -271,6 +271,10 @@ impl App {
                 self.heard.arrange(&[]);
             }
             Update::Session(_) if self.listed => self.heard.arrange(&[]),
+            Update::Gone(session) if self.awaits(session) => {
+                self.ahead = None;
+                self.say("This conversation isn't there any more.".into());
+            }
             Update::Gone(session) if self.open.as_ref() == Some(session) => {
                 self.open = None;
                 self.beside = false;
@@ -285,6 +289,15 @@ impl App {
         if let Some(open) = self.open.clone() {
             self.ask_for(&open);
         }
+    }
+
+    /// Whether the app wants to go to `session` and waits for the harness to tell of it.
+    fn awaits(&self, session: &str) -> bool {
+        self.ahead.as_ref().is_some_and(|(place, _)| match place {
+            Place::Session(wanted) => wanted == session,
+            Place::Message(message) => message.session == session,
+            _ => false,
+        })
     }
 
     /// Asks the harness for the messages of `session`, once. It has to know the session, or nothing would come.
@@ -312,6 +325,18 @@ impl App {
             Place::Request(request) => self.store().request(request).is_some(),
             _ => true,
         };
+        let session = match &place {
+            Place::Session(session) => Some(session),
+            Place::Message(message) => Some(&message.session),
+            _ => None,
+        };
+        // The harness doesn't have a new conversation yet, and would say that it is gone.
+        if let Some(draft) = session.filter(|_| !here).and_then(|session| self.text_box.draft(session)) {
+            let (session, directory) = (draft.session.clone(), draft.directory.clone());
+            self.ahead = None;
+            self.bring(session, directory, tx);
+            return true;
+        }
         if here {
             self.ahead = None;
             self.go(place, tx);
@@ -320,6 +345,10 @@ impl App {
         if self.unreachable().is_some() || !self.listed || self.heard.waits != Waits::Known {
             self.ahead = Some((place, None));
             return false;
+        }
+        if let Some(session) = session.filter(|_| since.is_none()) {
+            // One that is old or archived isn't on the harness's list.
+            self.send(Command::LookUp { session: session.clone() });
         }
         let since = since.unwrap_or(self.clock);
         if self.clock - since < AHEAD {
@@ -412,7 +441,8 @@ impl App {
                 let directory = info.directory.clone();
                 self.bring(session.to_owned(), directory, tx);
             }
-            None => self.say("This conversation isn't there any more.".into()),
+            // It is opened once the harness has told of it.
+            None => self.ahead = Some((Place::Session(session.to_owned()), None)),
         }
     }
 
@@ -553,7 +583,10 @@ impl Host for App {
     }
     fn send(&mut self, command: Command) -> Ticket {
         // Without a connection the adapter knows less than what is on screen, and would answer for things it never saw.
-        let reads = matches!(command, Command::Open { .. } | Command::Close { .. } | Command::Catalog { .. });
+        let reads = matches!(
+            command,
+            Command::Open { .. } | Command::LookUp { .. } | Command::Close { .. } | Command::Catalog { .. }
+        );
         let ticket = if let Some(why) = never(&command) {
             self.refuse(command, Refusal::NotSupported(why.into()))
         } else if self.before.is_some() && !reads {
@@ -596,6 +629,9 @@ impl Host for App {
             }
             Place::New(home) => self.open_new(home, tx),
             Place::Session(session) => self.open_session(&session, tx),
+            Place::Message(message) if self.store().session(&message.session).is_none() => {
+                self.ahead = Some((Place::Message(message), None));
+            }
             Place::Message(message) => {
                 self.open_session(&message.session, tx);
                 conversation::seek(self, &message);
@@ -691,8 +727,12 @@ impl projects::ProjectsHost for App {
         self.read_parts();
         self.parts.get(projects::PART).cloned()
     }
-    fn write_here(&mut self, _: &mut Tx) {
-        // The keyboard comes up when the user touches the text box, and not by itself.
+    fn commands(&self, _: &str) -> Vec<projects::Offered> {
+        // They are for the palette, which opens with a key. On the phone they are behind the "/" of the text box.
+        Vec::new()
+    }
+    fn run_command(&mut self, _: &str, _: &str, _: &mut Tx) {
+        unreachable!("none is offered");
     }
 }
 

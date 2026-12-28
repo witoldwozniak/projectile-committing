@@ -22,6 +22,12 @@ pub(crate) struct Halts {
     /// Whether what was cut off goes on by itself. `None` until the window said so: then it waits.
     pub go_on: Option<bool>,
     pub details: HashMap<String, Details>,
+    /// The number of the look that brought the details of each session.
+    looks: HashMap<String, u64>,
+    /// What was to go on later until the person stopped it, by the id of its message.
+    stopped: HashSet<String>,
+    /// When the person stopped sessions whose details weren't known yet.
+    stopped_blind: HashMap<String, Time>,
     /// The limits that stopped a session, or that OpenCode tries again and again.
     used_up: HashMap<String, types::UsedUp>,
     /// Through whom each session reached its model the last time. The session itself names nobody when that is the one of
@@ -75,7 +81,29 @@ impl Opencode {
         now().max(info.busy.get().unwrap_or(0) + 1)
     }
 
-    pub(super) fn learn_details(&mut self, session: &str, details: Details) {
+    /// `look` is the number of the look that brought `details`. Several are on their way at once, and an older one that
+    /// arrives late is dropped.
+    pub(super) fn learn_details(&mut self, session: &str, mut details: Details, look: u64) {
+        let last = self.halts.looks.entry(session.to_owned()).or_default();
+        if look < *last {
+            return;
+        }
+        *last = look;
+        if let Some(note) = &mut details.note
+            && let Some(later) = &note.later
+        {
+            // It was read before the person's word reached the server.
+            let known = self.halts.stopped.contains(&later.id);
+            let blind = self.halts.stopped_blind.remove(session).is_some_and(|at| note.made <= at);
+            if known || blind {
+                self.halts.stopped.insert(later.id.clone());
+                note.later = None;
+            }
+            if blind {
+                let note = Some(note.clone());
+                self.call(None, What::Keep { session: session.to_owned(), note, stop: false });
+            }
+        }
         if self.halts.details.get(session) != Some(&details) {
             self.halts.details.insert(session.to_owned(), details);
             self.tell_session(session);
@@ -125,11 +153,11 @@ impl Opencode {
     }
 
     /// The server's newest sessions, asked for when [`Sessions::now`] was `asked`.
-    pub(super) fn learn_all(&mut self, rows: &[Value], asked: u64) {
+    pub(super) fn learn_all(&mut self, rows: &[Value], asked: u64, look: u64) {
         for row in rows {
             let info = theirs::parse_session(row);
             let id = info.id.to_string();
-            self.halts.details.insert(id.clone(), Details::of(row));
+            self.learn_details(&id, Details::of(row), look);
             let recent = info.idle.get().is_some_and(|idle| idle > now() - LIMITS_LAST);
             if info.outcome == theirs::SessionOutcome::Failed && recent && !self.halts.used_up.contains_key(&id) {
                 self.call(None, What::Failure { session: id.clone() });
@@ -276,6 +304,7 @@ impl Opencode {
         let Some(Halted { why, .. }) = halted else {
             return self.refuse(ticket, no("Only work that was cut off or that used up a limit can go on later."));
         };
+        self.halts.stopped_blind.remove(&session);
         let later = Some(Later { at, id: client::message_id(), model });
         let (restart, limit) = match why {
             Halt::Restart => (true, None),
@@ -301,10 +330,18 @@ impl Opencode {
 
     /// The person stopped `session`, so it doesn't go on by itself either.
     pub(super) fn forget_later(&mut self, session: &str) {
-        let note = self.sessions.get(session).and_then(|info| self.note(info));
-        if let Some(note) = note.filter(|note| note.later.is_some()).cloned() {
-            let note = Some(Note { later: None, ..note });
+        let Some(details) = self.halts.details.get_mut(session) else {
+            self.halts.stopped_blind.insert(session.to_owned(), now());
+            return;
+        };
+        // At once: its time can come while the server is being told.
+        if let Some(note) = &mut details.note
+            && let Some(later) = note.later.take()
+        {
+            self.halts.stopped.insert(later.id);
+            let note = Some(note.clone());
             self.call(None, What::Keep { session: session.to_owned(), note, stop: false });
+            self.tell_session(session);
         }
     }
 

@@ -201,6 +201,7 @@ impl Store {
             }
             // These answer whoever asked, and are nothing to keep.
             Update::AllSessions
+            | Update::Ended { .. }
             | Update::Problem(_)
             | Update::Done(_)
             | Update::Refused { .. }

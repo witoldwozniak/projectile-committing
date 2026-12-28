@@ -9,6 +9,7 @@ publish.workspace = true
 approvals.workspace = true
 conversation.workspace = true
 display.workspace = true
+editors.workspace = true
 host.workspace = true
 look.workspace = true
 projects.workspace = true
