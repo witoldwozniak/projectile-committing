@@ -214,10 +214,14 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
             .children(asks::start(s, record, task));
-        match task.session.clone().filter(|id| s.store().session(id).is_some()) {
+        let row = match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => row,
-        }
+        };
+        // All of it: the user agrees to this by starting the task.
+        let gives = asks::gives(s, record, task).filter(|_| !asks::starting(s, record));
+        let gives = gives.map(|words| bits::note(look, words).color(look.text).wrap().px(space::S).pb(space::S));
+        col().key(format!("of-{}", record.id)).w_full().child(row).children(gives)
     });
     let more = (left > 0).then(|| bits::group(look, format!("and {left} more")));
     Some(card(look).padding(space::XS).children(rows).children(more))

@@ -733,6 +733,22 @@ fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
 }
 
 #[test]
+fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_agents() {
+    let folder = crate::kept::tests::nowhere();
+    let mut app = app();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
+    while app.projects.delivery.problems.is_empty() {
+        wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
+        app.poll(0.0, &mut Tx::default());
+    }
+    let said = |all: Vec<String>| {
+        all.iter().filter(|one| one.contains("reaches the agents") && one.contains("isn't running")).count()
+    };
+    assert_eq!((said(app.trouble()), said(app.chat_trouble())), (1, 1), "{:?}", app.trouble());
+}
+
+#[test]
 fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     use delivery::notices::{Choice, Kind, Notice, Opens};
     use delivery::windows::{News, Said, Starter, Told, Windows as _, listen as program};
@@ -745,7 +761,11 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     exists(&mut app);
     knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
     let (woke, wakes) = std::sync::mpsc::channel();
-    app.projects.delivery.connect(folder.clone(), std::sync::Arc::new(move || _ = woke.send(())));
+    app.projects.delivery.connect(
+        folder.clone(),
+        Duration::from_secs(60),
+        std::sync::Arc::new(move || _ = woke.send(())),
+    );
     // Until it said something that fits, or it takes too long.
     let said = |app: &mut App, wanted: Said| {
         app.poll(0.0, &mut Tx::default());
@@ -853,8 +873,9 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let homes = [("a", TaskState::Next), ("b", TaskState::Done)];
-    arrive(&mut app, vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2)]);
+    let homes = [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser)];
+    let known = ["a", "b", "c"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
+    arrive(&mut app, known.to_vec());
     let records = homes.into_iter().flat_map(|(name, state)| {
         let (project, directory) = (format!("project_{name}"), format!("/{name}"));
         let is = Project { name: name.into(), directory: directory.clone(), state: ProjectState::Active };
@@ -869,7 +890,7 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     told.borrow_mut().news.push(Update::All(records.collect()));
     // There is no server here, so the answer is that it couldn't be read.
     let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/a").is_none() {
+    while app.store.catalog("/a").is_none() || app.store.catalog("/c").is_none() {
         assert!(Instant::now() < until, "nobody read it");
         app.poll(0.0, &mut Tx::default());
         std::thread::sleep(Duration::from_millis(10));

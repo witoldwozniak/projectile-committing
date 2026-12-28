@@ -1499,7 +1499,6 @@ fn a_task_is_started_with_one_click() {
     let tracker::Content::Task(before) = task.content.clone() else { panic!("it is a task") };
     assert_eq!(before.state, tracker::TaskState::Next);
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
-    assert!(drawn.find("start-task_next_0").is_none(), "that one waits for the user");
     click(&mut drawn, "start-task_next_2");
     let working = tracker::Task { state: tracker::TaskState::Working, session: None, ..*before };
     let content = tracker::Content::Task(Box::new(working.clone()));
@@ -1555,6 +1554,43 @@ fn a_task_that_nobody_would_start_stays_as_it_is() {
     for shortcuts in [vec![], vec![skill]] {
         assert!(refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("isn't there"));
     }
+}
+
+/// An agent may have written that the task gives more than agents may give. Starting it again is the user's word for it, so
+/// they have to read it first.
+#[test]
+fn a_task_is_started_again_only_beside_what_it_gives() {
+    let key = "start-task_next_0";
+    let with = |session: Option<&str>, events: Vec<tracker::Record>| {
+        let mut stage = crate::scenes::work(Look::dark());
+        let mut task = stage.store.records.get("task_next_0").unwrap().clone();
+        let tracker::Content::Task(content) = &mut task.content else { panic!("it is a task") };
+        content.session = session.map(str::to_owned);
+        let few = sample::night()
+            .into_iter()
+            .filter(|record| record.id != "task_next_0" && !matches!(record.content, tracker::Content::Event(_)));
+        stage.hear_tracker(tracker::Update::All(few.chain([task]).chain(events).collect()));
+        drawn_in(stage, (1300.0, 3000.0))
+    };
+    assert!(with(None, vec![]).find(key).is_none(), "nothing says what it gives");
+    let other = sample::gives("task_next_2", 0, "Something else.");
+    assert!(with(None, vec![other]).find(key).is_none(), "that is about another task");
+    let both =
+        || vec![sample::gives("task_next_0", 0, "It gave little."), sample::gives("task_next_0", 1, "It gives all.")];
+    assert!(with(Some("ses_first_room"), both()).find(key).is_none(), "its Worker waits, and is answered in the chat");
+    let mut drawn = with(None, both());
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let (all, little) = (said.matches("It gives all.").count(), said.matches("It gave little.").count());
+    assert_eq!((all, little), (1, 0), "only the newest counts: {said}");
+    click(&mut drawn, key);
+    let [Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. })] = &drawn.state.done[..]
+    else {
+        panic!("{:?}", drawn.state.done)
+    };
+    assert_eq!((id.as_str(), task.state), ("task_next_0", tracker::TaskState::Working));
+    settle(&mut drawn);
+    assert!(drawn.find(key).is_none() && !words(&mut drawn).contains("It gives all."));
 }
 
 /// Nobody could keep a report of a project that the tracker doesn't know.

@@ -14,7 +14,7 @@ use text_box::commands::{self, Own, What};
 use types::agents::When;
 use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
-mod delivery;
+pub mod delivery;
 mod icons;
 mod records;
 

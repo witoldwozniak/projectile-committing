@@ -264,10 +264,24 @@ pub(crate) fn question() -> Note {
     }
 }
 
+/// As the plugin for tasks words it.
+const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
+    changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
+    again if you want it like that.";
+
 /// Home with the tasks that can be started, and projects whose coordinator can be asked for a report.
 pub(crate) fn work(look: Look) -> Window {
     let mut stage = start(look);
     let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
+    let few = few.chain([sample::gives("task_next_0", 0, GIVES)]);
+    let few = few.map(|mut record| {
+        if let tracker::Content::Task(task) = &mut record.content
+            && record.id == "task_next_0"
+        {
+            task.session = None;
+        }
+        record
+    });
     stage.hear_tracker(tracker::Update::All(few.collect()));
     let command = types::Shortcut {
         id: format!("command:{UPDATE_NOW}"),

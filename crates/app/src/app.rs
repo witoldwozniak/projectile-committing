@@ -145,7 +145,7 @@ impl App {
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
         match delivery::files::data() {
-            Ok(folder) => self.projects.delivery.connect(folder, waker.clone()),
+            Ok(folder) => self.projects.delivery.connect(folder, projects::delivery::PATIENCE, waker.clone()),
             Err(problem) => self.say(problem),
         }
         self.attach(waker);

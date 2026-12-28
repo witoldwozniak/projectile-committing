@@ -1,10 +1,12 @@
 //! The window's connection to the program that delivers to agents (`crates/delivery`). It decides which notes come. The
 //! window tells it what the user looks at, shows the notes, and passes on what they choose.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use delivery::notices::{Kind, Notice, Opens};
 use delivery::windows::{Connection, Said, Told};
@@ -17,10 +19,15 @@ use crate::app::{App, Page};
 
 /// How long to wait before the next try, when that program isn't there.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long that program may say nothing, before the user hears of it. It starts beside the window, and says something as
+/// soon as a window is there.
+pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the connection's thread hears.
 enum Do {
     Say(Said),
+    /// The first word came through the connection with this number.
+    Heard(u64),
     /// The connection with this number ended.
     Over(u64),
     /// The window closed.
@@ -30,10 +37,12 @@ enum Do {
 /// What it tells the window.
 #[derive(Debug, PartialEq)]
 enum News {
-    /// It is there, for the first time or again.
+    /// It said something, for the first time or again.
     There,
     Told(Told),
     Gone,
+    /// Nothing was heard of it for a while, and why.
+    Away(String),
     /// This answer to a note didn't get through.
     NotSaid(String),
 }
@@ -45,18 +54,18 @@ pub struct Link {
     said: Option<(bool, Vec<String>)>,
     /// It told what it had found before this window came. What it tells of versions after that is new.
     told_versions: bool,
-    /// What is wrong with that program, in its own words.
+    /// What is wrong with that program, in its own words, or that nothing is heard of it.
     pub problems: Vec<String>,
 }
 
 impl Link {
     /// Connects to the program on the data in `folder`, and again whenever it comes back. All of that is on a thread of its
-    /// own: a program that hangs must not hold up the window.
-    pub fn connect(&mut self, folder: PathBuf, waker: Waker) {
+    /// own: a program that hangs must not hold up the window. After `patience` without a word from it, the user hears why.
+    pub fn connect(&mut self, folder: PathBuf, patience: Duration, waker: Waker) {
         let (tell, news) = channel();
         let (sender, orders) = channel();
         let over = sender.clone();
-        std::thread::spawn(move || keep_connected(&folder, &orders, &over, &tell, &waker));
+        std::thread::spawn(move || keep_connected(&folder, patience, &orders, &over, &tell, &waker));
         self.ends = Some((sender, news));
     }
 
@@ -76,7 +85,23 @@ impl Drop for Link {
     }
 }
 
-fn keep_connected(folder: &Path, orders: &Receiver<Do>, over: &Sender<Do>, tell: &Sender<News>, waker: &Waker) {
+/// Why nothing is heard of the program.
+fn why_not(problem: &std::io::Error) -> String {
+    match problem.kind() {
+        // A crash leaves the socket behind.
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => "isn't running".into(),
+        _ => format!("can't be reached: {problem}"),
+    }
+}
+
+fn keep_connected(
+    folder: &Path,
+    patience: Duration,
+    orders: &Receiver<Do>,
+    over: &Sender<Do>,
+    tell: &Sender<News>,
+    waker: &Waker,
+) {
     // The window is gone when nobody listens.
     let news = |what| {
         let heard = tell.send(what).is_ok();
@@ -84,30 +109,38 @@ fn keep_connected(folder: &Path, orders: &Receiver<Do>, over: &Sender<Do>, tell:
         heard
     };
     let mut window: Option<Said> = None;
+    // Since when nothing is heard of it, until the user knows.
+    let mut silent = Some(Instant::now());
     for number in 0.. {
         let (over, tell, wakes) = (over.clone(), tell.clone(), waker.clone());
+        let spoke = Cell::new(false);
         let connection = Connection::open(folder, move |told| {
             match told {
-                Some(told) => _ = tell.send(News::Told(told)),
+                Some(told) => {
+                    if !spoke.replace(true) {
+                        tell.send(News::There).ok();
+                        over.send(Do::Heard(number)).ok();
+                    }
+                    tell.send(News::Told(told)).ok();
+                }
                 None => _ = over.send(Do::Over(number)),
             }
             wakes();
         });
         let there = connection.is_ok();
+        let why = connection.as_ref().err().map_or_else(|| "doesn't answer".into(), why_not);
         let mut connection = connection.ok();
-        if there && !news(News::There) {
-            return;
-        }
         if let (Some(connection), Some(window)) = (&mut connection, &window) {
             // When this fails, the end of the connection is heard too.
             connection.say(window).ok();
         }
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         loop {
-            let order = if there {
-                orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                orders.recv_timeout(AGAIN.saturating_sub(start.elapsed()))
+            let tries = (!there).then(|| AGAIN.saturating_sub(start.elapsed()));
+            let tells = silent.map(|since| patience.saturating_sub(since.elapsed()));
+            let order = match tries.into_iter().chain(tells).min() {
+                Some(wait) => orders.recv_timeout(wait),
+                None => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match order {
                 Ok(Do::Say(said)) => {
@@ -122,17 +155,29 @@ fn keep_connected(folder: &Path, orders: &Receiver<Do>, over: &Sender<Do>, tell:
                         _ => {}
                     }
                 }
+                Ok(Do::Heard(from)) if from == number => silent = None,
                 Ok(Do::Over(ended)) if ended == number && there => {
                     if !news(News::Gone) {
                         return;
                     }
+                    silent = Some(Instant::now());
                     // Not at once: a program that ends each connection would keep both busy.
                     std::thread::sleep(AGAIN / 4);
                     break;
                 }
-                Ok(Do::Over(_)) => {}
+                Ok(Do::Over(_) | Do::Heard(_)) => {}
                 Ok(Do::End) => return,
-                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    if silent.is_some_and(|since| since.elapsed() >= patience) {
+                        silent = None;
+                        if !news(News::Away(why.clone())) {
+                            return;
+                        }
+                    }
+                    if !there && start.elapsed() >= AGAIN {
+                        break;
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
@@ -175,6 +220,7 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     match news {
         News::There => {
             s.projects.delivery.told_versions = false;
+            s.projects.delivery.problems.clear();
             projects::delivers(s, true);
         }
         News::Gone => {
@@ -183,6 +229,11 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
             s.projects.delivery.problems.clear();
             // It asks its questions again when it is back. Until then nobody would hear the answer.
             projects::questions_gone(s);
+        }
+        News::Away(why) => {
+            let words =
+                "Nothing that you do with messages, such as a reaction or a reply, reaches the agents at the moment";
+            s.projects.delivery.problems = vec![format!("{words}, because the program that delivers it {why}.")];
         }
         News::NotSaid(key) => {
             projects::not_passed_on(s, &key);
@@ -233,7 +284,7 @@ fn note(notice: Notice) -> Note {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::os::unix::net::UnixListener;
 
     use delivery::windows::{self, Listener, Starter, Windows as _};
 
@@ -257,7 +308,7 @@ mod tests {
         let folder = crate::kept::tests::nowhere();
         std::fs::create_dir_all(&folder).unwrap();
         let mut link = Link::default();
-        link.connect(folder.clone(), std::sync::Arc::new(|| {}));
+        link.connect(folder.clone(), LONG * 6, std::sync::Arc::new(|| {}));
         let chose = || Said::Chose { key: "a".into(), choice: "stop".into() };
         link.say(chose());
         assert_eq!(next(&link), News::NotSaid("a".into()), "nobody is there");
@@ -266,18 +317,57 @@ mod tests {
         link.say(looks("ses_2"));
         // It comes later, and hears only the last.
         let (mut listener, heard) = program(&folder);
-        assert_eq!(next(&link), News::There);
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Came(1)));
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Said(1, looks("ses_2"))));
         link.say(chose());
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Said(1, chose())));
         listener.tell(1, &Told::Rests(true));
+        assert_eq!(next(&link), News::There, "it said something");
         assert_eq!(next(&link), News::Told(Told::Rests(true)));
         // The window closes.
         let start = Instant::now();
         drop(link);
         assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Left(1)));
         assert!(start.elapsed() < LONG);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Not running, left behind by a crash, and hanging: each is said once, and is over with the first word.
+    #[test]
+    fn a_program_that_says_nothing_is_missed() {
+        let folder = crate::kept::tests::nowhere();
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join(windows::SOCKET);
+        let connected = || {
+            let mut link = Link::default();
+            link.connect(folder.clone(), Duration::from_millis(50), std::sync::Arc::new(|| {}));
+            link
+        };
+        let away = |why: &str| News::Away(why.into());
+        assert_eq!(next(&connected()), away("isn't running"));
+        drop(UnixListener::bind(&socket).unwrap());
+        assert_eq!(next(&connected()), away("isn't running"));
+        std::fs::remove_file(&socket).unwrap();
+        let hangs = UnixListener::bind(&socket).unwrap();
+        let link = connected();
+        assert_eq!(next(&link), away("doesn't answer"));
+        drop(hangs);
+        assert_eq!(next(&link), News::Gone);
+        assert_eq!(next(&link), away("isn't running"));
+        let (mut listener, heard) = program(&folder);
+        assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Came(1)));
+        listener.tell(1, &Told::Rests(false));
+        assert_eq!(next(&link), News::There, "and nothing was said twice");
+        assert_eq!(next(&link), News::Told(Told::Rests(false)));
+        // Who spoke once may be silent.
+        let patience = Duration::from_secs(1);
+        let mut other = Link::default();
+        other.connect(folder.clone(), patience, std::sync::Arc::new(|| {}));
+        assert_eq!(heard.recv_timeout(LONG), Ok(windows::News::Came(2)));
+        listener.tell(2, &Told::Rests(false));
+        assert_eq!([next(&other), next(&other)], [News::There, News::Told(Told::Rests(false))]);
+        let more = other.ends.as_ref().unwrap().1.recv_timeout(patience * 2);
+        assert!(more.is_err(), "{more:?}");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

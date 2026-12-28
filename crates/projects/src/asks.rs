@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use look::{Look, space};
 use rune::{El, Tx, row};
-use types::tracker::{Change, Content, Record, Task, TaskState, Update as Tracked};
+use types::tracker::{Change, Content, Happened, Record, Task, TaskState, Update as Tracked};
 use types::{ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
@@ -165,8 +165,15 @@ pub fn starting<H: ProjectsHost>(s: &H, record: &Record) -> bool {
 /// The folders of the projects with a task that can be started. The window reads their catalogs, because only they tell
 /// whether anybody would start it.
 pub fn have_tasks_to_start<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
-    let next = |record: &&Record| matches!(&record.content, Content::Task(task) if task.state == TaskState::Next);
-    s.store().records.iter().filter(next).filter_map(|record| home_of(s, record)).map(str::to_owned).collect()
+    let waits = |record: &&Record| match &record.content {
+        Content::Task(task) => match task.state {
+            TaskState::Next => true,
+            TaskState::NeedsUser => task.session.is_none(),
+            _ => false,
+        },
+        _ => false,
+    };
+    s.store().records.iter().filter(waits).filter_map(|record| home_of(s, record)).map(str::to_owned).collect()
 }
 
 /// Why nobody would start the task `record`. It would then stand there as one that is worked on, for good.
@@ -185,9 +192,26 @@ fn cannot_start<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     }
 }
 
+/// What the task `record` gives its agent, when the user has to read that before it starts: they started it, and an agent
+/// may have written that it gives more than agents may give. Starting it again is the user's word.
+pub fn gives<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<&'a str> {
+    if task.state != TaskState::NeedsUser || task.session.is_some() {
+        return None;
+    }
+    let asked = s.store().records.iter().filter_map(|other| match &other.content {
+        Content::Event(event) if event.what == Happened::Asked && event.task.as_ref() == Some(&record.id) => {
+            Some(event)
+        }
+        _ => None,
+    });
+    // They come in the order they were made.
+    asked.last().and_then(|event| event.why.as_deref())
+}
+
 /// The button that starts the task `record`, when it can be started.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El> {
-    if task.state != TaskState::Next || starting(s, record) {
+    let can = task.state == TaskState::Next || gives(s, record, task).is_some();
+    if !can || starting(s, record) {
         return None;
     }
     let look = s.look();
