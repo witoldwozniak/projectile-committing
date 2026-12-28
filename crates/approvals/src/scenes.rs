@@ -315,7 +315,7 @@ const LIMIT: &str = "used-up-claude-5 hours";
 
 fn used_up_each(look: Look) -> Window {
     let mut drawn = host::draw(used_up(look), (760.0, 600.0), draw);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &format!("for-{LIMIT}-ses_lamps"));
     host::click(&mut drawn, &format!("way-{LIMIT}-chatgpt/wide"));
     host::click(&mut drawn, &format!("for-{LIMIT}-ses_stairs"));

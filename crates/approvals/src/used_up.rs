@@ -268,7 +268,7 @@ fn threads(count: usize, one: &str, more: &str) -> String {
 }
 
 /// Sends what was chosen for each thread that the limit `id` stopped.
-fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &Tx) {
+fn go_on<H: ApprovalsHost>(s: &mut H, place: &str, id: &str, tx: &mut Tx) {
     if !meant(s, place, tx) {
         return;
     }

@@ -1,7 +1,7 @@
 use super::*;
 use host::Done;
 use look::size;
-use rune::{Key, Runtime};
+use rune::{Key, PresentedOutcome, Runtime};
 use serde_json::json;
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -9,15 +9,39 @@ const SIZE: (f32, f32) = (760.0, 700.0);
 
 /// In a window that has had the focus for long.
 fn in_front(mut stage: Window, size: (f32, f32), view: fn(&Window, &mut Cx<Window>) -> El) -> Runtime<Window> {
-    stage.part.front = Instant::now().checked_sub(TOO_SOON);
+    let now = stage.part.now();
+    stage.part.time = Some(now);
+    stage.part.front = now.checked_sub(TOO_SOON);
     let mut drawn = host::draw(stage, size, view);
     drawn.window_focus(true);
     drawn
 }
 
+/// The display shows the last frame.
+fn present(drawn: &mut Runtime<Window>) {
+    display(drawn, PresentedOutcome::Presented(None));
+}
+
+/// What became of the last frame. A window does this by itself, a runtime without one doesn't.
+fn display(drawn: &mut Runtime<Window>, outcome: PresentedOutcome) {
+    for frame in drawn.core_mut().take_after_presented() {
+        drawn.core_mut().answer_after_presented(frame, outcome);
+    }
+    drawn.frame(FRAME);
+}
+
+/// The window draws a frame and the display shows it.
+fn show(drawn: &mut Runtime<Window>) {
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    present(drawn);
+}
+
 /// On screen for long enough to be read.
 fn drawn(mut stage: Window) -> Runtime<Window> {
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let mut drawn = in_front(stage, SIZE, draw);
     // A text that doesn't fit is known after it was laid out.
     drawn.frame(FRAME);
@@ -42,14 +66,60 @@ fn first(stage: &Window) -> String {
 
 #[test]
 fn a_click_right_after_an_approval_appeared_is_ignored() {
-    let stage = approval(Look::dark());
-    let request = stage.store.requests()[0].id.clone();
-    let mut drawn = in_front(stage, (760.0, 280.0), draw);
-    host::click(&mut drawn, &format!("once-{request}"));
-    assert_eq!(drawn.state.done, []);
-    drawn.state.part.grow_old();
-    host::click(&mut drawn, &format!("once-{request}"));
-    assert_eq!(drawn.state.done, [Done::Sent(Command::Answer { request, answer: Answer::Once })]);
+    let mut drawn = in_front(quiet(Look::dark()), (760.0, 380.0), draw);
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.update(|s, tx| {
+        s.hear(Update::Asked(recordings::approval()));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    let once = "once-per_waits";
+    // However long the computer takes to show it, that isn't time to read it.
+    drawn.state.part.pass(TOO_SOON * 10);
+    host::click(&mut drawn, once);
+    assert_eq!(drawn.state.done, [], "it wasn't on the display yet");
+    present(&mut drawn);
+    host::click(&mut drawn, once);
+    drawn.state.part.pass(TOO_SOON - Duration::from_millis(1));
+    host::click(&mut drawn, once);
+    assert_eq!(drawn.state.done, [], "it was there for less than half a second");
+    drawn.state.part.pass(Duration::from_millis(1));
+    host::click(&mut drawn, once);
+    let answer = Command::Answer { request: "per_waits".into(), answer: Answer::Once };
+    assert_eq!(drawn.state.done, [Done::Sent(answer)]);
+}
+
+#[test]
+fn a_frame_that_never_came_on_the_display_starts_no_time() {
+    let mut drawn = in_front(approval(Look::dark()), SIZE, draw);
+    let key = format!("once-{}", first(&drawn.state));
+    drawn.update(|s, tx| {
+        s.part.unread();
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+    display(&mut drawn, PresentedOutcome::Discarded);
+    drawn.state.part.pass(TOO_SOON);
+    // This click asks for another frame.
+    host::click(&mut drawn, &key);
+    present(&mut drawn);
+    drawn.state.part.pass(TOO_SOON);
+    assert_eq!(answered(&drawn).len(), 0);
+    host::click(&mut drawn, &key);
+    assert_eq!(answered(&drawn).len(), 1);
+}
+
+#[test]
+fn a_frame_from_before_a_change_does_not_count_for_what_changed() {
+    let mut stage = approval(Look::dark());
+    let before = stage.part.turn;
+    stage.part.unread();
+    stage.part.shown(before);
+    assert_eq!(stage.part.places[LIGHTHOUSE_COORDINATOR].since, None);
+    let now = stage.part.turn;
+    stage.part.shown(now);
+    assert!(stage.part.places[LIGHTHOUSE_COORDINATOR].since.is_some());
 }
 
 #[test]
@@ -160,7 +230,7 @@ fn a_line_that_goes_on_is_the_same_command() {
         shell(approval, json!({"command": "ls \\\n  docs && pwd"}));
         approval.resources = vec!["ls docs".into(), "pwd".into()];
     });
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     assert!(!host::words(&mut drawn(stage)).contains("OpenCode will run"));
 }
 
@@ -227,7 +297,7 @@ fn a_card_that_changed_takes_no_answer_for_half_a_second_and_says_so() {
         space(&mut drawn, &always);
         assert_eq!(answered(&drawn), [], "by click or key: {says}");
         assert!(TOO_SOON >= Duration::from_millis(500));
-        drawn.state.part.grow_old();
+        drawn.state.part.shown_for(TOO_SOON);
         space(&mut drawn, &always);
         assert_eq!(answered(&drawn), [(request, Answer::Always)], "{says}");
     }
@@ -244,13 +314,14 @@ fn a_button_that_was_held_while_the_card_changed_answers_nothing() {
         drawn.frame(FRAME);
         tell_anew(&mut drawn, change);
         // Held until the waiting time is over.
-        std::thread::sleep(TOO_SOON + Duration::from_millis(50));
+        present(&mut drawn);
+        drawn.state.part.pass(TOO_SOON);
         let (x, y) = drawn.find(&once).unwrap();
         drawn.pointer_up(x, y);
         drawn.frame(FRAME);
         assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
         assert_eq!(answered(&drawn), []);
-        std::thread::sleep(TOO_SOON);
+        drawn.state.part.pass(TOO_SOON);
         host::click(&mut drawn, &once);
         assert_eq!(answered(&drawn), [(request, Answer::Once)], "a new click counts");
     }
@@ -282,7 +353,7 @@ fn a_press_that_was_let_go_beside_the_button_does_not_block_a_key() {
     drawn.pointer_up(5.0, 5.0);
     drawn.frame(FRAME);
     tell_anew(&mut drawn, context);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     space(&mut drawn, &format!("once-{request}"));
     assert_eq!(answered(&drawn).len(), 1);
 }
@@ -322,7 +393,7 @@ fn an_approval_that_changes_has_to_be_read_again() {
     drawn.frame(FRAME);
     click(&mut drawn);
     assert_eq!(answered(&drawn), [], "it just changed");
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &once);
     assert_eq!(answered(&drawn), [(whole.id, Answer::Once)]);
 }
@@ -397,7 +468,7 @@ fn a_command_that_does_not_fit_says_so_until_its_end() {
 #[test]
 fn a_long_name_of_a_tool_fits_a_narrow_column() {
     let mut stage = approval_as(Look::dark(), |approval| approval.action = "the_harbor_server_".repeat(6));
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let once = format!("once-{}", first(&stage));
     let mut drawn = in_front(stage, (320.0, 700.0), draw);
     assert!(host::words(&mut drawn).contains(&"the_harbor_server_".repeat(6)));
@@ -421,7 +492,7 @@ fn settle(drawn: &mut Runtime<Window>) {
         });
         drawn.frame(FRAME);
     }
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
 }
 
 fn in_window(stage: Window, size: (f32, f32)) -> Runtime<Window> {
@@ -550,9 +621,9 @@ fn the_next_request_in_a_low_window_scrolls_too() {
 #[test]
 fn a_request_is_answered_once_until_the_answer_fails() {
     let mut stage = approval(Look::dark());
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let request = first(&stage);
-    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &Tx::default());
+    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &mut Tx::default());
     let on_its_way = |sent| Update::Answering { request: request.clone(), sent };
     answer(&mut stage);
     answer(&mut stage);
@@ -586,7 +657,7 @@ fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
     assert_eq!(drawn.find("once-per_thread"), Some((x, y)), "it is in the same place");
     click(&mut drawn);
     assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)]);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     click(&mut drawn);
     assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
 }
@@ -600,7 +671,7 @@ fn a_thread_and_its_conversation_change_by_themselves() {
         crate::poll(stage, OnScreen { sessions, focused: false }, &mut Tx::default()).swapped
     };
     both(&mut stage);
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let request = first(&stage);
     stage.hear(Update::Answered(request));
     assert_eq!(both(&mut stage), [LIGHTHOUSE_COORDINATOR]);
@@ -626,14 +697,14 @@ fn nothing_can_be_pressed_that_the_window_did_not_name() {
 #[test]
 fn coming_back_to_a_session_starts_the_time_again() {
     let mut stage = approval(Look::dark());
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let session = std::mem::replace(&mut stage.place, Place::Home);
     poll(&mut stage, &mut Tx::default());
     assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
     stage.place = session;
     poll(&mut stage, &mut Tx::default());
     assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     poll(&mut stage, &mut Tx::default());
     assert!(stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
 }
@@ -723,13 +794,13 @@ fn a_click_that_brings_the_window_to_the_front_does_not_count() {
         let (key, _) = main_button(&drawn.state);
         drawn.window_focus(false);
         drawn.state.part.focus(false);
-        drawn.state.part.grow_old();
+        drawn.state.part.shown_for(TOO_SOON);
         focus_and_click(&mut drawn, &key);
         assert_eq!(drawn.state.done, []);
         drawn.state.part.focus(true);
         host::click(&mut drawn, &key);
         assert_eq!(drawn.state.done, [], "the second click of a double click comes too soon after it");
-        drawn.state.part.grow_old();
+        drawn.state.part.shown_for(TOO_SOON);
         host::click(&mut drawn, &key);
         assert!(!drawn.state.done.is_empty());
     }
@@ -742,7 +813,7 @@ fn the_first_click_counts_when_the_window_was_in_front_for_long() {
     drawn.window_focus(false);
     drawn.window_focus(true);
     drawn.state.part.focus(true);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     focus_and_click(&mut drawn, &key);
     assert_eq!(answered(&drawn).len(), 1);
 }
@@ -818,7 +889,7 @@ fn a_touch_beside_the_text_of_the_field_writes_in_it() {
 fn typing(words: &str) -> (Window, String) {
     let mut stage = question(Look::dark());
     let request = first(&stage);
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     stage.part.choice(&request, "q1").unwrap().write_for_test(words);
     (stage, request)
 }
@@ -839,7 +910,7 @@ fn given_back(stage: &Window) -> bool {
 }
 
 fn send(stage: &mut Window, request: &str) {
-    give(stage, LIGHTHOUSE_COORDINATOR, request, Answer::Answers(json!({"q1": ["A candle"]})), &Tx::default());
+    give(stage, LIGHTHOUSE_COORDINATOR, request, Answer::Answers(json!({"q1": ["A candle"]})), &mut Tx::default());
     stage.hear(Update::Answering { request: request.into(), sent: true });
 }
 
@@ -886,9 +957,9 @@ fn a_refused_answer_is_not_lost() {
 #[test]
 fn a_refusal_alone_makes_the_buttons_work_again() {
     let mut stage = approval(Look::dark());
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let request = first(&stage);
-    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &Tx::default());
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &mut Tx::default());
     told(&mut stage, Update::Answering { request: request.clone(), sent: true });
     let ticket = *stage.part.sent.keys().next().unwrap();
     told(&mut stage, Update::Refused { ticket, why: types::Refusal::Failed("no".into()) });
@@ -900,7 +971,7 @@ fn a_refusal_alone_makes_the_buttons_work_again() {
 #[test]
 fn whoever_does_not_answer_gets_nothing_back() {
     let (mut stage, request) = typing("A candle");
-    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Dismiss, &Tx::default());
+    give(&mut stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Dismiss, &mut Tx::default());
     told(&mut stage, Update::Answered(request));
     assert!(!given_back(&stage));
 }
@@ -958,7 +1029,7 @@ fn a_click_right_after_the_question_about_a_limit_appeared_is_ignored() {
     let mut drawn = in_front(used_up(Look::dark()), SIZE, draw);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     assert_eq!(went_on(&drawn), []);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     // One more thread changes what the button does.
     drawn.update(|s, tx| {
         let mut another = s.store.session("ses_maps").unwrap().clone();
@@ -969,7 +1040,7 @@ fn a_click_right_after_the_question_about_a_limit_appeared_is_ignored() {
     drawn.frame(FRAME);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     assert_eq!(went_on(&drawn), []);
-    drawn.state.part.grow_old();
+    drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     assert_eq!(went_on(&drawn).len(), 4);
 }
@@ -1026,7 +1097,7 @@ fn the_models_are_asked_for_once() {
 fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
     for less in [false, true] {
         let mut stage = quiet(Look::dark());
-        stage.part.grow_old();
+        stage.part.shown_for(TOO_SOON);
         let mut drawn = in_front(stage, (760.0, 300.0), draw_quiet);
         drawn.set_system_reduced_motion(less);
         drawn.frame(FRAME);
@@ -1039,7 +1110,7 @@ fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
             drawn.frame(FRAME);
             assert_eq!(drawn.find("once-per_waits"), Some(place), "nothing slides, with less motion: {less}");
         }
-        drawn.state.part.grow_old();
+        drawn.state.part.shown_for(TOO_SOON);
         host::click(&mut drawn, "once-per_waits");
         assert_eq!(answered(&drawn), [("per_waits".into(), Answer::Once)], "with less motion: {less}");
         let busy = (0..600).take_while(|_| drawn.frame(FRAME)).count();
@@ -1051,7 +1122,7 @@ fn a_card_appears_in_its_place_and_a_click_in_the_middle_works() {
 #[test]
 fn keys_that_were_meant_for_the_text_box_press_nothing() {
     let mut stage = approval(Look::dark());
-    stage.part.grow_old();
+    stage.part.shown_for(TOO_SOON);
     let request = first(&stage);
     let mut drawn = in_front(stage, SIZE, draw);
     drawn.update(|_, tx| tx.focus(format!("request-{request}"), false));

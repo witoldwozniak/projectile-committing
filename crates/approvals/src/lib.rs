@@ -12,7 +12,7 @@ use std::time::Duration;
 use host::{Host, Insert, Place, Scene};
 use look::{space, text};
 use question::Given;
-use rune::{El, KeyEvent, PressActivation, Tx, col, row};
+use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
 use types::{Answer, Ask, Automation, Command, Request, Ticket, Update, UsedUpBy, tracker};
 
@@ -25,7 +25,8 @@ mod used_up;
 
 pub use scenes::scenes;
 
-/// A click that begins this soon after an approval appeared or changed was meant for what stood there before.
+/// A click that begins this soon after an approval appeared on the display, or changed there, was meant for what stood there
+/// before.
 pub const TOO_SOON: Duration = Duration::from_millis(500);
 
 /// What stands in the text box's place, since when, and what was picked in it and not sent.
@@ -54,6 +55,12 @@ pub struct State {
     refused: HashSet<String>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
+    /// Counts what changed under the pointer. See [`Stands::turn`].
+    turn: u64,
+    /// The turn whose frame [`poll`] waits for.
+    awaited: Option<u64>,
+    /// Where the clock stands, in a test that moves it.
+    time: Option<Instant>,
 }
 
 /// What stands in the text box's place in a session on screen.
@@ -64,6 +71,10 @@ struct Stands {
     request: Option<Request>,
     /// [`types::Approval::fits`], found out once: it takes long for a long command, and a card is drawn often.
     fits: bool,
+    /// The [`State::turn`] in which it became what it is.
+    turn: u64,
+    /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
+    /// a slow computer, which must not shorten the time for reading.
     since: Option<Instant>,
     /// What to say when it changed while it stood there.
     changed: Option<&'static str>,
@@ -122,27 +133,51 @@ impl State {
     /// Whether what stands in `session` has been there long enough to be read before it was clicked. Never when
     /// [`poll`] wasn't told that `session` is on screen.
     pub fn settled_in(&self, session: &str) -> bool {
-        self.places.get(session).is_some_and(|stands| old(stands.since))
+        self.places.get(session).and_then(|stands| stands.since).is_some_and(|since| self.old(since))
     }
 
-    /// Nobody could read what stands there until now.
+    fn now(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
+    fn old(&self, since: Instant) -> bool {
+        self.now() >= since + TOO_SOON
+    }
+
+    /// Nobody has read what stands there, as far as is known.
     fn unread(&mut self) {
-        self.places.values_mut().for_each(|stands| stands.since = Some(Instant::now()));
+        self.turn += 1;
+        self.places.values_mut().for_each(|stands| (stands.turn, stands.since) = (self.turn, None));
+    }
+
+    /// The display shows what stands there since `turn`.
+    fn shown(&mut self, turn: u64) {
+        let now = self.now();
+        let seen = self.places.values_mut().filter(|stands| stands.turn <= turn && stands.since.is_none());
+        seen.for_each(|stands| stands.since = Some(now));
     }
 
     /// The window has the focus now, or lost it. What stands there may have changed since the person last looked.
     fn focus(&mut self, focused: bool) {
         if focused != self.front.is_some() {
-            self.front = focused.then(Instant::now);
+            self.front = focused.then(|| self.now());
             self.unread();
         }
     }
 
-    /// For tests: what stands there has been there for long.
-    pub fn grow_old(&mut self) {
-        let long_ago = Instant::now().checked_sub(TOO_SOON);
-        self.front = self.front.and(long_ago);
-        self.places.values_mut().for_each(|stands| stands.since = long_ago);
+    /// For tests: the clock stands still from now on, and what stands there has been on the display for `time`.
+    pub fn shown_for(&mut self, time: Duration) {
+        let now = self.now();
+        let since = Some(now.checked_sub(time).expect("the clock is older than that"));
+        self.time = Some(now);
+        self.front = self.front.and(since);
+        self.places.values_mut().for_each(|stands| stands.since = since);
+    }
+
+    /// For tests: moves the clock that [`Self::shown_for`] stopped.
+    #[cfg(test)]
+    fn pass(&mut self, time: Duration) {
+        self.time = Some(self.time.expect("the clock was stopped") + time);
     }
 
     fn choice(&mut self, request: &str, question: &str) -> Option<&mut question::Choice> {
@@ -152,10 +187,6 @@ impl State {
     fn goes_on(&self, session: &str) -> bool {
         self.going.values().any(|going| going == session)
     }
-}
-
-fn old(since: Option<Instant>) -> bool {
-    since.is_none_or(|since| since.elapsed() >= TOO_SOON)
 }
 
 /// The window, as this part sees it.
@@ -274,25 +305,48 @@ fn usable<H: ApprovalsHost>(s: &H, session: &str, request: &str) -> bool {
 }
 
 /// Whether a click in what waits in `session` was meant for it.
-fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
+fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     // It only brought the window to the front, and nobody could read the card before. Linux and browsers can't tell: there
     // the first click since then is "unknown", however long ago that was, so the time decides.
     let only_front = match tx.press_activation() {
         Some(PressActivation::Activating) => true,
-        Some(PressActivation::Unknown) => s.approvals().front.is_none_or(|since| !old(Some(since))),
+        Some(PressActivation::Unknown) => s.approvals().front.is_none_or(|since| !s.approvals().old(since)),
         Some(PressActivation::Ordinary) | None => false,
     };
     if only_front {
         s.approvals_mut().unread();
+        await_frame(s, tx);
         return false;
     }
     // The second click of a double click must not answer the request that just took the first one's place, and neither must
     // a button that was held down while the card changed.
     let began = s.approvals_mut().press.take();
     let state = s.approvals();
-    let since = state.places.get(session).and_then(|stands| stands.since);
-    let read = |(began, _): (Instant, bool)| since.is_none_or(|since| began >= since + TOO_SOON);
-    state.settled_in(session) && began.is_none_or(read)
+    let Some(since) = state.places.get(session).and_then(|stands| stands.since) else {
+        // The frame that shows it may have got lost, so another is asked for.
+        s.approvals_mut().awaited = None;
+        await_frame(s, tx);
+        return false;
+    };
+    state.old(since) && began.is_none_or(|(began, _)| began >= since + TOO_SOON)
+}
+
+/// Asks to be told when the display shows what is new. Returns whether it had to.
+fn await_frame<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let state = s.approvals_mut();
+    let turn = state.turn;
+    if state.awaited == Some(turn) || state.places.values().all(|stands| stands.since.is_some()) {
+        return false;
+    }
+    state.awaited = Some(turn);
+    tx.after_presented(move |s: &mut H, outcome, _| {
+        match outcome {
+            PresentedOutcome::Presented(_) => s.approvals_mut().shown(turn),
+            // The window went away. The focus, or a click, asks again: by itself this could go round in a covered window.
+            PresentedOutcome::Discarded => {}
+        }
+    });
+    true
 }
 
 /// What an approval would allow. The rest of it only explains that.
@@ -304,7 +358,7 @@ fn allows(request: &Request) -> Option<(&[String], &[String], Option<&Automation
 }
 
 /// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
-pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &Tx) {
+pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &mut Tx) {
     // Only what stood there can be answered, and not what it became since the last frame.
     let drawn = s.approvals().places.get(session).and_then(|stands| stands.request.as_ref());
     let same = drawn.is_some_and(|drawn| drawn.id == request && s.store().request(request) == Some(drawn));
@@ -413,7 +467,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
     let state = s.approvals_mut();
     state.press = state.press.filter(|(_, ended)| !ended);
     let (changed, swapped) = places(s, sessions);
-    let changed = rooms(s.approvals_mut()) | changed;
+    let changed = rooms(s.approvals_mut()) | changed | await_frame(s, tx);
     if changed {
         // So that a card that comes by itself fades in.
         tx.animated();
@@ -432,7 +486,8 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         (session, (face, request))
     };
     let now: HashMap<String, (Option<String>, Option<Request>)> = sessions.into_iter().map(face).collect();
-    let State { places, rooms, .. } = s.approvals_mut();
+    let State { places, rooms, turn, .. } = s.approvals_mut();
+    let next = *turn + 1;
     places.retain(|session, _| now.contains_key(session));
     rooms.retain(|session, _| now.contains_key(session));
     let (mut changed, mut swapped) = (false, Vec::new());
@@ -460,14 +515,15 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
             Ask::Approval(approval) => approval.fits(),
             Ask::Questions(_) => true,
         });
-        places.insert(session, Stands { face, request, fits, since: Some(Instant::now()), changed: tells });
+        places.insert(session, Stands { face, request, fits, turn: next, since: None, changed: tells });
+        *turn = next;
     }
     (changed, swapped)
 }
 
 /// Changes to a card that scrolls as a whole when its buttons didn't fit, and back when there is more room.
 fn rooms(state: &mut State) -> bool {
-    let State { rooms, places, ends, .. } = state;
+    let State { rooms, places, ends, turn, .. } = state;
     let mut changed = false;
     for (session, room) in rooms {
         let Some((top, height)) = room.foot else { continue };
@@ -479,10 +535,11 @@ fn rooms(state: &mut State) -> bool {
         (room.low, room.buttons) = (low, None);
         ends.remove(&format!("all-in-{session}"));
         // Something else is under the pointer now.
-        if let Some(Stands { face: Some(face), since, .. }) = places.get_mut(session) {
+        if let Some(Stands { face: Some(face), since, turn: from, .. }) = places.get_mut(session) {
             // What scrolled by itself tells anew where it stands.
             ends.retain(|key, _| !key.ends_with(&format!("-{face}")));
-            *since = Some(Instant::now());
+            *turn += 1;
+            (*from, *since) = (*turn, None);
         }
         changed = true;
     }

@@ -153,7 +153,7 @@ mod tests {
         press(&mut drawn, Key::Text("Hel".into()));
         event(&mut drawn, "permission.asked", approval(ROOT));
         assert!(drawn.find("prompt").is_none() && drawn.find(CARD).is_some());
-        drawn.state.approvals.state.grow_old();
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         // What was meant for the text box goes nowhere, and presses no button.
         [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
         assert_eq!(drawn.state.writing().edit.text, "Hel");
@@ -186,7 +186,7 @@ mod tests {
         drawn.window_focus(true);
         drawn.state.focused = true;
         frame(&mut drawn);
-        drawn.state.approvals.state.grow_old();
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         assert!(click(&mut drawn), "it is the first click since then, but the card could be read before");
     }
 }

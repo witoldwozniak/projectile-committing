@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use ::approvals::TOO_SOON;
 use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
@@ -84,7 +87,7 @@ fn arrive(app: &mut App, sessions: Vec<SessionInfo>) {
 /// The click on "Allow once" for `request`.
 fn answer(app: &mut App, request: &str) {
     let here = app.here().to_owned();
-    ::approvals::give(app, &here, request, types::Answer::Once, &Tx::default());
+    ::approvals::give(app, &here, request, types::Answer::Once, &mut Tx::default());
 }
 
 #[test]
@@ -93,8 +96,11 @@ fn a_click_right_after_an_approval_appeared_is_ignored() {
     event(&mut app, "permission.asked", approval(ROOT));
     app.poll(0.0, &mut Tx::default());
     answer(&mut app, "per_ses_root");
+    assert!(!app.store.answering("per_ses_root"), "it isn't on the display yet");
+    app.approvals.state.shown_for(TOO_SOON - Duration::from_millis(1));
+    answer(&mut app, "per_ses_root");
     assert!(!app.store.answering("per_ses_root"));
-    app.approvals.state.grow_old();
+    app.approvals.state.shown_for(TOO_SOON);
     answer(&mut app, "per_ses_root");
     assert!(app.store.answering("per_ses_root"));
 }
