@@ -382,8 +382,8 @@ pub struct Polled {
 pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Polled {
     let OnScreen { sessions, focused } = on_screen;
     s.approvals_mut().focus(focused);
-    let swapped = places(s, sessions);
-    let changed = rooms(s.approvals_mut()) || !swapped.is_empty();
+    let (changed, swapped) = places(s, sessions);
+    let changed = rooms(s.approvals_mut()) | changed;
     if changed {
         // So that a card that comes by itself fades in.
         tx.animated();
@@ -393,8 +393,9 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
     Polled { changed, swapped }
 }
 
-/// Notes what stands in each session on screen. Returns those where that changed.
-fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> Vec<String> {
+/// Notes what stands in each session on screen. Returns whether any of it changed, and the sessions where another card
+/// stands now. One that only tells more isn't another: the keyboard stays where it is.
+fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool, Vec<String>) {
     let face = |(session, directory): (String, String)| {
         let request = waiting(s, &session, &directory).first().copied().cloned();
         let face = face(s, &session, &directory);
@@ -404,23 +405,24 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> Vec<S
     let State { places, rooms, .. } = s.approvals_mut();
     places.retain(|session, _| now.contains_key(session));
     rooms.retain(|session, _| now.contains_key(session));
-    let mut swapped = Vec::new();
+    let (mut changed, mut swapped) = (false, Vec::new());
     for (session, (face, request)) in now {
         let known = places.get(&session);
         if known.is_some_and(|known| known.face == face && known.request == request) {
             continue;
         }
         // A session that comes on screen with its text box has nothing new to tell.
-        if known.is_some() || face.is_some() {
+        if known.map_or(face.is_some(), |known| known.face != face) {
             swapped.push(session.clone());
         }
+        changed |= known.is_some() || face.is_some();
         // The next card may fit. The foot tells its place again only when that changes.
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
         places.insert(session, Stands { face, request, since: Some(Instant::now()) });
     }
-    swapped
+    (changed, swapped)
 }
 
 /// Changes to a card that scrolls as a whole when its buttons didn't fit, and back when there is more room.
@@ -449,8 +451,11 @@ fn rooms(state: &mut State) -> bool {
 
 /// Makes room for the answers to what waits, and lets go of the others.
 fn keep_answers<H: ApprovalsHost>(s: &mut H) {
-    let new = |request: &&Request| !s.approvals().given.contains_key(&request.id);
-    let new = s.store().requests().iter().filter(new).filter_map(|request| match &request.ask {
+    let same = |request: &Request, questions| {
+        s.approvals().given.get(&request.id).is_some_and(|given| given.is_for(questions))
+    };
+    let new = s.store().requests().iter().filter_map(|request| match &request.ask {
+        Ask::Questions(questions) if same(request, questions) => None,
         Ask::Questions(questions) => Some((request.id.clone(), Given::new(request.session.clone(), questions))),
         Ask::Approval(_) => None,
     });
@@ -462,7 +467,11 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
     let state = s.approvals_mut();
     state.given.retain(|request, _| waits.contains(request));
     state.refused.retain(|request| waits.contains(request));
-    state.given.extend(new);
+    for (request, mut new) in new {
+        // What was typed stays when the harness tells a request anew.
+        state.given.remove(&request).into_iter().for_each(|old| new.take_over(old));
+        state.given.insert(request, new);
+    }
     state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
     let State { ends, places, .. } = state;
     ends.retain(|key, _| {

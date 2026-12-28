@@ -27,6 +27,19 @@ impl Given {
         Given { session, choices: questions.questions.iter().map(choice).collect() }
     }
 
+    pub fn is_for(&self, questions: &Questions) -> bool {
+        self.choices.iter().map(|(key, ..)| key).eq(questions.questions.iter().map(|question| &question.key))
+    }
+
+    /// Takes what was picked and typed for the questions that are still there.
+    pub fn take_over(&mut self, old: Given) {
+        for (key, _, choice) in old.choices {
+            if let Some(new) = self.choice_mut(&key) {
+                *new = choice;
+            }
+        }
+    }
+
     fn choice(&self, question: &str) -> Option<&Choice> {
         self.choices.iter().find(|(key, ..)| key == question).map(|(.., choice)| choice)
     }

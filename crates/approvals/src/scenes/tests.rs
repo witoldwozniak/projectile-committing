@@ -165,6 +165,35 @@ fn a_line_that_goes_on_is_the_same_command() {
 }
 
 #[test]
+fn the_keyboard_stays_where_it_is_when_an_approval_tells_more() {
+    let mut stage = missing(Look::dark());
+    let whole = approval(Look::dark()).store.requests()[0].clone();
+    let polled = |stage: &mut Window| {
+        let sessions = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), FOLDER.to_owned())];
+        crate::poll(stage, OnScreen { sessions, focused: false }, &mut Tx::default())
+    };
+    assert!(!polled(&mut stage).changed);
+    stage.hear(Update::Answered(whole.id.clone()));
+    stage.hear(Update::Asked(whole.clone()));
+    let Polled { changed, swapped } = polled(&mut stage);
+    assert!(changed && swapped.is_empty());
+    stage.hear(Update::Answered(whole.id));
+    assert_eq!(polled(&mut stage).swapped, [LIGHTHOUSE_COORDINATOR]);
+}
+
+#[test]
+fn what_was_typed_stays_when_a_question_is_told_anew() {
+    let (mut stage, request) = typing("A candle");
+    let mut again = stage.store.requests()[0].clone();
+    let Ask::Questions(questions) = &mut again.ask else { unreachable!("it asks some") };
+    questions.questions.remove(0);
+    stage.store.apply(Update::Answered(request.clone()));
+    stage.store.apply(Update::Asked(again));
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(typed(&stage, &request).unwrap().words, "A candle");
+}
+
+#[test]
 fn an_approval_that_changes_has_to_be_read_again() {
     // It comes first without its call, and then with it.
     let mut drawn = drawn(missing(Look::dark()));
