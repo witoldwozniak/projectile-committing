@@ -110,9 +110,10 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   should be at least 16 random ones, so that no two are the same. The tracker doesn't check that, and the examples are
   shorter.
 - The window makes the record of every project that it shows and the tracker doesn't know, with the state `active`. Its id is
-  `project_` and the first 16 hex digits of the SHA-256 of `directory`, letter by letter as the harness names the folder. So
-  two windows make the same record. Everybody else finds a project by `directory`, because an older record can have
-  another id. The window changes only its `name`, to the one in the harness. A folder that moved is another project.
+  `project_` and the first 16 hex digits of the SHA-256 of `directory`, which is the folder's real path as the harness
+  gives it, without a slash at the end. So two windows make the same record. Everybody else finds a project by
+  `directory`, because an older record can have another id. The window changes only its `name`, to the one in the harness.
+  A folder that moved is another project.
 - `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
@@ -286,7 +287,11 @@ that the user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
 differ, and they win over the general ones. What it does without is in `without_variables` and `without_commands`. A secret is always a reference and never a value, and a reader refuses
-anything else. `crates/types/src/setup.rs` explains the fields.
+anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
+`pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
+
+`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
+file, and the user is asked what counts.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
 

@@ -894,6 +894,24 @@ fn every_project_gets_its_record_in_the_tracker_once() {
     }
 }
 
+/// The server names a folder without the slash that somebody typed.
+#[test]
+fn a_slash_at_the_end_of_a_folder_makes_no_second_record() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1), session("ses_b", None, "/lamp/", 2)]);
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    app.poll(0.0, &mut Tx::default());
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let folders = sent.iter().filter_map(|change| match change {
+        Change::Save { content: Content::Project(project), .. } => Some(&*project.directory),
+        _ => None,
+    });
+    assert_eq!(folders.filter(|folder| folder.starts_with("/lamp")).collect::<Vec<_>>(), ["/lamp"]);
+}
+
 /// What a server offers is read for a project with a task to start, because only that says whether it would be started.
 #[test]
 fn what_the_server_offers_is_read_where_a_task_can_be_started() {
@@ -1270,6 +1288,111 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
         assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
     }
+}
+
+/// The window on the page of the project in `/work`, and the folder with its files.
+fn on_setup() -> (App, Asked, std::path::PathBuf) {
+    let (mut app, asked) = asking();
+    let folder = app.kept.folder().to_owned();
+    app.go(Place::Setup(Some("/work".into())), &mut Tx::default());
+    (app, asked, folder)
+}
+
+#[test]
+fn the_page_of_a_setup_asks_the_plugin_and_leads_back() {
+    let (mut app, asked, _) = on_setup();
+    assert_eq!((app.page, app.place()), (Page::Setup, Place::Setup(Some("/work".into()))));
+    app.poll(0.0, &mut Tx::default());
+    assert!(asked.has(&app.agents, "setups /work look"));
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    assert_eq!(app.page, Page::Talk);
+}
+
+#[test]
+fn a_sign_in_opens_a_terminal_beside_a_conversation() {
+    use ::tools::ToolsHost as _;
+    let (mut app, asked, _) = on_setup();
+    let signs_in = ::tools::Run {
+        name: "Sign in to gh".into(),
+        command: "gh auth login".into(),
+        by_hand: "run `gh auth login` in a terminal of your own".into(),
+    };
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    assert!(app.problem.take().unwrap().contains("run `gh auth login` in a terminal of your own"));
+    assert_eq!(app.page, Page::Setup);
+    exists(&mut app);
+    asked.take(&app.agents);
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    assert_eq!((app.problem.clone(), app.page), (None, Page::Talk));
+    let asked = asked.take(&app.agents);
+    assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");
+}
+
+#[test]
+fn a_setup_is_stored_and_a_change_from_elsewhere_is_said() {
+    use ::tools::ToolsHost as _;
+    let (mut app, _, folder) = on_setup();
+    let mut setups = app.setups().clone();
+    setups.general.tools.insert("gh".into(), types::Reach::Never);
+    app.change_setups(setups.clone());
+    assert_eq!((app.problem.clone(), app.setups()), (None, &setups));
+    let file = folder.join("setups.json");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("never"));
+    std::fs::write(&file, r#"{"general": {"tools": {"gh": "freely"}}}"#).unwrap();
+    app.tools = crate::parts::tools::Part::new(&folder);
+    // Wherever the user is.
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    let said = app.chat_trouble().join(" ");
+    assert!(said.contains("Something other than this app changed") && said.contains("tools > gh"), "{said}");
+    app.put_back();
+    assert_eq!((app.setups(), app.tools.trouble()), (&setups, None));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_block_goes_into_a_file_that_is_there_and_into_a_new_one() {
+    use ::tools::{Block, ToolsHost as _};
+    let (mut app, _, _) = on_setup();
+    let tx = &mut Tx::default();
+    // Each command gets the next number, so this one tells what the next will have.
+    let next = |app: &mut App, on: u64| Ticket(app.ask(Command::Versions).0 + on);
+    let written = |ticket| Update::Written { ticket, version: "2".into() };
+    let refused = |ticket, why| Update::Refused { ticket, why };
+    let file = |ticket, data: &str| {
+        let file =
+            types::Attachment { name: "AGENTS.md".into(), mime: "text/markdown".into(), data: Some(data.into()) };
+        Update::File { ticket, file, version: "1".into() }
+    };
+    let gone = |app: &App| (app.problem.clone(), app.tools.writes());
+
+    // It is read, and written with the block in it.
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&file(read, "IyBNaW5lCg=="), tx);
+    assert_eq!(gone(&app), (None, true));
+    app.hear(&written(Ticket(read.0 + 1)), tx);
+    assert_eq!(gone(&app), (None, false));
+
+    // There is none, which is nothing to complain about.
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&refused(read, types::Refusal::Failed("There is no file AGENTS.md.".into())), tx);
+    assert_eq!(gone(&app), (None, true));
+    // But there is one, so nothing is overwritten.
+    app.hear(&refused(Ticket(read.0 + 1), types::Refusal::Changed("It was changed.".into())), tx);
+    let (problem, writes) = gone(&app);
+    assert!(problem.unwrap().contains("nothing was written") && !writes);
+
+    // Somebody changed it in between: it is read again.
+    app.problem = None;
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&file(read, ""), tx);
+    app.hear(&refused(Ticket(read.0 + 1), types::Refusal::Changed("It was changed.".into())), tx);
+    assert_eq!(gone(&app), (None, true));
+    app.hear(&file(Ticket(read.0 + 2), ""), tx);
+    app.hear(&written(Ticket(read.0 + 3)), tx);
+    assert_eq!(gone(&app), (None, false));
 }
 
 #[test]

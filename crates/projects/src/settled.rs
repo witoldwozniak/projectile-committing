@@ -5,9 +5,6 @@ use types::tracker::Content;
 
 use crate::{ProjectsHost, asks, notes};
 
-/// In seconds. The part "Approvals and questions" waits as long.
-const TOO_SOON: f64 = 0.4;
-
 #[derive(Default)]
 pub struct Settled {
     /// What stood there last. `None` until it was looked at.
@@ -35,5 +32,5 @@ pub fn poll<H: ProjectsHost>(s: &mut H) {
 }
 
 pub fn settled<H: ProjectsHost>(s: &H) -> bool {
-    s.projects().settled.since.is_none_or(|since| s.clock() - since >= TOO_SOON)
+    s.projects().settled.since.is_none_or(|since| s.clock() - since >= approvals::TOO_SOON.as_secs_f64())
 }

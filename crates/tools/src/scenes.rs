@@ -4,17 +4,21 @@ use rune::{Cx, El, Tx, col};
 use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, Record, Rule, RuleState};
 use types::{Reach, Setups, recordings};
 
-use crate::{Block, Found, State, ToolsHost, note, view};
+use crate::rules::section_of;
+use crate::{Block, Differs, Found, Run, State, ToolsHost, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
-const SIZE: (f32, f32) = (1100.0, 2300.0);
+const SIZE: (f32, f32) = (1100.0, 2490.0);
 
 /// What the pages asked of the window beyond [`host::Done`].
 #[derive(Default)]
 pub(crate) struct Tools {
     state: State,
     setups: Setups,
-    pub(crate) ran: Vec<String>,
+    differs: Option<Differs>,
+    /// What the user decided about that.
+    pub(crate) decided: Vec<&'static str>,
+    pub(crate) ran: Vec<Run>,
     pub(crate) wrote: Vec<(String, Block, String)>,
 }
 
@@ -33,8 +37,19 @@ impl ToolsHost for Window {
     fn change_setups(&mut self, setups: Setups) {
         self.part.setups = setups;
     }
-    fn terminal(&mut self, command: &str, _: &mut Tx) {
-        self.part.ran.push(command.to_owned());
+    fn differs(&self) -> Option<Differs> {
+        self.part.differs.clone()
+    }
+    fn put_back(&mut self) {
+        self.part.differs = None;
+        self.part.decided.push("put back");
+    }
+    fn keep_it(&mut self) {
+        self.part.differs = None;
+        self.part.decided.push("keep");
+    }
+    fn terminal(&mut self, run: Run, _: &mut Tx) {
+        self.part.ran.push(run);
     }
     fn write(&mut self, home: &str, block: Block, text: String) {
         self.part.wrote.push((home.to_owned(), block, text));
@@ -47,7 +62,7 @@ impl ToolsHost for Window {
 pub(crate) fn scenes() -> Vec<Scene> {
     vec![
         Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
-        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2560.0), stage, project),
+        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2610.0), stage, project),
         Scene::new(
             "tools/signed-out",
             "A sign-in that is missing, a tool that is too old and a secret that can't be read",
@@ -56,18 +71,25 @@ pub(crate) fn scenes() -> Vec<Scene> {
             project,
         ),
         Scene::new(
-            "tools/suggestion",
-            "An agent suggests a rule below the message that corrected it",
-            (760.0, 160.0),
-            stage,
-            suggestion,
+            "tools/token-refused",
+            "A token that GitHub refuses, where a sign-in in a terminal doesn't help",
+            (1100.0, 620.0),
+            |look| refused(look, "gh"),
+            project,
+        ),
+        Scene::new(
+            "tools/changed",
+            "The setup was changed by something else, and the user decides",
+            (1100.0, 420.0),
+            changed,
+            general,
         ),
         Scene::new(
             "tools/contradiction",
             "A suggested rule that contradicts one that holds",
-            (760.0, 220.0),
+            (900.0, 450.0),
             contradicting,
-            suggestion,
+            rules_alone,
         ),
     ]
 }
@@ -142,6 +164,30 @@ pub(crate) fn contradicting(look: Look) -> Window {
     stage
 }
 
+/// Something else changed the setup.
+pub(crate) fn changed(look: Look) -> Window {
+    let mut stage = stage(look);
+    stage.part.differs = Some(Differs {
+        says:
+            "Something other than this app changed ~/.config/projectile-committing/setups.json: general > tools > gh (was \"Not at all\", now \"Freely\")."
+                .into(),
+        can_stay: true,
+    });
+    stage
+}
+
+/// The token that a tool was given is refused.
+pub(crate) fn refused(look: Look, tool: &str) -> Window {
+    let mut stage = stage(look);
+    let mut example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../format/setups/look.json")).expect("it is JSON");
+    let tools = example["response"]["output"]["tools"].as_array_mut().expect("a list");
+    let tool = tools.iter_mut().find(|one| one["name"] == tool).expect("it is in the example");
+    (tool["installed"]["token"], tool["installed"]["signed_in"]) = (true.into(), false.into());
+    stage.part.state.found(LIGHTHOUSE.into(), Found::read(&example["response"]["output"]));
+    stage
+}
+
 fn troubled(look: Look) -> Window {
     let mut stage = stage(look);
     let mut found = found();
@@ -159,6 +205,7 @@ pub(crate) fn project(s: &Window, _: &mut Cx<Window>) -> El {
     view(s, Some(LIGHTHOUSE))
 }
 
-pub(crate) fn suggestion(s: &Window, _: &mut Cx<Window>) -> El {
-    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(note(s, &message()))
+fn rules_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = section_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use look::{Look, corner, space, text};
 use rune::{El, Tx, col, row, spacer};
 use types::agents::{PermissionMode, Place};
-use types::tracker::{Change, Content, Happened, Record, Task, TaskState, Update as Tracked};
+use types::tracker::{Author, Change, Content, Happened, Record, Task, TaskState, Update as Tracked};
 use types::{ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
@@ -278,15 +278,21 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
 }
 
 /// What an agent wrote last about why the task waits.
-fn asked<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<&'a str> {
+fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     let asked = s.store().records.iter().filter_map(|other| match &other.content {
         Content::Event(event) if event.what == Happened::Asked && event.task.as_ref() == Some(&record.id) => {
-            Some(event)
+            Some((&other.made.by, event))
         }
         _ => None,
     });
-    // They come in the order they were made.
-    asked.last().and_then(|event| event.why.as_deref())
+    // They come in the order they were made. The tracker says who made one, and the event only who did something.
+    let (by, event) = asked.last()?;
+    let by = match by {
+        Author::Agent(session) => format!("#{}", s.name(session)),
+        Author::Program(name) => name.clone(),
+        Author::User => "You".into(),
+    };
+    Some(format!("{by}: {}", event.why.as_ref()?))
 }
 
 /// The tasks that wait for the user's word as rows of Home. Everything that they agree to stands beside the button, whole.
@@ -321,7 +327,7 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
                     .children(start(s, record, task)),
             )
             .children(gives)
-            .children(asked(s, record).map(|words| line("An agent says", words.to_owned(), look.muted)))
+            .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
     });
     rows.collect()
 }

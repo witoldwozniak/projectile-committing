@@ -39,14 +39,19 @@ pub fn poll(s: &mut App) {
     let (projects, records) = (&s.store.projects, &s.store.records);
     let change = |home: &String| {
         let name = projects.name(home).to_owned();
-        let Some(record) = records.project_at(home) else {
-            let project = Project { name, directory: home.clone(), state: ProjectState::Active };
-            return Some((home.clone(), project, id_of(home), 0));
+        // The server names a folder without a slash at the end, and somebody who types it may not.
+        let directory = match home.trim_end_matches('/') {
+            "" => home,
+            directory => directory,
+        };
+        let Some(record) = records.project_at(directory) else {
+            let project = Project { name, directory: directory.to_owned(), state: ProjectState::Active };
+            return Some((directory.to_owned(), project, id_of(directory), 0));
         };
         let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
         // A folder that the harness has no project for is called by its last part, which is no reason to change a name.
         let differs = projects.at(home).is_some() && project.name != name;
-        differs.then(|| (home.clone(), Project { name, ..project.clone() }, record.id.clone(), record.revision))
+        differs.then(|| (directory.to_owned(), Project { name, ..project.clone() }, record.id.clone(), record.revision))
     };
     let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
     for (home, project, id, revision) in changes {

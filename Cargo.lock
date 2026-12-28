@@ -1510,6 +1510,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "text-box",
+ "tools",
  "tracker",
  "types",
 ]
@@ -1518,6 +1519,7 @@ dependencies = [
 name = "projects"
 version = "0.1.0"
 dependencies = [
+ "approvals",
  "base64",
  "host",
  "look",
