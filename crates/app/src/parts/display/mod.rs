@@ -8,7 +8,7 @@ use types::Item;
 
 use crate::app::{App, Page};
 
-pub use display::{PART, follow, forget, hear, hear_tracker, ime, key, layer, read, saving, to_keep, trouble};
+pub use display::{follow, forget, hear, hear_tracker, ime, key, layer, quit, read, saving, to_keep, trouble};
 
 #[derive(Default)]
 pub struct Part {
@@ -60,9 +60,9 @@ impl PdfHost for App {
     }
 }
 
-pub fn quit(s: &mut App, tx: &mut Tx) {
+/// The window is gone, and nobody can keep it open any more.
+pub fn end(s: &mut App) {
     s.display.pdfs.quit();
-    display::quit(s, tx);
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
