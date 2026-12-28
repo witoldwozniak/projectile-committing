@@ -2,9 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
-use look::{corner, space, text};
-use rune::{El, Tx, col, row};
+use look::{Look, corner, space, text};
+use rune::{El, GrowthSpec, Spring, Tx, col, row};
 use serde_json::{Map, Value};
 use types::{Answer, Approval, Automation, Change, ChangeKind, Fits, Request, Runs};
 
@@ -14,6 +15,11 @@ use crate::{ApprovalsHost, asks, give, usable};
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 220.0;
 const COVERS: f32 = 240.0;
+/// More lines than this, or letters, are drawn in pieces, and only those near what is in sight.
+const LINES: usize = 200;
+const LETTERS: usize = 20_000;
+/// How many lines a piece has.
+const PIECE: usize = 50;
 
 /// Something to judge by, in its box.
 pub enum Line {
@@ -39,22 +45,17 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     card.head(s, asks(s, session, request, verb, Some(tool)));
 
     // It is one text to scroll, so nothing of it can be missed.
-    let lines = lines(approval, fits);
-    let about: Vec<&str> = lines.iter().filter_map(Line::told).collect();
-    let line = |line: &Line| match line {
-        Line::Says(says) => card::note(look, says.to_string()).color(look.waits),
-        Line::Note(says) => card::note(look, *says),
-        Line::Small(words) => card::code(look, words).font(text::SMALL.mono()).color(look.muted).px(space::S),
-        Line::Message(words) => card::words(look, card::plain(words)),
-        Line::Code(words) => {
-            let words = card::code(look, words).w_full();
-            col().w_full().shrink_by(0.0).px(space::S).py(space::XS).fill(look.chat).radius(corner::ROW).child(words)
+    let made;
+    let evidence = match s.approvals().evidence(session) {
+        Some(evidence) => evidence,
+        // Nobody told that this session is on screen.
+        None => {
+            made = Rc::new(Evidence::new(approval, fits));
+            &made
         }
     };
-    let all = col().w_full().shrink_by(0.0).gap(space::XS).children(lines.iter().map(line));
-    let amount = card::amount(&about.join("\n"));
-    let amount = if approval.cut.is_empty() { amount + " in all" } else { amount + " here" };
-    card.long(s, "commands", COMMANDS, &amount, all);
+    let amount = if approval.cut.is_empty() { " in all" } else { " here" };
+    card.long(s, "commands", COMMANDS, &(evidence.amount.clone() + amount), evidence.view::<H>(look, id));
 
     let fact = |name: &str, what: El| {
         let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(92.0).shrink_by(0.0);
@@ -86,7 +87,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         None if !whole => Some("The whole change, this one time, also what isn't shown".to_owned()),
         None if known && fits == Fits::No => Some("What OpenCode will run, this one time".to_owned()),
         None if known && !sure => Some("What OpenCode reads in it, this one time".to_owned()),
-        None if known => Some("Only what stands above, this one time".to_owned()),
+        None if known => Some("What stands above, this one time".to_owned()),
         None => Some("The whole call, this one time, also what is missing above".to_owned()),
     };
     let allow = if by_itself { "Allow every run" } else { "Allow once" };
@@ -142,7 +143,94 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     card.view::<H>(buttons)
 }
 
+/// What stands above the buttons to judge by, ready to be drawn.
+pub struct Evidence {
+    pieces: Vec<Piece>,
+    /// How much there is of it, such as "84 lines".
+    amount: String,
+    large: bool,
+}
+
+/// Some lines of a [`Line`], which is one box however many pieces it has.
+struct Piece {
+    line: Line,
+    first: bool,
+    last: bool,
+}
+
+impl Evidence {
+    pub fn new(approval: &Approval, fits: Fits) -> Evidence {
+        let lines = lines(approval, fits);
+        let told: Vec<&str> = lines.iter().filter_map(Line::told).collect();
+        let large = told.iter().map(|told| told.lines().count()).sum::<usize>() > LINES
+            || told.iter().map(|told| told.len()).sum::<usize>() > LETTERS;
+        let amount = card::amount(&told.join("\n"));
+        let whole = |line| vec![Piece { line, first: true, last: true }];
+        let pieces = lines.into_iter().flat_map(|line| if large { line.pieces() } else { whole(line) }).collect();
+        Evidence { pieces, amount, large }
+    }
+
+    #[cfg(test)]
+    pub fn lines(&self) -> impl Iterator<Item = &Line> {
+        self.pieces.iter().map(|piece| &piece.line)
+    }
+
+    fn view<H: ApprovalsHost>(self: &Rc<Evidence>, look: &Look, id: &str) -> El {
+        let all = col().w_full().shrink_by(0.0);
+        if !self.large {
+            return all.children((0..self.pieces.len()).map(|at| self.piece(look, at)));
+        }
+        let (evidence, id, count) = (Rc::clone(self), id.to_owned(), self.pieces.len());
+        let all = all.key(format!("pieces-{id}")).selection_group(true);
+        // Nothing grows here, so nothing moves.
+        all.growth(GrowthSpec { spring: Spring::NONE, ..GrowthSpec::default() }).virtual_rows(
+            count,
+            PIECE as f32 * text::CODE.line_px(),
+            move |_: &H, at| format!("{id}-{at}").into(),
+            move |s: &H, at| evidence.piece(s.look(), at),
+        )
+    }
+
+    fn piece(&self, look: &Look, at: usize) -> El {
+        let Piece { line, first, last } = &self.pieces[at];
+        let drawn = match line {
+            Line::Says(says) => card::note(look, says.to_string()).color(look.waits),
+            Line::Note(says) => card::note(look, *says),
+            Line::Small(words) => card::code(look, words).font(text::SMALL.mono()).color(look.muted).px(space::S),
+            Line::Message(words) => card::words(look, card::plain(words)),
+            Line::Code(words) => {
+                let end = |is: bool, much: f32| if is { much } else { 0.0 };
+                let (top, bottom) = (end(*first, corner::ROW), end(*last, corner::ROW));
+                let around = col().w_full().shrink_by(0.0).px(space::S).fill(look.chat);
+                let around = around.pt(end(*first, space::XS)).pb(end(*last, space::XS));
+                around.corners([top, top, bottom, bottom]).child(card::code(look, words).w_full())
+            }
+        };
+        let gap = if *first && at > 0 { space::XS } else { 0.0 };
+        col().w_full().shrink_by(0.0).pt(gap).child(drawn)
+    }
+}
+
 impl Line {
+    /// The same in pieces of [`PIECE`] lines.
+    fn pieces(self) -> Vec<Piece> {
+        let split = |words: &str, line: fn(String) -> Line| {
+            let lines: Vec<&str> = words.split('\n').collect();
+            let count = lines.len().div_ceil(PIECE);
+            let piece = |(at, some): (usize, &[&str])| Piece {
+                line: line(some.join("\n")),
+                first: at == 0,
+                last: at + 1 == count,
+            };
+            lines.chunks(PIECE).enumerate().map(piece).collect()
+        };
+        match self {
+            Line::Code(words) => split(&words, Line::Code),
+            Line::Small(words) => split(&words, Line::Small),
+            line => vec![Piece { line, first: true, last: true }],
+        }
+    }
+
     pub fn told(&self) -> Option<&str> {
         match self {
             Line::Says(_) | Line::Note(_) | Line::Small(_) => None,

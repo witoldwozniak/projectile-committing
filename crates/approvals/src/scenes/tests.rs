@@ -213,7 +213,7 @@ fn a_call_that_did_not_load_is_not_said_to_be_all() {
     for wanted in ["something may be missing", "ls docs", "Thread's folder", "also what is missing above"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Starts in") && !words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("Starts in") && !words.contains("What stands above"), "{words}");
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_call_that_was_changed_is_not_taken_at_its_word() {
     for wanted in ["OpenCode will run this", "The agent's call:", "What OpenCode will run, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("What stands above"), "{words}");
     let at = |line: &str| words.lines().position(|known| known == line).unwrap_or_else(|| panic!("no {line}: {words}"));
     assert!(at("rm -rf docs") < at("ls docs"), "what will run comes first: {words}");
     assert!(drawn.find(&format!("always-{}", first(&drawn.state))).is_none());
@@ -263,7 +263,7 @@ fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
     for wanted in ["This app can't tell for sure what of this will run", "What OpenCode reads in it, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("OpenCode will run") && !words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("OpenCode will run") && !words.contains("What stands above"), "{words}");
     let request = drawn.state.store.requests()[0].clone();
     let Ask::Approval(approval) = &request.ask else { panic!("it is an approval") };
     // All of the call and of what the harness reads in it stands there as large as a command does elsewhere.
@@ -1205,7 +1205,7 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         ] {
             assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
         }
-        assert!(!words.contains("in all") && !words.contains("Only what stands above"), "{words}");
+        assert!(!words.contains("in all") && !words.contains("What stands above"), "{words}");
         let request = first(&drawn.state);
         assert!(drawn.find(&format!("always-{request}")).is_none());
         assert!(words.lines().any(|line| line == "More below, scroll to read it · 5003 lines here"), "{words}");
@@ -1214,8 +1214,83 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         assert!(words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
         let ([x, _, w, _], _) = drawn.presented(&once).unwrap();
         assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        assert_eq!(color_of(&drawn, &once), Some(drawn.state.look.raised), "nothing invites to press it");
         host::click(&mut drawn, &once);
         assert_eq!(answered(&drawn), [(request, Answer::Once)]);
+    }
+}
+
+#[test]
+fn a_change_that_stands_there_whole_has_a_main_button() {
+    let drawn = drawn(file(Look::dark()));
+    let look = &drawn.state.look;
+    let request = first(&drawn.state);
+    assert_eq!(color_of(&drawn, &format!("once-{request}")), Some(look.accent));
+    assert_eq!(color_of(&drawn, &format!("reject-{request}")), Some(look.raised));
+}
+
+/// What `key` is filled with.
+fn color_of(drawn: &Runtime<Window>, key: &str) -> Option<rune::Color> {
+    let all = drawn.elements();
+    all.iter().find(|one| one.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).effective_fill
+}
+
+/// Many large files in one approval.
+fn many(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let change = |file: usize| {
+            let lines: String = (0..2000).map(|line| format!("+{line} of file {file}\n")).collect();
+            let (path, patch) = (format!("docs/{file}.md"), Some(lines));
+            Change { path, change: ChangeKind::Added, added: 2000, removed: 0, patch }
+        };
+        approval.action = "edit".into();
+        let changes = (0..40).map(change).collect();
+        approval.step = Some(Box::new(Step { tool: "edit".into(), changes, ..Step::default() }));
+    })
+}
+
+#[test]
+fn of_very_much_only_what_is_near_is_drawn_and_all_can_be_scrolled_to() {
+    let mut drawn = in_front(many(Look::dark()), SIZE, draw);
+    let lines =
+        |drawn: &mut Runtime<Window>| host::words(drawn).lines().filter(|line| line.contains(" of file ")).count();
+    let request = first(&drawn.state);
+    let words = host::words(&mut drawn);
+    assert!(
+        words.contains("New file: docs/0.md (+2000 -0)") && words.contains("More below, scroll to read it"),
+        "{words}"
+    );
+    // 40 heads, and 40 times 2,000 lines.
+    assert!(words.contains("80040 lines in all"), "{words}");
+    assert!(lines(&mut drawn) < 1000, "{} of 80,000 lines are drawn", lines(&mut drawn));
+    let area = format!("commands-{request}");
+    let buttons = drawn.find(&format!("once-{request}"));
+    let (x, y) = drawn.find(&area).unwrap();
+    // Heights that aren't known are guessed, so the end moves while it comes nearer.
+    for _ in 0..20 {
+        drawn.wheel(x, y, -1e6);
+        drawn.frame(FRAME);
+    }
+    let words = host::words(&mut drawn);
+    assert!(words.contains("1999 of file 39") && words.contains("The end · 80040 lines in all"), "{words}");
+    assert!(lines(&mut drawn) < 1000, "{} of 80,000 lines are drawn", lines(&mut drawn));
+    assert_eq!(drawn.find(&format!("once-{request}")), buttons, "no button moved");
+}
+
+/// Cut into pieces, it is the same text.
+#[test]
+fn nothing_is_lost_between_two_pieces() {
+    use crate::approval::{Evidence, Line};
+    for lines in [201, 250, 251, 1000] {
+        let text: String = (0..lines).map(|line| format!("+{line}\n")).collect();
+        let text = format!("{text}\n\nend");
+        let long = approval_as(Look::dark(), |approval| shell(approval, json!({"command": text})));
+        let Ask::Approval(approval) = &long.store.requests()[0].ask else { panic!("an approval") };
+        let shown = Evidence::new(approval, types::Fits::Yes);
+        let pieces: Vec<&str> =
+            shown.lines().filter(|line| matches!(line, Line::Code(_))).filter_map(Line::told).collect();
+        assert!(pieces.len() > 4 && pieces.iter().all(|piece| piece.split('\n').count() <= 50), "{}", pieces.len());
+        assert_eq!(pieces.join("\n"), text);
     }
 }
 

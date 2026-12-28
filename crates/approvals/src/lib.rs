@@ -7,6 +7,7 @@
 //! Whoever shows it calls [`poll`] before each frame and draws [`view`]. There is nothing else to remember.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use host::{Host, Insert, Place, Scene};
@@ -71,6 +72,8 @@ struct Stands {
     request: Option<Request>,
     /// [`types::Approval::fits`], found out once, because a card is drawn often.
     fits: Fits,
+    /// What the approval shows to judge by, made once as well.
+    evidence: Option<Rc<approval::Evidence>>,
     /// The [`State::turn`] in which it became what it is.
     turn: u64,
     /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
@@ -113,6 +116,10 @@ impl State {
     /// Whether what will run is in the call that `session` shows. Not when nobody looked.
     fn fits(&self, session: &str) -> Fits {
         self.places.get(session).map_or(Fits::Unsure, |stands| stands.fits)
+    }
+
+    fn evidence(&self, session: &str) -> Option<&Rc<approval::Evidence>> {
+        self.places.get(session)?.evidence.as_ref()
     }
 
     fn low(&self, session: &str) -> bool {
@@ -480,22 +487,23 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
 /// Notes what stands in each session on screen. Returns whether any of it changed, and the sessions where another card
 /// stands now, or one that asks for something else. When it only tells more, the keyboard stays where it is.
 fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool, Vec<String>) {
-    let face = |(session, directory): (String, String)| {
-        let request = waiting(s, &session, &directory).first().copied().cloned();
-        let face = face(s, &session, &directory);
-        (session, (face, request))
+    let news = |(session, directory): &(String, String)| {
+        let request = waiting(s, session, directory).first().copied();
+        let face = face(s, session, directory);
+        let known = s.approvals().places.get(session);
+        // This happens before every frame, and a request can be very large: only one that is new is copied.
+        let same = known.is_some_and(|known| known.face == face && known.request.as_ref() == request);
+        (!same).then(|| (session.clone(), face, request.cloned()))
     };
-    let now: HashMap<String, (Option<String>, Option<Request>)> = sessions.into_iter().map(face).collect();
+    let news: Vec<(String, Option<String>, Option<Request>)> = sessions.iter().filter_map(news).collect();
     let State { places, rooms, turn, .. } = s.approvals_mut();
     let next = *turn + 1;
-    places.retain(|session, _| now.contains_key(session));
-    rooms.retain(|session, _| now.contains_key(session));
+    let stays = |session: &String| sessions.iter().any(|(here, _)| here == session);
+    places.retain(|session, _| stays(session));
+    rooms.retain(|session, _| stays(session));
     let (mut changed, mut swapped) = (false, Vec::new());
-    for (session, (face, request)) in now {
+    for (session, face, request) in news {
         let known = places.get(&session);
-        if known.is_some_and(|known| known.face == face && known.request == request) {
-            continue;
-        }
         let same_face = known.is_some_and(|known| known.face == face);
         let before = known.and_then(|known| known.request.as_ref()).filter(|_| same_face);
         let other = before.zip(request.as_ref()).is_some_and(|(before, now)| allows(before) != allows(now));
@@ -511,11 +519,14 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
-        let fits = request.as_ref().map_or(Fits::Yes, |request| match &request.ask {
-            Ask::Approval(approval) => approval.fits(),
-            Ask::Questions(_) => Fits::Yes,
-        });
-        places.insert(session, Stands { face, request, fits, turn: next, since: None, changed: tells });
+        let (fits, evidence) = match request.as_ref().map(|request| &request.ask) {
+            Some(Ask::Approval(approval)) => {
+                let fits = approval.fits();
+                (fits, Some(Rc::new(approval::Evidence::new(approval, fits))))
+            }
+            _ => (Fits::Yes, None),
+        };
+        places.insert(session, Stands { face, request, fits, evidence, turn: next, since: None, changed: tells });
         *turn = next;
     }
     (changed, swapped)
