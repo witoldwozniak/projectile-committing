@@ -1,0 +1,17 @@
+[package]
+name = "editors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+diffy = "0.5"
+host.workspace = true
+look.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+types.workspace = true
