@@ -80,8 +80,12 @@ impl Files {
 }
 
 fn icon_in(home: &Path) -> Option<Vec<u8>> {
-    let files = FOLDERS.iter().flat_map(|folder| NAMES.iter().map(move |name| home.join(folder).join(name)));
-    files.into_iter().find_map(|file| read(&file))
+    // An agent can change what is in the folder. A link must not lead out of it, to something that isn't the project's.
+    let home = home.canonicalize().ok()?;
+    let folders = FOLDERS.map(|folder| home.join(folder));
+    let files = folders.iter().flat_map(|folder| NAMES.iter().map(|name| folder.join(name)));
+    let mut files = files.filter_map(|file| file.canonicalize().ok()).filter(|file| file.starts_with(&home));
+    files.find_map(|file| read(&file))
 }
 
 /// What `file` holds, when it can be an icon. Anything else is no error: letters stand in its place.
@@ -93,8 +97,23 @@ fn read(file: &Path) -> Option<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     File::open(file).ok()?.take(LARGEST).read_to_end(&mut bytes).ok()?;
-    let svg = file.extension().is_some_and(|kind| kind == "svg");
-    (svg || square(&bytes)).then_some(bytes)
+    (svg(&bytes) || square(&bytes)).then_some(bytes)
+}
+
+/// Whether this is an SVG, whatever its name says: its first element is the picture.
+fn svg(text: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(text) else { return false };
+    // What may stand before it.
+    loop {
+        rest = rest.trim_start_matches('\u{feff}').trim_start();
+        let end = match rest {
+            _ if rest.starts_with("<!--") => "-->",
+            _ if rest.starts_with("<?") || rest.starts_with("<!") => ">",
+            _ => return rest.starts_with("<svg"),
+        };
+        let Some(at) = rest.find(end) else { return false };
+        rest = &rest[at + end.len()..];
+    }
 }
 
 /// Whether this is a PNG that is as wide as it is tall, and large enough. Its first part says so.
@@ -138,6 +157,38 @@ mod tests {
         write("icon.svg", b"<svg/>");
         assert_eq!(icon_in(&home).as_deref(), Some(&b"<svg/>"[..]));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn only_a_picture_counts_as_one() {
+        for text in ["<svg/>", "\u{feff}\n<?xml version='1.0'?>\n<!DOCTYPE svg>\n<!-- a > b -->\n<svg>"] {
+            assert!(svg(text.as_bytes()), "{text}");
+        }
+        for text in ["", "words", "<html><svg/></html>", "<!-- <svg/>", "<?xml"] {
+            assert!(!svg(text.as_bytes()), "{text}");
+        }
+        assert!(!svg(b"\xff<svg/>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_link_leads_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+        let folder = crate::kept::tests::nowhere();
+        let (home, other) = (folder.join("home"), folder.join("home-of-another"));
+        std::fs::create_dir_all(home.join("art")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("icon.svg"), "<svg/>").unwrap();
+        symlink(other.join("icon.svg"), home.join("icon.svg")).unwrap();
+        symlink(&other, home.join("assets")).unwrap();
+        symlink("/dev/zero", home.join("icon.png")).unwrap();
+        assert_eq!(icon_in(&home), None);
+        // Inside the project a link is as good as the file, and the project itself may be reached through one.
+        std::fs::write(home.join("art/lamp.svg"), "<svg id='lamp'/>").unwrap();
+        symlink(home.join("art/lamp.svg"), home.join("favicon.svg")).unwrap();
+        symlink(&home, folder.join("short")).unwrap();
+        assert_eq!(icon_in(&folder.join("short")).as_deref(), Some(&b"<svg id='lamp'/>"[..]));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
