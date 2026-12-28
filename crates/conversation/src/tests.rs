@@ -543,15 +543,21 @@ fn only_whoever_said_something_can_correct_it() {
     let shown = words(&mut drawn);
     assert!(shown.contains("Don't delete anything.") && !shown.contains("delete everything"), "{shown}");
     assert!(shown.contains("I will wait for you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
-    // So the menu doesn't offer it for what the agent said.
+}
+
+#[test]
+fn the_menu_of_an_agents_message_has_all_but_edit_and_delete() {
     let menu = |message: &str| {
         let mut s = chat(Look::dark());
         crate::actions::open_all(&mut s, &On::new(ROOM, message));
         let mut drawn = open(s);
         run(&mut drawn, 60);
-        has(&drawn, &format!("do-edit-{message}"))
+        let all = ["react", "reply", "forward", "bookmark", "remind", "copy", "rewind", "edit", "delete"];
+        all.into_iter().filter(|name| has(&drawn, &format!("do-{name}-{message}"))).collect::<Vec<_>>()
     };
-    assert!(menu("m08") && !menu("m09"));
+    let both = ["react", "reply", "forward", "bookmark", "remind", "copy", "rewind"];
+    assert_eq!(menu("m09"), both, "the agent said it");
+    assert_eq!(menu("m08"), [&both[..], &["edit", "delete"]].concat(), "the user said it");
 }
 
 // What is typed isn't lost
