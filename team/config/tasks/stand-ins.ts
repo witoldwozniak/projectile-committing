@@ -430,6 +430,11 @@ export class World {
 		this.answers.unshift({ said, turns: [...turns, { text: "(quiet)" }] })
 	}
 
+	/** What a Worker does with a task of this goal. Others can read the goal too, as the name of its conversation. */
+	work(goal: string, ...turns: Turn[]) {
+		this.answer(`What to do:\n> ${goal}`, ...turns)
+	}
+
 	/** Everybody who has nothing else to do stays quiet. */
 	quiet() {
 		this.answers.push({ turns: [{ text: "(quiet)" }], again: true })

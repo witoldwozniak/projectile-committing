@@ -23,6 +23,10 @@ export interface Policy {
 	report_after_idle_minutes: number
 	/** and so long after the last report while work goes on. */
 	report_every_minutes: number
+	/** How often the tracker is looked at for what the user did there, */
+	look_every_seconds: number
+	/** and everything else that may have been missed: sessions, merges and reports. */
+	check_every_seconds: number
 	/** The branch that work goes into, when the repository doesn't say which one it is. */
 	base: string
 }
@@ -30,7 +34,7 @@ export interface Policy {
 export function policy(options: { readonly [name: string]: unknown }): Policy {
 	const wrong = (what: string) => new Error(`tasks: ${what} (team/config/opencode.json)`)
 	const { ready, base, ...rest } = options
-	for (const name of ["nudges", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes"])
+	for (const name of ["nudges", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes", "look_every_seconds", "check_every_seconds"])
 		if (typeof rest[name] !== "number" || !(rest[name] >= 0)) throw wrong(`the option "${name}" has to be a number`)
 	if (typeof base !== "string") throw wrong('the option "base" has to be the name of a branch')
 	if (typeof ready !== "object" || ready === null) throw wrong('the option "ready" has to hold the ready-made tasks')

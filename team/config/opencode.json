@@ -24,6 +24,8 @@
 				"starts_an_hour": 30,
 				"report_after_idle_minutes": 30,
 				"report_every_minutes": 45,
+				"look_every_seconds": 2,
+				"check_every_seconds": 30,
 				"ready": {
 					"builder": { "where": "worktree", "check": "The project's own checks pass, and a pull request is open" },
 					"reviewer": { "where": "folder", "check": "The review is on the pull request" }

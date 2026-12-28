@@ -1,0 +1,97 @@
+# Tasks and messages between agents
+
+The OpenCode plugin that gives agents their tasks, follows them, and writes down what happens. Everything it keeps for the
+user is in the tracker ([format/README.md](../../../format/README.md)), so the window and the phone see it without asking this
+plugin. It signs in to the tracker as agents do, and can do no more than they can.
+
+| Tool | Who | What it does |
+|---|---|---|
+| `task_start` | Coordinator | Starts a Worker, or one for each of several models, with a goal, a check, a model and effort, a permission mode, and a folder or new worktree. Also starts a task that is in the tracker as `next` |
+| `task_go_on` | Coordinator | Has a Worker go on in the conversation that it has |
+| `task_undo` | Coordinator | Starts a task on a branch where exactly the commits of a merged task are taken back, and names later work on the same files |
+| `project_report` | Coordinator | Says how the project stands: now, what waits for the user, what is next |
+| `task_end` | Worker | Ends its own task as `done` (with how the check went), `failed` or `needs_user`. The Coordinator gets what it says |
+| `task_list`, `message_send`, `note_decision` | All | The tasks and what Workers settled, a message to another agent, a decision for the timeline |
+
+`review_pull` and `merge_pull` are in [../pull-requests](../pull-requests). A merge puts its commit and its pull request into the
+task of the session that made the commits.
+
+| File | What it holds |
+|---|---|
+| `index.ts` | The tools, the command `/update-now`, and the project's own instructions for agents |
+| `manager.ts` | Everything that is done. One for the whole server, though the plugin runs once in each folder |
+| `modes.ts` | The permission modes, and that no task gets more than who started it |
+| `words.ts` | Everything that agents are told |
+| `undo.ts` | Takes commits back in a worktree |
+| `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
+| `policy.ts` | The options in [../opencode.json](../opencode.json): the ready-made tasks and every limit |
+
+## What the window does
+
+There is no call for the window. It changes the task's record, and the plugin looks every two seconds:
+
+- **Start a task:** save it with the state `working` and no `session`. The session's id is there a moment later. When it
+  can't be started, the state becomes `failed`, and an event says why.
+- **Add a task without starting it:** save it as `next`. The Coordinator is told of it once.
+- **Stop a task:** save it as `failed` (or `done`). The Worker is stopped, and nothing an agent says afterwards changes that.
+- **"Update now":** run the command `update-now` in any conversation of the project (`POST /api/session/{id}/command`). The
+  Coordinator then saves a new report.
+
+A Coordinator is started like any conversation, with the agent `coordinator`, in the folder of any project that the tracker
+knows. Only the user adds a project there.
+
+The session of a task has no `parentID`, because OpenCode wakes a parent after every run of a child, also when the child only
+answered another Worker. Its Coordinator stands in the session's metadata under `projectile-committing-parent`, and its
+permission mode under `projectile-committing-mode`, as in every other session.
+
+## How everything happens once
+
+A task that starts is written into the plugin's storage in OpenCode before its first step (`Plan`), and so is everything else
+that takes several steps (`Job`). All ids are chosen beforehand: the task's, the session's, those of the events and of the
+messages. The tracker and OpenCode take the same id only once. So after a kill the next look does what is left, and what was
+done already isn't done again. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
+
+A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
+with the event and the message that belong to it.
+
+A merge is written down before GitHub is asked. Without a clear answer, GitHub is asked whether the pull request was merged.
+
+## Rights
+
+- A task gets the permission mode of its Coordinator's conversation, or a stricter one. In a conversation without a mode, the
+  settings hold, and the only mode that can be named is "ask first", because the others may allow more than the settings do.
+- Only a task that the user made and that no agent changed keeps the mode that stands in it.
+- What the Worker's role may not do is denied in every mode, so a reviewer only reads, whoever starts it.
+- A Worker works in its project's folder or in a worktree of it, unless the user named another one.
+- Only the Coordinator starts tasks, and no more than 30 within an hour.
+
+## Messages
+
+Between agents they are posts in the tracker, which [Delivery](../../../crates/delivery/README.md) hands on, once, with who
+wrote them. It also holds back agents that start each other again and again. The plugin reads that out of `delivery.json`, tells
+their Coordinator, and has nobody begin or go on in place of a message that is held back.
+
+What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
+reads it in its next run. Agents of another project are reached through its main channel only.
+
+What this plugin says itself begins with "From: the program that runs tasks", and everything that somebody else wrote stands
+behind `>`.
+
+## What is known not to work
+
+- The worktree of a task stays when the task is over. `git worktree remove` takes it away.
+- An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
+  about rights.
+- When an agent changes a task that the user made, and the user saves it again within two seconds, the plugin takes it for
+  the user's own words.
+
+## Try it
+
+`bun test config/tasks` in `team/` starts a real OpenCode server with these roles, the stand-in model, and stand-ins for
+GitHub, the tracker and Delivery (`stand-ins.ts`). `kills.test.ts` kills the server at each moment that matters. With the
+real tracker and the real Delivery in place of their stand-ins:
+
+```sh
+PROJECTILE_COMMITTING_TRACKER=$PWD/../tracker/build/projectile-committing-tracker \
+PROJECTILE_COMMITTING_DELIVERY=$PWD/../target/debug/projectile-committing-delivery bun test config/tasks/tasks.test.ts
+```

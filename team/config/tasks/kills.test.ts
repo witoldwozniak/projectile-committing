@@ -44,7 +44,7 @@ describe("a kill while a task starts", () => {
 		const goal = `Start ${name}`
 		const { folder } = await world.project(name.replaceAll(" ", "-"))
 		const coordinator = await world.session(folder)
-		world.answer(`> ${goal}`, done)
+		world.work(goal, done)
 		const again = await world.killAt(saved, when)
 		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
 		await again()
@@ -57,7 +57,7 @@ describe("a kill while a task starts", () => {
 		const [begun, go] = [join(world.home, "begun"), join(world.home, "go")]
 		writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done; touch ready`] } } }))
 		const coordinator = await world.session(folder)
-		world.answer(`> ${goal}`, done)
+		world.work(goal, done)
 		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
 		await until("the commands to run", () => existsSync(begun))
 		await world.kill()
@@ -80,7 +80,7 @@ describe("a kill while a task ends", () => {
 		const goal = `End ${name}`
 		const { folder } = await world.project(name.replaceAll(" ", "-"))
 		const coordinator = await world.session(folder)
-		world.answer(`> ${goal}`, done)
+		world.work(goal, done)
 		const again = await world.killAt(saved, when)
 		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
 		await again()
@@ -92,7 +92,7 @@ test("a change that waited while the tracker was away undoes nothing that the us
 	const goal = "End too late"
 	const { folder } = await world.project("late")
 	const coordinator = await world.session(folder)
-	world.answer(`> ${goal}`, done)
+	world.work(goal, done)
 	const again = await world.killAt(false, (id, fields) => id.startsWith("task_") && fields.state === "done")
 	await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
 	const [task] = await (async () => {
@@ -119,7 +119,7 @@ test("while the tracker is away nothing is lost, and the agent reads what to do"
 	world.tracker!.away = false
 	expect(await found(goal)).toEqual([])
 	// It goes away in the middle: what was begun is done later by itself, and not twice.
-	world.answer(`> ${goal}`, done)
+	world.work(goal, done)
 	world.tracker!.before = (id) => {
 		if (!id.startsWith("event_")) return
 		world.tracker!.away = true

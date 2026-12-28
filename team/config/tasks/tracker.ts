@@ -44,9 +44,16 @@ export interface Project {
 }
 
 /** Nobody answered, or not clearly. The change may be saved, and sending it again is safe. */
-export class Unreachable extends Error {}
+export class Unreachable extends Error {
+	readonly unreachable = true
+}
 /** The same in the middle of something that is written down: the rest is done later by itself. */
-export class Later extends Unreachable {}
+export class Later extends Unreachable {
+	readonly later = true
+}
+/** OpenCode loads this file once for each plugin that uses it, so `instanceof` can't tell what the shared manager threw. */
+export const isUnreachable = (problem: unknown) => (problem as Unreachable | undefined)?.unreachable === true
+export const isLater = (problem: unknown) => (problem as Later | undefined)?.later === true
 /** The record has changed since. `now` is how it is, or nothing when it is gone. */
 export class Conflict extends Error {
 	constructor(
@@ -61,6 +68,8 @@ export class Refused extends Error {}
 
 const PATIENCE_MS = 10_000
 const MOST = 100
+/** How often a long list is read again that changed meanwhile. */
+const TRIES = 5
 
 export const newId = (kind: string) => `${kind}_${randomBytes(16).toString("hex")}`
 /** The same words give the same id, so that something done again after a kill is done once. */
@@ -85,14 +94,15 @@ export class Tracker {
 	}
 
 	async all<Fields>(kind: string): Promise<Kept<Fields>[]> {
-		for (;;) {
+		for (let tries = 1; ; tries++) {
 			const at = await this.at()
 			const known = this.#lists.get(kind)
 			if (known?.at === at) return known.records
 			const records = await this.#read(kind)
 			// Something changed while the parts came. Then one may be missing.
-			if (records.length > MOST && (await this.at()) !== at) continue
-			this.#lists.set(kind, { at, records })
+			const whole = records.length <= MOST || (await this.at()) === at
+			if (!whole && tries < TRIES) continue
+			if (whole) this.#lists.set(kind, { at, records })
 			return records
 		}
 	}

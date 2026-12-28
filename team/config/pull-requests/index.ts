@@ -5,7 +5,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { GitHub, repositoryOf } from "./github.ts"
 import { Manager } from "../tasks/manager.ts"
-import { Unreachable } from "../tasks/tracker.ts"
+import { isUnreachable } from "../tasks/tracker.ts"
 import { type Book, merge, type MergeInput, patience, type Policy, review, type Standing, type Ledger, type ReviewInput } from "./rules.ts"
 
 /** What the server knows and a command of an agent doesn't need. */
@@ -52,7 +52,7 @@ const plugin: Plugin.Plugin = {
 					return ""
 				} catch (problem) {
 					const why = problem instanceof Error ? problem.message : problem
-					return problem instanceof Unreachable ? `It isn't in the timeline yet, and comes there by itself: ${why}` : `It doesn't stand in the timeline or with its task: ${why} Tell the user.`
+					return isUnreachable(problem) ? `It isn't in the timeline yet, and comes there by itself: ${why}` : `It doesn't stand in the timeline or with its task: ${why} Tell the user.`
 				}
 			},
 			judged: async ({ session }, pull, approved, summary) => {

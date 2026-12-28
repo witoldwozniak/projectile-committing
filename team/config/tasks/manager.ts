@@ -18,8 +18,9 @@ import { Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused,
 import { look as lookAtUndo, type Look, undo } from "./undo.ts"
 import { added, brief, happened, held, line, nudge, prepared, report, result, settled, undoing } from "./words.ts"
 
-const LOOK_MS = 2000
-const CHECK_MS = 30_000
+/** How long GitHub may take for an answer. */
+const GITHUB_MS = 30_000
+const SECOND = 1000
 const HOUR = 3_600_000
 const MINUTE = 60_000
 
@@ -141,7 +142,7 @@ export class Manager {
 		this.#contexts.add(ctx)
 		this.harness.projects.set(ctx.location.directory, ctx.location.project.id)
 		if (this.#contexts.size === 1) this.#listen(ctx)
-		this.#timer ??= setInterval(() => void this.look(), LOOK_MS)
+		this.#timer ??= setInterval(() => void this.look(), policy.look_every_seconds * SECOND)
 		return () => {
 			this.#contexts.delete(ctx)
 			if (this.#listening?.to !== ctx) return
@@ -299,12 +300,16 @@ export class Manager {
 		return { new_worktree: { of: home, ...(branch && { branch }) } }
 	}
 
-	async #countStarts(starter: string, more: number) {
+	/** Has a Worker begin or go on, as far as the limits allow it. */
+	async #countStarts(starter: string, more: number, worker?: string) {
+		// Delivery holds their messages back, so this would only go around it.
+		const between = worker && ["between", ...[starter, worker].sort()].join(" ")
+		if (Object.keys(this.#heldBack()).some((name) => name === between || name === `from ${starter}`)) throw new Refused("You started others again and again without anything from the user in between, so your messages are held back until the user decides. Don't try again: tell the user what goes on and what is left.")
 		const key = `starts:${starter}`
 		const now = Date.now()
 		const recent = (((await this.#storage.get(key)) as number[] | undefined) ?? []).filter((at) => now - at < HOUR && at <= now)
 		const most = this.#policy.starts_an_hour
-		if (recent.length + more > most) throw new Refused(`You started ${recent.length} tasks within an hour, and ${most} is the limit, so that nothing goes on by itself without end. Don't try again now: tell the user what goes on and what is left.`)
+		if (recent.length + more > most) throw new Refused(`You had Workers begin or go on ${recent.length} times within an hour, and ${most} is the limit, so that nothing goes on by itself without end. Don't try again now: tell the user what goes on and what is left.`)
 		await this.#storage.set(key, [...recent, ...Array.from({ length: more }, () => now)])
 	}
 
@@ -537,6 +542,7 @@ export class Manager {
 		if (!known || known.fields.project !== project.id) throw new Refused(`This project has no task ${id}.`)
 		const worker = known.fields.session
 		if (!worker || !(await this.harness.session(worker))) throw new Refused(`The task ${id} has no Worker that could go on. Start it with \`task_start\`.`)
+		await this.#countStarts(session, 1, worker)
 		const answer = await this.#change(id, (now) => {
 			if (endedByUser(now)) return { steps: [], answer: "The user ended this task, so it doesn't go on. Only the user can take it up again." }
 			return {
@@ -783,7 +789,7 @@ export class Manager {
 			if (this.#landing.has(`merge:${landing.repository}#${landing.pull}`)) continue
 			try {
 				const github = new GitHub(landing.repository, process.env.GH_TOKEN ?? "", process.env.PROJECTILE_COMMITTING_GITHUB_API)
-				const pull = await github.pull(landing.pull, AbortSignal.timeout(CHECK_MS))
+				const pull = await github.pull(landing.pull, AbortSignal.timeout(GITHUB_MS))
 				await this.landed(landing, pull.merged && pull.head.sha === landing.head ? (pull.merge_commit_sha ?? undefined) : undefined)
 			} catch (problem) {
 				this.#say(problem)
@@ -810,7 +816,7 @@ export class Manager {
 					}).catch((problem) => this.#say(problem))
 			for (const record of await this.tracker.tasks()) await this.#look(record)
 			await this.#lookAtHeld()
-			if (Date.now() - this.#checked >= CHECK_MS) {
+			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
 				await this.#check()
 				await this.#lookAtReports()
@@ -891,19 +897,28 @@ export class Manager {
 			const worker = await this.harness.session(session)
 			if (!worker) await this.#fell(record, "failed", "lost its Worker", "The conversation of the Worker was deleted.")
 			else if (state === "working" && this.#waits.get(session)?.size) await this.#waiting(record)
+			// Right after a change, a message that has it go on may still be on its way.
+			else if (Date.now() - record.changed.at < this.#policy.check_every_seconds * SECOND) continue
 			else if (state === "working" && !works(worker) && worker.outcome === "succeeded") await this.#one(`session:${session}`, () => this.settle(session, false))
 			else if (state === "working" && !works(worker) && worker.outcome === "failed") await this.#fell(record, "failed", "stopped with an error", "Its last run failed. The conversation of the Worker says why.")
 		}
 	}
 
-	/** Delivery holds back the letters of agents that start each other again and again, and asks the user (`Known::held` in
-	 * crates/delivery/src/memory.rs). Their Coordinator hears of it here. */
+	get #deliverys() {
+		return join(dirname(this.tracker.path), "delivery.json")
+	}
+
+	/** Delivery holds back the letters of agents that start each other again and again, and asks the user: `Known::held` in
+	 * crates/delivery/src/memory.rs. The names are "between A B", with both in their order, and "from A". */
+	#heldBack(): Record<string, { since: number; stopped: boolean }> {
+		return existsSync(this.#deliverys) ? ((JSON.parse(readFileSync(this.#deliverys, "utf8")) as { held?: Record<string, { since: number; stopped: boolean }> }).held ?? {}) : {}
+	}
+
+	/** Tells the Coordinator of those that are held back. */
 	async #lookAtHeld() {
-		const file = join(dirname(this.tracker.path), "delivery.json")
-		const stat = statSync(file, { throwIfNoEntry: false })
+		const stat = statSync(this.#deliverys, { throwIfNoEntry: false })
 		if (!stat || stat.mtimeMs === this.#heldAt) return
-		const all = (JSON.parse(readFileSync(file, "utf8")) as { held?: Record<string, { since: number; stopped: boolean }> }).held ?? {}
-		for (const [name, { since, stopped }] of Object.entries(all)) {
+		for (const [name, { since, stopped }] of Object.entries(this.#heldBack())) {
 			const sessions = name.split(" ").slice(1)
 			const key = `held:${name}:${since}:${stopped}`
 			if (await this.#storage.get(key)) continue

@@ -9,7 +9,7 @@ import type { Choice } from "./harness.ts"
 import { Manager, type Started } from "./manager.ts"
 import { MODES, type Mode } from "./modes.ts"
 import { policy } from "./policy.ts"
-import { Later, Unreachable } from "./tracker.ts"
+import { isLater, isUnreachable } from "./tracker.ts"
 import { line } from "./words.ts"
 
 const text = (description: string, more: object = {}) => ({ type: "string", minLength: 1, description, ...more }) as const
@@ -99,8 +99,8 @@ const plugin: Plugin.Plugin = {
 						goal: record?.fields.goal ?? goal!,
 						...Object.fromEntries(Object.entries({ agent, models, permissions, where, folder, branch, check, issue, why: input.why }).filter(([, value]) => value !== undefined)),
 					})
-					const said = all.map((one) => (one.status === "fulfilled" ? `Started ${one.value.task}: the Worker ${one.value.session} in ${one.value.directory}.` : one.reason instanceof Unreachable ? `One isn't started yet: ${words(one.reason)} ${TOLD_LATER}` : `One wasn't started: ${words(one.reason)}`))
-					if (all.every((one) => one.status === "rejected" && !(one.reason instanceof Unreachable))) throw new Error(said.join("\n"))
+					const said = all.map((one) => (one.status === "fulfilled" ? `Started ${one.value.task}: the Worker ${one.value.session} in ${one.value.directory}.` : isUnreachable(one.reason) ? `One isn't started yet: ${words(one.reason)} ${TOLD_LATER}` : `One wasn't started: ${words(one.reason)}`))
+					if (all.every((one) => one.status === "rejected" && !isUnreachable(one.reason))) throw new Error(said.join("\n"))
 					return `${said.join("\n")}\nEnd your turn: you get a message when it is through.`
 				},
 			)
@@ -253,8 +253,8 @@ async function later(work: () => Promise<string>): Promise<string> {
 	try {
 		return await work()
 	} catch (problem) {
-		if (problem instanceof Later) return `${problem.message} ${TOLD_LATER}`
-		if (problem instanceof Unreachable) throw new Error(`${problem.message} Nothing was written down. Wait a moment and try again, and tell the user when it stays like that.`)
+		if (isLater(problem)) return `${words(problem)} ${TOLD_LATER}`
+		if (isUnreachable(problem)) throw new Error(`${words(problem)} Nothing was written down. Wait a moment and try again, and tell the user when it stays like that.`)
 		throw problem
 	}
 }

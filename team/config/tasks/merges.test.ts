@@ -27,7 +27,7 @@ const done = (pull?: number) => ({ tools: [{ name: "task_end", input: { state: "
 async function built(goal: string, change: string) {
 	const pull = ++number
 	const command = `git fetch -q origin && git switch -q -c change-${pull} origin/main && ${change} && git add -A && git commit -q -m "${goal}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin change-${pull}`
-	world.answer(`> ${goal}`, { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(pull))
+	world.work(goal, { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(pull))
 	const id = await task(goal)
 	await until(`the task “${goal}”`, async () => (await state(id)) === "done")
 	const head = world.git(join(world.home, "lamps.git"), "rev-parse", `change-${pull}`)
@@ -41,7 +41,7 @@ function open(pull: number, title: string, branch: string) {
 }
 
 async function reviewed(pull: number, commit: string, verdict = "approved") {
-	world.answer(`Review pull request ${pull}`, { tools: [{ name: "review_pull", input: { pull, commit, verdict, summary: "It does what it says." } }] }, done())
+	world.work(`Review pull request ${pull}`, { tools: [{ name: "review_pull", input: { pull, commit, verdict, summary: "It does what it says." } }] }, done())
 	const id = await task(`Review pull request ${pull}`, { agent: "reviewer" })
 	await until("the review", async () => (await state(id)) === "done")
 	return id
