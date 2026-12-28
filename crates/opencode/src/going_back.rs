@@ -1,0 +1,433 @@
+//! Finds the files that a step back, or forward again, would overwrite although the person changed them by hand. The server
+//! doesn't look: it puts each file back as it was.
+//!
+//! OpenCode's diffs name Git's hash of a file's content after the change. A file that has another one now was changed
+//! since.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use opencode_kit::client::Server;
+use opencode_kit::wire_error::WireError;
+use serde_json::Value;
+use types::agents::Refusal;
+
+use crate::files::content;
+use crate::server::encode;
+
+/// How many messages the server gives at once.
+const PAGE: usize = 200;
+
+/// The files that would be overwritten although they may hold something of the person's.
+#[derive(Debug, Default, PartialEq)]
+pub struct Lost {
+    /// Changed by hand for sure.
+    changed: BTreeSet<String>,
+    /// Nobody can tell who changed them.
+    unclear: BTreeSet<String>,
+}
+
+impl Lost {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.unclear.is_empty()
+    }
+
+    pub fn why(self) -> Refusal {
+        let list = |files: &BTreeSet<String>| files.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+        let changed = (!self.changed.is_empty())
+            .then(|| format!("This would overwrite what was changed by hand: {}.", list(&self.changed)));
+        let unclear = (!self.unclear.is_empty()).then(|| {
+            format!("It would also change files where nobody can tell who changed them last: {}.", list(&self.unclear))
+        });
+        let why = changed.iter().chain(&unclear).map(String::as_str).collect::<Vec<_>>().join(" ");
+        let why = if changed.is_none() { why.replacen("It would also change", "This would change", 1) } else { why };
+        Refusal::Overwrites {
+            why,
+            files: self.changed.into_iter().collect(),
+            unclear: self.unclear.into_iter().collect(),
+        }
+    }
+}
+
+/// What a file holds, by the beginning of Git's hash. `None`: there is no such file.
+type Held = Option<String>;
+
+/// What the server says about one file in a diff.
+#[derive(Clone, Debug, PartialEq)]
+struct Changed {
+    before: Held,
+    after: Held,
+}
+
+/// Whether both are the same content. Git shortens a hash as far as it can.
+fn same(a: &Held, b: &Held) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.starts_with(b.as_str()) || b.starts_with(a.as_str()),
+        (a, b) => a == b,
+    }
+}
+
+/// The files that going back to the message `to` would overwrite although the person may have changed them.
+pub async fn by_rewind(server: &Server, session: &str, to: &str) -> Result<Lost, WireError> {
+    let rows = after(server, session, to).await?;
+    let info = server.get(&format!("/api/session/{session}")).await?["data"].take();
+    let (turns, unclear) = turns(&rows, &info);
+    let mut lost = Lost { unclear, ..Lost::default() };
+    let mut held: HashMap<String, Held> = HashMap::new();
+    for Turn { users, files } in turns.into_iter().filter(|turn| !turn.files.is_empty()) {
+        let (Some(first), Some(last)) = (users.first(), users.last()) else {
+            // The server has no diff of what no message of the person began.
+            lost.unclear.extend(files);
+            continue;
+        };
+        let answer = server.get(&format!("/api/session/{session}/diff?from={first}&to={last}&context=0")).await?;
+        let mut changes = changes(&answer["data"]);
+        for file in files {
+            match (changes.remove(&file), held.get(&file)) {
+                (Some(Some(change)), left) => {
+                    if left.is_some_and(|left| !same(left, &change.before)) {
+                        // It didn't begin with what the turn before had left.
+                        lost.changed.insert(file.clone());
+                    }
+                    held.insert(file, change.after);
+                }
+                // It ended as it began.
+                (None, Some(_)) => {}
+                (None, None) | (Some(None), _) => _ = lost.unclear.insert(file),
+            }
+        }
+    }
+    // It is back already: then the files hold what that step left.
+    held.extend(changes(&info["revert"]["files"]).into_iter().filter_map(|(file, change)| Some((file, change?.after))));
+    compare(server, &info, held, lost).await
+}
+
+/// The files that going forward again would overwrite, and that were changed since the step back.
+pub async fn by_undo(server: &Server, session: &str) -> Result<Lost, WireError> {
+    let info = server.get(&format!("/api/session/{session}")).await?["data"].take();
+    let (mut held, mut lost) = (HashMap::new(), Lost::default());
+    for (file, change) in changes(&info["revert"]["files"]) {
+        match change {
+            Some(change) => _ = held.insert(file, change.after),
+            None => _ = lost.unclear.insert(file),
+        }
+    }
+    compare(server, &info, held, lost).await
+}
+
+/// The messages from `to` on, the oldest first.
+async fn after(server: &Server, session: &str, to: &str) -> Result<Vec<Value>, WireError> {
+    let base = format!("/api/session/{session}/message?limit={PAGE}");
+    let mut path = format!("{base}&order=desc");
+    let mut found = Vec::new();
+    loop {
+        let page = server.get(&path).await?;
+        let rows = page["data"].as_array().cloned().unwrap_or_default();
+        let full = rows.len() == PAGE;
+        for row in rows {
+            let is_it = row["id"] == *to;
+            found.push(row);
+            if is_it {
+                found.reverse();
+                return Ok(found);
+            }
+        }
+        match page["cursor"]["next"].as_str().filter(|_| full) {
+            Some(cursor) => path = format!("{base}&cursor={}", encode(cursor)),
+            None => {
+                found.reverse();
+                return Ok(found);
+            }
+        }
+    }
+}
+
+/// The work from one rest to the next.
+#[derive(Debug, Default, PartialEq)]
+struct Turn {
+    /// The person's messages in it.
+    users: Vec<String>,
+    /// What was changed while the agent worked, by path from the root of the repository.
+    files: BTreeSet<String>,
+}
+
+/// The turns among `rows`, and the files where nobody can tell who changed them: no tool that edits files named them, or
+/// something else changed between two steps before the agent changed them again.
+fn turns(rows: &[Value], info: &Value) -> (Vec<Turn>, BTreeSet<String>) {
+    let mut turns = vec![Turn::default()];
+    let mut unclear = BTreeSet::new();
+    // How the folder was after the last step, and the files that may have changed since they were touched in this turn.
+    let mut end: Option<&str> = None;
+    let mut stale: HashSet<&str> = HashSet::new();
+    for row in rows {
+        let turn = turns.last_mut().expect("it begins with one");
+        match row["type"].as_str() {
+            Some("idle") => {
+                turns.push(Turn::default());
+                (end, stale) = (None, HashSet::new());
+            }
+            Some("user") => turn.users.extend(row["id"].as_str().map(str::to_owned)),
+            Some("assistant") => {
+                let snapshot = &row["snapshot"];
+                if end.is_some_and(|end| snapshot["start"].as_str().is_some_and(|start| start != end)) {
+                    let known = rows.iter().take_while(|other| other["id"] != row["id"]);
+                    stale.extend(known.flat_map(touched).filter(|file| turn.files.contains(*file)));
+                }
+                end = snapshot["end"].as_str().or(end);
+                let named = named(row, info);
+                for file in touched(row) {
+                    if stale.contains(file) || !named.contains(file) {
+                        unclear.insert(file.to_owned());
+                    }
+                    turn.files.insert(file.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    (turns, unclear)
+}
+
+/// The files that changed while the step `row` ran.
+fn touched(row: &Value) -> impl Iterator<Item = &str> {
+    row["snapshot"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// The tools that change the files they name, and no others.
+const EDITS: [&str; 4] = ["edit", "write", "patch", "apply_patch"];
+
+/// The files that the step `row` changed with tools that say so, by path from the root of the repository.
+fn named(row: &Value, info: &Value) -> HashSet<String> {
+    let directory = info["location"]["directory"].as_str().unwrap_or_default().trim_end_matches('/');
+    let below = info["subpath"].as_str().unwrap_or_default().trim_matches('/');
+    let root = directory.strip_suffix(below).unwrap_or(directory).trim_end_matches('/');
+    let place = |path: &str| {
+        if let Some(path) = path.strip_prefix(root).and_then(|path| path.strip_prefix('/')) {
+            return path.to_owned();
+        }
+        let path = path.trim_start_matches("./");
+        if below.is_empty() { path.to_owned() } else { format!("{below}/{path}") }
+    };
+    let tools = row["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool");
+    let edits = tools.filter(|tool| tool["name"].as_str().is_some_and(|name| EDITS.contains(&name)));
+    let paths = edits.flat_map(|tool| {
+        let files = tool["state"]["metadata"]["files"].as_array().into_iter().flatten().map(|file| &file["file"]);
+        files.chain([&tool["state"]["input"]["path"]]).filter_map(Value::as_str)
+    });
+    paths.map(place).collect()
+}
+
+/// What the diffs `files` say about each file. `None`: they don't name its content, or it is a link.
+fn changes(files: &Value) -> HashMap<String, Option<Changed>> {
+    let files = files.as_array().into_iter().flatten();
+    let changes = files.filter_map(|file| {
+        let change = file["patch"].as_str().and_then(contents);
+        Some((file["file"].as_str()?.to_owned(), change))
+    });
+    changes.collect()
+}
+
+/// The contents before and after, from Git's line `index 7fc45da..8d06050 100644`.
+fn contents(patch: &str) -> Option<Changed> {
+    let head: Vec<&str> = patch.lines().take_while(|line| !line.starts_with("@@")).collect();
+    if head.iter().any(|line| line.ends_with(" 120000")) {
+        return None;
+    }
+    let line = head.iter().find_map(|line| line.strip_prefix("index "))?;
+    let (before, after) = line.split_once("..")?;
+    let held = |hash: &str| {
+        let is_hash = hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit());
+        is_hash.then(|| (!hash.chars().all(|c| c == '0')).then(|| hash.to_owned()))
+    };
+    Some(Changed { before: held(before)?, after: held(after.split(' ').next()?)? })
+}
+
+/// Adds those of `held` to `lost` that hold something else now.
+async fn compare(
+    server: &Server,
+    info: &Value,
+    held: HashMap<String, Held>,
+    mut lost: Lost,
+) -> Result<Lost, WireError> {
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let below = info["subpath"].as_str().filter(|path| !path.is_empty()).map(|path| format!("{path}/"));
+    // Git may keep another content than the one on the disk.
+    let attributes = content(server, directory, ".gitattributes").await?.unwrap_or_default();
+    let converts = String::from_utf8_lossy(&attributes);
+    let converts = ["filter=", "ident", "encoding"].iter().any(|word| converts.contains(word));
+    for (file, held) in held {
+        // The names begin at the root of the repository, and the server reads from the session's folder.
+        let path = below.as_ref().map_or(Some(file.as_str()), |below| file.strip_prefix(below.as_str()));
+        let Some(path) = path else {
+            lost.unclear.insert(file);
+            continue;
+        };
+        let now = content(server, directory, path).await?;
+        let is_same = match &now {
+            Some(now) => same(&held, &Some(blob(now))) || same(&held, &Some(blob(&without_returns(now)))),
+            None => held.is_none(),
+        };
+        if !is_same {
+            if converts {
+                lost.unclear.insert(file)
+            } else {
+                lost.changed.insert(file)
+            };
+        }
+    }
+    // What nobody can tell isn't certain.
+    lost.changed.retain(|file| !lost.unclear.contains(file));
+    Ok(lost)
+}
+
+/// `bytes` with the ends of lines that Git keeps when it's told to convert them.
+fn without_returns(bytes: &[u8]) -> Vec<u8> {
+    let ends = |at: usize| bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n');
+    (0..bytes.len()).filter(|at| !ends(*at)).map(|at| bytes[at]).collect()
+}
+
+/// The hash that Git gives a file with this content.
+fn blob(bytes: &[u8]) -> String {
+    let whole = [format!("blob {}\0", bytes.len()).as_bytes(), bytes].concat();
+    sha1(&whole).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// SHA-1 (RFC 3174), because Git names contents by it. Nothing here is protected by it.
+fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut whole = bytes.to_vec();
+    whole.push(0x80);
+    whole.resize(whole.len().next_multiple_of(64), 0);
+    if whole.len() - bytes.len() < 9 {
+        whole.resize(whole.len() + 64, 0);
+    }
+    let end = whole.len() - 8;
+    whole[end..].copy_from_slice(&(bytes.len() as u64 * 8).to_be_bytes());
+    let mut state = [0x6745_2301_u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
+    for block in whole.as_chunks::<64>().0 {
+        let mut words = [0_u32; 80];
+        for (word, four) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*four);
+        }
+        for at in 16..80 {
+            words[at] = (words[at - 3] ^ words[at - 8] ^ words[at - 14] ^ words[at - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = state;
+        for (at, word) in words.iter().enumerate() {
+            let (mix, add) = match at {
+                0..20 => ((b & c) | (!b & d), 0x5a82_7999),
+                20..40 => (b ^ c ^ d, 0x6ed9_eba1),
+                40..60 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
+                _ => (b ^ c ^ d, 0xca62_c1d6_u32),
+            };
+            let next = a.rotate_left(5).wrapping_add(mix).wrapping_add(e).wrapping_add(add).wrapping_add(*word);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, next);
+        }
+        for (sum, new) in state.iter_mut().zip([a, b, c, d, e]) {
+            *sum = sum.wrapping_add(new);
+        }
+    }
+    let mut hash = [0; 20];
+    hash.as_chunks_mut::<4>().0.iter_mut().zip(state).for_each(|(four, word)| *four = word.to_be_bytes());
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_content_has_the_hash_that_git_gives_it() {
+        // `printf … | git hash-object --stdin`
+        assert_eq!(blob(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        // Every length around the end of a block.
+        for length in 40..140 {
+            let bytes = vec![b'x'; length];
+            let mut git = std::process::Command::new("git")
+                .args(["hash-object", "--stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut git.stdin.take().unwrap(), &bytes).unwrap();
+            let said = String::from_utf8(git.wait_with_output().unwrap().stdout).unwrap();
+            assert_eq!(blob(&bytes), said.trim(), "{length} bytes");
+        }
+    }
+
+    #[test]
+    fn a_diff_says_what_a_file_held_before_and_after_it() {
+        let held = |hash: &str| Some(hash.to_owned());
+        let patch =
+            "diff --git a/a b/a\nindex 7fc45da..8d06050 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-index 1..2\n+b\n";
+        assert_eq!(contents(patch), Some(Changed { before: held("7fc45da"), after: held("8d06050") }));
+        let new = "new file mode 100644\nindex 0000000..8d06050\n@@ -0,0 +1 @@\n+b\n";
+        assert_eq!(contents(new), Some(Changed { before: None, after: held("8d06050") }));
+        assert_eq!(contents("new file mode 120000\nindex 0000000..5d9c6cc\n@@ -0,0 +1 @@\n+a"), None, "a link");
+        assert_eq!(contents("--- a\n+++ b\n@@ -1 +1 @@\n+index 1111111..2222222\n"), None);
+        assert!(same(&held("7fc45da"), &held("7fc45da12")) && !same(&held("7fc45da"), &None));
+    }
+
+    fn step(id: &str, start: &str, end: &str, files: &[&str], tool: (&str, &str)) -> Value {
+        let content = json!([{"type": "tool", "name": tool.0, "state": {"input": {"path": tool.1}}}]);
+        json!({"type": "assistant", "id": id, "content": content,
+            "snapshot": {"start": start, "end": end, "files": files}})
+    }
+
+    #[test]
+    fn a_turn_goes_from_one_rest_to_the_next() {
+        let user = |id: &str| json!({"type": "user", "id": id});
+        let idle = json!({"type": "idle"});
+        let rows = [
+            user("a"),
+            step("1", "x", "y", &["1"], ("write", "1")),
+            user("b"),
+            step("2", "y", "z", &["2"], ("edit", "/work/2")),
+            idle.clone(),
+            step("3", "q", "r", &["3"], ("write", "3")),
+            idle,
+        ];
+        let (turns, unclear) = turns(&rows, &json!({"location": {"directory": "/work"}}));
+        assert_eq!((turns[0].users.len(), turns[0].files.len()), (2, 2), "one that was sent in between belongs to it");
+        assert_eq!((turns[1].users.len(), turns[1].files.len()), (0, 1));
+        assert!(unclear.is_empty(), "{unclear:?}");
+    }
+
+    #[test]
+    fn only_a_tool_that_names_a_file_says_who_changed_it() {
+        let info = json!({"location": {"directory": "/work/sub"}, "subpath": "sub"});
+        let unclear = |rows: &[Value]| turns(rows, &info).1.into_iter().collect::<Vec<_>>();
+        assert_eq!(unclear(&[step("1", "x", "y", &["sub/a"], ("write", "a"))]), [""; 0]);
+        assert_eq!(unclear(&[step("1", "x", "y", &["b"], ("write", "/work/b"))]), [""; 0]);
+        assert_eq!(unclear(&[step("1", "x", "y", &["sub/a", "sub/own"], ("write", "a"))]), ["sub/own"]);
+        assert_eq!(unclear(&[step("1", "x", "y", &["sub/a"], ("shell", "a"))]), ["sub/a"]);
+        // Something changed between the steps, and the second one touched the file again.
+        let write = |id, start, end, file| step(id, start, end, &[file], ("write", "/work/a"));
+        assert_eq!(unclear(&[write("1", "x", "y", "a"), write("2", "y", "z", "a")]), [""; 0]);
+        assert_eq!(unclear(&[write("1", "x", "y", "a"), write("2", "other", "z", "a")]), ["a"]);
+    }
+
+    #[test]
+    fn only_what_is_certain_is_called_changed_by_hand() {
+        let lost = |changed: &[&str], unclear: &[&str]| {
+            let owned = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+            match (Lost { changed: owned(changed), unclear: owned(unclear) }).why() {
+                Refusal::Overwrites { why, files, unclear } => (why, files, unclear),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (why, files, unclear) = lost(&[], &["a"]);
+        assert_eq!(why, "This would change files where nobody can tell who changed them last: a.");
+        assert_eq!((files.len(), unclear.len()), (0, 1));
+        let (why, files, unclear) = lost(&["b"], &["a"]);
+        assert!(
+            why.starts_with("This would overwrite what was changed by hand: b. It would also change files"),
+            "{why}"
+        );
+        assert_eq!((files.len(), unclear.len()), (1, 1));
+    }
+
+    #[test]
+    fn git_keeps_other_ends_of_lines() {
+        assert_eq!(without_returns(b"a\r\nb\rc\r\n"), b"a\nb\rc\n");
+    }
+}
