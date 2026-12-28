@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 sonora = "0.3"
+sonora-common-audio = "0.3"
 tar = "0.4"
 unicode-normalization = "0.1"
 ureq = "3"

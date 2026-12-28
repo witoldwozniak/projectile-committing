@@ -3300,6 +3300,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora",
+ "sonora-common-audio",
  "tar",
  "unicode-normalization",
  "ureq",
