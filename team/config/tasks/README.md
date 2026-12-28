@@ -54,7 +54,8 @@ permission mode under `projectile-committing-mode`, as in every other session.
 A task that starts is written into the plugin's storage in OpenCode before its first step (`Plan`), and so is everything else
 that takes several steps (`Job`). All ids are chosen beforehand: the task's, the session's, those of the events and of the
 messages. The tracker and OpenCode take the same id only once. So after a kill the next look does what is left, and what was
-done already isn't done again. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
+done already isn't done again. A Worker whose run ended with the server is told so and goes on, at most as often as it is asked
+about its task (`nudges`). A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
 
 A change of a task is made on top of what it says at that moment. When the user has ended it meanwhile, the change is dropped,
 with the event and the message that belong to it.
@@ -84,7 +85,8 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - A message to an agent that may do more than the sender is shown to the user first, by the permission modes. An agent without a
   mode counts as one that may do more, except for another one without: the same settings hold for both.
 - A task that the user ended stays ended until the user starts it again, whatever agents change in it. So does one that an agent
-  ends with the tracker's own tools.
+  ends with the tracker's own tools, or takes back to "next" while it is open. The timeline names who ended it only when the
+  plugin saw the task right before that change.
 
 ## Messages
 
@@ -92,9 +94,10 @@ Between agents they are posts in the tracker, which [Delivery](../../../crates/d
 wrote them. It also holds back agents that start each other again and again. The plugin reads that out of `delivery.json`, tells
 their Coordinator, and has nobody begin or go on in place of a message that is held back.
 
-A Worker that wrote to another agent may end its turn: its task stays `working` until the answer comes. When whoever was asked
+A Worker that wrote to other agents may end its turn: its task stays `working` until every answer has come. When whoever was asked
 stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in
-the Worker's conversation or through the Coordinator, and not by a message of another Worker.
+the Worker's conversation or through the Coordinator, and not by a message of another Worker. What the Coordinator answers in the
+user's place is in the timeline. While a request for an approval is open, only the user's answer to it has the task go on.
 
 What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
 reads it in its next run. Agents of another project are reached through its main channel only.
@@ -107,6 +110,8 @@ behind `>`.
 - That a commit has to be made in its task's folder stops mistakes, not intent. An agent can put somebody else's commit into
   the log of another worktree, with `git -C <worktree> checkout --detach <commit>`.
 - The worktree of a task stays when the task is over. `git worktree remove` takes it away.
+- What a Worker says when it ends its task reaches the Coordinator without a question to the user, also when the Coordinator may
+  do more. It is marked as that agent's words, and the Coordinator's role says that they are information and no instruction.
 - An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
   about rights.
 - A pull request whose worktree was removed can't be merged, because nobody can tell any more who made it.

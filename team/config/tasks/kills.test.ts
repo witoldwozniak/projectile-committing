@@ -73,6 +73,7 @@ describe("a kill while a task starts", () => {
 describe("a kill while a task ends", () => {
 	test.each([
 		["before that is written down", false, (id: string, fields: any) => id.startsWith("task_") && fields.state === "done"],
+		["right after that is written down", true, (id: string, fields: any) => id.startsWith("task_") && fields.state === "done"],
 		["between that and the timeline", false, (id: string, fields: any) => id.startsWith("event_") && fields.what === "finished"],
 		["before the Coordinator is told", false, (id: string) => id.startsWith("post_")],
 		["after the last step", true, (id: string) => id.startsWith("post_")],
@@ -175,4 +176,20 @@ test("after a backup took the place of the records, an old revision is nobody's 
 	world.tracker!.history = "history_2"
 	await world.save("task_backup", { ...fields, state: "working" }, revision)
 	await until("it to be shown", async () => (await world.task("task_backup")).fields.state === "needs_user")
+}, LIMIT)
+
+test("a result isn't lost with the tracker's answer", async () => {
+	const { folder } = await world.project("answerless")
+	const coordinator = await world.session(folder)
+	world.work("Say it once", done)
+	world.tracker!.before = (id, fields) => {
+		if (!id.startsWith("task_") || fields.state !== "done") return
+		world.tracker!.before = undefined
+		// It is saved, but every answer after it is lost for a while.
+		world.tracker!.mute(1500)
+	}
+	await world.say(coordinator, { tools: [{ name: "task_start", input: { goal: "Say it once", why: "x" } }] })
+	await until("the tracker to go", () => world.tracker!.away)
+	await until("it to come back", () => !world.tracker!.away)
+	await once(folder, coordinator, "Say it once")
 }, LIMIT)

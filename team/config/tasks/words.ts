@@ -79,6 +79,10 @@ export function result(record: Kept<Task>, state: "done" | "failed" | "needs_use
 export const nudge = (id: string) =>
 	`${FROM}\nYou stopped, and your task ${id} is still open. If it is done, or can't be done, call \`task_end\` and say so. If you wait for something that runs in the background, say what it is. Otherwise go on with it.`
 
+/** OpenCode ended while the Worker worked. */
+export const interrupted = (id: string) =>
+	`${FROM}\nOpenCode was ended while you worked on your task ${id}, and it runs again now. What you were just doing may be half done, and what you asked the user then is gone. Look at how far it got, then go on. End the task with \`task_end\`, as before.`
+
 /** Nobody answered a Worker that waits. */
 export const unanswered = (id: string, to: string) =>
 	`${FROM}\nNo answer came from ${to}, to which you wrote about your task ${id}, and none is to be expected now. Go on without it, or end the task with \`task_end\` and say what is missing.`

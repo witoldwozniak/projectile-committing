@@ -18,6 +18,27 @@ const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "conte
 const CONFIG = join(import.meta.dir, "..")
 const REAL = { tracker: process.env.PROJECTILE_COMMITTING_TRACKER, delivery: process.env.PROJECTILE_COMMITTING_DELIVERY }
 if (!REAL.tracker !== !REAL.delivery) throw new Error("Name both real programs, or none: Delivery starts the tracker.")
+/** The plugin with a storage that ends the server when the file `kill` says so. */
+const KILLED = (plugin: string, file: string) => `import plugin from ${JSON.stringify(plugin)}
+import { existsSync, readFileSync } from "node:fs"
+let armed = "", left = 0
+const moment = () => {
+	if (!existsSync(${JSON.stringify(file)})) return void (armed = "")
+	if (armed === "") left = Number(armed = readFileSync(${JSON.stringify(file)}, "utf8"))
+	if (--left === 0) process.kill(process.pid, "SIGKILL")
+}
+const over = (target, change) => new Proxy(target, { get: (from, name) => change[name] ?? (typeof from[name] === "function" ? from[name].bind(from) : from[name]) })
+const watched = (storage) => {
+	const around = (name) => async (...all) => {
+		moment()
+		const answer = await storage[name](...all)
+		moment()
+		return answer
+	}
+	return over(storage, { set: around("set"), remove: around("remove") })
+}
+export default { ...plugin, setup: (ctx) => plugin.setup(over(ctx, { storage: watched(ctx.storage) })) }
+`
 /** As in crates/delivery/src/policy.rs. */
 export const TALK_BETWEEN_TWO = 20
 
@@ -34,11 +55,22 @@ class Tracker {
 	readonly #server: Bun.Server<undefined>
 
 	constructor() {
-		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => (this.away ? new Response("away", { status: 503 }) : this.#answer(request)) })
+		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
+			const gone = () => new Response("away", { status: 503 })
+			if (this.away) return gone()
+			const answer = await this.#answer(request)
+			return this.away ? gone() : answer
+		} })
 	}
 
 	get access() {
 		return { url: `http://127.0.0.1:${this.#server.port}`, tokens: { window: "window-token", delivery: "delivery-token", agents: "agents-token" }, proof: "0123456789abcdef0123456789abcdef" }
+	}
+
+	/** Is away for some time. Called while something is saved, only the answer to that is lost, and what comes after it. */
+	mute(ms: number) {
+		this.away = true
+		setTimeout(() => (this.away = false), ms)
 	}
 
 	stop() {
@@ -199,8 +231,14 @@ export class World {
 		writeFileSync(join(home, "config/plugins/setups.ts"), `export { default } from ${JSON.stringify(join(CONFIG, "setups/index.ts"))}\n`)
 		const settings = JSON.parse(readFileSync(join(CONFIG, "opencode.json"), "utf8"))
 		for (const plugin of settings.plugins) {
-			if (plugin.package === "./tasks") plugin.options = { ...plugin.options, ...options }
+			const own = plugin.package === "./tasks"
+			if (own) plugin.options = { ...plugin.options, ...options }
 			plugin.package = join(CONFIG, plugin.package)
+			if (own) {
+				mkdirSync(join(home, "config/tasks"))
+				writeFileSync(join(home, "config/tasks/index.ts"), KILLED(plugin.package, join(home, "kill")))
+				plugin.package = "./tasks"
+			}
 		}
 		writeFileSync(join(home, "config/opencode.json"), JSON.stringify(settings))
 		if (world.tracker) writeFileSync(world.data("tracker.json"), JSON.stringify(world.tracker.access), { mode: 0o600 })
@@ -261,6 +299,24 @@ export class World {
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
 			return ["command-center.pull-requests", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
 		}, 40_000)
+	}
+
+	/** The server ends itself as a crash does at its `nth` write into the plugin's storage from now on, before and after each of
+	 * them. What the plugin does elsewhere lies between two of these, so every step is reached. */
+	killAtWrite(nth: number) {
+		writeFileSync(join(this.home, "kill"), String(nth))
+	}
+
+	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */
+	async wasKilled(): Promise<boolean> {
+		rmSync(join(this.home, "kill"), { force: true })
+		if (this.#server!.exitCode === null && this.#server!.signalCode === null) return false
+		await this.serve()
+		return true
+	}
+
+	get gone() {
+		return this.#server!.exitCode !== null || this.#server!.signalCode !== null
 	}
 
 	/** Ends the server as a crash does, at once. */

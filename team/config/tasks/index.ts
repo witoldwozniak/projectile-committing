@@ -113,6 +113,7 @@ const plugin: Plugin.Plugin = {
 					if (record && goal) throw new Error("The task has a goal already, in the user's words. Leave `goal` out, or start another task.")
 					if (!record && !goal) throw new Error("Say what the goal is, or name a task that is in the tracker.")
 					// Before the user may be asked: they shouldn't approve what is refused afterwards.
+					if (record) await manager.mayGoOn(record.id)
 					if (permissions) await manager.mode(context.sessionID, permissions)
 					await allowed("task_start", record?.fields.agent ?? agent ?? "builder", context)
 					const all = await manager.start({

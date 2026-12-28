@@ -342,7 +342,7 @@ test("an agent that ends a task in the tracker isn't taken for the user", async 
 	await until("the Worker to stop", async () => !(await world.active()).includes(worker))
 	const { what, text, why } = (await events(id, 2)).at(-1)
 	expect([what, text]).toEqual(["failed", "Dust the shelves: was stopped, and not by the user"])
-	expect(why).toContain(`from the agent ${other}`)
+	expect(why).toContain(`It was the agent ${other}, in the tracker.`)
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("not by the user")))
 	expect((await heard(coordinator)).some((text) => text.includes(id) && text.includes("by the user") && !text.includes("not by the user"))).toBe(false)
 }, LIMIT)
@@ -447,6 +447,34 @@ test("a Worker that asked another one waits for the answer, and is told when non
 	await until("the answer to end it", async () => (await state(asks)) === "done")
 }, LIMIT)
 
+test("a Worker that asked two others waits for both answers, and one that answers with a question waits too", async () => {
+	const { folder } = await world.project("both")
+	const coordinator = await world.session(folder)
+	const gate = (file: string) => ({ tools: [{ name: "shell", input: { command: `until [ -e ${file} ]; do sleep 0.1; done`, description: "Wait" } }] })
+	const send = (to: string, text: string) => ({ tools: [{ name: "message_send", input: { to, text } }] })
+	world.work("Know the size", gate("size"))
+	world.work("Know the color", gate("color"))
+	const [size, color] = [await started(coordinator, { goal: "Know the size" }), await started(coordinator, { goal: "Know the color" })]
+	const [big, red] = [await sessionOf(size), await sessionOf(color)]
+	world.work("Ask both", send(big, "How big?"), send(red, "What color?"))
+	const asks = await started(coordinator, { goal: "Ask both" })
+	const worker = await sessionOf(asks)
+	await world.idle(worker)
+	// The first answer asks something back, and whoever gave it ends its turn.
+	world.answer("> How big?", send(worker, "Ten. For whom?"))
+	await Bun.write(join(folder, "size"), "")
+	await until("the first answer", async () => (await heard(worker)).some((text) => text.includes("> Ten. For whom?")))
+	await world.idle(worker)
+	await world.idle(big)
+	await Bun.sleep(4000)
+	expect([await state(asks), await state(size)]).toEqual(["working", "working"])
+	for (const one of [worker, big]) expect((await heard(one)).some((text) => text.includes("is still open"))).toBe(false)
+	world.answer("> What color?", send(worker, "Red."))
+	world.answer("> Red.", done("Ten and red."))
+	await Bun.write(join(folder, "color"), "")
+	await until("the second answer to end it", async () => (await state(asks)) === "done")
+}, LIMIT)
+
 test("only the user answers a question to the user", async () => {
 	const { folder } = await world.project("question")
 	const coordinator = await world.session(folder)
@@ -465,6 +493,16 @@ test("only the user answers a question to the user", async () => {
 	await until("the answer to count", async () => (await state(id)) === "working")
 	await world.say(worker, done("Red it is."))
 	await until("the answer to end it", async () => (await state(id)) === "done")
+	// What the Coordinator answers in the user's place can be read later.
+	world.work("Ask once more", end("needs_user", "Big or small?"))
+	const other = await started(coordinator, { goal: "Ask once more" })
+	await until("the question", async () => (await state(other)) === "needs_user")
+	world.answer("> The user says small", done("Small."))
+	await world.use(coordinator, "task_go_on", { task: other, text: "The user says small" })
+	await until("it to be done", async () => (await state(other)) === "done")
+	const told = await events(other, 4)
+	expect(told.map(({ what }: any) => what)).toEqual(["started", "asked", "wrote", "finished"])
+	expect(told[2]).toMatchObject({ who: { agent: coordinator }, text: "Answered in the user's place: The user says small" })
 }, LIMIT)
 
 test("a message to an agent that may do more is shown to the user first", async () => {
@@ -498,6 +536,66 @@ test("a message to an agent that may do more is shown to the user first", async 
 	expect(second.message).toContain("Do more")
 	await world.call("POST", `session/${plain}/permission/${second.id}/reply`, { decision: "once" })
 	await until("the message", async () => (await heard(strong)).some((said) => said.includes("> Do more")))
+}, LIMIT)
+
+test("a Worker whose message the user allowed waits for the answer", async () => {
+	const { folder } = await world.project("allowed")
+	const own = await world.rulesOf(folder, "coordinator")
+	const full = await world.session(folder, "coordinator", { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", own) })
+	world.work("Hold on", { tools: [{ name: "shell", input: { command: "until [ -e hold ]; do sleep 0.1; done", description: "Wait" } }] })
+	const strong = await sessionOf(await started(full, { goal: "Hold on" }))
+	world.work("Ask upward", { tools: [{ name: "message_send", input: { to: strong, text: "May I?" } }] })
+	const weak = await started(full, { goal: "Ask upward", permissions: "ask_first" })
+	const worker = await sessionOf(weak)
+	const requests = async () => (await world.call("GET", `session/${worker}/permission`)).data
+	await until("the request", async () => (await requests()).length === 1 && (await state(weak)) === "needs_user")
+	// The Coordinator has it go on, but only the user can answer the request.
+	expect(await world.use(full, "task_go_on", { task: weak, text: "Hurry" })).toContain("only when the user has answered")
+	expect(await state(weak)).toBe("needs_user")
+	await world.call("POST", `session/${worker}/permission/${(await requests())[0].id}/reply`, { decision: "once" })
+	await until("the task to go on", async () => (await state(weak)) === "working")
+	await world.idle(worker)
+	await Bun.sleep(4000)
+	expect(await state(weak)).toBe("working")
+	expect((await heard(worker)).some((text) => text.includes("is still open"))).toBe(false)
+	await Bun.write(join(folder, "hold"), "")
+}, LIMIT)
+
+test("no agent takes up what the user stopped, also not by taking it back first", async () => {
+	const { folder } = await world.project("held")
+	const coordinator = await world.session(folder)
+	for (const [goal, slowly] of [["Wash the floor", true], ["Wash the walls", false]] as const) {
+		world.work(goal, { tools: [{ name: "shell", input: { command: "sleep 30", description: "Wash" } }] })
+		const id = await started(coordinator, { goal })
+		const worker = await sessionOf(id)
+		await until("the Worker", async () => (await world.active()).includes(worker))
+		const { revision, fields } = await world.task(id)
+		const stopped = await world.save(id, { ...fields, state: "failed" }, revision)
+		if (slowly) await until("the Worker to stop", async () => !(await world.active()).includes(worker))
+		// The other time at once, so that nobody sees the user's stop in between.
+		await mcp("save", { kind: "task", id, revision: stopped.revision, fields: { ...stopped.fields, state: "next" } }, coordinator)
+		await until("the Worker to stop", async () => !(await world.active()).includes(worker))
+		expect(await world.use(coordinator, "task_start", { task: id, why: "It waits" })).toContain("Only the user can take it up again")
+		expect(await state(id)).toBe("next")
+		expect(await sessionOf(id)).toBe(worker)
+	}
+}, LIMIT)
+
+test("nobody is named for a stop when more was changed since", async () => {
+	const { folder } = await world.project("unseen")
+	const coordinator = await world.session(folder)
+	world.work("Polish the lamp", { tools: [{ name: "shell", input: { command: "sleep 30", description: "Polish" } }] })
+	const id = await started(coordinator, { goal: "Polish the lamp" })
+	const worker = await sessionOf(id)
+	await until("the Worker", async () => (await world.active()).includes(worker))
+	const { revision, fields } = await world.task(id)
+	const stopped = await world.save(id, { ...fields, state: "failed" }, revision)
+	await mcp("save", { kind: "task", id, revision: stopped.revision, fields: { ...stopped.fields, position: 9 } }, coordinator)
+	await until("it to be told", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped")))
+	const { text, why } = (await events(id, 2)).at(-1)
+	expect(text).toBe("Polish the lamp: was stopped")
+	expect(why).toContain(`It isn't known who did it`)
+	expect(why).toContain(`The last change is from the agent ${coordinator}.`)
 }, LIMIT)
 
 test("a role that may not start tasks may not have one go on either", async () => {
