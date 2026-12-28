@@ -99,6 +99,10 @@ export class Server {
 		return server
 	}
 
+	get pid() {
+		return this.#process!.pid
+	}
+
 	/** What the server was started with, as every program of the user can see it. */
 	commandLine() {
 		return readFileSync(`/proc/${this.#process!.pid}/cmdline`, "utf8").replaceAll("\0", " ")
