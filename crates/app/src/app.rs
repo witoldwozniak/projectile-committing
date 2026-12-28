@@ -14,6 +14,7 @@ use text_box::Draft;
 use types::tracker::Tracker;
 use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
+use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
@@ -72,6 +73,8 @@ pub struct App {
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
     waker: Option<Waker>,
+    /// Since when the window waits to close: `closing.rs`.
+    pub closing: Option<Instant>,
 }
 
 pub fn now_ms() -> Time {
@@ -120,6 +123,7 @@ impl App {
             news: Vec::new(),
             instead: None,
             waker: None,
+            closing: None,
         };
         let mut draft = Draft::new(id, launch.directory);
         draft.edit.focused = page == Page::Talk;
@@ -176,8 +180,10 @@ impl App {
         }
         let (start, tx) = (Instant::now(), &mut Tx::default());
         display::quit(self, tx);
-        while (self.unsaved.waits() || display::saving(self)) && start.elapsed() < LAST_WAIT {
-            if display::saving(self) {
+        // The person waited already, or didn't want to.
+        let longest = if self.closing.is_some() { Duration::ZERO } else { LAST_WAIT };
+        while (self.unsaved.waits() || !display::saving(self).is_empty()) && start.elapsed() < longest {
+            if !display::saving(self).is_empty() {
                 self.take_in();
                 std::mem::take(&mut self.news).iter().for_each(|update| display::hear(self, update, tx));
                 display::quit(self, tx);
@@ -200,6 +206,11 @@ impl App {
         }
     }
 
+    /// Whether the tracker still has to answer something.
+    pub fn tracker_waits(&self) -> bool {
+        self.unsaved.waits()
+    }
+
     fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
@@ -217,6 +228,7 @@ impl App {
         self.leave_deleted(tx);
         changed |= display::poll(self, tx);
         self.mark_viewed();
+        changed |= closing::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
     }
 

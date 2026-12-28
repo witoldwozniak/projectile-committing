@@ -532,8 +532,8 @@ pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     files::save(s, tx);
 }
 
-/// Whether something that the user typed is on its way to a file.
-pub fn saving<H: DisplayHost>(s: &H) -> bool {
+/// The files that something the user typed is on its way to.
+pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
@@ -574,7 +574,7 @@ fn restore<H: DisplayHost>(s: &mut H) {
 
 /// Says when something from an earlier window can't be saved by itself, and lets go of it once all is saved.
 fn left<H: DisplayHost>(s: &mut H) {
-    if !s.display().files.left || s.display().files.saving() {
+    if !s.display().files.left || !s.display().files.saving().is_empty() {
         return;
     }
     s.display_mut().files.left = false;

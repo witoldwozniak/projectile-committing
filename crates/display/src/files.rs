@@ -192,9 +192,9 @@ impl Files {
         self.known.values_mut().filter_map(File::words_mut).for_each(|words| words.shared.hurry());
     }
 
-    /// Whether something is on its way to a file, or will be.
-    pub fn saving(&self) -> bool {
-        self.unsaved().any(|(_, shared)| shared.stuck().is_none())
+    /// The files that something is on its way to, or will be.
+    pub fn saving(&self) -> Vec<String> {
+        self.unsaved().filter(|(_, shared)| shared.stuck().is_none()).map(|((_, path), _)| path.clone()).collect()
     }
 
     /// Why what the user typed in `id` isn't saved, when nothing goes on without them.

@@ -388,7 +388,9 @@ pub fn opened<H: DisplayHost>(s: &mut H, session: &str, address: String, profile
 /// Follows a link that the user clicked in a page of this app, which is at `address`. It goes where their links go.
 pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut Tx) {
     let Some(session) = s.here() else { return };
-    let server = |address: &str| address.split('/').take(3).map(|part| part.to_lowercase().replace("localhost", "127.0.0.1")).collect::<Vec<_>>();
+    let server = |address: &str| {
+        address.split('/').take(3).map(|part| part.to_lowercase().replace("localhost", "127.0.0.1")).collect::<Vec<_>>()
+    };
     let leads = crate::leads(link, None, "");
     // An address of this app has a secret in it, which isn't for another profile or browser.
     if !matches!(leads, crate::Leads::Web(_) | crate::Leads::Mail(_)) || server(link) == server(address) {

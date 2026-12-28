@@ -895,3 +895,58 @@ fn a_window_that_closes_before_its_first_connection_keeps_what_the_last_one_left
     app.quit();
     assert_eq!(app.kept.part(display::PART), Some(&left));
 }
+
+/// A window with a change that the tracker answers when `answers` says so.
+fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
+    struct Late(std::rc::Rc<std::cell::Cell<bool>>, Vec<Ticket>);
+    impl Tracker for Late {
+        fn connect(&mut self, _: types::Waker) {}
+        fn send(&mut self, _: types::tracker::Change) -> Ticket {
+            self.1.push(Ticket(1));
+            Ticket(1)
+        }
+        fn poll(&mut self) -> Vec<types::tracker::Update> {
+            if self.0.get() { self.1.drain(..).map(types::tracker::Update::Done).collect() } else { Vec::new() }
+        }
+    }
+    let mut app = app();
+    app.tracker = Box::new(Late(answers, Vec::new()));
+    app.save(a_reaction());
+    app
+}
+
+#[test]
+fn a_window_closes_at_once_when_all_is_saved() {
+    assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
+}
+
+#[test]
+fn a_window_that_still_saves_waits_says_so_and_closes_by_itself() {
+    let answers = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut app = closes_with_a_change(answers.clone());
+    let tx = &mut Tx::default();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_none(), "for a moment it says nothing");
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    answers.set(true);
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app), "it was saved");
+}
+
+#[test]
+fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
+    let mut app = closes_with_a_change(Default::default());
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Close);
+    for (waited, closes) in [(9, false), (10, true)] {
+        app.closing = Some(Instant::now() - Duration::from_secs(waited));
+        assert_eq!(closing::ends(&app), closes, "after {waited} seconds");
+    }
+    let start = Instant::now();
+    app.quit();
+    assert!(start.elapsed() < Duration::from_secs(1), "the person waited already");
+    assert!(app.kept.part(UNSAVED).is_some(), "and what is left is kept");
+}
