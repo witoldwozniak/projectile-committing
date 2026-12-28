@@ -6,16 +6,17 @@
 //! | `page.rs` | What makes one row: turns, reply threads, the red line, and what the tracker knows about a message |
 //! | `view.rs` | The rows, drawn |
 //! | `steps.rs` | What an agent did on the way to its answer |
+//! | `links.rs` | Finds links that name another address than the one they lead to |
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
 //! | `state.rs` | What the view keeps for itself, and how it changes with what the harness says |
 
 use host::Host;
 use look::Look;
 use rune::{KeyEvent, LocalTime, Tx};
-use types::tracker;
 
 mod actions;
 mod icons;
+mod links;
 mod page;
 mod scenes;
 mod state;
@@ -26,7 +27,7 @@ mod view;
 mod when;
 
 pub use scenes::scenes;
-pub use state::{State, hear, poll, seek};
+pub use state::{State, hear, hear_tracker, poll, seek};
 pub use view::view;
 
 /// The window, as this part sees it.
@@ -49,10 +50,6 @@ fn dense(look: &Look, height: f32) -> f32 {
 fn for_fingers(look: &Look) -> bool {
     look.row >= look::size::TOUCH
 }
-
-/// Takes in what the tracker says about a change of this part. New records are in the store already, and the window
-/// says what was refused.
-pub fn hear_tracker<H: ConversationHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: ConversationHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {

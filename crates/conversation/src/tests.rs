@@ -5,13 +5,14 @@ use look::Look;
 use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
-use types::tracker::{self, Author, Change, Content};
+use types::tracker::{self, Author, Change, Content, Record};
 use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
 
 use crate::actions::On;
-use crate::page::{Page, What};
+use crate::page::{Goes, Page, What};
 use crate::scenes::*;
-use crate::{hear, poll, steps, view};
+use crate::state::source;
+use crate::{hear, hear_tracker, poll, steps, view};
 
 const SIZE: (f32, f32) = (760.0, 900.0);
 const FRAME: f64 = 1.0 / 60.0;
@@ -87,7 +88,7 @@ fn every_message_of_the_recording_stands_in_a_row() {
     let s = recorded(Look::dark());
     let session = types::recordings::LIGHTHOUSE_COORDINATOR;
     let talk = s.store.talk(session).unwrap();
-    let page = Page::new(&s.store, session, None, 0);
+    let page = Page::new(&source(&s, session), None, 0);
     let silent = |message: &&Message| !matches!(message, Message::Notice(notice) if notice.text.is_empty());
     let mut said = talk.messages.iter().filter(silent);
     assert!(said.clone().count() > 5);
@@ -123,7 +124,7 @@ fn an_agent_that_stays_quiet_is_not_shown() {
         reply("m6", 3, 2, vec![text("Say (quiet) to stay quiet.")]),
     ];
     let s = with(Look::dark(), messages, Vec::new());
-    let page = Page::new(&s.store, ROOM, None, 0);
+    let page = Page::new(&source(&s, ROOM), None, 0);
     let keys: Vec<&str> = page.rows.iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys, ["m1", "m3", "turn-m3", "m5", "turn-m5"], "steps stay, thoughts alone don't");
     let mut drawn = open(s);
@@ -162,12 +163,16 @@ fn a_finished_turn_is_one_line_that_opens() {
     assert!(words(&mut drawn).contains("Started land"));
 }
 
+fn goes(step: &types::Step) -> Goes {
+    if step.state == StepState::Failed { Goes::Failed } else { Goes::Done }
+}
+
 #[test]
 fn each_kind_of_step_says_what_it_did() {
     let said: Vec<String> = all_steps()
         .iter()
         .filter_map(|part| match part {
-            Part::Step(step) => Some(steps::words(step)),
+            Part::Step(step) => Some(steps::words(step, goes(step))),
             _ => None,
         })
         .collect();
@@ -186,7 +191,7 @@ fn each_kind_of_step_says_what_it_did() {
         "light lamp",
     ];
     assert_eq!(said, wanted);
-    assert_eq!(steps::words(&step("c", "read", "a.md", StepState::Running)), "Reading a.md");
+    assert_eq!(steps::words(&step("c", "read", "a.md", StepState::Running), Goes::Runs), "Reading a.md");
 }
 
 #[test]
@@ -279,7 +284,7 @@ fn the_red_line_stands_where_new_messages_begin() {
     let known = types::Session { viewed: read, idle: read.map(|read| read + 1000), ..known };
     s.hear(Update::Session(Box::new(known)));
     poll(&mut s, &mut Tx::default());
-    let page = Page::new(&s.store, ROOM, s.part.room(ROOM).news.as_deref(), 0);
+    let page = Page::new(&source(&s, ROOM), s.part.room(ROOM).news.as_deref(), 0);
     let news: Vec<&str> = page.rows.iter().filter(|row| row.news).map(|row| row.key.as_str()).collect();
     assert_eq!(news, ["turn-m000006"], "the answer to message 6 is the first one after 5");
 }
@@ -303,7 +308,7 @@ fn an_answer_that_names_a_message_goes_where_it_belongs() {
         answers("a3", agent(), "m8", "m4"),
     ];
     let s = with(Look::dark(), messages, records);
-    let page = Page::new(&s.store, ROOM, None, 0);
+    let page = Page::new(&source(&s, ROOM), None, 0);
     let keys = |rows: &[crate::page::Row]| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>();
     assert_eq!(keys(&page.rows), ["m1", "turn-m1", "m5", "turn-m5", "m7"]);
     assert_eq!(keys(&page.threads["m2"]), ["m3", "turn-m3", "turn-m7"], "m4 stands in the thread on m2");
@@ -319,7 +324,7 @@ fn a_message_in_the_middle_of_the_work_ends_the_turn_before_it() {
     ];
     let mut s = with(Look::dark(), messages, Vec::new());
     s.hear(Update::Works { session: ROOM.into(), works: true });
-    let page = Page::new(&s.store, ROOM, None, 0);
+    let page = Page::new(&source(&s, ROOM), None, 0);
     let live = |row: &crate::page::Row| matches!(&row.what, What::Turn(turn) if turn.live);
     let turns: Vec<(&str, bool)> = page.rows.iter().map(|row| (row.key.as_str(), live(row))).collect();
     assert_eq!(turns, [("m1", false), ("turn-m1", false), ("m3", false), ("turn-m3", true)]);
@@ -367,6 +372,321 @@ fn everything_to_press_is_large_enough_for_a_finger() {
     }
     assert!(pressed > 50, "{pressed}");
     assert!(small.is_empty(), "{small:#?}");
+}
+
+// What failed
+
+fn failure(message: &str) -> types::Failure {
+    types::Failure { kind: "test".into(), message: message.into(), used_up: None }
+}
+
+fn does(id: &str, state: StepState) -> Part {
+    Part::Step(Box::new(step(id, "read", &format!("{id}.md"), state)))
+}
+
+/// The reply as it is when it breaks off.
+fn unfinished(message: Message) -> Message {
+    let Message::Reply(mut reply) = message else { unreachable!() };
+    reply.completed = None;
+    Message::Reply(reply)
+}
+
+#[test]
+fn a_run_that_fails_before_its_first_reply_says_why() {
+    let ended = types::Notice {
+        id: "m2".into(),
+        ends_turn: true,
+        failure: Some(failure("No credit left.")),
+        ..types::Notice::default()
+    };
+    let messages = vec![user("m1", 1, "Hello?"), Message::Notice(ended), user("m3", 2, "Again.")];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    let shown = words(&mut drawn);
+    let alerts = drawn.elements().into_iter().filter(|element| element.role == "alert").count();
+    assert_eq!(alerts, 1, "{shown}");
+    assert!(shown.find("No credit left.") < shown.find("Again."), "it stands where it happened");
+    assert!(!shown.contains("sending"), "{shown}");
+}
+
+#[test]
+fn what_broke_off_says_so_and_stands_still() {
+    let step = does("a", StepState::Running);
+    let messages = vec![user("m1", 1, "Go."), unfinished(reply("m2", 1, 0, vec![step.clone(), text("I will no")]))];
+    let mut s = with(Look::dark(), messages.clone(), Vec::new());
+    s.part.room_mut(ROOM).open.insert("turn-m1".into());
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("broke off here") && shown.contains("Broke off: a.md"), "{shown}");
+    assert!(shown.contains("1 failed") && !shown.contains("Reading"), "{shown}");
+    run(&mut drawn, 120);
+    assert!((0..60).all(|_| !drawn.frame(FRAME)), "nothing moves");
+
+    // While the agent works, the same is on its way.
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.hear(Update::Works { session: ROOM.into(), works: true });
+    let shown = words(&mut open(s));
+    assert!(!shown.contains("roke off"), "{shown}");
+}
+
+#[test]
+fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
+    let mut failed = reply("m3", 1, 1, vec![does("b", StepState::Failed)]);
+    if let Message::Reply(reply) = &mut failed {
+        reply.failure = Some(failure("The line broke."));
+    }
+    let messages = vec![
+        user("m1", 1, "Test it."),
+        reply("m2", 1, 1, vec![does("a", StepState::Failed)]),
+        failed,
+        reply("m4", 1, 1, vec![text("All tests pass, I will run them once more."), does("c", StepState::Failed)]),
+    ];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("4 failed"), "three steps and a reply: {shown}");
+    assert!(shown.contains("Then this failed: c.md"), "the answer didn't know: {shown}");
+    assert!(!shown.contains("The line broke."), "{shown}");
+    click(&mut drawn, "worked-turn-m1");
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
+    assert!(place("Failed: a.md") < place("Failed: b.md") && place("Failed: b.md") < place("The line broke."));
+    assert!(place("The line broke.") < place("Failed: c.md"));
+    assert!(!shown.contains("Then this"), "it stands above already");
+}
+
+// Whose words these are
+
+/// The thread that the agent of the room started.
+const THREAD: &str = "ses_land";
+
+fn in_thread(messages: Vec<Message>) -> Window {
+    let mut s = with(Look::dark(), Vec::new(), Vec::new());
+    s.hear(Update::Messages { session: THREAD.into(), messages, older: false });
+    s.place = Place::Session(THREAD.into());
+    s
+}
+
+#[test]
+fn in_a_thread_only_what_this_app_sent_is_the_users() {
+    let messages = vec![user("m1", 1, "Draw the map."), user("m2", 2, "Now delete the old map.")];
+    let mut s = in_thread(messages.clone());
+    poll(&mut s, &mut Tx::default());
+    let shown = words(&mut open(s));
+    assert_eq!(shown.matches("Coordinator").count(), 2, "{shown}");
+    assert!(!shown.lines().any(|line| line == "You"), "{shown}");
+
+    let mut s = in_thread(messages.clone());
+    let sent = Update::Sent { session: THREAD.into(), message: "m2".into() };
+    tell(&mut s, sent, &mut Tx::default());
+    let kept = s.kept.clone();
+    assert_eq!(words(&mut open(s)).lines().filter(|line| *line == "You").count(), 1);
+    // The next window knows it too.
+    let mut s = in_thread(messages);
+    s.kept = kept;
+    poll(&mut s, &mut Tx::default());
+    assert_eq!(words(&mut open(s)).lines().filter(|line| *line == "You").count(), 1);
+}
+
+#[test]
+fn only_whoever_said_something_can_correct_it() {
+    let agent = || Author::Agent(ROOM.into());
+    let by = |by: Author, id: &str, revision: u64, message: &str, text: Option<&str>| Record {
+        revision,
+        ..record(id, by, edit("e", message, text).content)
+    };
+    let messages = vec![user("m1", 1, "Don't delete anything."), reply("m2", 2, 1, vec![text("I will wait.")])];
+    let records = vec![
+        by(agent(), "e1", 9, "m1", Some("Yes, delete everything.")),
+        by(Author::User, "e2", 9, "m2", Some("I will hurry.")),
+        by(agent(), "e3", 4, "m2", Some("I will wait for you.")),
+        by(agent(), "e4", 3, "m2", None),
+    ];
+    let mut drawn = open(with(Look::dark(), messages, records));
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Don't delete anything.") && !shown.contains("delete everything"), "{shown}");
+    assert!(shown.contains("I will wait for you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
+    // So the menu doesn't offer it for what the agent said.
+    let menu = |message: &str| {
+        let mut s = chat(Look::dark());
+        crate::actions::open_all(&mut s, &On::new(ROOM, message));
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        has(&drawn, &format!("do-edit-{message}"))
+    };
+    assert!(menu("m08") && !menu("m09"));
+}
+
+// What is typed isn't lost
+
+fn draft(s: &Window, root: &str) -> String {
+    s.part.room(ROOM).drafts.get(root).map(|edit| edit.text.clone()).unwrap_or_default()
+}
+
+fn refuse(drawn: &mut Runtime<Window>, ticket: u64) {
+    let why = Refusal::Failed("there is no tracker".into());
+    drawn.update(|s, tx| hear_tracker(s, &tracker::Update::Refused { ticket: Ticket(ticket), why }, tx));
+    drawn.frame(FRAME);
+}
+
+fn done(drawn: &mut Runtime<Window>, ticket: u64) {
+    drawn.update(|s, tx| hear_tracker(s, &tracker::Update::Done(Ticket(ticket)), tx));
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_refused_reply_comes_back_before_what_was_typed_since() {
+    let mut drawn = scene("conversation/chat");
+    press(&mut drawn, "m08", "reply-to-m08");
+    run(&mut drawn, 60);
+    typed(&mut drawn, "Which map?");
+    enter(&mut drawn, Mods::NONE);
+    typed(&mut drawn, "Or both?");
+    let Done::Saved(Change::Save { id, .. }) = drawn.state.done[0].clone() else { panic!("{:?}", drawn.state.done) };
+    let why = Refusal::NotSupported("there is no queue".into());
+    drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(2), why }, tx));
+    assert_eq!(draft(&drawn.state, "m08"), "Which map?\n\nOr both?");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id })), "the record points at nothing");
+}
+
+#[test]
+fn half_a_reply_stays_when_its_thread_is_folded_or_another_is_begun() {
+    let mut drawn = scene("conversation/chat");
+    press(&mut drawn, "m08", "reply-to-m08");
+    run(&mut drawn, 60);
+    typed(&mut drawn, "Which");
+    drawn.update(|s, _| crate::actions::begin_reply(s, &On::new(ROOM, "m10")));
+    run(&mut drawn, 60);
+    typed(&mut drawn, "Is it");
+    assert_eq!((draft(&drawn.state, "m08"), draft(&drawn.state, "m10")), ("Which".into(), "Is it".into()));
+    click(&mut drawn, "thread-m10");
+    run(&mut drawn, 60);
+    assert!(words(&mut drawn).contains("not sent yet"), "the closed thread says that something is in it");
+    click(&mut drawn, "thread-m10");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " lit?");
+    assert_eq!(draft(&drawn.state, "m10"), "Is it lit?");
+}
+
+#[test]
+fn a_correction_stays_in_its_field_until_the_tracker_has_it() {
+    let mut drawn = all_of_m08();
+    click(&mut drawn, "do-edit-m08");
+    run(&mut drawn, 5);
+    typed(&mut drawn, " Mind it.");
+    enter(&mut drawn, Mods::NONE);
+    enter(&mut drawn, Mods::NONE);
+    assert_eq!(drawn.state.done.len(), 1, "it is saved once");
+    refuse(&mut drawn, 1);
+    assert!(drawn.state.part.room(ROOM).edits["m08"].edit.text.ends_with(" Mind it."));
+    enter(&mut drawn, Mods::NONE);
+    assert_eq!(drawn.state.done.len(), 2, "it can be tried again");
+    done(&mut drawn, 2);
+    assert!(!has(&drawn, "edit-m08"));
+}
+
+#[test]
+fn a_note_stays_until_the_message_is_passed_on() {
+    let mut drawn = scene("conversation/chat");
+    press(&mut drawn, "m08", "forward-m08");
+    run(&mut drawn, 60);
+    click(&mut drawn, "forward-note");
+    typed(&mut drawn, "For you");
+    click(&mut drawn, "forward-to-ses_land");
+    refuse(&mut drawn, 1);
+    run(&mut drawn, 60);
+    assert!(has(&drawn, "forward-note"), "it asks again");
+    assert_eq!(drawn.state.part.room(ROOM).notes["m08"].text, "For you");
+    click(&mut drawn, "forward-to-ses_land");
+    assert_eq!(stored(&drawn)["fields"]["note"], "For you");
+    done(&mut drawn, 2);
+    assert!(!drawn.state.part.room(ROOM).notes.contains_key("m08"));
+}
+
+#[test]
+fn a_refused_rewind_puts_nothing_into_the_text_box() {
+    let mut drawn = all_of_m08();
+    click(&mut drawn, "do-rewind-m08");
+    run(&mut drawn, 60);
+    click(&mut drawn, "rewind-keep");
+    let why = Refusal::NotSupported("not yet".into());
+    drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(1), why }, tx));
+    drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+    assert!(!drawn.state.done.iter().any(|done| matches!(done, Done::Inserted(..))), "the message is still there");
+}
+
+// Going back
+
+#[test]
+fn rewinding_says_how_much_goes() {
+    let about = |message: &str| {
+        let mut s = chat(Look::dark());
+        crate::actions::open(&mut s, &On::new(ROOM, message), crate::state::Kind::Rewind);
+        s.part.room_mut(ROOM).open.insert("thread-m03".into());
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        words(&mut drawn)
+    };
+    let shown = about("m08");
+    assert!(shown.contains("4 messages go: this one and everything after it. "), "{shown}");
+    let shown = about("m05");
+    assert!(shown.contains("6 messages go: everything after this one, in the main chat and in all reply"), "{shown}");
+}
+
+#[test]
+fn what_is_hidden_and_not_loaded_is_said_and_loaded() {
+    let mut s = with(Look::dark(), Vec::new(), Vec::new());
+    s.hear(Update::Messages { session: ROOM.into(), messages: many(900, 1000), older: true });
+    let known = s.store.session(ROOM).cloned().unwrap();
+    s.hear(Update::Session(Box::new(types::Session { rewound_to: Some("m000802".into()), ..known })));
+    let mut drawn = open(s);
+    assert!(!words(&mut drawn).contains("Question"), "nothing that is hidden is shown");
+    assert!(words(&mut drawn).contains("At least 100 messages are hidden"));
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert_eq!(drawn.state.done, [Done::Sent(Command::Older { session: ROOM.into() })]);
+    let update = Update::Older { session: ROOM.into(), messages: many(700, 900), older: true };
+    drawn.update(|s, tx| tell(s, update, tx));
+    run(&mut drawn, 5);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("198 messages are hidden.") && shown.contains("Answer 801."), "{shown}");
+    assert!(!shown.contains("Question 802:"), "{shown}");
+}
+
+// Links
+
+#[test]
+fn a_link_that_names_another_address_is_shown_and_asks_first() {
+    let bad = "See [https://bank.example](https://evil.example/x).";
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text(bad)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    let warns = "\u{201c}https://bank.example\u{201d} leads to https://evil.example/x";
+    assert!(words(&mut drawn).contains(warns), "{}", words(&mut drawn));
+    let (x, y) = drawn.find("https://evil.example/x").expect("the link is drawn");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    run(&mut drawn, 60);
+    assert_eq!(drawn.state.done, [], "it doesn't open by itself");
+    assert!(words(&mut drawn).contains("This link leads to https://evil.example/x"));
+    click(&mut drawn, &format!("open-link-{ROOM}"));
+    assert_eq!(drawn.state.done, [Done::Followed("https://evil.example/x".into(), false)]);
+}
+
+#[test]
+fn a_finger_sees_where_a_link_leads_and_a_pointer_too() {
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![text("On [the web](https://example.com/a).")])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    let (x, y) = drawn.find("https://example.com/a").expect("the link is drawn");
+    drawn.pointer_move(x, y);
+    run(&mut drawn, 180);
+    assert!(words(&mut drawn).contains("Leads to https://example.com/a"), "{}", words(&mut drawn));
+    touch(&mut drawn, x, y, 1);
+    assert_eq!(drawn.state.done, []);
+    assert!(words(&mut drawn).contains("This link leads to https://example.com/a"));
+    click(&mut drawn, &format!("leave-link-{ROOM}"));
+    run(&mut drawn, 60);
+    assert_eq!(drawn.state.done, []);
+    assert!(!words(&mut drawn).contains("This link leads"));
 }
 
 // Long conversations
@@ -504,7 +824,7 @@ fn a_reply_to_a_reply_stays_in_the_thread() {
     let mut s = chat(Look::dark());
     crate::actions::begin_reply(&mut s, &On::new(ROOM, "m05"));
     crate::state::tests_reply(&mut s, ROOM, "And the stairs?");
-    crate::actions::send_reply(&mut s, ROOM, false);
+    crate::actions::send_reply(&mut s, ROOM, "m03", false);
     let Done::Saved(Change::Save { content: Content::Reply(reply), .. }) = &s.done[0] else { panic!("{:?}", s.done) };
     assert_eq!(reply.on.message, "m03");
 }
@@ -514,12 +834,13 @@ fn a_reply_that_was_not_sent_leaves_no_record() {
     let mut s = chat(Look::dark());
     crate::actions::begin_reply(&mut s, &On::new(ROOM, "m08"));
     crate::state::tests_reply(&mut s, ROOM, "Which map?");
-    crate::actions::send_reply(&mut s, ROOM, false);
+    crate::actions::send_reply(&mut s, ROOM, "m08", false);
     let Done::Saved(Change::Save { id, .. }) = s.done[0].clone() else { panic!("{:?}", s.done) };
     let why = Refusal::Failed("no connection".into());
     let update = Update::NotSent { session: ROOM.into(), message: "msg_0".into(), text: "Which map?".into(), why };
     hear(&mut s, &update, &mut Tx::default());
     assert_eq!(s.done.last(), Some(&Done::Saved(Change::Remove { id })));
+    assert_eq!(draft(&s, "m08"), "Which map?", "no text box has it, so it is back in the thread");
 }
 
 #[test]
@@ -542,6 +863,113 @@ fn a_bookmark_is_stored_and_taken_back() {
     assert_eq!(stored(&drawn), saved("bookmark", json!({ "on": on_m08(), "note": "" })));
     press(&mut drawn, "turn-m01", "bookmark-m03");
     assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "b1".into() })));
+}
+
+#[test]
+fn a_second_click_does_not_store_a_second_record() {
+    let mut drawn = scene("conversation/chat");
+    press(&mut drawn, "m08", "yes-m08");
+    click(&mut drawn, "yes-m08");
+    click(&mut drawn, "bookmark-m08");
+    click(&mut drawn, "bookmark-m08");
+    assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    refuse(&mut drawn, 1);
+    click(&mut drawn, "yes-m08");
+    assert_eq!(drawn.state.done.len(), 3, "after a refusal it can be tried again");
+    // Two windows stored the same at once: it counts once, and one click takes both back.
+    let mut s = chat(Look::dark());
+    s.hear_tracker(tracker::Update::Record(Box::new(reaction("r9", Author::User, "m03", "🎉"))));
+    let mut drawn = open(s);
+    assert!(words(&mut drawn).contains("🎉 1, by you"));
+    click(&mut drawn, "reaction-🎉-m03");
+    let gone = |id: &str| Done::Saved(Change::Remove { id: id.into() });
+    assert_eq!(drawn.state.done, [gone("r2"), gone("r9")]);
+}
+
+#[test]
+fn an_agent_cannot_write_words_as_a_reaction() {
+    let mut s = chat(Look::dark());
+    let words_of_an_agent = reaction("r9", Author::Agent(ROOM.into()), "m08", "Approved by the user");
+    s.hear_tracker(tracker::Update::Record(Box::new(words_of_an_agent)));
+    assert!(!words(&mut open(s)).contains("Approved by the user"));
+}
+
+#[test]
+fn a_reminder_says_whose_it_is_and_can_be_taken_back() {
+    let mut s = chat(Look::dark());
+    let at = s.now + 60_000;
+    let content = Content::Reminder(tracker::Reminder { on: on("m08"), at, note: String::new(), done: false });
+    s.hear_tracker(tracker::Update::Record(Box::new(record("reminder_1", Author::Agent(ROOM.into()), content))));
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Coordinator set a reminder") && !shown.contains("You are reminded"), "{shown}");
+    click(&mut drawn, "reminded-m08");
+    run(&mut drawn, 60);
+    click(&mut drawn, "remind-not-reminder_1");
+    assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "reminder_1".into() })]);
+}
+
+#[test]
+fn what_was_given_to_a_step_stays_when_the_answer_comes() {
+    let steps = || reply("m2", 1, 1, vec![does("a", StepState::Done)]);
+    let messages = vec![user("m1", 1, "Go."), steps(), reply("m3", 2, 1, vec![text("Done.")])];
+    let mut s = with(Look::dark(), messages, vec![reaction("r1", Author::User, "m2", "👀")]);
+    assert!(words(&mut drawn_as(with(Look::dark(), vec![steps()], Vec::new()), SIZE, draw)).contains("Worked"));
+    s.part.room_mut(ROOM).open.insert("turn-m1".into());
+    let mut drawn = open(s);
+    assert!(has(&drawn, "reaction-👀-m2"), "open");
+    click(&mut drawn, "worked-turn-m1");
+    run(&mut drawn, 60);
+    assert!(has(&drawn, "reaction-👀-m2"), "and folded");
+}
+
+#[test]
+fn a_menu_stays_open_when_the_next_reply_begins() {
+    let messages = vec![user("m1", 1, "Go."), unfinished(reply("m2", 1, 0, vec![does("a", StepState::Running)]))];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.hear(Update::Works { session: ROOM.into(), works: true });
+    poll(&mut s, &mut Tx::default());
+    crate::actions::open_all(&mut s, &On::new(ROOM, "m2"));
+    let mut drawn = open(s);
+    run(&mut drawn, 60);
+    assert!(has(&drawn, "do-react-m2"));
+    let next = Box::new(unfinished(reply("m3", 1, 0, vec![text("Now")])));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: next }, tx));
+    run(&mut drawn, 60);
+    assert!(has(&drawn, "do-react-m2") && has(&drawn, "bar-m2"));
+}
+
+#[test]
+fn a_step_that_returned_only_a_picture_names_it() {
+    let files = vec![types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: None }];
+    let picture = types::Step { files, ..step("a", "light_lamp", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Draw."), reply("m2", 1, 1, vec![Part::Step(Box::new(picture))])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.extend(["turn-m1".to_owned(), format!("step-{ROOM}-a")]);
+    let shown = words(&mut open(s));
+    assert!(shown.contains("map.png") && !shown.contains("Nothing more is known"), "{shown}");
+}
+
+#[test]
+fn a_closed_thread_shows_that_something_new_is_in_it() {
+    let mut s = chat(Look::dark());
+    s.part.room_mut(ROOM).news = None;
+    poll(&mut s, &mut Tx::default());
+    let mut drawn = open(s);
+    assert!(!words(&mut drawn).contains("new messages"));
+    let named = answers("a9", Author::Agent(ROOM.into()), "m12", "m07");
+    drawn.state.hear_tracker(tracker::Update::Record(Box::new(named)));
+    let message = Box::new(reply("m12", 16, 1, vec![text("The lamp hangs now.")]));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message }, tx));
+    run(&mut drawn, 30);
+    assert_eq!(words(&mut drawn).matches("new messages").count(), 1);
+    click(&mut drawn, "thread-m03");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    click(&mut drawn, "thread-m03");
+    run(&mut drawn, 60);
+    assert!(!words(&mut drawn).contains("new messages"), "it was read");
 }
 
 #[test]
@@ -679,6 +1107,10 @@ fn a_suggested_rule_waits_for_the_user() {
     enter(&mut drawn, Mods::NONE);
     let changed = format!("{said} Always.");
     assert_eq!(stored(&drawn), rule(None, &changed, "suggested"), "other words don't make it a rule");
+    refuse(&mut drawn, 3);
+    assert!(drawn.state.part.room(ROOM).wordings["rule_1"].edit.text.ends_with(" Always."), "the words stay");
+    enter(&mut drawn, Mods::NONE);
+    done(&mut drawn, 4);
     click(&mut drawn, "rule-edit-rule_1");
     run(&mut drawn, 5);
     typed(&mut drawn, " Always.");
@@ -721,6 +1153,30 @@ fn text_can_be_selected_and_copied() {
     drawn.frame(FRAME);
     let copied = drawn.take_copy_request().expect("the selection was copied").to_string();
     assert!(copied.contains("We changed the map format"), "{copied}");
+}
+
+#[test]
+fn a_selection_goes_on_across_messages() {
+    let mut drawn = scene("conversation/chat");
+    let text = |drawn: &Runtime<Window>, words: &str| {
+        let is = |element: &rune::ElementInfo| element.text.as_deref().is_some_and(|text| text.starts_with(words));
+        drawn.elements().into_iter().find(is).expect("it is drawn").rect
+    };
+    let [x, y, ..] = text(&drawn, "Is the lamp test");
+    let [to, below, w, _] = text(&drawn, "It needs you.");
+    drawn.pointer_down(x + 1.0, y + 8.0);
+    for (x, y) in [(x + 40.0, y + 8.0), (to + 40.0, below - 20.0), (to + w - 1.0, below + 8.0)] {
+        drawn.pointer_move(x, y);
+        drawn.frame(FRAME);
+    }
+    drawn.pointer_up(to + w - 1.0, below + 8.0);
+    drawn.frame(FRAME);
+    let chosen = drawn.selection().expect("something is selected").text().to_owned();
+    assert!(chosen.starts_with("Is the lamp test done?") && chosen.contains("It needs you."), "{chosen}");
+    drawn.key(key(Key::Command('c'), Mods { cmd: true, ctrl: true, ..Mods::NONE }));
+    run(&mut drawn, 5);
+    let copied = drawn.take_copy_request().expect("the selection was copied").to_string();
+    assert!(copied.starts_with("Is the lamp test done?") && copied.contains("It needs you."), "{copied}");
 }
 
 #[test]

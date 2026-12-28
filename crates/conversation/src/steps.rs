@@ -4,8 +4,9 @@ use look::{Look, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
-use types::{Change, Step, StepState};
+use types::{Attachment, Change, Step};
 
+use crate::page::Goes;
 use crate::view::{Drawing, fold};
 use crate::{ConversationHost, dense};
 
@@ -56,28 +57,27 @@ fn about(step: &Step) -> String {
     found.lines().next().unwrap_or_default().to_owned()
 }
 
-/// Such as "Read docs/rooms.md".
-pub(crate) fn words(step: &Step) -> String {
+/// What the step is about, or at least its tool.
+pub(crate) fn name(step: &Step) -> String {
     let about = about(step);
-    // The title of a command says already what it does.
-    let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
-    if step.state != StepState::Failed && titled {
-        return about;
-    }
-    let runs = is_running(step);
-    let verb = match (verb(&step.tool), step.state) {
-        (None, _) => step.tool.replace('_', " "),
-        (Some(_), StepState::Failed) => {
-            return format!("Failed: {}", if about.is_empty() { &step.tool } else { &about });
-        }
-        (Some(verb), _) => (if runs { verb.does } else { verb.did }).to_owned(),
-    };
-    if about.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {about}") }
+    if about.is_empty() { step.tool.replace('_', " ") } else { about }
 }
 
-/// The agent still writes what the tool gets, a person has to allow it, or it runs.
-pub(crate) fn is_running(step: &Step) -> bool {
-    matches!(step.state, StepState::Waiting | StepState::Running)
+/// Such as "Read docs/rooms.md".
+pub(crate) fn words(step: &Step, goes: Goes) -> String {
+    let about = about(step);
+    let named = name(step);
+    // The title of a command says already what it does.
+    let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
+    let verb = match (goes, verb(&step.tool)) {
+        (Goes::Failed, _) => return format!("Failed: {named}"),
+        (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        _ if titled => return about,
+        (_, None) => step.tool.replace('_', " "),
+        (Goes::Runs, Some(verb)) => verb.does.to_owned(),
+        (Goes::Done, Some(verb)) => verb.did.to_owned(),
+    };
+    if about.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {about}") }
 }
 
 /// The three dots of a step that runs.
@@ -86,11 +86,11 @@ pub(crate) fn dots(look: &Look) -> El {
     row().shrink_by(0.0).gap(3.0).items_center().children((0..3).map(dot))
 }
 
-pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step) -> El {
+pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: Goes) -> El {
     let look = s.look();
     let key = format!("step-{}-{}", d.session, step.id);
     let room = s.conversation().room(&d.session);
-    let failed = step.state == StepState::Failed;
+    let failed = matches!(goes, Goes::Failed | Goes::BrokeOff);
     let (color, glyph) = match verb(&step.tool) {
         _ if failed => (look.failed, &shared::CIRCLE_EXCLAMATION),
         Some(verb) => (look.muted, verb.glyph),
@@ -98,9 +98,9 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step) -> El {
     };
     let counts =
         step.changes.iter().fold((0, 0), |(added, removed), change| (added + change.added, removed + change.removed));
-    let runs = is_running(step);
+    let runs = goes == Goes::Runs;
     let open = room.is_open(&key);
-    let words = words(step);
+    let words = words(step, goes);
     let line = row()
         .key(key.clone())
         .role("button")
@@ -180,10 +180,33 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> E
     if let Some(error) = &step.error {
         parts.push(code(look, &format!("{key}-error"), error));
     }
+    if !step.files.is_empty() {
+        parts.push(files(look, &step.files));
+    }
     if parts.is_empty() {
         parts.push(rune::text("Nothing more is known about this step.").font(text::SMALL).color(look.muted));
     }
     col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
+}
+
+/// The names of files that came with a message or out of a step.
+pub(crate) fn files(look: &Look, files: &[Attachment]) -> El {
+    let file = |file: &Attachment| {
+        let name = if file.name.trim().is_empty() { &file.mime } else { &file.name };
+        let glyph = if file.mime.starts_with("image/") { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
+        let name = rune::text(name.clone()).font(text::SMALL).color(look.text).truncate();
+        row()
+            .max_w_full()
+            .h(24.0)
+            .px(space::S)
+            .gap(space::XS)
+            .items_center()
+            .radius(corner::ROW)
+            .fill(look.raised)
+            .child(icon(glyph, 14.0).color(look.muted))
+            .child(name.shrink().min_w(0.0))
+    };
+    row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file))
 }
 
 /// Words of a program, as they came.

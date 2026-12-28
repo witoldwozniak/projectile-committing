@@ -9,12 +9,12 @@ use rune_kit::{Kit, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::agents::When;
 use types::tracker::{
-    Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
+    Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
 use types::{Command, Message, Prompt, Time};
 
-use crate::page::{Marks, Page, said};
-use crate::state::{Kind, Menu};
+use crate::page::{Marks, Page, count, said};
+use crate::state::{Kind, Menu, Saving, Sending, Toggle, Writing, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
@@ -48,105 +48,115 @@ fn store<H: ConversationHost>(s: &mut H, content: Content) -> String {
     id
 }
 
+/// Gives something, or takes back every record that says the user gave it. Two windows can have given it twice. Until the
+/// records show the change, another click does nothing.
+fn toggle<H: ConversationHost>(s: &mut H, what: String, given: Vec<String>, content: Content) {
+    if s.conversation().toggles(&what, s.store()) {
+        return;
+    }
+    let toggle = if given.is_empty() {
+        let id = new_id(&content);
+        let ticket = s.save(Change::Save { id: id.clone(), content, revision: 0 });
+        Toggle { tickets: vec![ticket], records: vec![id], gives: true }
+    } else {
+        let tickets = given.iter().map(|id| s.save(Change::Remove { id: id.clone() })).collect();
+        Toggle { tickets, records: given, gives: false }
+    };
+    s.conversation_mut().wait_for_toggle(what, toggle);
+}
+
 /// Gives a reaction, or takes back the one that the user gave.
 pub(crate) fn react<H: ConversationHost>(s: &mut H, on: &On, emoji: &str) {
-    let mine = mine(s, on, emoji);
-    match mine {
-        Some(id) => {
-            s.save(Change::Remove { id });
-        }
-        None => {
-            store(s, Content::Reaction(Reaction { on: on.0.clone(), emoji: emoji.to_owned() }));
-        }
-    }
+    let given = marks(s, on).mine(emoji);
+    let content = Content::Reaction(Reaction { on: on.0.clone(), emoji: emoji.to_owned() });
+    toggle(s, on.key(emoji), given, content);
 }
 
 /// What the tracker knows about one message.
 fn marks<H: ConversationHost>(s: &H, on: &On) -> Marks {
-    Page::new(s.store(), &on.0.session, None, 0).marks.remove(&on.0.message).unwrap_or_default()
-}
-
-fn mine<H: ConversationHost>(s: &H, on: &On, emoji: &str) -> Option<String> {
-    marks(s, on).mine(emoji).map(str::to_owned)
+    Page::new(&source(s, &on.0.session), None, 0).marks.remove(&on.0.message).unwrap_or_default()
 }
 
 pub(crate) fn bookmark<H: ConversationHost>(s: &mut H, on: &On) {
-    match marks(s, on).bookmark {
-        Some(id) => {
-            s.save(Change::Remove { id });
-        }
-        None => {
-            store(s, Content::Bookmark(Bookmark { on: on.0.clone(), note: String::new() }));
-        }
-    }
+    let given = marks(s, on).bookmarks;
+    toggle(s, on.key("bookmark"), given, Content::Bookmark(Bookmark { on: on.0.clone(), note: String::new() }));
+}
+
+fn message<'a, H: ConversationHost>(s: &'a H, on: &On) -> Option<&'a Message> {
+    s.store().talk(&on.0.session)?.messages.iter().rfind(|message| message.id() == on.0.message)
 }
 
 /// What the message says now. `None` when it was deleted or isn't here.
 fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
-    let talk = s.store().talk(&on.0.session)?;
-    let message = talk.messages.iter().rfind(|message| message.id() == on.0.message)?;
-    match s.store().records.edited(&on.0.session, &on.0.message) {
-        Some(edited) => edited.map(str::to_owned),
-        None => Some(said(message)).filter(|said| !said.is_empty()),
-    }
+    let said = said(message(s, on)?);
+    marks(s, on).edit.map_or(Some(said), |(_, words)| words).filter(|words| !words.is_empty())
+}
+
+/// Whether the user said it, and so can correct it.
+fn is_mine<H: ConversationHost>(s: &H, on: &On) -> bool {
+    message(s, on).and_then(|message| source(s, &on.0.session).author(message)) == Some(Author::User)
 }
 
 /// Opens the reply thread on the message, with the keyboard in its field.
 pub(crate) fn begin_reply<H: ConversationHost>(s: &mut H, on: &On) {
-    let page = Page::new(s.store(), &on.0.session, None, 0);
-    let talk = s.store().talk(&on.0.session);
-    // A reply to one that stands in a thread goes on with that thread.
-    let root = talk.and_then(|talk| page.find(talk, &on.0.message)).and_then(|(_, root)| root).map(str::to_owned);
-    let root = root.unwrap_or_else(|| on.0.message.clone());
+    let root = thread_around(s, on).unwrap_or_else(|| on.0.message.clone());
     let room = s.conversation_mut().room_mut(&on.0.session);
-    if room.reply.as_ref().is_none_or(|(known, _)| *known != root) {
-        room.reply = Some((root.clone(), focused("")));
-    }
-    room.reply.iter_mut().for_each(|(_, edit)| edit.focused = true);
-    let fold = format!("thread-{root}");
-    if !room.is_open(&fold) {
-        room.toggle(&fold, 0.0);
-    }
+    room.drafts.values_mut().for_each(|edit| edit.focused = false);
+    room.drafts.entry(root.clone()).or_default().focused = true;
+    room.open.insert(thread_fold(&root));
 }
 
-/// Sends what was written in the reply thread. `other`: at the other time than the settings say.
-pub(crate) fn send_reply<H: ConversationHost>(s: &mut H, session: &str, other: bool) {
+/// The message that the reply thread around this one is on. A reply to one that stands in a thread goes on with it.
+fn thread_around<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
+    let page = Page::new(&source(s, &on.0.session), None, 0);
+    page.find(s.store().talk(&on.0.session)?, &on.0.message)?.1.map(str::to_owned)
+}
+
+/// Sends what was written in the reply thread on `root`. Its words are kept until the harness has them. `other`: at the other time than the settings say.
+pub(crate) fn send_reply<H: ConversationHost>(s: &mut H, session: &str, root: &str, other: bool) {
     let room = s.conversation_mut().room_mut(session);
-    let Some((root, edit)) = &mut room.reply else { return };
+    let Some(edit) = room.drafts.get_mut(root) else { return };
     let text = edit.text.trim().to_owned();
     if text.is_empty() {
         return;
     }
-    let root = root.clone();
     *edit = focused("");
     let id = s.message_id();
     // The record goes first, so that the message never stands in the main chat.
-    let on = MessageRef { session: session.to_owned(), message: root };
+    let on = MessageRef { session: session.to_owned(), message: root.to_owned() };
     let record = store(s, Content::Reply(Reply { on, message: id.clone() }));
-    s.conversation_mut().wait_for_reply(id.clone(), record);
     let when = match (s.settings().enter, other) {
         (When::Now, false) | (When::Queued, true) => When::Now,
         (When::Queued, false) | (When::Now, true) => When::Queued,
     };
-    let prompt = Prompt { id, text, ..Prompt::default() };
-    s.send(Command::Send { session: session.to_owned(), prompt, when });
+    let prompt = Prompt { id: id.clone(), text: text.clone(), ..Prompt::default() };
+    let ticket = s.send(Command::Send { session: session.to_owned(), prompt, when });
+    let (session, root) = (session.to_owned(), root.to_owned());
+    s.conversation_mut().wait_for_reply(id, Sending { ticket, session, root, record, text });
 }
 
 fn begin_edit<H: ConversationHost>(s: &mut H, on: &On) {
     let Some(words) = words(s, on) else { return };
-    s.conversation_mut().room_mut(&on.0.session).edit = Some((on.0.message.clone(), focused(&words)));
+    let edits = &mut s.conversation_mut().room_mut(&on.0.session).edits;
+    let writing = edits.entry(on.0.message.clone()).or_insert_with(|| Writing { edit: focused(&words), saving: false });
+    writing.edit.focused = true;
 }
 
-pub(crate) fn save_edit<H: ConversationHost>(s: &mut H, session: &str) {
-    let Some((message, edit)) = s.conversation_mut().room_mut(session).edit.take() else { return };
-    let on = On::new(session, &message);
-    let text = edit.text.trim();
-    if text.is_empty() {
-        return delete(s, &on);
+/// Stores the correction. What was typed stays in its field until the tracker has it.
+pub(crate) fn save_edit<H: ConversationHost>(s: &mut H, session: &str, message: &str) {
+    let on = On::new(session, message);
+    let edits = &s.conversation().room(session).edits;
+    let Some(writing) = edits.get(message).filter(|writing| !writing.saving) else { return };
+    let text = writing.edit.text.trim().to_owned();
+    if words(s, &on).as_deref() == Some(&text) {
+        s.conversation_mut().room_mut(session).edits.remove(message);
+        return;
     }
-    if words(s, &on).as_deref() != Some(text) {
-        store(s, Content::Edit(Edit { on: on.0, text: Some(text.to_owned()) }));
-    }
+    let content = Content::Edit(Edit { on: on.0, text: Some(text).filter(|text| !text.is_empty()) });
+    let ticket = s.save(Change::Save { id: new_id(&content), content, revision: 0 });
+    let state = s.conversation_mut();
+    state.room_mut(session).edits.get_mut(message).expect("found above").saving = true;
+    state.wait_for_save(ticket, Saving::Edit { session: session.to_owned(), message: message.to_owned() });
 }
 
 fn delete<H: ConversationHost>(s: &mut H, on: &On) {
@@ -157,9 +167,15 @@ fn remind<H: ConversationHost>(s: &mut H, on: &On, at: Time) {
     store(s, Content::Reminder(Reminder { on: on.0.clone(), at, note: String::new(), done: false }));
 }
 
-fn forward<H: ConversationHost>(s: &mut H, on: &On, to: &str, note: &str) {
+/// Passes the message on, with the note that was written for it. The note is kept until the tracker has it.
+fn forward<H: ConversationHost>(s: &mut H, on: &On, to: &str) {
     let Some(text) = words(s, on) else { return };
-    store(s, Content::Forward(Forward { on: on.0.clone(), text, to: to.to_owned(), note: note.trim().to_owned() }));
+    let note = s.conversation().room(&on.0.session).notes.get(&on.0.message);
+    let note = note.map_or_else(String::new, |note| note.text.trim().to_owned());
+    let content = Content::Forward(Forward { on: on.0.clone(), text, to: to.to_owned(), note });
+    let ticket = s.save(Change::Save { id: new_id(&content), content, revision: 0 });
+    let MessageRef { session, message } = on.0.clone();
+    s.conversation_mut().wait_for_save(ticket, Saving::Note { session, message });
 }
 
 /// The first message that goes when the user goes back to `on`: a message of the user goes too, and its words come back
@@ -168,7 +184,7 @@ fn goes_first<H: ConversationHost>(s: &H, on: &On) -> Option<(String, Option<Str
     let talk = s.store().talk(&on.0.session)?;
     let at = talk.messages.iter().rposition(|message| message.id() == on.0.message)?;
     if let Message::User(_) = &talk.messages[at] {
-        return Some((on.0.message.clone(), words(s, on)));
+        return Some((on.0.message.clone(), words(s, on).filter(|_| is_mine(s, on))));
     }
     let after = talk.messages[at + 1..].iter().find(|message| match message {
         Message::Notice(notice) => !notice.text.is_empty(),
@@ -201,24 +217,34 @@ fn rule<H: ConversationHost>(s: &mut H, session: &str, id: &str) -> Option<(u64,
     let Content::Rule(rule) = &record.content else { panic!("{id} is no rule") };
     let (revision, mut rule) = (record.revision, rule.clone());
     let room = s.conversation_mut().room_mut(session);
-    if let Some((_, edit)) = room.rule.take_if(|(known, _)| known == id)
-        && !edit.text.trim().is_empty()
+    if let Some(writing) = room.wordings.get(id)
+        && !writing.edit.text.trim().is_empty()
     {
-        rule.text = edit.text.trim().to_owned();
+        rule.text = writing.edit.text.trim().to_owned();
     }
     Some((revision, rule))
 }
 
 pub(crate) fn begin_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
     if let Some((_, rule)) = rule(s, session, id) {
-        s.conversation_mut().room_mut(session).rule = Some((id.to_owned(), focused(&rule.text)));
+        let writing = Writing { edit: focused(&rule.text), saving: false };
+        s.conversation_mut().room_mut(session).wordings.insert(id.to_owned(), writing);
     }
 }
 
 /// Keeps the wording. It stays a suggestion until the user accepts it.
 pub(crate) fn save_wording<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
     if let Some((revision, rule)) = rule(s, session, id) {
-        s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+        save_rule(s, session, id, rule, revision);
+    }
+}
+
+fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule, revision: u64) {
+    let ticket = s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+    let state = s.conversation_mut();
+    if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
+        writing.saving = true;
+        state.wait_for_save(ticket, Saving::Wording { session: session.to_owned(), rule: id.to_owned() });
     }
 }
 
@@ -231,19 +257,23 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
     }
     let Some((revision, rule)) = rule(s, session, id) else { return };
     let rule = Rule { project: project.filter(|_| !all), state: RuleState::On, ..rule };
-    s.save(Change::Save { id: id.to_owned(), content: Content::Rule(rule), revision });
+    save_rule(s, session, id, rule, revision);
 }
 
 pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
-    s.conversation_mut().room_mut(session).rule.take_if(|(known, _)| known == id);
+    s.conversation_mut().room_mut(session).wordings.remove(id);
     s.save(Change::Remove { id: id.to_owned() });
 }
 
 // The bar
 
 pub(crate) fn open<H: ConversationHost>(s: &mut H, on: &On, kind: Kind) {
-    let menu = Menu { session: on.0.session.clone(), message: on.0.message.clone(), kind, note: TextEdit::default() };
-    s.conversation_mut().menu = Some(menu);
+    let MessageRef { session, message } = on.0.clone();
+    let state = s.conversation_mut();
+    if kind == Kind::Forward {
+        state.room_mut(&session).notes.entry(message.clone()).or_default();
+    }
+    state.menu = Some(Menu { session, message, kind });
 }
 
 fn close<H: ConversationHost>(s: &mut H) {
@@ -271,7 +301,7 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
     };
     // Buttons for fingers don't all fit over a message on a phone. Those left out are under "More".
     let all = !for_fingers(look);
-    let kept = marks.is_some_and(|marks| marks.bookmark.is_some());
+    let kept = marks.is_some_and(|marks| !marks.bookmarks.is_empty());
     let (yes, reply, keep) = (on.clone(), on.clone(), on.clone());
     row()
         .key(on.key("bar"))
@@ -323,7 +353,7 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
     let items = match menu.kind {
         Kind::Emoji => vec![emoji::<H>(look, &on)],
         Kind::More => more(s, &on),
-        Kind::Forward => passes_on(s, &on, menu, kit),
+        Kind::Forward => passes_on(s, &on, kit),
         Kind::Remind => reminds(s, &on),
         Kind::Rewind => rewinds(s, &on),
     };
@@ -417,7 +447,7 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         item(look, on.key(name), Some(glyph), words, move |s: &mut H, _| open(s, &to, kind))
     };
     let (reply, keep, copy, edit, gone) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
-    let keeps = if marks.bookmark.is_some() { "Remove the bookmark" } else { "Bookmark" };
+    let keeps = if !marks.bookmarks.is_empty() { "Remove the bookmark" } else { "Bookmark" };
     let mut items = vec![
         opens("do-react", &icons::SMILE, "React", Kind::Emoji),
         item(look, on.key("do-reply"), Some(&icons::REPLY), "Reply", move |s: &mut H, _| begin_reply(s, &reply)),
@@ -426,10 +456,13 @@ fn more<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         opens("do-remind", &icons::CLOCK, "Remind me", Kind::Remind),
     ];
     if words(s, on).is_some() {
+        items.push(item(look, on.key("do-copy"), Some(&shared::COPY), "Copy", move |s: &mut H, tx| {
+            words(s, &copy).into_iter().for_each(|words| tx.copy(words));
+        }));
+    }
+    // Only whoever said something can correct it.
+    if words(s, on).is_some() && is_mine(s, on) {
         items.extend([
-            item(look, on.key("do-copy"), Some(&shared::COPY), "Copy", move |s: &mut H, tx| {
-                words(s, &copy).into_iter().for_each(|words| tx.copy(words));
-            }),
             item(look, on.key("do-edit"), Some(&shared::EDIT), "Edit", move |s: &mut H, _| begin_edit(s, &edit)),
             item(look, on.key("do-delete"), Some(&shared::TRASH), "Delete", move |s: &mut H, _| delete(s, &gone)),
         ]);
@@ -446,21 +479,35 @@ fn reminds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         let to = on.clone();
         item(s.look(), format!("remind-{at}"), None, words, move |s: &mut H, _| remind(s, &to, time))
     });
+    // One that is there can be taken back.
+    let there = marks(s, on).reminders.into_iter().map(|(by, id, at)| {
+        let whose = if by == Author::User { "yours" } else { "an agent's" };
+        let words = format!("Take back {whose}: {} {}", when::day(at, s.now(), offset), when::clock(at, offset));
+        item(s.look(), format!("remind-not-{id}"), None, &words, move |s: &mut H, _| {
+            s.save(Change::Remove { id: id.clone() });
+        })
+    });
     let title = el().padding(space::S).child(title(s.look(), "Bring this message back"));
-    std::iter::once(title).chain(times).collect()
+    std::iter::once(title).chain(times).chain(there).collect()
 }
 
 fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     let look = s.look();
-    let mine = goes_first(s, on).is_some_and(|(_, words)| words.is_some());
-    let about = if mine {
-        "This message and everything after it go, and its words come back into the text box."
-    } else {
-        "Everything after this message goes, and the agent carries on as if it never happened."
+    let Some((to, mine)) = goes_first(s, on) else { return Vec::new() };
+    let talk = s.store().talk(&on.0.session).expect("the message is in it");
+    let from = talk.messages.partition_point(|message| message.id() < to.as_str());
+    let goes = match count(&talk.messages[from..]) {
+        1 => "1 message goes".to_owned(),
+        many => format!("{many} messages go"),
     };
+    // A thread is only a way to show the one conversation, so more goes than what stands in it.
+    let everywhere = if thread_around(s, on).is_some() { ", in the main chat and in all reply threads" } else { "" };
+    let about = if to == on.0.message { "this one and everything after it" } else { "everything after this one" };
+    let back = if mine.is_some() { " Its words come back into the text box." } else { "" };
+    let about = format!("{goes}: {about}{everywhere}. The agent carries on as if it never happened.{back}");
     let (keep, back) = (on.clone(), on.clone());
     vec![
-        row().padding(space::S).child(title(look, about)),
+        row().padding(space::S).child(title(look, &about)),
         item(look, "rewind-keep".into(), None, "Leave the files as they are", move |s: &mut H, _| {
             rewind(s, &keep, false);
         }),
@@ -469,7 +516,7 @@ fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
 }
 
 /// Where a message can be passed on to: first what belongs to the same project, then the other conversations.
-fn passes_on<H: ConversationHost>(s: &H, on: &On, menu: &Menu, kit: &Arc<Kit>) -> Vec<El> {
+fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
     const MOST: usize = 50;
     let look = s.look();
     let store = s.store();
@@ -501,8 +548,8 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, menu: &Menu, kit: &Arc<Kit>) -
                 .focus_ring(2.0, 0.0, look.accent)
                 .child(rune::text(words).font(text::BODY).color(look.text).truncate().shrink().min_w(0.0))
                 .on_press(move |s: &mut H, _: &mut Tx| {
-                    let note = s.conversation_mut().menu.take().map_or_else(String::new, |menu| menu.note.text.clone());
-                    forward(s, &from, &to, &note);
+                    close(s);
+                    forward(s, &from, &to);
                 })
         })
         .collect();
@@ -510,12 +557,14 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, menu: &Menu, kit: &Arc<Kit>) -
         rows.push(row().padding(space::S).child(title(look, "There is no other conversation to pass it on to.")));
         return rows;
     }
-    let note = TextArea::new(&menu.note)
+    let nothing = TextEdit::default();
+    let field = on.0.clone();
+    let note = TextArea::new(s.conversation().room(&on.0.session).notes.get(&on.0.message).unwrap_or(&nothing))
         .label("What you add")
         .placeholder("Add a note")
         .auto_grow(1, 4)
         .width(None)
-        .on_edit_opt(|s: &mut H| s.conversation_mut().menu.as_mut().map(|menu| &mut menu.note))
+        .on_edit_opt(move |s: &mut H| s.conversation_mut().room_mut(&field.session).notes.get_mut(&field.message))
         .build(kit)
         .min_h(look.row)
         .key("forward-note");

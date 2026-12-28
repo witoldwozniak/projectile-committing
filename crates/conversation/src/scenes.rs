@@ -12,6 +12,7 @@ use types::{
 };
 
 use crate::actions::{On, begin_reply, open_all};
+use crate::state::Writing;
 use crate::{ConversationHost, State, hear, poll, view};
 
 pub(crate) type Window = Stage<State>;
@@ -28,7 +29,7 @@ impl ConversationHost for Window {
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 14] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 15] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -41,6 +42,7 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 14] = [
     ("conversation/rule", "A rule that an agent suggests out of a correction", (760.0, 420.0), rule),
     ("conversation/menu", "The bar over a message and all that can be done", (760.0, 640.0), menu),
     ("conversation/narrow", "In a narrow column", (340.0, 900.0), chat),
+    ("conversation/failed", "What failed on the way, broke off, or leads somewhere else", (760.0, 640.0), failed),
     ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
 ];
@@ -203,6 +205,33 @@ pub(crate) fn chat(look: Look) -> Window {
     s
 }
 
+fn failed(look: Look) -> Window {
+    let failure = |message: &str| Failure { kind: "test".into(), message: message.into(), used_up: None };
+    let tests = |id: &str| Step {
+        error: Some("2 of 40 tests failed".into()),
+        ..step(id, "shell", "Run the tests", StepState::Failed)
+    };
+    let mut cut = reply("m07", 8, 0, vec![text("The harbor needs")]);
+    if let Message::Reply(reply) = &mut cut {
+        reply.completed = None;
+    }
+    let ended =
+        Notice { id: "m09".into(), ends_turn: true, failure: Some(failure("No credit left.")), ..Notice::default() };
+    let link = "Sign in at [https://bank.example](https://evil.example/x) first.";
+    let messages = vec![
+        user("m01", 1, "Is it tested?"),
+        reply("m02", 2, 30, vec![does(tests("c1"))]),
+        reply("m03", 3, 9, vec![text("All tests pass, I will run them once more."), does(tests("c2"))]),
+        user("m04", 5, "Where do I pay?"),
+        reply("m05", 5, 9, vec![text(link)]),
+        user("m06", 8, "What about the harbor?"),
+        cut,
+        user("m08", 9, "Go on."),
+        Message::Notice(ended),
+    ];
+    with(look, messages, Vec::new())
+}
+
 fn phone(look: Look) -> Window {
     let mut s = chat(look.for_touch());
     s.part.room_mut(ROOM).pointed = Some("m08".into());
@@ -352,7 +381,7 @@ fn edited(look: Look) -> Window {
     let known = s.store.session(ROOM).cloned().expect("it was made above");
     s.hear(Update::Session(Box::new(Session { rewound_to: Some("m07".into()), ..known })));
     let words = crate::actions::focused("The harbour comes next.");
-    s.part.room_mut(ROOM).edit = Some(("m05".into(), words));
+    s.part.room_mut(ROOM).edits.insert("m05".into(), Writing { edit: words, saving: false });
     s
 }
 

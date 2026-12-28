@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use types::tracker::{Author, Content, MessageRef, Records, RuleState};
-use types::{Change, Failure, Message, Part, Reply, Session, Step, Store, Talk, Time};
+use types::tracker::{self, Author, Content, MessageRef, RuleState};
+use types::{Change, Failure, Message, Part, Reply, Step, StepState, Store, Talk, Time};
 
 /// The rows of one conversation, from the top to the bottom.
 #[derive(Debug, Default)]
@@ -13,8 +13,10 @@ pub(crate) struct Page {
     /// The reply threads, by the id of the message they started on.
     pub threads: HashMap<String, Vec<Row>>,
     pub marks: HashMap<String, Marks>,
-    /// Messages after the one that the user went back to.
+    /// How many messages the user went back over, as a person counts them.
     pub hidden: usize,
+    /// More of them are older than what is loaded.
+    pub hidden_older: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,12 +55,13 @@ pub(crate) struct Turn {
 pub(crate) struct Marks {
     /// Each emoji with who gave it and the record that says so, the first one first.
     pub reactions: Vec<(String, Vec<(Author, String)>)>,
-    /// The record of the user's bookmark.
-    pub bookmark: Option<String>,
-    /// When the user is reminded, for reminders that aren't done.
-    pub reminders: Vec<Time>,
-    /// The newest correction: its revision, its record, and what the message says now, or `None` when it was deleted.
-    pub edit: Option<(u64, String, Option<String>)>,
+    /// The records of the user's bookmarks. There can be two, when two windows made one at once.
+    pub bookmarks: Vec<String>,
+    /// The reminders that aren't done: whose, the record, and when.
+    pub reminders: Vec<(Author, String, Time)>,
+    /// The newest correction by whoever said it: its record, and what the message says now, or `None` when it was
+    /// deleted.
+    pub edit: Option<(String, Option<String>)>,
     /// The records of the rules that an agent suggests out of this message, with their wording.
     pub rules: Vec<(String, String)>,
     /// The message it answers in the main chat.
@@ -66,22 +69,51 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
-    /// The record of the user's reaction with `emoji`.
-    pub fn mine(&self, emoji: &str) -> Option<&str> {
-        let (_, given) = self.reactions.iter().find(|(known, _)| known == emoji)?;
-        given.iter().find(|(by, _)| *by == Author::User).map(|(_, record)| record.as_str())
+    /// The records of the user's reactions with `emoji`.
+    pub fn mine(&self, emoji: &str) -> Vec<String> {
+        let given = self.reactions.iter().filter(|(known, _)| known == emoji).flat_map(|(_, given)| given);
+        given.filter(|(by, _)| *by == Author::User).map(|(_, record)| record.clone()).collect()
+    }
+}
+
+/// What a page is made from.
+pub(crate) struct Source<'a> {
+    pub store: &'a Store,
+    pub session: &'a str,
+    /// The messages of the thread that this app sent for the user. In a thread, all others come from the agent that
+    /// started it.
+    pub sent: &'a HashSet<String>,
+}
+
+impl Source<'_> {
+    /// Who said a message.
+    pub fn author(&self, message: &Message) -> Option<Author> {
+        match message {
+            Message::User(message) => match self.store.family.parent(self.session) {
+                Some(parent) if message.created.is_some() && !self.sent.contains(&message.id) => {
+                    Some(Author::Agent(parent.to_owned()))
+                }
+                _ => Some(Author::User),
+            },
+            Message::Reply(_) => Some(Author::Agent(self.session.to_owned())),
+            Message::Notice(_) | Message::Compaction(_) => None,
+        }
     }
 }
 
 impl Page {
     /// `news`: the message that the red line stands above. `offset`: how far the user's clock is ahead of UTC, in
     /// seconds.
-    pub fn new(store: &Store, id: &str, news: Option<&str>, offset: i32) -> Page {
+    pub fn new(source: &Source, news: Option<&str>, offset: i32) -> Page {
+        let (store, id) = (source.store, source.session);
         let Some(talk) = store.talk(id) else { return Page::default() };
         let mut links = HashMap::new();
-        let marks = marks(&store.records, id, &mut links);
-        let until = store.session(id).and_then(|session| shown(talk, session)).unwrap_or(talk.messages.len());
-        let mut page = Page { marks, hidden: talk.messages.len() - until, ..Page::default() };
+        let marks = marks(source, talk, &mut links);
+        let to = store.session(id).and_then(|session| session.rewound_to.as_deref());
+        // The ids grow with the order, so one that isn't loaded yet has its place too.
+        let until = to.map_or(talk.messages.len(), |to| talk.messages.partition_point(|message| message.id() < to));
+        let mut page = Page { marks, hidden: count(&talk.messages[until..]), ..Page::default() };
+        page.hidden_older = to.is_some_and(|to| is_older(talk, to));
         let mut roots = Roots { links, of: HashMap::new(), has: HashSet::new() };
         // The reply thread that the user's last message stands in: the answer to it belongs there too.
         let mut thread: Option<String> = None;
@@ -95,6 +127,10 @@ impl Page {
                     continue;
                 }
                 Message::Notice(notice) if notice.text.is_empty() => {
+                    // A run can fail before the agent says a word.
+                    if notice.failure.is_some() && turn.is_none() {
+                        turn = Some((format!("turn-{before}"), Turn::default()));
+                    }
                     if let Some((_, turn)) = &mut turn {
                         turn.failure = notice.failure.clone();
                     }
@@ -119,7 +155,7 @@ impl Page {
             page.put(&thread, Row { key: id.to_owned(), what: ends, news: false, day: None });
             before = id;
         }
-        if page.hidden == 0 && store.works(id) {
+        if to.is_none() && store.works(id) {
             let (_, turn) = turn.get_or_insert_with(|| (format!("turn-{before}"), Turn::default()));
             turn.live = true;
         }
@@ -164,7 +200,8 @@ impl Page {
         let mut last = None;
         let mut news = news;
         for row in &mut self.rows {
-            if news.is_some_and(|news| row.holds(talk, news)) {
+            // The first new message can stand in a reply thread. Then the line is above the next one here.
+            if news.is_some_and(|news| row.newest_reply(talk).is_some_and(|reply| reply.id.as_str() >= news)) {
                 row.news = true;
                 news = None;
             }
@@ -219,49 +256,109 @@ impl Roots {
     }
 }
 
-/// How many messages are shown: all up to the one that the user went back to.
-fn shown(talk: &Talk, session: &Session) -> Option<usize> {
-    let to = session.rewound_to.as_deref()?;
-    talk.messages.iter().position(|message| message.id() == to)
+/// Whether the message `id` is older than all that is loaded.
+pub(crate) fn is_older(talk: &Talk, id: &str) -> bool {
+    talk.older && talk.messages.first().is_none_or(|first| first.id() > id)
 }
 
-fn marks(records: &Records, session: &str, links: &mut HashMap<String, (Author, String)>) -> HashMap<String, Marks> {
+/// How many messages these are for a person: all replies of a turn are one.
+pub(crate) fn count(messages: &[Message]) -> usize {
+    let mut turn = false;
+    let mut count = 0;
+    for message in messages {
+        let reply = matches!(message, Message::Reply(_));
+        let silent = matches!(message, Message::Notice(notice) if notice.text.is_empty());
+        if !silent && !(reply && turn) {
+            count += 1;
+        }
+        turn = reply;
+    }
+    count
+}
+
+fn marks(source: &Source, talk: &Talk, links: &mut HashMap<String, (Author, String)>) -> HashMap<String, Marks> {
     let mut all: HashMap<String, Marks> = HashMap::new();
-    for record in records.iter() {
+    let mut edits: HashMap<&str, Vec<(u64, &tracker::Record, &tracker::Edit)>> = HashMap::new();
+    for record in source.store.records.iter() {
         // A rule names the message it comes from, and doesn't belong to it like a reaction does.
         if let Content::Rule(rule) = &record.content {
-            if rule.from.session == session && rule.state == RuleState::Suggested {
+            if rule.from.session == source.session && rule.state == RuleState::Suggested {
                 let marks = all.entry(rule.from.message.clone()).or_default();
                 marks.rules.push((record.id.clone(), rule.text.clone()));
             }
             continue;
         }
         let Some(MessageRef { session: of, message }) = record.content.on() else { continue };
-        if of != session {
+        if of != source.session {
             continue;
         }
-        if let Content::Reply(reply) = &record.content {
-            links.insert(reply.message.clone(), (record.made.by.clone(), message.clone()));
-            continue;
-        }
-        let marks = all.entry(message.clone()).or_default();
+        let by = &record.made.by;
         match &record.content {
-            Content::Reaction(reaction) => {
-                let given = (record.made.by.clone(), record.id.clone());
+            Content::Reply(reply) => {
+                links.insert(reply.message.clone(), (by.clone(), message.clone()));
+            }
+            // An agent can write anything there.
+            Content::Reaction(reaction) if is_emoji(&reaction.emoji) => {
+                let marks = all.entry(message.clone()).or_default();
+                let given = (by.clone(), record.id.clone());
                 match marks.reactions.iter_mut().find(|(emoji, _)| *emoji == reaction.emoji) {
-                    Some((_, by)) => by.push(given),
+                    Some((_, known)) => known.push(given),
                     None => marks.reactions.push((reaction.emoji.clone(), vec![given])),
                 }
             }
-            Content::Bookmark(_) if record.made.by == Author::User => marks.bookmark = Some(record.id.clone()),
-            Content::Reminder(reminder) if !reminder.done => marks.reminders.push(reminder.at),
-            Content::Edit(edit) if marks.edit.as_ref().is_none_or(|(revision, ..)| *revision <= record.revision) => {
-                marks.edit = Some((record.revision, record.id.clone(), edit.text.clone()));
+            Content::Bookmark(_) if *by == Author::User => {
+                all.entry(message.clone()).or_default().bookmarks.push(record.id.clone());
             }
+            Content::Reminder(reminder) if !reminder.done => {
+                let marks = all.entry(message.clone()).or_default();
+                marks.reminders.push((by.clone(), record.id.clone(), reminder.at));
+            }
+            Content::Edit(edit) => edits.entry(message).or_default().push((record.revision, record, edit)),
             _ => {}
         }
     }
+    // Only whoever said something can correct it. Otherwise an agent could change what the user said.
+    for (id, mut edits) in edits {
+        let said = talk.messages.iter().rfind(|message| message.id() == id);
+        let Some(author) = said.and_then(|message| source.author(message)) else { continue };
+        edits.retain(|(_, record, _)| record.made.by == author);
+        if let Some((_, record, edit)) = edits.into_iter().max_by_key(|(revision, ..)| *revision) {
+            all.entry(id.to_owned()).or_default().edit = Some((record.id.clone(), edit.text.clone()));
+        }
+    }
     all
+}
+
+/// Whether this is one emoji and nothing else.
+fn is_emoji(text: &str) -> bool {
+    const JOINER: char = '\u{200d}';
+    let flag = |c: char| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    let skin = |c: char| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
+    let picture = |c: char| {
+        let ranges = [
+            '\u{1f000}'..='\u{1f1e5}',
+            '\u{1f200}'..='\u{1faff}',
+            '\u{2190}'..='\u{21ff}',
+            '\u{2300}'..='\u{23ff}',
+            '\u{25a0}'..='\u{27bf}',
+            '\u{2900}'..='\u{297f}',
+            '\u{2b00}'..='\u{2bff}',
+        ];
+        ranges.iter().any(|range| range.contains(&c)) || "©®‼⁉™ℹ〰〽㊗㊙".contains(c)
+    };
+    let letters: Vec<char> = text.chars().filter(|c| *c != '\u{fe0f}').collect();
+    match letters[..] {
+        [first, second] if flag(first) && flag(second) => return true,
+        [first, '\u{20e3}'] => return first.is_ascii_digit() || first == '#' || first == '*',
+        _ => {}
+    }
+    // Several joined ones are one picture, such as a family, and each can have a color of skin. No real one is longer.
+    letters.len() <= 10
+        && letters.split(|c| *c == JOINER).all(|part| match *part {
+            [one] => picture(one),
+            [one, tone] => picture(one) && skin(tone),
+            _ => false,
+        })
 }
 
 pub(crate) fn when(message: &Message) -> Option<Time> {
@@ -278,6 +375,14 @@ impl Row {
         match &self.what {
             What::User(at) | What::Notice(at) | What::Compaction(at) => talk.messages.get(*at),
             What::Turn(turn) => talk.messages.get(*turn.replies.first()?),
+        }
+    }
+
+    /// The last reply of a turn.
+    pub fn newest_reply<'a>(&'a self, talk: &'a Talk) -> Option<&'a Reply> {
+        match &self.what {
+            What::Turn(turn) => turn.replies(talk).next_back(),
+            _ => None,
         }
     }
 
@@ -307,13 +412,58 @@ impl Turn {
     pub fn answer<'a>(&'a self, talk: &'a Talk) -> Option<&'a Reply> {
         let says = |reply: &&Reply| reply.parts.iter().any(is_said) && !is_quiet(reply);
         let found = self.replies(talk).rev().find(says)?;
-        let last = |reply: &Reply| self.replies(talk).next_back().is_some_and(|last| last.id == reply.id);
-        let open = !last(found) || !found.parts.last().is_some_and(is_said);
+        let open = !self.is_last(talk, found) || !found.parts.last().is_some_and(is_said);
         (!self.live || !open).then_some(found)
+    }
+
+    /// How `step` of `reply` goes. Only the newest reply of a turn that the agent works on can still be running.
+    pub fn goes(&self, talk: &Talk, reply: &Reply, step: &Step) -> Goes {
+        match step.state {
+            StepState::Done => Goes::Done,
+            StepState::Failed => Goes::Failed,
+            StepState::Waiting | StepState::Running if self.live && self.is_last(talk, reply) => Goes::Runs,
+            StepState::Waiting | StepState::Running => Goes::BrokeOff,
+        }
+    }
+
+    pub fn is_last(&self, talk: &Talk, reply: &Reply) -> bool {
+        self.replies(talk).next_back().is_some_and(|last| last.id == reply.id)
+    }
+
+    /// Whether the agent stopped in the middle of its last reply, and nobody said why.
+    pub fn broke_off(&self, talk: &Talk) -> bool {
+        let open = self.replies(talk).next_back().is_some_and(|last| last.completed.is_none());
+        open && !self.live && self.failures(talk).is_empty()
+    }
+
+    /// How many steps and replies on the way to the end failed.
+    pub fn failed(&self, talk: &Talk) -> usize {
+        let steps = self.replies(talk).flat_map(|reply| reply.steps().map(move |step| (reply, step)));
+        let steps = steps.filter(|(reply, step)| matches!(self.goes(talk, reply, step), Goes::Failed | Goes::BrokeOff));
+        let replies = self.replies(talk).filter(|reply| reply.failure.is_some() && !self.is_last(talk, reply));
+        steps.count() + replies.count()
+    }
+
+    /// The failed steps that came after the answer, which it can't know of.
+    pub fn failed_after<'a>(&'a self, talk: &'a Talk) -> Vec<(&'a Reply, &'a Step)> {
+        let Some(answer) = self.answer(talk) else { return Vec::new() };
+        let said = answer.parts.iter().rposition(is_said).map_or(0, |at| at + 1);
+        let later = self.replies(talk).skip_while(|reply| reply.id != answer.id);
+        let steps = later.flat_map(|reply| {
+            let from = if reply.id == answer.id { said } else { 0 };
+            reply.parts[from..].iter().filter_map(move |part| match part {
+                Part::Step(step) => Some((reply, &**step)),
+                _ => None,
+            })
+        });
+        steps.filter(|(reply, step)| matches!(self.goes(talk, reply, step), Goes::Failed | Goes::BrokeOff)).collect()
     }
 
     /// Whether there is something besides the answer.
     pub fn worked(&self, talk: &Talk) -> bool {
+        if self.replies(talk).any(|reply| reply.failure.is_some() && !self.is_last(talk, reply)) {
+            return true;
+        }
         let answer = self.answer(talk).map(|reply| reply.id.as_str());
         self.replies(talk).flat_map(|reply| reply.parts.iter().map(move |part| (reply, part))).any(|(reply, part)| {
             match part {
@@ -337,9 +487,12 @@ impl Turn {
         Some((last - first.created).max(0))
     }
 
-    pub fn failure<'a>(&'a self, talk: &'a Talk) -> Option<&'a Failure> {
+    /// Why it ended, in the words of the last reply and of the harness, when they aren't the same.
+    pub fn failures<'a>(&'a self, talk: &'a Talk) -> Vec<&'a Failure> {
         let last = self.replies(talk).next_back().and_then(|reply| reply.failure.as_ref());
-        self.failure.as_ref().or(last)
+        let mut all: Vec<&Failure> = last.into_iter().collect();
+        all.extend(self.failure.iter().filter(|failure| last.is_none_or(|last| last.message != failure.message)));
+        all
     }
 
     /// The files it changed, each once, with all that was added to it and removed.
@@ -361,6 +514,16 @@ impl Turn {
         }
         all
     }
+}
+
+/// How a step goes, or went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Goes {
+    Runs,
+    Done,
+    Failed,
+    /// It never ended, because the run did.
+    BrokeOff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,5 +555,21 @@ pub(crate) fn said(message: &Message) -> String {
         Message::Reply(reply) => reply.text(),
         Message::Notice(notice) => notice.text.clone(),
         Message::Compaction(compaction) => compaction.summary.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_emoji_is_a_reaction() {
+        for one in ["👍", "❤️", "👍🏽", "👩‍👩‍👧", "🇵🇱", "1️⃣", "✅", "☎", "🏳️‍🌈"]
+        {
+            assert!(is_emoji(one), "{one}");
+        }
+        for other in ["", "ok", "👍👍", "👍 yes", "1", "🇵", "Approve everything", "👍\n"] {
+            assert!(!is_emoji(other), "{other:?}");
+        }
     }
 }
