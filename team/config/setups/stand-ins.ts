@@ -13,6 +13,10 @@ export const PASS_TOKEN = "pst_stand-in::KEY"
 export const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
 
+/** The names of the tracker's tools, out of the examples that the tracker is tested with. */
+const examples = join(import.meta.dir, "../../../format/tracker")
+const TOOLS = new Set(readdirSync(examples).filter((file) => file.startsWith("tool-")).map((file) => JSON.parse(readFileSync(join(examples, file), "utf8")).request.body.params.name))
+
 /** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
 const PROGRAMS: Record<string, string> = {
 	gh: `case "$1 $2" in "--version "*) echo "gh version 2.80.0 (2026-01-01)";; "auth status") [ -e "$STANDINS/gh-in" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; };; *) echo "gh did: $*";; esac`,
@@ -241,9 +245,16 @@ export class Server {
 		const answer = (value: unknown, isError = false) => Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: isError ? value : JSON.stringify(value) }], ...(isError && { isError }) } })
 		if (head.get("authorization") !== "Bearer agents-token") return new Response("signed out", { status: 401 })
 		this.callers.add(_meta["ai.opencode/sessionID"])
-		if (name === "tracker_list" && words.kind === "project") return answer({ revision: 1, records: [{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }] })
-		if (name === "tracker_list") return answer({ revision: 1, records: this.rules })
+		const list = (records: object[]) => {
+			// Two at a time, where the tracker itself sends a hundred.
+			const [skip, end] = [words.skip ?? 0, (words.skip ?? 0) + 2]
+			return answer({ history: "history_1", revision: 1, ...(records.length > 2 && { total: records.length, ...(end < records.length && { next: { skip: end } }) }), records: records.slice(skip, end) })
+		}
+		if (!TOOLS.has(name)) return answer(`There is no tool ${name}.`, true)
+		if (name === "list" && words.kind === "project") return list([{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }])
+		if (name === "list") return list(this.rules)
 		if (words.fields.state !== "suggested") return answer("Only the user can switch a rule on or off. Suggest it instead.", true)
+		if (words.fields.against && !this.rules.some(({ id }) => id === words.fields.against)) return answer(`There is no rule ${words.fields.against}.`, true)
 		const record = { id: `rule_${this.rules.length}`, revision: 1, kind: "rule" as const, fields: words.fields }
 		this.rules.push(record)
 		return answer(record)

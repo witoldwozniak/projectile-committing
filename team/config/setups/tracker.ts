@@ -10,6 +10,8 @@ export interface Rule {
 	text: string
 	state: "suggested" | "on" | "off"
 	from: { session: string; message: string }
+	/** The rule that it contradicts. */
+	against?: string
 }
 
 interface Record<Fields> {
@@ -19,6 +21,18 @@ interface Record<Fields> {
 }
 
 const LIMIT = 5000
+
+/** A rule that holds, as agents are told of it. */
+export interface Holding {
+	id: string
+	text: string
+}
+
+interface Listed<Fields> {
+	records: Record<Fields>[]
+	/** The tracker sends a long list in parts, and says where the next one begins. */
+	next?: { skip: number }
+}
 
 export class Tracker {
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
@@ -34,20 +48,31 @@ export class Tracker {
 	}
 
 	/** The rules that hold in the project in the folder `home`, or `undefined` when no tracker runs. */
-	async rules(session: string, home: string): Promise<string[] | undefined> {
+	async rules(session: string, home: string): Promise<Holding[] | undefined> {
 		if (!existsSync(this.path)) return undefined
-		const [project, { records }] = await Promise.all([this.project(session, home), this.#call<{ records: Record<Rule>[] }>(session, "tracker_list", { kind: "rule" })])
-		return records.filter(({ fields }) => fields.state === "on" && (fields.project === undefined || fields.project === null || fields.project === project)).map(({ fields }) => fields.text)
+		const [project, records] = await Promise.all([this.project(session, home), this.#list<Rule>(session, "rule")])
+		return records.filter(({ fields }) => fields.state === "on" && (fields.project === undefined || fields.project === null || fields.project === project)).map(({ id, fields }) => ({ id, text: fields.text }))
 	}
 
 	async suggest(session: string, rule: Omit<Rule, "state">): Promise<void> {
-		await this.#call(session, "tracker_save", { kind: "rule", fields: { ...rule, state: "suggested" } })
+		await this.#call(session, "save", { kind: "rule", fields: { ...rule, state: "suggested" } })
 	}
 
 	/** The id of the project's record. */
 	async project(session: string, home: string): Promise<string | undefined> {
-		const { records } = await this.#call<{ records: Record<{ directory?: string }>[] }>(session, "tracker_list", { kind: "project" })
+		const records = await this.#list<{ directory?: string }>(session, "project")
 		return records.find(({ fields }) => fields.directory === home)?.id
+	}
+
+	async #list<Fields>(session: string, kind: string): Promise<Record<Fields>[]> {
+		const all: Record<Fields>[] = []
+		for (let skip = 0; ; ) {
+			const { records, next } = await this.#call<Listed<Fields>>(session, "list", { kind, skip })
+			all.push(...records)
+			if (!next) return all
+			if (!(next.skip > skip)) throw new Problem("The tracker sends the same part of a list again.")
+			skip = next.skip
+		}
 	}
 
 	async #call<Answer>(session: string, name: string, words: object): Promise<Answer> {

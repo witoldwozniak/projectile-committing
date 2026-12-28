@@ -401,19 +401,20 @@ const plugin: Plugin.Plugin = {
 						properties: {
 							text: { type: "string", minLength: 1, maxLength: 1000, description: "The rule, in one or two sentences that are clear without this conversation" },
 							everywhere: { type: "boolean", description: "It is about all projects and not only this one" },
+							against: { type: "string", description: "The id of the rule that holds now and that this one contradicts, if there is one. The user then picks one of the two" },
 						},
 						required: ["text"],
 						additionalProperties: false,
 					},
 					execute: async (input, context) => {
-						const { text, everywhere } = input as { text: string; everywhere?: boolean }
+						const { text, everywhere, against } = input as { text: string; everywhere?: boolean; against?: string }
 						const session = context.sessionID
 						const messages = (await ctx.session.context({ sessionID: session } as Parameters<typeof ctx.session.context>[0])) as unknown as { id: string; type: string }[]
 						const message = messages.findLast(({ type }) => type === "user")
 						if (!message) throw new Problem("There is no message of the user that this could come from.")
 						const project = everywhere ? undefined : await tracker.project(session, home)
 						if (!everywhere && !project) throw new Problem("The tracker doesn't know this project, so a rule can only be suggested for all projects.")
-						await tracker.suggest(session, { ...(project && { project }), text, from: { session, message: message.id } })
+						await tracker.suggest(session, { ...(project && { project }), text, ...(against && { against }), from: { session, message: message.id } })
 						return { content: "The user sees the suggestion below their message. It holds once they accept it." }
 					},
 				})

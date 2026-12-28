@@ -62,6 +62,13 @@ pub(crate) fn scenes() -> Vec<Scene> {
             stage,
             suggestion,
         ),
+        Scene::new(
+            "tools/contradiction",
+            "A suggested rule that contradicts one that holds",
+            (760.0, 220.0),
+            contradicting,
+            suggestion,
+        ),
     ]
 }
 
@@ -84,6 +91,7 @@ fn rule(id: &str, project: Option<&str>, text: &str, state: RuleState) -> Record
             text: text.to_owned(),
             state,
             from: message(),
+            against: None,
         }),
     }
 }
@@ -115,6 +123,20 @@ pub(crate) fn stage(look: Look) -> Window {
         rule("rule_new", Some("project_1"), "Read docs/rooms.md before you write about a room.", RuleState::Suggested),
         rule("rule_other", Some("project_2"), "Only for the garden.", RuleState::On),
     ];
+    stage.hear_tracker(types::tracker::Update::All(records));
+    stage
+}
+
+/// The suggestion contradicts a rule that holds for all projects.
+pub(crate) fn contradicting(look: Look) -> Window {
+    let mut stage = stage(look);
+    let text = "Write long commit messages that say why.";
+    let mut new = rule("rule_new", Some("project_1"), text, RuleState::Suggested);
+    let Content::Rule(content) = &mut new.content else { unreachable!("it is a rule") };
+    content.against = Some("rule_short".into());
+    let mut records: Vec<Record> = stage.store().records.iter().cloned().collect();
+    records.retain(|record| record.id != "rule_new");
+    records.push(new);
     stage.hear_tracker(types::tracker::Update::All(records));
     stage
 }

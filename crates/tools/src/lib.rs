@@ -160,7 +160,7 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, general, project, stage, suggestion};
+    use crate::scenes::{Window, contradicting, general, project, stage, suggestion};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -329,7 +329,33 @@ mod tests {
         let (_, rule) = saved(&drawn);
         assert_eq!((rule.text.as_str(), rule.state, rule.project), ("Read the plan first.", RuleState::On, None));
         click(&mut drawn, "wave-away-rule_new");
-        assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into() })));
+        assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into(), revision: 1 })));
+    }
+
+    #[test]
+    fn of_two_rules_that_contradict_each_other_one_holds() {
+        let states = |drawn: &Runtime<Window>, skip: usize| -> Vec<(String, RuleState)> {
+            let changes = drawn.state.done.iter().skip(skip).map(|done| match done {
+                Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 }) => (id.clone(), rule.state),
+                other => panic!("this isn't a rule that was saved: {other:?}"),
+            });
+            changes.collect()
+        };
+        let pair = |new, old| vec![("rule_new".to_owned(), new), ("rule_short".to_owned(), old)];
+        let mut drawn = draw(contradicting(Look::dark()), SIZE, suggestion);
+        let said = words(&mut drawn);
+        assert!(said.contains("Write long commit messages") && said.contains("Write short commit messages"), "{said}");
+        click(&mut drawn, "accept-here-rule_new");
+        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
+        // On the page too, and one that contradicts nothing takes nothing with it.
+        let mut drawn = draw(contradicting(Look::dark()), SIZE, project);
+        click(&mut drawn, "accept-all-rule_new");
+        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
+        click(&mut drawn, "switch-rule_dusk");
+        assert_eq!(states(&drawn, 2), [("rule_dusk".to_owned(), RuleState::On)]);
+        // Waving it away leaves the old one as it is.
+        click(&mut drawn, "wave-away-rule_new");
+        assert_eq!(drawn.state.done.len(), 4);
     }
 
     #[test]

@@ -269,7 +269,7 @@ test("a rule holds for nobody until the user accepts it, and then for those it i
 	expect(rule.fields).toEqual({ project: "project_one", text, state: "suggested", from: { session, message: said.id } })
 	const told = async (to: string) => {
 		await server.shell(to, "true")
-		return server.seen().includes(`- ${text}`)
+		return server.seen().includes(`- [${rule.id}] ${text}`)
 	}
 	expect([await told(session), await told(await server.session(ruled))]).toEqual([false, false])
 	rule.fields.state = "on"
@@ -277,7 +277,18 @@ test("a rule holds for nobody until the user accepts it, and then for those it i
 	expect([await told(session), await told(await server.session(ruled)), await told(elsewhere)]).toEqual([true, true, false])
 	delete rule.fields.project
 	expect(await told(elsewhere)).toBe(true)
-	rule.fields.state = "off"
+	// One that contradicts it names it. The user picks: it holds no more than any other suggestion.
+	await server.say(session, { tools: [{ name: "suggest_rule", input: { text: "Number the lamps.", everywhere: true, against: rule.id } }] })
+	await server.outcome(session)
+	expect(server.rules.at(-1)!.fields).toMatchObject({ against: rule.id, state: "suggested" })
+	expect([await told(session), server.seen().includes("- [rule_1] Number the lamps.")]).toEqual([true, false])
+	await server.say(session, { tools: [{ name: "suggest_rule", input: { text: "Name none.", against: "rule_gone" } }] })
+	expect((await server.outcome(session)).output).toContain("There is no rule rule_gone.")
+	// The tracker sends a long list in parts.
+	for (const at of [1, 2, 3]) server.rules.push({ ...rule, id: `rule_more_${at}`, fields: { ...rule.fields, text: `Rule number ${at}.` } })
+	await server.shell(session, "true")
+	expect(server.seen()).toContain("- [rule_more_3] Rule number 3.")
+	for (const one of server.rules) one.fields.state = "off"
 	expect(await told(await server.session(ruled))).toBe(false)
 	expect(server.callers).toContain(session)
 }, LIMIT)

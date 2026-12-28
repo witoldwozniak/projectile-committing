@@ -37,10 +37,39 @@ pub fn note<H: ToolsHost>(s: &H, message: &MessageRef) -> El {
                 .fill(look.sunken)
                 .child(title)
                 .child(wording(s, record, rule))
+                .children(contradicts(s, record, rule))
                 .child(choices(s, record, rule)),
         )
     });
     col().w_full().gap(space::XS).children(notes)
+}
+
+/// The rules that hold now and that `rule` can't hold beside, because one of the two names the other as what it contradicts.
+fn rivals<'a>(records: &'a types::tracker::Records, id: &str, rule: &Rule) -> Vec<(&'a Record, &'a Rule)> {
+    let others = records.iter().filter_map(|record| match &record.content {
+        Content::Rule(other) if record.id != id && other.state == RuleState::On => Some((record, other)),
+        _ => None,
+    });
+    others
+        .filter(|(record, other)| rule.against.as_ref() == Some(&record.id) || other.against.as_deref() == Some(id))
+        .collect()
+}
+
+/// Shows the rules that go when this one holds, so that the user picks with both in sight.
+fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> {
+    let look = s.look();
+    let rivals = rivals(&s.store().records, &record.id, rule);
+    let rows = rivals.iter().map(|(other, against)| {
+        let place = if against.project.is_none() { "This rule for all projects" } else { "This rule" };
+        let says = format!("{place} says something else, and is switched off when you take the new one:");
+        col()
+            .key(format!("against-{}-{}", record.id, other.id))
+            .w_full()
+            .gap(space::XS)
+            .child(words(says, text::SMALL, look.muted).w_full().wrap())
+            .child(words(against.text.clone(), text::BODY, look.text).w_full().wrap_anywhere())
+    });
+    (!rivals.is_empty()).then(|| col().w_full().gap(space::XS).children(rows))
 }
 
 /// What the user can do with a suggestion.
@@ -124,15 +153,32 @@ fn rewrite<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Vec<El> {
     save.into_iter().chain([cancel]).collect()
 }
 
+/// Saves a rule. When it begins to hold, those that it contradicts are switched off, and stay in the list.
 fn save<H: ToolsHost>(s: &mut H, record: &Record, rule: Rule) {
     s.tools_mut().rewriting = None;
+    let begins =
+        rule.state == RuleState::On && !matches!(&record.content, Content::Rule(now) if now.state == RuleState::On);
+    let off: Vec<Change> = if begins {
+        let rivals = rivals(&s.store().records, &record.id, &rule);
+        let off = rivals.into_iter().map(|(other, now)| Change::Save {
+            id: other.id.clone(),
+            content: Content::Rule(Rule { state: RuleState::Off, ..now.clone() }),
+            revision: other.revision,
+        });
+        off.collect()
+    } else {
+        Vec::new()
+    };
     s.save(Change::Save { id: record.id.clone(), content: Content::Rule(rule), revision: record.revision });
+    for change in off {
+        s.save(change);
+    }
 }
 
 fn remove<H: ToolsHost>(s: &H, record: &Record, key: &str, says: &str) -> El {
-    let id = record.id.clone();
+    let (id, revision) = (record.id.clone(), record.revision);
     small_button(s.look(), &format!("{key}-{id}"), says).on_press(move |s: &mut H, _: &mut Tx| {
-        s.save(Change::Remove { id: id.clone() });
+        s.save(Change::Remove { id: id.clone(), revision });
     })
 }
 
@@ -180,7 +226,8 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
                     .child(remove(s, record, "delete", "Delete"))
             }
         };
-        col().w_full().gap(space::XS).child(top.child(source)).child(actions)
+        let against = if rule.state == RuleState::On { None } else { contradicts(s, record, rule) };
+        col().w_full().gap(space::XS).child(top.child(source)).children(against).child(actions)
     });
     let mut rows: Vec<El> = rows.collect();
     if rows.is_empty() {

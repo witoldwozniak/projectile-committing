@@ -6,6 +6,7 @@ import type { Envrc } from "./direnv.ts"
 import { KNOWN, type Reach } from "./judge.ts"
 import type { Setup } from "./setup.ts"
 import type { Tool } from "./tools.ts"
+import type { Holding } from "./tracker.ts"
 
 export interface About {
 	setup: Setup
@@ -52,6 +53,6 @@ function looksOf(name: string) {
 	return looks.length === 0 ? "nothing is known" : looks.map((look) => (typeof look === "string" ? look : look.words)).filter((words) => !words.startsWith("-")).join(", ") || "its options that list and show"
 }
 
-export function rules(texts: string[]): string {
-	return texts.length === 0 ? "" : `The user's rules, made out of earlier corrections. Keep to them.\n${texts.map((text) => `- ${text.replaceAll("\n", "\n  ")}`).join("\n")}`
+export function rules(holding: Holding[]): string {
+	return holding.length === 0 ? "" : `The user's rules, made out of earlier corrections. Keep to them. In front of each is its id.\n${holding.map(({ id, text }) => `- [${id}] ${text.replaceAll("\n", "\n  ")}`).join("\n")}`
 }
