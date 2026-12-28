@@ -845,6 +845,24 @@ fn a_canvas_is_read_when_its_conversation_opens_and_after_a_lost_connection() {
     );
 }
 
+/// A card in the chat turns into the tab of its file, so it has to know whether there is one.
+#[test]
+fn the_chat_knows_which_files_have_a_tab() {
+    use ::conversation::ConversationHost as _;
+    let (mut app, _) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let file = |path: &str, lines| Item::File { path: path.into(), lines };
+    assert!(!app.has_tab(ROOT, &file("a.md", None)));
+    canvas_event(&mut app, 1, "a.md");
+    assert!(app.has_tab(ROOT, &file("a.md", None)));
+    assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
+    assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    canvas_event(&mut app, 2, "b.md");
+    assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
+}
+
 #[test]
 fn a_canvas_goes_with_its_conversation() {
     let mut app = app();

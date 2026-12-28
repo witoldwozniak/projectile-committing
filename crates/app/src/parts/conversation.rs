@@ -2,13 +2,14 @@
 //! too: they build on it.
 
 use conversation::{ConversationHost, State};
+use display::DisplayHost as _;
 use opencode_kit::model::{ModelRef, Transcript};
 use opencode_ui::palette::Pal;
 use rune::{El, KeyEvent, Tx, col};
 use rune_knobs::Knobs;
 use session_view::TimelineHost;
 use session_view::working::Waiting;
-use types::{Ask, Command, Update, tracker};
+use types::{Ask, Command, Item, Update, tracker};
 
 use crate::app::{App, Page, now_ms};
 
@@ -25,6 +26,14 @@ impl ConversationHost for App {
     }
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
+    }
+    fn tab_name(&self, item: &Item) -> String {
+        ::display::name_of(item)
+    }
+    fn has_tab(&self, session: &str, item: &Item) -> bool {
+        let name = self.tab_name(item);
+        let canvas = self.display().canvases.get(session);
+        canvas.is_some_and(|canvas| canvas.tabs().any(|tab| ::display::name_of(&tab.item) == name))
     }
 }
 
