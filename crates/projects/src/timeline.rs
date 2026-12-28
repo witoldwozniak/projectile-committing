@@ -395,7 +395,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .child(spacer())
         .child(bits::note(look, bits::when(s.now(), last.at)).nowrap());
     // The task's name stands above, so the last thing that happened stands here.
-    let told = entry.task.is_some().then(|| last.text.as_str());
+    let told = entry.task.is_some().then_some(last.text.as_str());
     let why = last.why.as_ref().map(|why| format!("Why: {why}"));
     let told: Vec<String> = told.map(str::to_owned).into_iter().chain(why).collect();
     let told = bits::note(look, told.join(" ")).truncate().shrink();

@@ -63,7 +63,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let menu = s.projects().menu.as_ref()?;
     let mut rows: Vec<El> = Vec::new();
-    let mut item = |key: &str, words: &str, act: Box<dyn Fn(&mut H, &mut Tx)>| {
+    let mut item = |key: &str, words: &str, act: Act<H>| {
         let row = bits::pressable(look, format!("menu-{key}"), words)
             .role("menuitem")
             .w_full()
@@ -176,7 +176,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     Some(view)
 }
 
-type Item<'a, H> = dyn FnMut(&str, &str, Box<dyn Fn(&mut H, &mut Tx)>) + 'a;
+/// What a row of the menu does.
+type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+type Item<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
 
 fn moves<H: ProjectsHost>(item: &mut Item<H>, what: &Dragged, at: usize, count: usize) {
     if at > 0 {

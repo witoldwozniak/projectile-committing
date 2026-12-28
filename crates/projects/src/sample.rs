@@ -117,6 +117,9 @@ const GOALS: [&str; 12] = [
     "Count the boats only once",
 ];
 
+/// An event of a task: the minutes after its start, who, what, in words, why, and where it leads.
+type Step = (Time, Author, Happened, &'static str, Option<&'static str>, Option<LeadsTo>);
+
 /// What the tracker knows after a night: 200 events in three projects, tasks, reports, a bookmark and reminders.
 pub fn night() -> Vec<Record> {
     let now = now();
@@ -148,8 +151,7 @@ pub fn night() -> Vec<Record> {
             (["ses_player_guide", "ses_garden", "ses_harbor"][at % 3], Author::Agent(LIGHTHOUSE_COORDINATOR.into()));
         let who = Author::Agent(worker.into());
         let pull = LeadsTo::PullRequest(format!("https://example.org/pull/{}", 100 + at));
-        let mut steps: Vec<(Time, Author, Happened, &str, Option<&str>, Option<LeadsTo>)> =
-            vec![(0, boss.clone(), Happened::Started, "Given to a Worker.", None, None)];
+        let mut steps: Vec<Step> = vec![(0, boss.clone(), Happened::Started, "Given to a Worker.", None, None)];
         let state = match at % 9 {
             4 => {
                 let why = "The same test failed three times.";
