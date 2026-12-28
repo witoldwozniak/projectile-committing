@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use voice_wire::{Ask, Choices, LISTENING, Measured, State, Tell, Voice as Known};
 
-use crate::device::{Devices, Speaker};
+use crate::device::{Devices, Sound, Speaker};
 use crate::ears::{Detector, EndOfTurn, Runtime};
 use crate::echo::Echo;
 use crate::hex::Hex;
@@ -19,6 +19,11 @@ use crate::policy::Policy;
 use crate::store::{Catalog, Entry, Store};
 use crate::talk::{Do, FRAMES, Frame, SPEAKS, SPOKEN_FRAME, Talk};
 use crate::voices::Voice;
+
+/// So many pieces of 10 ms are on the way to the speaker, in case this is held up for a moment.
+const AHEAD: usize = 4;
+/// How long it takes until a piece is heard: those before it, what `pw-cat` and PipeWire hold, and the air.
+const DELAY: usize = AHEAD + 7;
 
 /// Where everything is.
 pub struct Places {
@@ -32,8 +37,8 @@ pub enum Event {
     Ask(Ask),
     /// The window is gone.
     End,
-    /// From the microphone that was opened under this number.
-    Heard(u64, Result<Vec<f32>, String>),
+    /// From the devices that were opened under this number.
+    Device(u64, Sound),
     Judged {
         pause: u64,
         finished: Result<f32, String>,
@@ -106,8 +111,6 @@ struct Program<'a> {
     opened: u64,
     speaker: Option<Box<dyn Speaker>>,
     listens: bool,
-    /// The next 10 ms, when the speaker had no room for them yet.
-    ready: Option<Vec<f32>>,
     installing: Vec<String>,
 }
 
@@ -140,7 +143,7 @@ impl Program<'_> {
         thread::spawn(move || speak(&lines, &out, &still));
         Ok(Program {
             store: Store { root: places.models.clone() },
-            talk: Talk::new(policy.clone(), kept.choices.clone(), devices.delay()),
+            talk: Talk::new(policy.clone(), kept.choices.clone(), DELAY),
             places,
             devices,
             send,
@@ -157,7 +160,6 @@ impl Program<'_> {
             opened: 0,
             speaker: None,
             listens: false,
-            ready: None,
             installing: Vec::new(),
         })
     }
@@ -174,8 +176,8 @@ impl Program<'_> {
                     self.problem(why);
                 }
             }
-            Event::Heard(opened, sound) if opened == self.opened => {
-                if let Err(why) = sound.and_then(|sound| self.heard(&sound)) {
+            Event::Device(opened, sound) if opened == self.opened => {
+                if let Err(why) = self.device(sound) {
                     self.problem(why);
                     self.close();
                 }
@@ -203,7 +205,7 @@ impl Program<'_> {
                 }
                 self.setup();
             }
-            Event::Heard(..) | Event::End => {}
+            Event::Device(..) | Event::End => {}
         }
     }
 
@@ -280,10 +282,12 @@ impl Program<'_> {
         self.opened += 1;
         let (number, out) = (self.opened, self.send.clone());
         self.speaker =
-            Some(self.devices.open(listen, Box::new(move |sound| out.send(Event::Heard(number, sound)).is_ok()))?);
+            Some(self.devices.open(listen, Box::new(move |sound| out.send(Event::Device(number, sound)).is_ok()))?);
         self.echo = Echo::new();
         self.listens = listen;
-        self.ready = None;
+        for _ in 0..AHEAD {
+            self.play();
+        }
         Ok(())
     }
 
@@ -294,32 +298,34 @@ impl Program<'_> {
         self.listens = false;
     }
 
-    fn heard(&mut self, sound: &[f32]) -> Result<(), String> {
-        if self.listens {
-            let clean = self.echo.clean(sound);
-            let detector = self.detector.as_mut().expect("it was loaded before the microphone was opened");
-            let speech = detector.hear(&clean)?;
-            self.talk.frame(&Frame { sound: &clean, speech });
-        }
-        // The speaker has a clock of its own. When it runs a little faster it gets two frames, and none when it is slower.
-        let speaker = self.speaker.as_mut().expect("sound only comes while it is open");
-        for _ in 0..2 {
-            let frame = self.ready.take().unwrap_or_else(|| {
-                let mut frame = vec![0.0; SPOKEN_FRAME];
-                self.talk.play(&mut frame);
-                frame
-            });
-            if !speaker.play(&frame)? {
-                self.ready = Some(frame);
-                break;
+    fn device(&mut self, sound: Sound) -> Result<(), String> {
+        match sound {
+            Sound::Failed(why) => return Err(why),
+            Sound::Heard(sound) => {
+                let clean = self.echo.clean(&sound);
+                let detector = self.detector.as_mut().expect("it was loaded before the microphone was opened");
+                let speech = detector.hear(&clean)?;
+                self.talk.frame(&Frame { sound: &clean, speech });
             }
-            self.echo.played(&frame);
-        }
-        if !self.listens && self.talk.is_silent() {
-            // The sample is over.
-            self.close();
+            Sound::Played { sound, asked } => {
+                self.echo.played(&sound);
+                // One comes for each one that is gone, so there are always as many on the way.
+                if asked {
+                    self.play();
+                }
+                if !self.listens && self.talk.is_silent() {
+                    // The sample is over.
+                    self.close();
+                }
+            }
         }
         Ok(())
+    }
+
+    fn play(&mut self) {
+        let mut sound = vec![0.0; SPOKEN_FRAME];
+        self.talk.play(&mut sound);
+        self.speaker.as_mut().expect("it was opened").play(sound);
     }
 
     /// Carries out what the conversation wants.

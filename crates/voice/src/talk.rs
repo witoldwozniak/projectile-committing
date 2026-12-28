@@ -468,10 +468,15 @@ impl Talk {
             let played = line.played.saturating_sub(self.delay * SPOKEN_FRAME) as f32;
             let guess = line.text.chars().count() as f32 / PACE * SPEAKS as f32;
             let all = if line.complete { line.sound.len() as f32 } else { guess.max(line.sound.len() as f32) };
-            let words: Vec<&str> = line.text.split(' ').collect();
-            let count = (words.len() as f32 * played / all).floor() as usize;
+            // Long words take longer. The last one may have been cut off, and doesn't count.
+            let letters = (line.text.chars().count() as f32 * played / all) as usize;
+            let said = match line.text.char_indices().nth(letters) {
+                Some((at, _)) if line.text[at..].starts_with(' ') => &line.text[..at],
+                Some((at, _)) => line.text[..at].rsplit_once(' ').map_or("", |(before, _)| before),
+                None => &line.text,
+            };
             let heard = heard.get_or_insert_with(|| Heard { answer: id.clone(), text: String::new() });
-            join(&mut heard.text, &words[..count.min(words.len())].join(" "));
+            join(&mut heard.text, said);
         }
         heard
     }
@@ -606,9 +611,9 @@ impl Talk {
     }
 
     fn tell_state(&mut self) {
-        let speaking = self.lines.front().is_some_and(|line| line.played > 0);
+        let speaking = self.lines.front().is_some_and(|line| !line.sound.is_empty());
         let state = match &self.turn {
-            _ if !self.open && !speaking => State::Off,
+            _ if !self.open && self.lines.is_empty() => State::Off,
             Some(turn) if turn.writing.is_none() => State::Hearing,
             Some(_) => State::Thinking,
             None if speaking || (self.gap > 0 && !self.lines.is_empty()) => State::Speaking,

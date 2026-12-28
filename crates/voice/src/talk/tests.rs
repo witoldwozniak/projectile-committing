@@ -157,7 +157,11 @@ fn a_conversation_from_listening_to_listening() {
     room.silence(1.0);
     assert_eq!(room.played(), "They pass. All of them.");
     use State::*;
-    assert_eq!(room.states(), [Listening, Hearing, Thinking, Speaking, Listening, Thinking, Speaking, Listening]);
+    let states = [Listening, Hearing, Thinking, Speaking, Listening, Thinking, Speaking, Listening];
+    assert_eq!(room.states(), states);
+    room.answer("b", "One. Two. Three. ");
+    room.silence(2.0);
+    assert_eq!(room.states()[states.len()..], [Thinking, Speaking, Listening], "it doesn't flicker between sentences");
 }
 
 #[test]

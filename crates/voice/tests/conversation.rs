@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use voice::device::{Devices, Heard, Speaker};
+use voice::device::{Devices, Hear, Sound, Speaker};
 use voice::ears::Runtime;
 use voice::hex::Hex;
 use voice::program::{Event, Places, run};
 use voice::store::{Catalog, Speaks, Store};
-use voice::talk::{HEARD_FRAME, HEARS, SPEAKS, SPOKEN_FRAME};
+use voice::talk::{HEARS, SPEAKS, SPOKEN_FRAME};
 use voice::voices::Voice;
 use voice_wire::{Ask, State, Tell};
 
@@ -91,10 +91,8 @@ struct Inside {
     /// What the user will say.
     says: VecDeque<f32>,
     /// What the speaker still has to play, and all that it has played.
-    waits: VecDeque<f32>,
+    waits: VecDeque<Vec<f32>>,
     played: Vec<f32>,
-    /// What the microphone hears of it.
-    echo: VecDeque<f32>,
     closed: bool,
 }
 
@@ -112,40 +110,44 @@ impl Room {
 }
 
 impl Devices for Room {
-    fn open(&self, listen: bool, heard: Heard) -> Result<Box<dyn Speaker>, String> {
+    fn open(&self, listen: bool, hear: Hear) -> Result<Box<dyn Speaker>, String> {
         assert!(listen);
         let room = self.inside.clone();
         *room.lock().unwrap() = Inside::default();
         thread::spawn(move || {
-            let (mut next, mut noise) = (Instant::now(), 1_u32);
+            let (mut next, mut noise, mut said) = (Instant::now(), 1_u32, 0.0);
             loop {
-                let frame = {
+                let (heard, played) = {
                     let mut room = room.lock().unwrap();
                     if room.closed {
                         return;
                     }
-                    let ready = room.waits.len().min(SPOKEN_FRAME);
-                    let mut playing: Vec<f32> = room.waits.drain(..ready).collect();
-                    playing.resize(SPOKEN_FRAME, 0.0);
+                    let next = room.waits.pop_front();
+                    let played =
+                        Sound::Played { sound: next.clone().unwrap_or(vec![0.0; SPOKEN_FRAME]), asked: next.is_some() };
+                    let playing = next.unwrap_or(vec![0.0; SPOKEN_FRAME]);
                     room.played.extend(&playing);
-                    room.echo.extend(slower(&playing));
-                    let newest = room.echo.len();
-                    let mut frame = Vec::new();
-                    for at in 0..HEARD_FRAME {
+                    let before = room.played.len() - SPOKEN_FRAME;
+                    let mut heard = Vec::new();
+                    for at in 0..SPOKEN_FRAME {
                         noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                        let mut sample =
-                            room.says.pop_front().unwrap_or(0.0) + (noise as f32 / u32::MAX as f32 - 0.5) * 0.002;
-                        for (late, loud) in WALLS {
-                            let back = (late * HEARS as f32) as usize + HEARD_FRAME - at;
-                            // A small speaker distorts what is loud.
-                            sample +=
-                                newest.checked_sub(back).map_or(0.0, |at| (room.echo[at] * 1.5).tanh() / 1.5) * loud;
+                        // The recording has a third of the rate.
+                        if at % 3 == 0 {
+                            said = room.says.pop_front().unwrap_or(0.0);
                         }
-                        frame.push(sample.clamp(-1.0, 1.0));
+                        let mut sample = said + (noise as f32 / u32::MAX as f32 - 0.5) * 0.002;
+                        for (late, loud) in WALLS {
+                            let back = (late * SPEAKS as f32) as usize;
+                            // A small speaker distorts what is loud.
+                            let echo =
+                                (before + at).checked_sub(back).map_or(0.0, |at| (room.played[at] * 1.5).tanh() / 1.5);
+                            sample += echo * loud;
+                        }
+                        heard.push(sample.clamp(-1.0, 1.0));
                     }
-                    frame
+                    (Sound::Heard(heard), played)
                 };
-                if !heard(Ok(frame)) {
+                if !hear(played) || !hear(heard) {
                     return;
                 }
                 next += Duration::from_millis(10);
@@ -154,10 +156,6 @@ impl Devices for Room {
         });
         Ok(Box::new(Playing { room: self.inside.clone() }))
     }
-
-    fn delay(&self) -> usize {
-        2
-    }
 }
 
 struct Playing {
@@ -165,13 +163,8 @@ struct Playing {
 }
 
 impl Speaker for Playing {
-    fn play(&mut self, sound: &[f32]) -> Result<bool, String> {
-        let mut room = self.room.lock().unwrap();
-        let has_room = room.waits.len() < 2 * SPOKEN_FRAME;
-        if has_room {
-            room.waits.extend(sound);
-        }
-        Ok(has_room)
+    fn play(&mut self, sound: Vec<f32>) {
+        self.room.lock().unwrap().waits.push_back(sound);
     }
 }
 

@@ -4,27 +4,37 @@
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
 
-use crate::talk::{FRAMES, HEARD_FRAME, HEARS, SPEAKS};
+use crate::talk::{SPEAKS, SPOKEN_FRAME};
 
-/// What the microphone sends: 10 ms of sound, or why there is no more.
-pub type Heard = Box<dyn Fn(Result<Vec<f32>, String>) -> bool + Send>;
+/// What the devices do, in the order in which they do it. A piece is always 10 ms at [`SPEAKS`].
+#[derive(Debug)]
+pub enum Sound {
+    Heard(Vec<f32>),
+    /// This went to the speaker. `asked` is false for the silence it puts in when there was nothing to play in time.
+    /// Without knowing exactly what was played and when, its echo can't be found.
+    Played {
+        sound: Vec<f32>,
+        asked: bool,
+    },
+    Failed(String),
+}
+
+/// Takes what the devices do, and says whether anybody still listens.
+pub type Hear = Box<dyn Fn(Sound) -> bool + Send>;
 
 pub trait Devices {
-    /// Opens the speaker, and the microphone when `listen` is set. Without it `heard` gets silence in the same rhythm. It
-    /// says whether anybody still listens.
-    fn open(&self, listen: bool, heard: Heard) -> Result<Box<dyn Speaker>, String>;
-    /// How long it takes until something played can be heard, in frames.
-    fn delay(&self) -> usize;
+    /// Opens the speaker, and the microphone when `listen` is set. `hear` is called from other threads.
+    fn open(&self, listen: bool, hear: Hear) -> Result<Box<dyn Speaker>, String>;
 }
 
 /// Closing it closes the microphone too.
 pub trait Speaker {
-    /// Takes 10 ms, unless it still has enough. Then the same has to be offered again.
-    fn play(&mut self, sound: &[f32]) -> Result<bool, String>;
+    /// Plays this after what it already has. It is told as [`Sound::Played`] when its turn comes.
+    fn play(&mut self, sound: Vec<f32>);
 }
 
 pub struct PipeWire;
@@ -32,76 +42,78 @@ pub struct PipeWire;
 const LATENCY: &str = "20ms";
 
 impl Devices for PipeWire {
-    fn open(&self, listen: bool, heard: Heard) -> Result<Box<dyn Speaker>, String> {
+    fn open(&self, listen: bool, hear: Hear) -> Result<Box<dyn Speaker>, String> {
         let raw = needs_raw()?;
-        let mut speaker = start("--playback", SPEAKS, raw)?;
+        let hear = Arc::new(Mutex::new(hear));
+        let mut speaker = start("--playback", raw)?;
         let mut input = speaker.stdin.take().expect("it is a pipe");
-        // As little as possible waits in the pipe, or the voice would go on after it was stopped.
+        let mut errors = speaker.stderr.take().expect("it is a pipe");
+        // `pw-cat` takes 4 KB at a time. Two of those wait for it, 43 ms, and no more, or the voice would go on after it
+        // was stopped.
         // SAFETY: the descriptor is open, and this only changes the size of its buffer.
-        unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
-        let (send, frames) = sync_channel::<Vec<u8>>(1);
+        unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, 8192) };
+        let (send, frames) = channel::<Vec<f32>>();
+        let tell = hear.clone();
         thread::spawn(move || {
-            for frame in frames {
-                if input.write_all(&frame).is_err() {
+            loop {
+                let (sound, asked) = match frames.try_recv() {
+                    Ok(sound) => (sound, true),
+                    Err(TryRecvError::Empty) => (vec![0.0; SPOKEN_FRAME], false),
+                    Err(TryRecvError::Disconnected) => return,
+                };
+                let bytes: Vec<u8> = sound.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                // This waits until there is room, so the speaker itself sets the pace.
+                let told = if input.write_all(&bytes).is_ok() {
+                    Sound::Played { sound, asked }
+                } else {
+                    Sound::Failed(format!("The speaker stopped. {}", rest(&mut errors)))
+                };
+                let failed = matches!(told, Sound::Failed(_));
+                if !tell.lock().expect("nobody panics with it")(told) || failed {
                     return;
                 }
             }
         });
-        let microphone = if listen {
-            let mut microphone = start("--record", HEARS, raw)?;
-            let mut output = microphone.stdout.take().expect("it is a pipe");
-            let mut errors = microphone.stderr.take().expect("it is a pipe");
-            thread::spawn(move || {
-                let mut bytes = [0; HEARD_FRAME * 4];
-                while output.read_exact(&mut bytes).is_ok() {
-                    let (samples, _) = bytes.as_chunks::<4>();
-                    if !heard(Ok(samples.iter().map(|four| f32::from_le_bytes(*four)).collect())) {
-                        return;
-                    }
-                }
-                let mut why = String::new();
-                errors.read_to_string(&mut why).ok();
-                heard(Err(format!("The microphone stopped. {}", why.trim())));
-            });
-            Some(microphone)
-        } else {
-            thread::spawn(move || {
-                let mut next = Instant::now();
-                while heard(Ok(vec![0.0; HEARD_FRAME])) {
-                    next += Duration::from_secs(1) / FRAMES as u32;
-                    thread::sleep(next.saturating_duration_since(Instant::now()));
-                }
-            });
-            None
-        };
+        let microphone = if listen { Some(record(raw, hear)?) } else { None };
         Ok(Box::new(Open { speaker, microphone, send }))
     }
+}
 
-    fn delay(&self) -> usize {
-        // The pipe, the channel, and PipeWire's own 20 ms.
-        7
-    }
+fn record(raw: bool, hear: Arc<Mutex<Hear>>) -> Result<Child, String> {
+    let mut microphone = start("--record", raw)?;
+    let mut output = microphone.stdout.take().expect("it is a pipe");
+    let mut errors = microphone.stderr.take().expect("it is a pipe");
+    thread::spawn(move || {
+        let mut bytes = [0; SPOKEN_FRAME * 4];
+        while output.read_exact(&mut bytes).is_ok() {
+            let (samples, _) = bytes.as_chunks::<4>();
+            let sound = samples.iter().map(|four| f32::from_le_bytes(*four)).collect();
+            if !hear.lock().expect("nobody panics with it")(Sound::Heard(sound)) {
+                return;
+            }
+        }
+        let failed = Sound::Failed(format!("The microphone stopped. {}", rest(&mut errors)));
+        hear.lock().expect("nobody panics with it")(failed);
+    });
+    Ok(microphone)
+}
+
+fn rest(errors: &mut impl Read) -> String {
+    let mut why = String::new();
+    errors.read_to_string(&mut why).ok();
+    why.trim().to_owned()
 }
 
 struct Open {
     speaker: Child,
     microphone: Option<Child>,
-    send: SyncSender<Vec<u8>>,
+    send: Sender<Vec<f32>>,
 }
 
 impl Speaker for Open {
-    fn play(&mut self, sound: &[f32]) -> Result<bool, String> {
-        match self.send.try_send(sound.iter().flat_map(|sample| sample.to_le_bytes()).collect()) {
-            Ok(()) => Ok(true),
-            Err(TrySendError::Full(_)) => Ok(false),
-            Err(TrySendError::Disconnected(_)) => {
-                let mut why = String::new();
-                if let Some(mut errors) = self.speaker.stderr.take() {
-                    errors.read_to_string(&mut why).ok();
-                }
-                Err(format!("The speaker stopped. {}", why.trim()))
-            }
-        }
+    fn play(&mut self, sound: Vec<f32>) {
+        // If the speaker has stopped, that is told as a sound.
+        self.send.send(sound).ok();
     }
 }
 
@@ -123,9 +135,9 @@ fn needs_raw() -> Result<bool, String> {
     Ok([help.stdout, help.stderr].iter().any(|text| String::from_utf8_lossy(text).contains("--raw")))
 }
 
-fn start(direction: &str, rate: usize, raw: bool) -> Result<Child, String> {
+fn start(direction: &str, raw: bool) -> Result<Child, String> {
     let mut command = Command::new("pw-cat");
-    command.args([direction, "--rate", &rate.to_string(), "--channels", "1", "--format", "f32"]);
+    command.args([direction, "--rate", &SPEAKS.to_string(), "--channels", "1", "--format", "f32"]);
     command.args(["--latency", LATENCY, "--media-role", "Communication"]);
     if raw {
         command.arg("--raw");

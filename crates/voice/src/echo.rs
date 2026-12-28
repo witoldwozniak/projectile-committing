@@ -33,7 +33,7 @@ impl Echo {
         let canceller = AudioProcessing::builder()
             .config(config)
             .echo_canceller3_config(tuning)
-            .capture_config(StreamConfig::new(HEARS as u32, 1))
+            .capture_config(StreamConfig::new(SPEAKS as u32, 1))
             .render_config(StreamConfig::new(SPEAKS as u32, 1))
             .build();
         Echo { canceller, unused: vec![0.0; SPOKEN_FRAME] }
@@ -46,13 +46,18 @@ impl Echo {
             .expect("a frame of 10 ms with one channel is a format it knows");
     }
 
-    /// What the microphone heard, without what was played.
+    /// What the microphone heard at the speaker's rate, without what was played and at the rate of the models.
     pub fn clean(&mut self, heard: &[f32]) -> Vec<f32> {
         let mut clean = vec![0.0; HEARD_FRAME];
         // Only a first guess. It finds the real delay by itself.
-        self.canceller.set_stream_delay_ms(60).expect("60 ms are allowed");
+        self.canceller.set_stream_delay_ms(100).expect("100 ms are allowed");
         self.canceller
-            .process_capture_f32(&[heard], &mut [&mut clean])
+            .process_capture_f32_with_config(
+                &[heard],
+                &StreamConfig::new(SPEAKS as u32, 1),
+                &StreamConfig::new(HEARS as u32, 1),
+                &mut [&mut clean],
+            )
             .expect("a frame of 10 ms with one channel is a format it knows");
         clean
     }
