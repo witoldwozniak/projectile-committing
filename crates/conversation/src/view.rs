@@ -420,9 +420,8 @@ struct Who {
     label: Option<String>,
 }
 
-fn user() -> Who {
-    Who { name: "You".into(), label: None }
-}
+/// Stands for a name when it can't be told who wrote a message. It must never pass for the user's.
+const NOBODY_KNOWS: &str = "Sent from another program";
 
 /// The name of an agent, as the harness shows it, or its id with a capital letter.
 fn agent_name(store: &Store, session: &str, id: &str) -> String {
@@ -540,8 +539,9 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
 fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &UserMessage, frame: &Frame) -> El {
     let look = s.look();
     let who = match said_by(s, d, talk, &message.id) {
-        Some(by @ Author::Agent(_)) => Who { name: author(s, &by), label: None },
-        _ => user(),
+        Some(Author::User) => Who { name: "You".into(), label: None },
+        Some(by) => Who { name: author(s, &by), label: None },
+        None => Who { name: NOBODY_KNOWS.into(), label: None },
     };
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
@@ -717,8 +717,9 @@ fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) ->
 fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String {
     match message {
         Message::User(_) => match state::source(s, &d.session).author(message) {
-            Some(by @ Author::Agent(_)) => author(s, &by),
-            _ => "You".into(),
+            Some(Author::User) => "You".into(),
+            Some(by) => author(s, &by),
+            None => NOBODY_KNOWS.into(),
         },
         Message::Reply(reply) => agent_name(s.store(), &d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
         Message::Notice(_) | Message::Compaction(_) => String::new(),

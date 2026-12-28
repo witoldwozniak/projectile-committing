@@ -80,20 +80,24 @@ impl Marks {
 pub(crate) struct Source<'a> {
     pub store: &'a Store,
     pub session: &'a str,
-    /// The messages of the thread that this app sent for the user. In a thread, all others come from the agent that
-    /// started it.
+    /// The messages of the thread that this app sent for the user.
     pub sent: &'a HashSet<String>,
 }
 
 impl Source<'_> {
-    /// Who said a message.
+    /// Who said a message. `None` when nobody did, or nobody knows: the harness gives what an agent tells its thread, and
+    /// what the user sends there from another program, as the same kind of message.
     pub fn author(&self, message: &Message) -> Option<Author> {
         match message {
             Message::User(message) => match self.store.family.parent(self.session) {
-                Some(parent) if message.created.is_some() && !self.sent.contains(&message.id) => {
-                    Some(Author::Agent(parent.to_owned()))
+                None => Some(Author::User),
+                Some(_) if message.created.is_none() || self.sent.contains(&message.id) => Some(Author::User),
+                Some(parent) => {
+                    // The first one started the thread.
+                    let talk = self.store.talk(self.session).filter(|talk| !talk.older)?;
+                    let first = talk.messages.first().is_some_and(|first| first.id() == message.id);
+                    first.then(|| Author::Agent(parent.to_owned()))
                 }
-                _ => Some(Author::User),
             },
             Message::Reply(_) => Some(Author::Agent(self.session.to_owned())),
             Message::Notice(_) | Message::Compaction(_) => None,

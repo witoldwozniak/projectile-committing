@@ -472,7 +472,9 @@ fn in_a_thread_only_what_this_app_sent_is_the_users() {
     let mut s = in_thread(messages.clone());
     poll(&mut s, &mut Tx::default());
     let shown = words(&mut open(s));
-    assert_eq!(shown.matches("Coordinator").count(), 2, "{shown}");
+    let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
+    assert!(place("Coordinator") < place("Draw the map."), "it started the thread");
+    assert!(place("Draw the map.") < place("Sent from another program"), "nobody knows who said the second");
     assert!(!shown.lines().any(|line| line == "You"), "{shown}");
 
     let mut s = in_thread(messages.clone());
