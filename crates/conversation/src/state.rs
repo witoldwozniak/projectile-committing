@@ -6,9 +6,10 @@ use host::{Insert, Place};
 use look::motion;
 use rune::{TextEdit, Tx};
 use rune_kit::diff::DiffState;
-use types::tracker::{self, Change, MessageRef};
-use types::{Command, Message, Store, Talk, Ticket, Time, Update};
+use types::tracker::{self, MessageRef};
+use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
+use crate::actions::remove;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
@@ -36,6 +37,9 @@ pub struct State {
     /// The messages that this app sent to threads, by session. `None` until it was read from what the window keeps.
     sent: Option<BTreeMap<String, HashSet<String>>>,
     nothing_sent: HashSet<String>,
+    /// Records of replies that weren't sent. They go as soon as the tracker has answered whether it has them: before that
+    /// there is no revision to remove.
+    unwanted: HashSet<String>,
     /// Going back to a message of the user: what it said goes into the text box once that is done.
     rewinds: HashMap<Ticket, (String, String)>,
 }
@@ -107,9 +111,22 @@ pub(crate) struct Sending {
 
 /// Words on their way to the tracker.
 pub(crate) enum Saving {
-    Edit { session: String, message: String },
-    Wording { session: String, rule: String },
-    Note { session: String, message: String },
+    Edit {
+        session: String,
+        message: String,
+    },
+    Wording {
+        session: String,
+        rule: String,
+    },
+    Note {
+        session: String,
+        message: String,
+    },
+    /// What puts a reply into its thread.
+    Reply {
+        record: String,
+    },
 }
 
 /// A reaction or a bookmark that changes.
@@ -280,6 +297,25 @@ fn give_back<H: ConversationHost>(s: &mut H, session: &str, root: &str, text: &s
     room.open.insert(thread_fold(root));
 }
 
+/// Removes the record of a reply that wasn't sent.
+fn forget<H: ConversationHost>(s: &mut H, record: String) {
+    s.conversation_mut().unwanted.insert(record);
+    sweep(s);
+}
+
+/// Removes the unwanted records that the tracker is known to have, and that no save on its way would bring back.
+fn sweep<H: ConversationHost>(s: &mut H) {
+    let state = s.conversation();
+    let saving =
+        |id: &String| state.saves.values().any(|saving| matches!(saving, Saving::Reply { record } if record == id));
+    let there: Vec<String> =
+        state.unwanted.iter().filter(|id| s.store().records.get(id).is_some() && !saving(id)).cloned().collect();
+    for id in there {
+        remove(s, &id);
+        s.conversation_mut().unwanted.remove(&id);
+    }
+}
+
 /// Goes to a message of `session`, and loads older ones until it is there.
 pub fn seek<H: ConversationHost>(s: &mut H, message: &MessageRef) {
     s.conversation_mut().room_mut(&message.session).seek = Some(message.message.clone());
@@ -343,7 +379,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             state.rewinds.remove(ticket);
             let reply = state.replies.iter().find(|(_, sending)| sending.ticket == *ticket).map(|(id, _)| id.clone());
             if let Some(sending) = reply.and_then(|id| state.replies.remove(&id)) {
-                s.save(Change::Remove { id: sending.record });
+                forget(s, sending.record);
                 give_back(s, &sending.session, &sending.root, &sending.text);
             }
             let state = s.conversation_mut();
@@ -362,7 +398,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Sent { session, message } => remember_sent(s, session, message),
         Update::NotSent { session, message, .. } => {
             if let Some(sending) = s.conversation_mut().replies.remove(message) {
-                s.save(Change::Remove { id: sending.record });
+                forget(s, sending.record);
                 // The text box of the session gets back every message that didn't arrive. Only without one do the words
                 // go back to where they were written, so that nobody sends them twice.
                 if s.draft(session).is_none() {
@@ -405,10 +441,10 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
             Some(Saving::Note { session, message }) => {
                 state.room_mut(&session).notes.remove(&message);
             }
-            None => {}
+            Some(Saving::Reply { .. }) | None => {}
         },
         // The words are still where they were written, and can be sent again.
-        tracker::Update::Refused { ticket, .. } => {
+        tracker::Update::Refused { ticket, why } => {
             state.toggles.retain(|_, toggle| !toggle.tickets.contains(ticket));
             match state.saves.remove(ticket) {
                 Some(Saving::Edit { session, message }) => {
@@ -422,13 +458,18 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
                     state.menu = Some(Menu { session, message, kind: Kind::Forward });
                 }
-                Some(Saving::Note { .. }) | None => {}
+                // Without a clear answer it may still turn up.
+                Some(Saving::Reply { record }) if !matches!(why, Refusal::Unsure(_)) => {
+                    state.unwanted.remove(&record);
+                }
+                Some(Saving::Note { .. } | Saving::Reply { .. }) | None => {}
             }
         }
         // After a break in the connection, the records alone count.
         tracker::Update::All(_) => state.toggles.clear(),
         _ => {}
     }
+    sweep(s);
 }
 
 /// The replies of the user that the agent has read, now that it says `message`: those that stand before it. One that waits

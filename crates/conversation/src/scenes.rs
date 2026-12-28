@@ -413,7 +413,11 @@ pub(crate) fn rule(look: Look) -> Window {
     ];
     let rule = |id: &str, words: &str, state| {
         let from = on("m01");
-        record(id, agent(), Content::Rule(tracker::Rule { project: None, text: words.into(), state, from }))
+        record(
+            id,
+            agent(),
+            Content::Rule(tracker::Rule { project: None, text: words.into(), state, from, against: None }),
+        )
     };
     let project = tracker::Project {
         name: "Lighthouse".into(),

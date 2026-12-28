@@ -12,7 +12,7 @@ use crate::actions::On;
 use crate::page::{Goes, Page, What};
 use crate::scenes::*;
 use crate::state::source;
-use crate::{hear, hear_tracker, poll, steps, view};
+use crate::{hear_tracker, poll, steps, view};
 
 const SIZE: (f32, f32) = (760.0, 900.0);
 const FRAME: f64 = 1.0 / 60.0;
@@ -268,7 +268,7 @@ fn an_edited_message_says_so_and_a_deleted_one_comes_back() {
     assert!(!shown.contains("This was a mistake."), "{shown}");
     assert!(shown.contains("2 messages are hidden"), "{shown}");
     click(&mut drawn, "undelete-m03");
-    assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "e2".into() })]);
+    assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "e2".into(), revision: 1 })]);
     click(&mut drawn, &format!("undo-rewind-{ROOM}"));
     assert_eq!(drawn.state.done[1], Done::Sent(Command::UndoRewind { session: ROOM.into() }));
 }
@@ -579,11 +579,9 @@ fn a_refused_reply_comes_back_before_what_was_typed_since() {
     typed(&mut drawn, "Which map?");
     enter(&mut drawn, Mods::NONE);
     typed(&mut drawn, "Or both?");
-    let Done::Saved(Change::Save { id, .. }) = drawn.state.done[0].clone() else { panic!("{:?}", drawn.state.done) };
     let why = Refusal::NotSupported("there is no queue".into());
     drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(2), why }, tx));
     assert_eq!(draft(&drawn.state, "m08"), "Which map?\n\nOr both?");
-    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id })), "the record points at nothing");
 }
 
 #[test]
@@ -955,7 +953,7 @@ fn a_reaction_is_stored_and_taken_back() {
     run(&mut drawn, 60);
     // The agent gave this one too, so the user's goes and the agent's stays.
     click(&mut drawn, "reaction-👀-m08");
-    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "r4".into() })));
+    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "r4".into(), revision: 1 })));
     click(&mut drawn, "reaction-👍-m01");
     let fields = json!({ "on": { "session": ROOM, "message": "m01" }, "emoji": "👍" });
     assert_eq!(stored(&drawn), saved("reaction", fields), "the user joins the agent");
@@ -990,18 +988,78 @@ fn a_reply_to_a_reply_stays_in_the_thread() {
     assert_eq!(reply.on.message, "m03");
 }
 
-#[test]
-fn a_reply_that_was_not_sent_leaves_no_record() {
+/// A reply to m08 whose record is on its way to the tracker, with that record as it will be.
+fn half_sent() -> (Window, tracker::Update) {
     let mut s = chat(Look::dark());
     crate::actions::begin_reply(&mut s, &On::new(ROOM, "m08"));
     crate::state::tests_reply(&mut s, ROOM, "Which map?");
     crate::actions::send_reply(&mut s, ROOM, "m08", false);
-    let Done::Saved(Change::Save { id, .. }) = s.done[0].clone() else { panic!("{:?}", s.done) };
+    let Done::Saved(Change::Save { id, content, .. }) = s.done[0].clone() else { panic!("{:?}", s.done) };
+    let made = Record { revision: 7, ..record(&id, Author::User, content) };
+    s.done.clear();
+    (s, tracker::Update::Record(Box::new(made)))
+}
+
+fn not_sent(s: &mut Window) {
     let why = Refusal::Failed("no connection".into());
     let update = Update::NotSent { session: ROOM.into(), message: "msg_0".into(), text: "Which map?".into(), why };
-    hear(&mut s, &update, &mut Tx::default());
-    assert_eq!(s.done.last(), Some(&Done::Saved(Change::Remove { id })));
+    tell(s, update, &mut Tx::default());
+}
+
+fn tracked(s: &mut Window, update: tracker::Update) {
+    s.hear_tracker(update.clone());
+    hear_tracker(s, &update, &mut Tx::default());
+}
+
+#[test]
+fn a_reply_that_was_not_sent_leaves_no_record() {
+    let removed = |s: &Window| match &s.done[..] {
+        [] => false,
+        [Done::Saved(Change::Remove { revision: 7, .. })] => true,
+        other => panic!("{other:?}"),
+    };
+    let saved = || tracker::Update::Done(Ticket(1));
+    let refused = |why| tracker::Update::Refused { ticket: Ticket(1), why };
+    // The tracker had it before.
+    let (mut s, made) = half_sent();
+    tracked(&mut s, made);
+    tracked(&mut s, saved());
+    not_sent(&mut s);
+    assert!(removed(&s));
     assert_eq!(draft(&s, "m08"), "Which map?", "no text box has it, so it is back in the thread");
+    // The save is still on its way. Only its answer says that sending it again won't bring the record back.
+    let (mut s, made) = half_sent();
+    not_sent(&mut s);
+    assert!(!removed(&s));
+    tracked(&mut s, made);
+    assert!(!removed(&s));
+    tracked(&mut s, saved());
+    assert!(removed(&s));
+    tracked(&mut s, tracker::Update::Offline("a break".into()));
+    assert!(removed(&s), "once");
+    // Nobody knows whether it was saved, and then it turns up.
+    let (mut s, made) = half_sent();
+    not_sent(&mut s);
+    tracked(&mut s, refused(Refusal::Unsure("the line broke".into())));
+    assert!(!removed(&s));
+    tracked(&mut s, made);
+    assert!(removed(&s));
+    // It was there already when the answer got lost.
+    let (mut s, made) = half_sent();
+    not_sent(&mut s);
+    tracked(&mut s, made);
+    tracked(&mut s, refused(Refusal::Unsure("the line broke".into())));
+    assert!(removed(&s));
+    // The tracker never took it.
+    let (mut s, _) = half_sent();
+    not_sent(&mut s);
+    tracked(&mut s, refused(Refusal::Failed("the disk is full".into())));
+    assert!(!removed(&s));
+    // The reply was sent, so its record stays.
+    let (mut s, made) = half_sent();
+    tracked(&mut s, made);
+    tracked(&mut s, saved());
+    assert!(!removed(&s));
 }
 
 #[test]
@@ -1023,7 +1081,7 @@ fn a_bookmark_is_stored_and_taken_back() {
     press(&mut drawn, "m08", "bookmark-m08");
     assert_eq!(stored(&drawn), saved("bookmark", json!({ "on": on_m08(), "note": "" })));
     press(&mut drawn, "turn-m01", "bookmark-m03");
-    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "b1".into() })));
+    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "b1".into(), revision: 1 })));
 }
 
 #[test]
@@ -1043,7 +1101,7 @@ fn a_second_click_does_not_store_a_second_record() {
     let mut drawn = open(s);
     assert!(words(&mut drawn).contains("🎉 1, by you"));
     click(&mut drawn, "reaction-🎉-m03");
-    let gone = |id: &str| Done::Saved(Change::Remove { id: id.into() });
+    let gone = |id: &str| Done::Saved(Change::Remove { id: id.into(), revision: 1 });
     assert_eq!(drawn.state.done, [gone("r2"), gone("r9")]);
 }
 
@@ -1090,7 +1148,7 @@ fn a_reminder_says_whose_it_is_and_can_be_taken_back() {
     click(&mut drawn, "reminded-m08");
     run(&mut drawn, 60);
     click(&mut drawn, "remind-not-reminder_1");
-    assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "reminder_1".into() })]);
+    assert_eq!(drawn.state.done, [Done::Saved(Change::Remove { id: "reminder_1".into(), revision: 1 })]);
 }
 
 #[test]
@@ -1302,7 +1360,7 @@ fn a_suggested_rule_waits_for_the_user() {
     assert_eq!(stored(&drawn), rule(Some("project_1"), &changed, "on"), "what was typed counts");
 
     click(&mut drawn, "rule-away-rule_1");
-    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_1".into() })));
+    assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_1".into(), revision: 1 })));
 }
 
 #[test]

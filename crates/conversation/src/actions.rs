@@ -11,7 +11,7 @@ use types::agents::When;
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
-use types::{Command, Message, Prompt, Time};
+use types::{Command, Message, Prompt, Ticket, Time};
 
 use crate::page::{Marks, Page, count, place, said};
 use crate::state::{Kind, Menu, Saving, Sending, Toggle, Writing, source, thread_fold};
@@ -42,10 +42,14 @@ impl On {
 
 // What is stored and sent
 
-fn store<H: ConversationHost>(s: &mut H, content: Content) -> String {
-    let id = new_id(&content);
-    s.save(Change::Save { id: id.clone(), content, revision: 0 });
-    id
+fn store<H: ConversationHost>(s: &mut H, content: Content) {
+    s.save(Change::Save { id: new_id(&content), content, revision: 0 });
+}
+
+/// Removes a record as it is now. `None` when it is gone already.
+pub(crate) fn remove<H: ConversationHost>(s: &mut H, id: &str) -> Option<Ticket> {
+    let revision = s.store().records.get(id)?.revision;
+    Some(s.save(Change::Remove { id: id.to_owned(), revision }))
 }
 
 /// Gives something, or takes back every record that says the user gave it. Two windows can have given it twice. Until the
@@ -59,7 +63,7 @@ fn toggle<H: ConversationHost>(s: &mut H, what: String, given: Vec<String>, cont
         let ticket = s.save(Change::Save { id: id.clone(), content, revision: 0 });
         Toggle { tickets: vec![ticket], records: vec![id], gives: true }
     } else {
-        let tickets = given.iter().map(|id| s.save(Change::Remove { id: id.clone() })).collect();
+        let tickets = given.iter().filter_map(|id| remove(s, id)).collect();
         Toggle { tickets, records: given, gives: false }
     };
     s.conversation_mut().wait_for_toggle(what, toggle);
@@ -124,7 +128,10 @@ pub(crate) fn send_reply<H: ConversationHost>(s: &mut H, session: &str, root: &s
     let id = s.message_id();
     // The record goes first, so that the message never stands in the main chat.
     let on = MessageRef { session: session.to_owned(), message: root.to_owned() };
-    let record = store(s, Content::Reply(Reply { on, message: id.clone() }));
+    let content = Content::Reply(Reply { on, message: id.clone() });
+    let record = new_id(&content);
+    let saving = s.save(Change::Save { id: record.clone(), content, revision: 0 });
+    s.conversation_mut().wait_for_save(saving, Saving::Reply { record: record.clone() });
     let when = match (s.settings().enter, other) {
         (When::Now, false) | (When::Queued, true) => When::Now,
         (When::Queued, false) | (When::Now, true) => When::Queued,
@@ -262,7 +269,7 @@ pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &st
 
 pub(crate) fn wave_away<H: ConversationHost>(s: &mut H, session: &str, id: &str) {
     s.conversation_mut().room_mut(session).wordings.remove(id);
-    s.save(Change::Remove { id: id.to_owned() });
+    remove(s, id);
 }
 
 // The bar
@@ -484,7 +491,7 @@ fn reminds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
         let whose = if by == Author::User { "yours" } else { "an agent's" };
         let words = format!("Take back {whose}: {} {}", when::day(at, s.now(), offset), when::clock(at, offset));
         item(s.look(), format!("remind-not-{id}"), None, &words, move |s: &mut H, _| {
-            s.save(Change::Remove { id: id.clone() });
+            remove(s, &id);
         })
     });
     let title = el().padding(space::S).child(title(s.look(), "Bring this message back"));
@@ -581,5 +588,5 @@ pub(crate) fn undo_rewind<H: ConversationHost>(s: &mut H, session: &str) {
 
 /// Puts the words of a deleted message back.
 pub(crate) fn undelete<H: ConversationHost>(s: &mut H, record: &str) {
-    s.save(Change::Remove { id: record.to_owned() });
+    remove(s, record);
 }
