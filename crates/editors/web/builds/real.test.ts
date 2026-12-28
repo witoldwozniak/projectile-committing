@@ -1,14 +1,14 @@
 // 3D Builds with the real program behind the page, and a stand-in for Baku behind that.
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "@playwright/test"
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { open, stop, until } from "../test"
 
 const folder = mkdtempSync(join(tmpdir(), "editors-baku-"))
-symlinkSync(join(import.meta.dir, "../../src/builds/stand-in.py"), join(folder, "ba"))
+symlinkSync(join(import.meta.dirname, "../../src/builds/stand-in.py"), join(folder, "ba"))
 process.env.PROJECTILE_BAKU = join(folder, "ba")
-afterAll(async () => {
+test.afterAll(async () => {
   await stop()
   rmSync(folder, { recursive: true })
 })

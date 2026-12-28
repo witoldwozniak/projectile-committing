@@ -1,10 +1,9 @@
 // Slides and Design with the real program behind the page.
-import { afterAll, expect, test } from "bun:test"
-import { type Page } from "playwright-core"
-import { open, stop, turned, until } from "../test"
+import { type Page, expect, test } from "@playwright/test"
+import { open, sleep, stop, turned, until } from "../test"
 import { lure } from "./misbehaving.js"
 
-afterAll(stop)
+test.afterAll(stop)
 
 const inside = (page: Page) => page.frameLocator(".stage iframe")
 const DECK = `<!doctype html>
@@ -24,7 +23,7 @@ for (const name of ["new.slides.html", "new.design.html"]) {
     const it = await open(name)
     await until(() => it.stands().stands === "saved", "the new file is there")
     const blank = it.text()
-    expect(blank).toStartWith("<!doctype html>")
+    expect(blank.startsWith("<!doctype html>")).toBe(true)
     await inside(it.page).locator("h1").dblclick()
     await it.page.keyboard.type("Harbor")
     await it.page.keyboard.press("Enter")
@@ -49,7 +48,7 @@ test("two changes at once are both kept", async () => {
   await inside(it.page).locator("h1").dblclick()
   await it.page.keyboard.type("Mine")
   it.write(DECK.replace("Findings", "Theirs"))
-  await Bun.sleep(300)
+  await sleep(300)
   await it.page.keyboard.press("Enter")
   await until(() => it.text() === DECK.replace("Findings", "Theirs").replace("Harbor lights", "Mine"), "both are on disk")
   await it.page.locator("nav li:nth-child(2) button[title=Theirs]").waitFor()
@@ -113,7 +112,7 @@ for (const name of ["bad.slides.html", "bad.design.html"]) {
     it.write(file.replace("<section>", `<section>${tries.join("")}`))
     await inside(it.page).locator(".own").first().waitFor()
     for (const one of await inside(it.page).locator(".own").all()) await one.click({ force: true })
-    await Bun.sleep(400)
+    await sleep(400)
     expect(hits).toEqual([])
     expect(answers).toEqual([])
     // Had anybody else opened the file, this page wouldn't have it any more.

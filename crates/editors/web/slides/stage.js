@@ -2,7 +2,8 @@
 // editor asks for, and answers with what the test gives it.
 
 import { readFileSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { chromium } from "@playwright/test";
+import { build } from "esbuild";
 
 const web = new URL("..", import.meta.url).pathname;
 const COLORS = `:root { --side: #121214; --chat: #1a1a1e; --selected: #2c2c30; --raised: #222327; --line: #28282d;
@@ -21,9 +22,13 @@ export async function stop() {
 const built = new Map();
 async function script(name) {
   if (!built.has(name)) {
-    const made = await Bun.build({ entrypoints: [`${web}/${name}/${name}.js`], target: "browser" });
-    if (!made.success) throw new AggregateError(made.logs);
-    built.set(name, await made.outputs[0].text());
+    const made = await build({
+      entryPoints: [`${web}/${name}/${name}.js`],
+      bundle: true,
+      format: "esm",
+      write: false,
+    });
+    built.set(name, made.outputFiles[0].text);
   }
   return built.get(name);
 }

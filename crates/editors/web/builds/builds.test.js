@@ -1,10 +1,13 @@
-import { afterAll, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+
+import { expect, test } from "@playwright/test";
 
 import { open, stop } from "../slides/stage.js";
 import { project, viewOf } from "./builds.js";
-import example from "./example.json";
+import example from "./example.json" with { type: "json" };
 
-afterAll(stop);
+test.afterAll(stop);
 
 const DOT = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -17,11 +20,11 @@ function baku({ slow = false, wait = 0 } = {}) {
     const stamp = String(at + 1);
     if (what.ask === "picture") {
       pictures.push(what);
-      await Bun.sleep(wait);
+      await sleep(wait);
       return { picture: DOT, slow, stamp };
     }
     if (what.ask === "open") return state.answers[0].answer;
-    if (!Bun.deepEquals(what, state.change)) throw new Error(`not in the example: ${JSON.stringify(what)}`);
+    if (!isDeepStrictEqual(what, state.change)) throw new Error(`not in the example: ${JSON.stringify(what)}`);
     return example.states[++at].answers[0].answer;
   };
   return { answer, pictures, fall: () => at++, get at() { return at; } };

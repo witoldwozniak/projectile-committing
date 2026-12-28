@@ -1,15 +1,17 @@
-import { afterAll, expect, test } from "bun:test";
+import { isDeepStrictEqual } from "node:util";
+
+import { expect, test } from "@playwright/test";
 
 import { open, stop } from "../slides/stage.js";
 import { ticks } from "./chart.js";
-import example from "./example.json";
+import example from "./example.json" with { type: "json" };
 
-afterAll(stop);
+test.afterAll(stop);
 
 /** Answers as the reader does in the example, which its own test compares with the real one. */
 function reader() {
   let at = 0;
-  const same = (a, b) => Bun.deepEquals(a, b);
+  const same = (a, b) => isDeepStrictEqual(a, b);
   const file = {
     get text() {
       return example.states[at].file;

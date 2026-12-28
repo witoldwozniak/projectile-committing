@@ -1,11 +1,10 @@
 // Data with the real reader behind the page.
-import { afterAll, expect, test } from "bun:test"
+import { type Page, expect, test } from "@playwright/test"
 import { chmodSync, readdirSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
-import { type Page } from "playwright-core"
 import { open, stop, until } from "../test"
 
-afterAll(stop)
+test.afterAll(stop)
 
 const cell = (page: Page, row: number, column: number) =>
   page.locator(`.table [data-row="${row}"][data-column="${column}"]`)

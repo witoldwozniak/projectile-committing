@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "@playwright/test";
 
 import { misbehaving } from "../slides/misbehaving.js";
 import { open, stop } from "../slides/stage.js";
@@ -10,7 +10,7 @@ const PAGE = `<!doctype html>
 <div class="cards"><div class="card"><h2>Fern</h2><p>Water it <i>twice</i> a week.</p></div>
 <div class="card"><h2>Ivy</h2><button>Done</button></div></div>
 `;
-afterAll(stop);
+test.afterAll(stop);
 
 test("the page is laid out at the width that is picked, and remembers it", async () => {
   const { page, inside, calls, shut } = await open("design", PAGE);

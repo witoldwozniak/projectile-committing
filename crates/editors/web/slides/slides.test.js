@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "@playwright/test";
 import { lure, misbehaving } from "./misbehaving.js";
 import { open, stop } from "./stage.js";
 
@@ -16,7 +16,7 @@ const DECK = `<!doctype html>
 `;
 
 const editor = (text = DECK) => open("slides", text);
-afterAll(stop);
+test.afterAll(stop);
 
 test("a changed text changes nothing else in the file", async () => {
   const { page, inside, saved, shut } = await editor();

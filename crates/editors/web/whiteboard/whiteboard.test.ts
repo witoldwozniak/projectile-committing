@@ -1,7 +1,7 @@
-import { afterAll, expect, test } from "bun:test"
-import { open, stop, turned, until } from "../test"
+import { expect, test } from "@playwright/test"
+import { open, sleep, stop, turned, until } from "../test"
 
-afterAll(stop)
+test.afterAll(stop)
 
 type Shape = Record<string, any> & { id: string }
 type Board = Awaited<ReturnType<typeof open>>
@@ -75,7 +75,7 @@ test("a new board is a file at once, and what is drawn on it is there when it is
 
   const again = await open("again.excalidraw", text)
   await turned(again.page, 1)
-  await Bun.sleep(1200)
+  await sleep(1200)
   expect(again.text()).toBe(text)
   await done(again)
 })
@@ -84,7 +84,7 @@ test("only what the user changed changes in a file that an agent made", async ()
   // Written in one line, which is as good.
   const board = await open("board.excalidraw", JSON.stringify(written))
   await turned(board.page, 1)
-  await Bun.sleep(1200)
+  await sleep(1200)
   expect(board.text()).toBe(JSON.stringify(written))
   await drag(board, { x: 40, y: 80 })
   await until(() => shape(board, "box")!.x === 40, "the box moved")
@@ -104,7 +104,7 @@ test("the user and an agent change it at the same time", async () => {
     theirs.elements[1].backgroundColor = "#b2f2bb"
     theirs.elements.push({ id: "round", type: "ellipse", x: 100, y: -200, width: 80, height: 80 })
     board.write(JSON.stringify(theirs, null, 2))
-    await Bun.sleep(400)
+    await sleep(400)
   })
   await until(() => shape(board, "box")!.x === 60 && shape(board, "round"), "both changes are in the file")
   expect(shape(board, "box")).toMatchObject({ y: 90, backgroundColor: "#b2f2bb", note: "keep me" })
@@ -141,13 +141,13 @@ test("the user is asked when both changed the same", async () => {
     const theirs = JSON.stringify(written).replace('"box","type":"rectangle","x":0', '"box","type":"rectangle","x":-500')
     await drag(board, { x: 60, y: 90 }, async () => {
       board.write(theirs)
-      await Bun.sleep(300)
+      await sleep(300)
     })
     await until(() => board.stands().stands === "torn", "it asks")
     expect(board.stands().why).toContain("box › x")
     expect(board.text()).toBe(theirs)
     // The end of the dragging is on its way too.
-    await Bun.sleep(300)
+    await sleep(300)
     board.say(`keep ${keep} board.excalidraw`)
     await saved(board)
     expect(shape(board, "box")!.x).toBe(keep === "mine" ? 60 : -500)

@@ -1,6 +1,6 @@
 // A file that tries everything to run, to load something and to lead out of the page, for the tests of Slides and Design.
 
-import { expect } from "bun:test";
+import { expect } from "@playwright/test";
 import { createServer } from "node:http";
 
 import { open } from "./stage.js";
