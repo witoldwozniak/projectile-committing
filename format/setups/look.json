@@ -13,6 +13,7 @@
           "installed": {
             "version": "2.52.0",
             "signed_in": null,
+            "token": false,
             "old": false
           }
         },
@@ -21,6 +22,7 @@
           "installed": {
             "version": "1.48.0",
             "signed_in": null,
+            "token": false,
             "old": false
           }
         },
@@ -29,6 +31,7 @@
           "installed": {
             "version": "2.37.0",
             "signed_in": null,
+            "token": false,
             "old": false
           }
         },
@@ -41,6 +44,7 @@
           "installed": {
             "version": "2.80.0",
             "signed_in": false,
+            "token": false,
             "old": false
           }
         },
@@ -49,6 +53,7 @@
           "installed": {
             "version": "0.9.0",
             "signed_in": true,
+            "token": false,
             "old": true
           }
         },
@@ -57,6 +62,7 @@
           "installed": {
             "version": "2.1.0",
             "signed_in": true,
+            "token": true,
             "old": false
           }
         },
@@ -65,6 +71,7 @@
           "installed": {
             "version": "1.0.2",
             "signed_in": null,
+            "token": false,
             "old": false
           }
         },
@@ -73,6 +80,7 @@
           "installed": {
             "version": "1.0.0",
             "signed_in": true,
+            "token": false,
             "old": false
           }
         },
@@ -81,6 +89,7 @@
           "installed": {
             "version": null,
             "signed_in": null,
+            "token": false,
             "old": false
           }
         }

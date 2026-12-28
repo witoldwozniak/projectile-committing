@@ -31,7 +31,7 @@ impl ApprovalsHost for App {
 
 /// Swaps the text box for the request that waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.page == Page::Start {
+    if s.page != Page::Talk {
         return false;
     }
     let changed = ::approvals::poll(s, tx) | dock::permission::sync(s) | dock::question::poll(s, s.clock, tx);
@@ -49,7 +49,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// The window shows something else now.
 pub fn moved(s: &mut App) {
-    let face = if s.page == Page::Start { None } else { dock::shown(s) };
+    let face = if s.page != Page::Talk { None } else { dock::shown(s) };
     s.approvals.state.moved(face);
 }
 
