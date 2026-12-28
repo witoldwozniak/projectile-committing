@@ -207,6 +207,9 @@ fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
 
 /// Takes a step back or forth. When it would overwrite files, the harness does nothing, and the person is asked.
 pub(crate) fn go<H: ConversationHost>(s: &mut H, step: Step) {
+    if s.conversation().steps_in(&step.session) {
+        return;
+    }
     let (session, overwrite) = (step.session.clone(), step.overwrite);
     s.conversation_mut().room_mut(&session).asks = None;
     let ticket = s.send(match &step.way {

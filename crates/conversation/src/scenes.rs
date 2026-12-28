@@ -12,7 +12,7 @@ use types::{
 };
 
 use crate::actions::{On, begin_reply, open_all};
-use crate::state::{Asks, Step as Back, Way, Writing};
+use crate::state::{Asks, Seen, Step as Back, Way, Writing};
 use crate::{ConversationHost, State, hear, poll, view};
 
 pub(crate) type Window = Stage<State>;
@@ -240,7 +240,7 @@ fn leads(look: Look) -> Window {
     let address = format!("https://harbor.example@b\u{430}nk.example/{}", "sign-in/".repeat(300));
     let messages = vec![user("m01", 1, "Where do I pay?"), reply("m02", 1, 9, vec![text("At the harbor.")])];
     let mut s = with(look, messages, Vec::new());
-    s.part.room_mut(ROOM).leads_to = Some(address);
+    s.part.room_mut(ROOM).leads_to = Some(crate::links::Leads::new(&address));
     s
 }
 
@@ -447,6 +447,8 @@ pub(crate) fn overwrites(look: Look) -> Window {
         files: vec!["docs/stairs.md".into(), "src/lamps.rs".into()],
         unclear: vec!["Cargo.lock".into()],
         why: "This would overwrite files.".into(),
+        rewound: None,
+        seen: Seen::NotYet,
     });
     s
 }

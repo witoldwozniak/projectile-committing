@@ -12,10 +12,11 @@ use types::tracker::{Author, MessageRef};
 use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
 
 use crate::actions::{self, On};
+use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
-use crate::{ConversationHost, dense, icons, links, offset, state};
+use crate::{ConversationHost, dense, icons, offset, state};
 
 /// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
 const NEAR_TOP: f32 = 1500.0;
@@ -113,7 +114,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .children(room.asks.as_ref().map(|asks| overwrites::<H>(s, asks)))
         .children(hidden::<H>(s, session, &d.page).filter(|_| room.asks.is_none()))
         .children(room.behind.then(|| to_the_end::<H>(s, session)))
-        .children(room.leads_to.as_ref().map(|address| leads_to::<H>(s, session, address)))
+        .children(room.leads_to.as_ref().map(|to| leads_to::<H>(s, session, to)))
         .children(actions::menu(s, session, &kit))
 }
 
@@ -176,7 +177,7 @@ const FILES: f32 = 200.0;
 const NAMED: usize = 100;
 
 /// Asks what to do when a step back or forth would overwrite files. It has the words and the order of the text box's list
-/// for `/rewind`, and stands in the chat until it is answered.
+/// for `/rewind`, and stands in the chat until it is answered. It doesn't take the keyboard by itself.
 fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     let look = s.look();
     let session = asks.step.session.as_str();
@@ -218,8 +219,22 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     };
     let stays = session.to_owned();
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).asks = None;
-    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press(close.clone());
-    let step = |step: Step| move |s: &mut H, _: &mut Tx| actions::go(s, step.clone());
+    let stays = session.to_owned();
+    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press({
+        let close = close.clone();
+        move |s: &mut H, tx: &mut Tx| {
+            if state::can_answer(s, &stays) {
+                close(s, tx);
+            }
+        }
+    });
+    let step = |step: Step| {
+        move |s: &mut H, _: &mut Tx| {
+            if state::can_answer(s, &step.session) {
+                actions::go(s, step.clone());
+            }
+        }
+    };
     let keeps = if let Way::Back { to, words, .. } = &asks.step.way {
         let way = Way::Back { to: to.clone(), files: false, words: words.clone() };
         let row = choice("keep-files", "Only the messages", "The files stay as they are now", look.muted);
@@ -248,7 +263,14 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .fill(look.raised)
         .border(size::LINE, look.selected)
         .transition(motion::arrive())
-        .on_escape(close);
+        // Only when the keyboard is in it. The person may be writing in the text box, and Escape is for that then.
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            let leaves = ev.key == rune::Key::Escape && ev.mods == rune::Mods::NONE;
+            if leaves {
+                close(s, tx);
+            }
+            leaves
+        });
     el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
 }
 
@@ -265,22 +287,15 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
 const ADDRESS: f32 = 96.0;
 
 /// Where a link leads, before it opens: for a finger, which can't rest on it, and for one that names another address.
-fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
+fn leads_to<H: ConversationHost>(s: &H, session: &str, to: &Leads) -> El {
     let look = s.look();
-    let (stays, opens, stay) = (session.to_owned(), session.to_owned(), address.to_owned());
+    let (stays, opens, stay) = (session.to_owned(), session.to_owned(), to.address.clone());
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).leads_to = None;
     let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
     // The host decides whose page it is, so it stands alone and can't be pushed out of sight.
-    let host = links::host(address);
-    let seems = links::seems(address);
-    let host = host.map(|host| if seems.is_some() { links::real(&host) } else { host });
-    let host =
-        host.map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
-    let seems = seems.map(|seems| {
-        let words = format!("Careful: this isn't {}, it only looks like it.", links::end(&seems));
-        line(words).font(text::BODY).color(look.waits)
-    });
-    let whole = line(address.to_owned()).font(text::SMALL).color(look.muted);
+    let host = to.host.clone().map(|host| line(host).key(format!("host-{session}")).font(text::NAME).color(look.text));
+    let careful = to.careful.clone().map(|words| line(words).font(text::BODY).color(look.waits));
+    let whole = line(to.address.clone()).font(text::SMALL).color(look.muted);
     let open =
         look::button(look, &format!("open-link-{session}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
             s.conversation_mut().room_mut(&opens).leads_to = None;
@@ -302,7 +317,7 @@ fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
         .on_escape(close)
         .child(line("This link leads to".to_owned()).font(text::BODY).color(look.text))
         .children(host)
-        .children(seems)
+        .children(careful)
         .child(
             col()
                 .key(format!("address-{session}"))
@@ -603,8 +618,9 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
-            if tx.touch_tap() || links::seems(link).is_some() || careful.iter().any(|leads| leads == link) {
-                s.conversation_mut().room_mut(&session).leads_to = Some(link.to_owned());
+            let to = Leads::new(link);
+            if tx.touch_tap() || to.careful.is_some() || careful.iter().any(|leads| leads == link) {
+                s.conversation_mut().room_mut(&session).leads_to = Some(to);
                 return;
             }
             let other = tx.mods().cmd;

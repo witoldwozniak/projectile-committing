@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use host::{Insert, Place};
 use look::motion;
-use rune::{TextEdit, Tx};
+use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef};
 use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::remove;
+use crate::links::Leads;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
@@ -17,6 +18,8 @@ use crate::{ConversationHost, offset};
 const SETTLED: f64 = 1.5;
 /// How long the message that somebody jumped to stands out.
 const FLASH: f64 = 1.5;
+/// How long a question has to be on screen before a click can answer it.
+const READ: f64 = 0.5;
 
 /// What the view itself keeps, for every session that is drawn: folds, menus, how far it is scrolled.
 #[derive(Default)]
@@ -85,7 +88,7 @@ pub(crate) struct Room {
     /// The newest message that was read when the person came. What a thread got since then is new.
     base: Option<String>,
     /// The address of a link that was pressed and is shown before it opens.
-    pub leads_to: Option<String>,
+    pub leads_to: Option<Leads>,
     /// A step back or forth that would overwrite files, until the person says what to do.
     pub asks: Option<Asks>,
     /// The changes of the steps that were opened.
@@ -121,6 +124,21 @@ pub(crate) struct Asks {
     pub unclear: Vec<String>,
     /// The harness's words, for when the question goes without an answer.
     pub why: String,
+    /// What the user had gone back over by then.
+    pub rewound: Option<String>,
+    pub seen: Seen,
+}
+
+/// How long a question has been on screen. A click that was meant for what was there before must not answer it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Seen {
+    #[default]
+    NotYet,
+    /// The next frame that is shown has it.
+    Drawn,
+    Shown,
+    Since(f64),
+    LongEnough,
 }
 
 /// Something that is written over what is there.
@@ -242,6 +260,11 @@ impl State {
     /// The messages that this app sent to the thread `session`.
     pub(crate) fn sent(&self, session: &str) -> &HashSet<String> {
         self.sent.as_ref().and_then(|sent| sent.get(session)).unwrap_or(&self.nothing_sent)
+    }
+
+    /// Whether a step back or forth in `session` is on its way. A second click would take another one.
+    pub(crate) fn steps_in(&self, session: &str) -> bool {
+        self.steps.values().any(|step| step.session == session)
     }
 
     pub(crate) fn wait_for_step(&mut self, ticket: Ticket, step: Step) {
@@ -386,6 +409,52 @@ pub fn shows_itself<H: ConversationHost>(s: &H, update: &Update) -> bool {
     s.conversation().steps.get(ticket).is_some_and(|step| is_here(s, &step.session))
 }
 
+/// The message that the user went back to.
+fn rewound(store: &Store, session: &str) -> Option<String> {
+    store.session(session)?.rewound_to.clone()
+}
+
+/// Whether the question about files in `session` can be answered: it was there long enough to be read, and no other window
+/// has gone back or forth since.
+pub(crate) fn can_answer<H: ConversationHost>(s: &H, session: &str) -> bool {
+    let asks = s.conversation().room(session).asks.as_ref();
+    asks.is_some_and(|asks| asks.seen == Seen::LongEnough && asks.rewound == rewound(s.store(), session))
+}
+
+/// Finds out how long the question about files is on screen, and takes it away when another window settled it.
+fn watch<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    let (clock, now) = (s.clock(), rewound(s.store(), session));
+    let room = s.conversation_mut().room_mut(session);
+    if room.asks.take_if(|asks| asks.rewound != now).is_some() {
+        return true;
+    }
+    let Some(asks) = &mut room.asks else { return false };
+    match asks.seen {
+        Seen::NotYet => {
+            asks.seen = Seen::Drawn;
+            let session = session.to_owned();
+            tx.after_presented(move |s: &mut H, outcome, tx| {
+                let asks = s.conversation_mut().room_mut(&session).asks.as_mut();
+                if let Some(asks) = asks.filter(|asks| asks.seen == Seen::Drawn) {
+                    // The window can be hidden before it shows the frame. Then the next one counts.
+                    let shown = matches!(outcome, PresentedOutcome::Presented(_));
+                    asks.seen = if shown { Seen::Shown } else { Seen::NotYet };
+                    tx.wake_after(std::time::Duration::from_millis(1));
+                }
+            });
+        }
+        Seen::Shown => {
+            asks.seen = Seen::Since(clock);
+            tx.wake_after(std::time::Duration::from_secs_f64(READ));
+        }
+        Seen::Since(since) if clock - since >= READ => asks.seen = Seen::LongEnough,
+        // The clock can be a little behind when it wakes.
+        Seen::Since(since) => tx.wake_after(std::time::Duration::from_secs_f64((READ - (clock - since)).max(0.001))),
+        Seen::Drawn | Seen::LongEnough => {}
+    }
+    false
+}
+
 /// Takes the question about files away without an answer. What was refused is said then, so that it isn't lost.
 fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
     if let Some(asks) = s.conversation_mut().room_mut(session).asks.take() {
@@ -434,8 +503,14 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 && is_here(s, &step.session)
             {
                 let session = step.session.clone();
-                tx.focus(format!("leave-files-{session}"), true);
-                let asks = Asks { step, files: files.clone(), unclear: unclear.clone(), why: why.clone() };
+                let asks = Asks {
+                    step,
+                    files: files.clone(),
+                    unclear: unclear.clone(),
+                    why: why.clone(),
+                    rewound: rewound(s.store(), &session),
+                    seen: Seen::NotYet,
+                };
                 s.conversation_mut().room_mut(&session).asks = Some(asks);
             }
             let state = s.conversation_mut();
@@ -655,7 +730,7 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    changed | sought(s, session, tx)
+    changed | watch(s, session, tx) | sought(s, session, tx)
 }
 
 /// Goes to the message that is looked for, or loads more.
