@@ -25,6 +25,9 @@ impl TextBoxHost for App {
     fn waker(&self) -> Waker {
         App::waker(self)
     }
+    fn duels(&self, model: &types::ModelChoice) -> Option<String> {
+        ::duel::won(self, model)
+    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }

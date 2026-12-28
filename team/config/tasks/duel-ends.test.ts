@@ -1,0 +1,92 @@
+// What becomes of attempts that are stopped, wait or run into a limit, and of the worktrees of those that didn't win.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { existsSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { until, World } from "./stand-ins.ts"
+
+const LIMIT = 90_000
+let world: World
+beforeAll(async () => {
+	// Their week is over after some seconds.
+	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 3 / 86_400 } })
+	world.quiet()
+}, 90_000)
+afterAll(() => world?.stop())
+
+const HERON = { provider: "first", id: "heron-2" }
+const WAGTAIL = { provider: "first", id: "wagtail-3" }
+const REED = { provider: "second", id: "reed-4" }
+const end = (summary: string) => ({ tools: [{ name: "task_end", input: { state: "done", summary, check: "I checked." } }] })
+const shell = (command: string) => ({ tools: [{ name: "shell", input: { command } }] })
+const state = async (id: string) => (await world.task(id)).fields.state
+const sessionOf = async (id: string) => (await world.task(id)).fields.session!
+const attempt = (model: string, goal: string, ...turns: any[]) => world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [...turns, { text: "(quiet)" }] })
+const tree = async (id: string) => (await world.info(await sessionOf(id))).location.directory as string
+
+test("the worktrees of the others go after their time, their commits stay, and what isn't committed keeps one", async () => {
+	const { id: project, folder } = await world.project("kept")
+	await world.session(folder)
+	const goal = "Keep it"
+	attempt("heron-2", goal, shell("git switch -qc mine && echo a > a && git add a && git commit -qm a"), end("A."))
+	attempt("wagtail-3", goal, shell("git switch -qc other && echo b > b && git add b && git commit -qm b && git commit -q --amend -m better"), end("B."))
+	attempt("reed-4", goal, shell("echo c > c"), end("C."))
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL, REED])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)
+	const trees = await Promise.all(attempts.map(tree))
+	const commit = world.git(trees[1]!, "rev-parse", "HEAD")
+	world.answer("chose yours", end("Open."))
+	await world.choose(duel, { winner: attempts[0]! })
+	const decided = async (id: string) => (await world.events(id)).filter(({ what }) => what === "decided")
+	await until("the worktree of the second to go", async () => !existsSync(trees[1]!) && (await decided(attempts[1]!)).length > 0, 30_000)
+	const branch = `duel/${duel.replace("duel_", "").slice(0, 12)}-b`
+	expect((await decided(attempts[1]!)).map(({ text }) => text)).toEqual([`The worktree of attempt B is gone, and its commits are on the branch ${branch}`])
+	expect(world.git(folder, "rev-parse", branch)).toBe(commit)
+	// The one that was amended isn't lost either.
+	expect(world.git(folder, "log", "-1", "--format=%s", `${branch}-2`)).toBe("b")
+	await until("the reason for the third", async () => (await decided(attempts[2]!)).length > 0)
+	await Bun.sleep(2500)
+	expect((await decided(attempts[2]!)).map(({ text }) => text)).toEqual(["The worktree of attempt C stays for now"])
+	expect((await decided(attempts[2]!))[0].why).toContain("isn't committed")
+	expect([existsSync(trees[0]!), existsSync(trees[2]!)]).toEqual([true, true])
+	expect(world.git(folder, "branch", "--list", "duel/*")).not.toMatch(/heron|wagtail|reed/i)
+}, LIMIT)
+
+test("one that the user stops, one that runs into a limit and one that waits for an approval don't hold up the choice", async () => {
+	const { id: project, folder } = await world.project("stopped")
+	const coordinator = await world.session(folder)
+	const goal = "Take your time"
+	attempt("heron-2", goal, { text: "Working", wait: 60_000 })
+	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ fail: { status: 429, message: "Usage limit reached for wagtail-3" } } as any] })
+	attempt("reed-4", goal, shell("echo reed-4 > lamp"), end("It is lit."))
+	const { task, attempts, duel } = await world.duel(project, folder, goal, [HERON, WAGTAIL, REED], { permissions: "ask_first" })
+	await until("the approval and the limit", async () => (await Promise.all(attempts.slice(1).map(state))).every((one) => one === "needs_user"), 40_000)
+	expect(await state(task)).toBe("needs_user")
+	// Every one has the rights that were given, and none more.
+	for (const id of attempts) expect((await world.info(await sessionOf(id))).metadata["projectile-committing-mode"]).toBe("ask_first")
+	expect((await Promise.all(attempts.map((id) => world.events(id)))).flat()).toEqual([])
+	const stop = async (id: string, letter: string) => {
+		const { fields, revision } = await world.task(id)
+		await world.save(`event_stop${letter}${id.slice(5, 15)}`, { project, task: id, who: "user", what: "failed", text: `Stopped attempt ${letter}`, at: Date.now() })
+		await world.save(id, { ...fields, state: "failed" }, revision)
+	}
+	await stop(attempts[0]!, "A")
+	await stop(attempts[1]!, "B")
+	const session = await sessionOf(attempts[2]!)
+	const { data } = await world.call("GET", `session/${session}/permission`)
+	expect(data).toHaveLength(1)
+	await world.call("POST", `session/${session}/permission/${data[0].id}/reply`, { reply: "once" })
+	await until("the approval of what comes next", async () => {
+		const { data } = await world.call("GET", `session/${session}/permission`)
+		for (const { id } of data) await world.call("POST", `session/${session}/permission/${id}/reply`, { reply: "once" })
+		return (await world.events(task)).length > 0
+	}, 40_000)
+	const results = (await Promise.all(attempts.map(async (id) => (await world.events(id)).filter(({ who }) => who !== "user")))).flat()
+	expect(results.map(({ what, text }) => [what, text])).toEqual([["failed", "It was stopped."], ["failed", "It was stopped."], ["finished", "It is lit."]])
+	expect(JSON.stringify(results)).not.toMatch(/limit|heron|wagtail|reed/i)
+	expect(await world.active()).not.toContain(await sessionOf(attempts[0]!))
+	await world.choose(duel, "none")
+	await until("the duel to be over", async () => (await state(task)) === "failed")
+	await world.say(coordinator)
+	rmSync(join(folder, "lamp"), { force: true })
+}, LIMIT)

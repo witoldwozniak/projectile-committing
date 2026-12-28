@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use display::{DisplayHost, Drawn, Raw, State, TerminalConfig, TerminalSession};
-use host::Beside;
+use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use types::Item;
@@ -47,6 +47,13 @@ impl DisplayHost for App {
     }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
+    }
+    fn duel(&self, duel: &str) -> El {
+        ::duel::view(self, duel)
+    }
+    fn more(&self, _: &str) -> Vec<El> {
+        let button = look::button(Host::look(self), "open-duel", "Duel: one task for several models");
+        vec![button.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx))]
     }
     fn draws(&self, path: &str) -> bool {
         pdf::is(path)

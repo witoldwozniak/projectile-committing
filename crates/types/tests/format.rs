@@ -161,7 +161,7 @@ fn the_sign_in_and_the_items_are_read() {
     let items: Vec<Item> = same("items", &example("display/items.json")["items"]);
     let kinds: BTreeSet<String> =
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "file", "folder", "terminal", "web"]);
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "duel", "file", "folder", "terminal", "web"]);
 }
 
 #[test]

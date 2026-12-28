@@ -577,7 +577,7 @@ test("a task of the tracker isn't started with several models, and says so", asy
 	const { id: project, folder } = await world.project("several-of-one")
 	const coordinator = await world.session(folder)
 	await world.save("task_severalofone", { project, goal: "Do it twice", place: { folder }, check: "", state: "next", position: 1 })
-	expect(await world.use(coordinator, "task_start", { task: "task_severalofone", why: "x", models: [LAMP, { provider: "first", id: "standin" }] })).toContain("only be started with one model")
+	expect(await world.use(coordinator, "task_start", { task: "task_severalofone", why: "x", models: [LAMP, { provider: "first", id: "standin" }] })).toContain("A duel starts with a goal, and not with a task that is there already")
 	expect(await state("task_severalofone")).toBe("next")
 }, LIMIT)
 

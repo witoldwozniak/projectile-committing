@@ -1,0 +1,67 @@
+# Duel
+
+One task goes to several models at once. The user compares the results without knowing whose they are, and picks one, a tie or
+none. The choices add up to a table.
+
+| File | What it holds |
+|---|---|
+| `src/start.rs` | The dialog that says what a duel uses up, and starts it |
+| `src/compare.rs` | The attempts side by side on the display, and the choice |
+| `src/list.rs` | "Duels" on the start screen: suggestions, those that run, those that wait for the choice |
+| `src/table.rs` | Which model won how often, and the words for the list of models in the text box |
+| [`../types/src/blind.rs`](../types/src/blind.rs) | What keeps a duel blind, for the window and for Delivery |
+| [`../../team/config/tasks/duels.ts`](../../team/config/tasks/duels.ts) | The plugin's side: it runs the attempts, and does what follows the choice |
+
+## How a duel goes
+
+1. **It starts** with the button of the dialog, and with nothing else. "+" on the display opens the dialog, and so does "New duel"
+   on the start screen. When an agent calls `task_start` with several models, that is only a suggestion, which the same dialog
+   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known.
+2. **The window saves** the duel, the task that was given, and a task for each model, in this order. All are the user's records.
+   The letters are drawn by lot, and the order of the attempts in the record is what keeps them.
+3. **The plugin begins** when all of them are there. It keeps the models to itself and takes them out of the records, because
+   every agent can read those. All attempts begin with the same commit, each in a worktree of its own, and get the same rights.
+4. **When all are through,** the results come at the same moment. Until then every attempt "works", so nobody sees which
+   one is the fastest. One that needs the user is shown as "Attempt B" with what it needs.
+5. **The user chooses,** with a second click, because it can't be changed afterwards. Then the names, times and costs are shown. The
+   winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
+   duel. A duel can be given up earlier, which counts as none.
+6. **The others** are kept for a week. Then their worktrees are removed, unless something in them isn't committed or somebody still
+   uses them. Their commits stay on a branch `duel/<duel>-<letter>` on this computer. The timeline and the duel say so.
+
+A second choice is refused by the tracker, because it was made from an older revision of the record. Two windows that start the
+same suggestion make one duel, because the ids of its records follow from the suggestion.
+
+## What is hidden, and what isn't
+
+`Blind` stands before the store, so no view has to know about duels. Until the choice it takes out of an attempt: model, provider,
+cost, tokens, all times, which one is through, what its conversation says, which limit stopped it, and in every other text the
+names of the models that take part. The usage page has the use of all attempts in one line, "A duel that runs".
+
+**The limits of blindness:**
+
+- An agent can still say who it is, in words that name no model: "my maker", a turn of phrase, a habit in its code. Only known names
+  are hidden: the model's and its provider's, whole or a word of them that is no ordinary one
+  ([plain-words.json](../../team/config/tasks/plain-words.json)).
+- A file of an attempt that is opened on the display is shown as it is, because it could be saved from there. The changes are not.
+- The limits on the usage page are the real ones. Whoever watches them while a duel runs can guess which provider refused.
+- The names stand in OpenCode's database, and another program that shows OpenCode's conversations shows them.
+- In the two seconds before the plugin takes a new duel up, the models stand in the tracker, where an agent can read them.
+
+What the attempts can't reach of each other, and what stays open, is in
+[the plugin's README](../../team/config/tasks/README.md#duels).
+
+## The table
+
+It counts the user's choices for each model and each effort: won, tied, lost, and none was good enough. It has no ranking and is in the
+order of the names. With fewer than ten duels it says that this means little. A duel isn't counted when a model isn't known any
+more, and the table says how many those are. Every agent can change a task's record, so one that wants to can falsify the
+table.
+
+## Try it
+
+```sh
+cargo run -p gallery -- duel/waits     # and duel/runs, duel/decided, duel/table, duel/start, duel/narrow
+cargo test -p duel
+cd team && bun test config/tasks/duel  # a real OpenCode server with three names of the stand-in model
+```

@@ -274,8 +274,8 @@ only what is in the project once every link is followed, up to 32 MB. It never g
 a dot or says that it holds a secret (`env.local`, `*.pem`, `id_ed25519`, `client_secret.json`, `dump.sql`, …), nor one that the
 rules of any agent deny to `read` or ask for. Files for looks, such as `tokens.css`, are only judged by their folders.
 
-The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
-other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
 its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
 there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
 the agents' own. An editor's file and a PDF are files too.

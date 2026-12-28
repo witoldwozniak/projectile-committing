@@ -24,8 +24,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
     let page = match s.page {
-        // Nobody fills a place on the start screen yet.
-        Page::Start => projects::home(s, p, ::projects::Places::default()),
+        // Nobody else fills a place on the start screen yet.
+        Page::Start => projects::home(s, p, ::projects::Places { duels: ::duel::list(s), ..Default::default() }),
         Page::Setup => {
             let said = troubles(s, p, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
@@ -49,6 +49,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
         .children(overlays)
         .children(display::layer(s))
+        .children(::duel::layer(s))
         .children(popup)
         .children(closing)
 }

@@ -472,10 +472,10 @@ impl Blind {
                 }
                 return theirs;
             }
-            Command::Changes { directory, .. } => {
-                if self.sessions.values().any(|session| session.directory == *directory && self.hides(&session.id)) {
-                    self.asked.insert(ticket, Asked::Changes);
-                }
+            Command::Changes { directory, .. }
+                if self.sessions.values().any(|session| session.directory == *directory && self.hides(&session.id)) =>
+            {
+                self.asked.insert(ticket, Asked::Changes);
             }
             _ => {}
         }

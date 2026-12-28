@@ -629,6 +629,7 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
  "types",
 ]
 
@@ -2017,6 +2018,7 @@ dependencies = [
  "approvals",
  "conversation",
  "display",
+ "duel",
  "host",
  "look",
  "opencode",

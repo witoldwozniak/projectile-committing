@@ -75,6 +75,7 @@ pub struct App {
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
+    pub duels: ::duel::State,
     pub clock: f64,
     tracker_there: Tracked,
     pub page: Page,
@@ -142,6 +143,7 @@ impl App {
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
             display: display::Part::default(),
+            duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
@@ -329,6 +331,7 @@ impl App {
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
+            ::duel::hear_tracker(self, &update);
         }
         changed
     }
@@ -380,7 +383,9 @@ impl App {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
-                if projects::shows_itself(self, update) || conversation::shows_itself(self, update) => {}
+                if projects::shows_itself(self, update)
+                    || conversation::shows_itself(self, update)
+                    || ::duel::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -399,6 +404,7 @@ impl App {
         projects::hear(self, update, tx);
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
+        ::duel::hear(self, update);
     }
 
     // What is open
