@@ -42,13 +42,15 @@ struct Open {
     size: Cell<(u16, u16)>,
     /// The screen that was drawn last.
     drawn: u64,
+    #[cfg(test)]
+    broken: bool,
 }
 
 impl Open {
     fn status(&self) -> SessionStatus {
         // A stand-in for a server that is gone, which a test can't take away.
         #[cfg(test)]
-        if self.drawn == tests::BROKEN {
+        if self.broken {
             return SessionStatus::Failed("Terminal disconnected".into());
         }
         self.session.status()
@@ -102,7 +104,7 @@ fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, boo
 /// Breaks the connection to the terminal `id`.
 #[cfg(test)]
 pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
-    s.display_mut().terminals.open.get_mut(id).expect("it is open").drawn = tests::BROKEN;
+    s.display_mut().terminals.open.get_mut(id).expect("it is open").broken = true;
 }
 
 /// How many columns the terminal `id` has.
@@ -126,7 +128,13 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
             match s.terminal(&id, config(s.look())) {
                 Ok(session) => {
                     // It hears its size below. Until then it holds back what is typed.
-                    let open = Open { session, size: Cell::new((0, 0)), drawn: 0 };
+                    let open = Open {
+                        session,
+                        size: Cell::new((0, 0)),
+                        drawn: 0,
+                        #[cfg(test)]
+                        broken: false,
+                    };
                     s.display_mut().terminals.open.insert(id.clone(), open);
                 }
                 Err(why) => {
@@ -515,9 +523,6 @@ fn line(row: &TerminalRow, selected: Color) -> GridRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// No screen has this number.
-    pub const BROKEN: u64 = u64::MAX;
     use rune::Mods;
 
     fn press(key: Key, mods: Mods) -> KeyInput {
@@ -554,7 +559,7 @@ mod tests {
         let attach = || {
             let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
             let (session, program) = made.unwrap();
-            (Open { session, size: Cell::new((0, 0)), drawn: 0 }, program)
+            (Open { session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
         };
         let ((works, _keeps), (broke, program)) = (attach(), attach());
         program.exit(None);

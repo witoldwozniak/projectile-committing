@@ -222,6 +222,16 @@ fn what_another_part_inserts_goes_behind_what_was_written() {
     assert_eq!(prompt.files, [picture()]);
 }
 
+/// Another window sent it, or this one before it was closed.
+#[test]
+fn a_message_that_was_sent_elsewhere_comes_back_with_its_files() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    let (session, message, text, files) = (SESSION.into(), "msg_other".into(), "Look".into(), vec![picture()]);
+    let why = Refusal::Failed("no connection".into());
+    hear(&mut drawn, Update::NotSent { session, message, text, files, why });
+    assert_eq!(draft(&drawn).written(), Written { files: vec![picture().into()], ..Written::plain("Look") });
+}
+
 #[test]
 fn a_message_that_was_not_sent_is_drawn_again() {
     let mut drawn = on(with(Look::dark(), SESSION, "Is the lamp lit at dusk?"));
@@ -372,7 +382,7 @@ fn a_double_click_does_only_one_thing() {
                 draft.keep(Written::plain(text), "no connection".into());
             }
             draft.send("msg_maybe".into(), Written::plain("maybe"), Picked::default(), None);
-            draft.give_back("msg_maybe", "maybe", &Refusal::Unsure("no answer".into()));
+            draft.give_back("msg_maybe", "maybe", &[], &Refusal::Unsure("no answer".into()));
         });
         settle(&mut drawn);
         drawn.frame(1.0);
@@ -769,6 +779,109 @@ fn going_back_asks_to_which_message_and_whether_the_files_go_too() {
     assert_eq!(asked(&drawn), [Ask::Rewind { session: SESSION.into(), to: said, files: true, overwrite: false }]);
 }
 
+/// Nothing of the person's is overwritten before they know which files it is.
+#[test]
+fn going_back_asks_before_it_overwrites_files() {
+    let asks = || {
+        let mut drawn = command(SESSION, "/rewind");
+        press(&mut drawn, Key::Enter);
+        click(&mut drawn, "pick-ses_lighthouse-files");
+        let ticket = Ticket(drawn.state.done.len() as u64);
+        let (files, unclear) = (vec!["src/lamp.rs".into()], vec!["notes.md".into()]);
+        hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+        drawn
+    };
+    let still = || {
+        let mut drawn = asks();
+        settle(&mut drawn);
+        drawn.frame(1.0);
+        drawn
+    };
+    let mut drawn = still();
+    let shown = words(&mut drawn);
+    let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words} is missing: {shown}"));
+    assert!(at("You changed these since") < at("src/lamp.rs"), "{shown}");
+    assert!(at("src/lamp.rs") < at("You or the agent changed these since"), "{shown}");
+    assert!(at("You or the agent changed these since") < at("notes.md"), "{shown}");
+    // With Shift and Tab the keyboard goes over the + to the last answer, and on to the one before it.
+    for (tabs, key, wanted) in [(2, Key::Escape, None), (4, Key::Enter, None), (3, Key::Enter, Some(false))] {
+        let mut drawn = still();
+        for _ in 0..tabs {
+            press_with(&mut drawn, Key::Tab, Mods { shift: true, ..Mods::NONE });
+        }
+        press(&mut drawn, key);
+        assert!(!words(&mut drawn).contains("src/lamp.rs"), "it is answered");
+        let files = asked(&drawn).get(1).map(|ask| matches!(ask, Ask::Rewind { files: true, .. }));
+        assert_eq!(files, wanted, "after {tabs}");
+    }
+    for (row, with) in [("messages", (false, false)), ("overwrite", (true, true))] {
+        // It came up under the pointer, so the first click was meant for something else.
+        let mut drawn = asks();
+        poll(&mut drawn);
+        click(&mut drawn, &format!("pick-ses_lighthouse-{row}"));
+        assert_eq!(asked(&drawn).len(), 1);
+        settle(&mut drawn);
+        click(&mut drawn, &format!("pick-ses_lighthouse-{row}"));
+        let all = asked(&drawn);
+        let [Ask::Rewind { to: before, .. }, Ask::Rewind { to, files, overwrite, .. }] = &all[..] else {
+            panic!("{all:?}")
+        };
+        assert_eq!((to, (*files, *overwrite)), (before, with));
+    }
+}
+
+/// The answer of the harness comes while the person writes on.
+#[test]
+fn a_question_that_comes_up_takes_no_key_from_who_writes() {
+    let mut drawn = command(SESSION, "/rewind");
+    press(&mut drawn, Key::Enter);
+    click(&mut drawn, "pick-ses_lighthouse-files");
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    type_in(&mut drawn, "I am wri");
+    let (files, unclear) = (vec!["src/lamp.rs".into()], Vec::new());
+    hear(&mut drawn, Update::Refused { ticket, why: Refusal::Overwrites { why: "?".into(), files, unclear } });
+    type_in(&mut drawn, "ting");
+    drawn.frame(1.0);
+    type_in(&mut drawn, " on");
+    for key in [Key::Left, Key::Down, Key::Up, Key::End] {
+        press(&mut drawn, key);
+    }
+    assert_eq!(text(&drawn), "I am writing on");
+    assert!(words(&mut drawn).contains("src/lamp.rs"));
+    // What is typed still has its own list.
+    type_in(&mut drawn, " @");
+    assert!(!words(&mut drawn).contains("src/lamp.rs"));
+    press(&mut drawn, Key::Backspace);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "I am writing on");
+    // It asked about the conversation as it was before that message.
+    assert!(!words(&mut drawn).contains("src/lamp.rs"));
+    let rewinds = asked(&drawn).iter().filter(|ask| matches!(ask, Ask::Rewind { .. })).count();
+    assert_eq!(rewinds, 1);
+}
+
+#[test]
+fn a_long_path_is_shown_whole_and_a_strange_name_is_one_line() {
+    let long = format!("src/{}/lamp.rs", "a_folder_with_a_long_name".repeat(6));
+    let mut stage = window(Look::dark(), SESSION);
+    let files = vec![long.clone(), "one\nsrc/two.rs".into()];
+    crate::menu::ask(&mut stage, SESSION, crate::Kind::Overwrites { to: "msg_1".into(), files, unclear: Vec::new() });
+    let mut drawn = draw(stage, (340.0, 700.0), crate::scenes::draw);
+    drawn.frame(1.0);
+    let tree = drawn.accessibility_tree();
+    let bounds = |words: &str| {
+        let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+        let found = nodes
+            .find(|node| node.value().or(node.label()) == Some(words))
+            .unwrap_or_else(|| panic!("{words} is missing"));
+        found.bounds().unwrap()
+    };
+    let at = bounds(&long);
+    assert!(at.x1 <= 340.0 && at.y1 - at.y0 > 45.0, "it has several lines: {at:?}");
+    let at = bounds("one src/two.rs");
+    assert!(at.y1 - at.y0 < 40.0, "{at:?}");
+}
+
 #[test]
 fn a_copy_is_offered_to_somebody_who_went_elsewhere() {
     let mut drawn = command(HARBOR, "/fork");
@@ -1058,7 +1171,9 @@ fn a_draft_is_put_aside_and_comes_back_with_everything() {
     assert!(draft(&drawn).box_is_empty());
     // It is there for the next window too.
     let mut next = window(Look::dark(), SESSION);
-    next.kept = drawn.state.kept.clone();
+    (next.kept, next.part.keeping.window) =
+        (drawn.state.kept.clone(), format!("after {}", drawn.state.part.keeping.window));
+    next.part.keeping.is_open = |_| false;
     let mut next = on(next);
     press_with(&mut next, Key::Command('s'), CTRL);
     assert_eq!(draft(&next).written(), written);
@@ -1146,10 +1261,29 @@ fn drafts_with_large_files_are_not_put_aside() {
 
 /// Another window, or this one after a crash, with what was kept.
 fn next_window(drawn: &Drawn) -> Drawn {
-    let mut next = window(Look::dark(), SESSION);
-    next.kept = drawn.state.kept.clone();
-    let mut next = draw(next, SIZE, crate::scenes::draw);
+    let mut next = opens(window(Look::dark(), SESSION), drawn);
+    next.part.keeping.is_open = |_| false;
+    let mut next = draw(starts(next), SIZE, crate::scenes::draw);
     poll(&mut next);
+    next
+}
+
+fn opens(mut next: Window, before: &Drawn) -> Window {
+    next.kept = before.state.kept.clone();
+    next.part.keeping.window = format!("after {}", before.state.part.keeping.window);
+    next
+}
+
+/// The app takes the drafts in before it opens a conversation.
+fn starts(mut next: Window) -> Window {
+    let here = next.part.remove(SESSION).unwrap();
+    let place = std::mem::replace(&mut next.place, Place::Home);
+    crate::restore(&mut next);
+    next.place = place;
+    if next.part.draft(SESSION).is_none() {
+        next.part.insert(here);
+    }
+    next.part.draft_mut(SESSION).unwrap().edit.focused = true;
     next
 }
 
@@ -1255,7 +1389,7 @@ fn one_draft_that_can_not_be_read_does_not_take_the_others_along() {
     kept["drafts"][name] = known.to_string().into();
 
     let mut next = next_window(&drawn);
-    assert!(matches!(last(&next), Done::Said(why) if why.contains("A draft of an earlier window can't be read")));
+    assert!(matches!(last(&next), Done::Said(why) if why.contains("A draft of another window can't be read")));
     assert_eq!(text(&next), "Hello");
     click(&mut next, "text-box-ses_lighthouse/prompt");
     type_in(&mut next, "!");
@@ -1266,12 +1400,246 @@ fn one_draft_that_can_not_be_read_does_not_take_the_others_along() {
     assert!(text(&after).contains('!'), "what is written after that is kept");
     let mine = kept_drafts(&after).values().find(|draft| draft.as_str().unwrap().contains("Hello")).unwrap().clone();
     assert!(mine.as_str().unwrap().contains(r#""mood":"calm""#));
-    // The one that was put aside is there, and the strange one is counted.
+    // It is said once.
     let mut after = after;
+    let said = |drawn: &Drawn| drawn.state.done.iter().filter(|done| matches!(done, Done::Said(_))).count();
+    let before = said(&after);
+    drawn_again(&mut after);
+    assert_eq!((before, said(&after)), (1, 1));
+    // Both that can't be read are in the list, beside the one that was put aside.
     change(&mut after, |draft| _ = draft.take());
     press_with(&mut after, Key::Command('s'), CTRL);
     let shown = words(&mut after);
-    assert!(shown.contains("Hello") && shown.contains("1 can't be read"), "{shown}");
+    assert!(shown.contains("Hello") && shown.matches("Can't be read").count() == 2, "{shown}");
+}
+
+/// The person comes back to the window.
+fn drawn_again(drawn: &mut Drawn) {
+    drawn.update(|s, _| _ = crate::restore(s));
+    drawn.frame(FRAME);
+}
+
+/// Nobody has to look into a file to get at what is in there, or to be rid of it.
+#[test]
+fn a_draft_that_can_not_be_read_shows_its_words_and_can_be_thrown_away() {
+    let strange = r#"{"window":"old","written":{"text":"About the lamp","chips":[[0,2,{"smell":"x"}]]},
+        "unsent":[{"written":{"text":"And the boats"}}]}"#;
+    let mut stage = window(Look::dark(), SESSION);
+    let kept =
+        serde_json::json!({ "drafts": { "a": strange, "b": "{\"text\":\"cut o", "c": "{}5" }, "aside": { "d": 7 } });
+    stage.kept.insert("text-box".into(), kept);
+    let mut drawn = on(stage);
+    poll(&mut drawn);
+    let open = |drawn: &mut Drawn, name: &str| {
+        press_with(drawn, Key::Command('s'), CTRL);
+        drawn.frame(1.0);
+        click(drawn, &format!("pick-ses_lighthouse-broken-{name}"));
+        drawn.frame(1.0);
+        words(drawn)
+    };
+    let shown = open(&mut drawn, "a");
+    assert!(shown.contains("About the lamp") && shown.contains("And the boats") && !shown.contains("smell"), "{shown}");
+    // The first thing that Enter does loses nothing.
+    press(&mut drawn, Key::Enter);
+    assert!(text(&drawn).contains("About the lamp\n\nAnd the boats"));
+    assert_eq!(kept_drafts(&drawn)["a"], strange);
+    change(&mut drawn, |draft| _ = draft.take());
+    assert!(open(&mut drawn, "b").contains("cut o"));
+    press(&mut drawn, Key::Escape);
+    open(&mut drawn, "a");
+    click(&mut drawn, "pick-ses_lighthouse-away");
+    let mut names: Vec<String> = kept_drafts(&drawn).keys().cloned().collect();
+    names.retain(|name| name.len() == 1);
+    assert_eq!(names, ["b", "c"]);
+    let shown = open(&mut drawn, "d");
+    assert!(!shown.contains("Write its words"), "there are none: {shown}");
+    click(&mut drawn, "pick-ses_lighthouse-away");
+    assert_eq!(drawn.state.kept["text-box"]["aside"], serde_json::json!({}));
+}
+
+/// Its last words are there without a restart, and don't touch what is being written here.
+#[test]
+fn the_drafts_of_a_window_that_closes_show_up_in_the_open_one() {
+    let mut one = on(window(Look::dark(), SESSION));
+    one.state.part.keeping.window = "one".into();
+    type_in(&mut one, "from the other window");
+    crate::save(&mut one.state);
+    let two = || {
+        let mut two = window(Look::dark(), SESSION);
+        (two.kept, two.part.keeping.window) = (one.state.kept.clone(), "two".into());
+        two.part.keeping.is_open = |_| true;
+        let mut two = on(two);
+        poll(&mut two);
+        type_in(&mut two, "mine");
+        wait(&mut two, 5.0);
+        // It closes now.
+        two.state.part.keeping.is_open = |_| false;
+        two
+    };
+    // By itself after a while.
+    let mut waits = two();
+    wait(&mut waits, 4.0);
+    assert!(beside(&waits).is_empty());
+    wait(&mut waits, 1.5);
+    assert_eq!((text(&waits).as_str(), beside(&waits)), ("mine", vec!["from the other window".to_owned()]));
+    assert_eq!(kept_drafts(&waits).len(), 1);
+    // Or as soon as the person comes to it.
+    let mut comes = two();
+    drawn_again(&mut comes);
+    assert_eq!((text(&comes).as_str(), beside(&comes)), ("mine", vec!["from the other window".to_owned()]));
+}
+
+/// What the agent may do changes only when the person changes it.
+#[test]
+fn a_draft_from_another_window_never_gives_the_agent_more_rights() {
+    let other = |mode| {
+        let mut other = on(window(Look::dark(), SESSION));
+        type_in(&mut other, "theirs");
+        change(&mut other, |draft| {
+            draft.pick = Picked { agent: Some("plan".into()), model: Some(model("garden", "wide")), permissions: mode };
+        });
+        crate::save(&mut other.state);
+        other
+    };
+    let here = |other: &Drawn, written: &str| {
+        let mut here = opens(window(Look::dark(), SESSION), other);
+        here.part.keeping.is_open = |_| true;
+        let mut here = on(here);
+        poll(&mut here);
+        type_in(&mut here, written);
+        // The other one closes, and the person comes to this one.
+        here.state.part.keeping.is_open = |_| false;
+        drawn_again(&mut here);
+        here
+    };
+    let full = other(Some(PermissionMode::FullAccess));
+    for written in ["mine", ""] {
+        let mut here = here(&full, written);
+        let shown = words(&mut here);
+        assert!(shown.contains("asks first") && !shown.contains("full access"), "{shown}");
+        if written.is_empty() {
+            assert_eq!(text(&here), "theirs");
+        }
+        press(&mut here, Key::Enter);
+        assert_eq!(sent(&here).0.permissions, None);
+        if !written.is_empty() {
+            settle(&mut here);
+            click(&mut here, "again-ses_lighthouse-0");
+            let prompt = sent(&here).0;
+            assert_eq!((&*prompt.text, prompt.permissions, prompt.agent), ("theirs", None, None));
+        }
+    }
+    // Other picks stay with the words, and show before they go out.
+    let plan = other(Some(PermissionMode::AskFirst));
+    let mut here = here(&plan, "mine");
+    let shown = words(&mut here);
+    assert!(shown.contains("Goes out with") && shown.contains("Wide"), "{shown}");
+    assert_eq!(draft(&here).pick, Picked::default());
+    settle(&mut here);
+    click(&mut here, "again-ses_lighthouse-0");
+    let prompt = sent(&here).0;
+    assert_eq!((prompt.agent.as_deref(), prompt.model), (Some("plan"), Some(model("garden", "wide"))));
+    click(&mut here, "send-ses_lighthouse");
+    let prompt = sent(&here).0;
+    assert_eq!((&*prompt.text, prompt.agent, prompt.permissions), ("mine", None, None));
+}
+
+/// The person lowered what the agent may do after the message was listed.
+#[test]
+fn send_again_never_gives_the_agent_more_rights_either() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    let may = |drawn: &mut Drawn, mode| {
+        let known = drawn.state.store.session(SESSION).unwrap().clone();
+        hear(drawn, Update::Session(Box::new(Session { permissions: Some(mode), ..known })));
+    };
+    may(&mut drawn, PermissionMode::FullAccess);
+    type_in(&mut drawn, "mine");
+    let draft = format!(
+        r#"{{"session":"{SESSION}","window":"old","written":{{"text":"theirs"}},"pick":{{"permissions":"accept_edits"}}}}"#
+    );
+    drawn.state.kept.insert("text-box".into(), serde_json::json!({ "drafts": { "a": draft } }));
+    drawn_again(&mut drawn);
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Goes out with"));
+    may(&mut drawn, PermissionMode::AskFirst);
+    assert!(!words(&mut drawn).contains("Goes out with"));
+    click(&mut drawn, "again-ses_lighthouse-0");
+    let prompt = sent(&drawn).0;
+    assert_eq!((&*prompt.text, prompt.permissions), ("theirs", None));
+}
+
+/// It opened and wrote something after this one had looked, so this one doesn't know of it.
+#[test]
+fn the_drafts_of_a_window_that_opened_later_show_up_too() {
+    let mut first = on(window(Look::dark(), SESSION));
+    first.state.part.keeping.is_open = |_| false;
+    poll(&mut first);
+    let mut later = on(window(Look::dark(), SESSION));
+    later.state.part.keeping.window = "later".into();
+    type_in(&mut later, "from the later one");
+    crate::save(&mut later.state);
+    first.state.kept = later.state.kept.clone();
+    wait(&mut first, 9.0);
+    assert_eq!(text(&first), "");
+    wait(&mut first, 1.5);
+    assert_eq!(text(&first), "from the later one");
+}
+
+/// From the moment it takes a draft over, another window sees that. A crash right after that loses nothing.
+#[test]
+fn a_draft_that_is_taken_over_is_never_nowhere() {
+    let mut one = on(window(Look::dark(), SESSION));
+    type_in(&mut one, "half a thought");
+    crate::save(&mut one.state);
+    let mut two = window(Look::dark(), SESSION);
+    (two.kept, two.part.keeping.window) = (one.state.kept.clone(), "two".into());
+    two.part.keeping.is_open = |_| false;
+    crate::poll(&mut two, &mut Tx::default());
+    let written = &two.part.keeping.written;
+    assert!(written.len() > 1, "taken over, and then kept with its own");
+    for written in written {
+        let drafts: Vec<&str> =
+            written["drafts"].as_object().unwrap().values().map(|draft| draft.as_str().unwrap()).collect();
+        let [draft] = drafts[..] else { panic!("{drafts:?}") };
+        assert!(draft.contains(r#""window":"two""#) && draft.contains("half a thought"), "{draft}");
+    }
+}
+
+#[test]
+fn what_can_not_be_kept_is_not_tried_with_every_word() {
+    let mut stage = window(Look::dark(), SESSION);
+    stage.kept.insert("text-box".into(), serde_json::json!({ "aside": "?" }));
+    let mut drawn = on(stage);
+    for _ in 0..30 {
+        type_in(&mut drawn, "a");
+        // A pause that is long enough to keep what was written.
+        for _ in 0..3 {
+            wait(&mut drawn, 0.5);
+        }
+    }
+    // It also looks for drafts of other windows every ten seconds.
+    let tries = drawn.state.part.keeping.written.len();
+    assert!((5..=12).contains(&tries), "{tries} times in 45 seconds");
+}
+
+/// The disk can be full for a while.
+#[test]
+fn what_could_not_be_kept_is_kept_later_and_said_once() {
+    let mut stage = window(Look::dark(), SESSION);
+    stage.kept.insert("text-box".into(), "?".into());
+    let mut drawn = on(stage);
+    poll(&mut drawn);
+    type_in(&mut drawn, "Hello");
+    for _ in 0..40 {
+        wait(&mut drawn, 0.5);
+    }
+    let said = drawn.state.done.iter().filter(|done| matches!(done, Done::Said(why) if why.contains("isn't kept")));
+    assert_eq!((said.count(), &drawn.state.kept["text-box"]), (1, &serde_json::json!("?")));
+    drawn.state.kept.clear();
+    for _ in 0..30 {
+        wait(&mut drawn, 0.5);
+    }
+    assert_eq!(text(&next_window(&drawn)), "Hello");
 }
 
 /// Chips that don't fit their text brought the window down at every start.
@@ -1313,7 +1681,9 @@ fn a_draft_knows_that_its_conversation_has_begun() {
     type_in(&mut drawn, "Hello");
     crate::save(&mut drawn.state);
     let mut next = window(Look::dark(), SESSION);
-    next.kept = drawn.state.kept.clone();
+    (next.kept, next.part.keeping.window) =
+        (drawn.state.kept.clone(), format!("after {}", drawn.state.part.keeping.window));
+    next.part.keeping.is_open = |_| false;
     next.store = Default::default();
     next.settings = Settings { model: Some(model("harbor", "small")), ..Settings::default() };
     let mut next = draw(next, SIZE, crate::scenes::draw);

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use opencode::Opencode;
 use tracker::Connection;
+use types::Agents;
 use types::tracker::Tracker;
 
 use crate::kept::{self, Kept};
@@ -43,10 +44,11 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
 
 /// The conversation that's ready in the folder the window was started in.
 pub enum Conversation {
-    /// It exists on the server.
+    /// It exists on the server, whatever the list says that comes later.
     Open(String),
-    /// It gets created with its first message, so closing the window without writing leaves nothing behind.
-    New,
+    /// It gets created with its first message, so closing the window without writing leaves nothing behind. This is the id
+    /// that it will have.
+    New(String),
 }
 
 pub struct Launch {
@@ -74,7 +76,7 @@ pub fn launch(options: &Options) -> Result<Launch, String> {
         let directory = opencode::directory(&server, options.directory.as_deref())?;
         let mut agents = Opencode::new(server);
         let latest = if options.new { None } else { agents.latest_session(&directory)? };
-        let conversation = latest.map_or(Conversation::New, Conversation::Open);
+        let conversation = latest.map_or_else(|| Conversation::New(agents.session_id()), Conversation::Open);
         Ok(Found { agents, tracker, directory, conversation })
     })
 }
@@ -102,7 +104,7 @@ mod tests {
                 agents: opencode::testing::opencode().0,
                 tracker: Box::new(tracker::Nowhere::default()),
                 directory: "/work".into(),
-                conversation: Conversation::New,
+                conversation: Conversation::New("ses_new".into()),
             })
         });
         assert_eq!(launch.unwrap().kept.part("text-box"), Some(&"its last words".into()));

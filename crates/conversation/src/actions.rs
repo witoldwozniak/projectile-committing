@@ -11,10 +11,10 @@ use types::agents::When;
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
-use types::{Command, Message, Prompt, Ticket, Time};
+use types::{Command, Message, Prompt, Store, Ticket, Time};
 
 use crate::page::{Marks, Page, count, place, said};
-use crate::state::{Kind, Menu, Saving, Sending, Toggle, Writing, source, thread_fold};
+use crate::state::{Kind, Menu, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
 /// The emoji of the first button.
@@ -202,11 +202,21 @@ fn goes_first<H: ConversationHost>(s: &H, on: &On) -> Option<(String, Option<Str
 
 fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
     let Some((to, words)) = goes_first(s, on) else { return };
-    let session = on.0.session.clone();
-    let ticket = s.send(Command::Rewind { session: session.clone(), to, files, overwrite: false });
-    if let Some(words) = words {
-        s.conversation_mut().wait_for_rewind(ticket, session, words);
+    go(s, Step { session: on.0.session.clone(), way: Way::Back { to, files, words }, overwrite: false });
+}
+
+/// Takes a step back or forth. When it would overwrite files, the harness does nothing, and the person is asked.
+pub(crate) fn go<H: ConversationHost>(s: &mut H, step: Step) {
+    if s.conversation().steps_in(&step.session) {
+        return;
     }
+    let (session, overwrite) = (step.session.clone(), step.overwrite);
+    s.conversation_mut().room_mut(&session).asks = None;
+    let ticket = s.send(match &step.way {
+        Way::Back { to, files, .. } => Command::Rewind { session, to: to.clone(), files: *files, overwrite },
+        Way::Forth => Command::UndoRewind { session, overwrite },
+    });
+    s.conversation_mut().wait_for_step(ticket, step);
 }
 
 /// What is written in a field that gets the keyboard as soon as it is drawn.
@@ -251,14 +261,22 @@ fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule
     let state = s.conversation_mut();
     if let Some(writing) = state.room_mut(session).wordings.get_mut(id) {
         writing.saving = true;
-        state.wait_for_save(ticket, Saving::Wording { session: session.to_owned(), rule: id.to_owned() });
     }
+    state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned() });
 }
 
-/// Makes the suggestion a rule, for this project or for `all`.
+/// The project that the rule `id` can be for, with its name: the one that it names, or else the one of `session`.
+pub(crate) fn project_of<'a>(store: &'a Store, session: &str, id: &str) -> Option<(&'a str, &'a str)> {
+    let rule = store.records.get(id).map(|record| &record.content);
+    let named = if let Some(Content::Rule(rule)) = rule { rule.project.as_deref() } else { None };
+    let named = named.and_then(|project| store.records.get(project));
+    let record = named.or_else(|| store.records.project_at(store.home(session)?))?;
+    if let Content::Project(project) = &record.content { Some((&record.id, &project.name)) } else { None }
+}
+
+/// Makes the suggestion a rule, for its project or for `all`.
 pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, all: bool) {
-    let home = s.store().home(session);
-    let project = home.and_then(|home| s.store().records.project_at(home)).map(|record| record.id.clone());
+    let project = project_of(s.store(), session, id).map(|(project, _)| project.to_owned());
     if project.is_none() && !all {
         return s.say("The tracker doesn't know this project yet, so the rule can't be kept for it alone.".into());
     }
@@ -583,7 +601,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
 
 /// Brings back what is hidden after going back to a message.
 pub(crate) fn undo_rewind<H: ConversationHost>(s: &mut H, session: &str) {
-    s.send(Command::UndoRewind { session: session.to_owned(), overwrite: false });
+    go(s, Step { session: session.to_owned(), way: Way::Forth, overwrite: false });
 }
 
 /// Puts the words of a deleted message back.
