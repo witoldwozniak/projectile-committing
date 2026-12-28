@@ -78,7 +78,13 @@ fn an_approval_and_a_question_are_answered() {
     live.until("the approval", |live| !live.store.requests().is_empty());
     let approval = live.store.requests()[0].clone();
     assert_eq!(approval.session.as_ref(), Some(&session));
-    assert!(matches!(&approval.ask, Ask::Approval(asked) if asked.action == "shell"));
+    assert!(matches!(&approval.ask, Ask::Approval(asked) if asked.action == "shell" && !asked.always.is_empty()));
+    // A window that opens later reads the same.
+    live.new_window();
+    live.until("the approval again", |live| !live.store.requests().is_empty());
+    assert_eq!(live.store.requests()[0], approval);
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
     live.send(Command::Answer { request: approval.id, answer: Answer::Once });
 
     let asked = |live: &Live| live.store.requests().iter().any(|request| matches!(request.ask, Ask::Questions(_)));

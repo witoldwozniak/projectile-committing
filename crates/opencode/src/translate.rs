@@ -131,7 +131,8 @@ pub fn project(project: &theirs::Project) -> Option<Project> {
     })
 }
 
-pub fn request(pending: &Pending) -> Request {
+/// `always` is what an approval would allow from then on.
+pub fn request(pending: &Pending, always: &[String]) -> Request {
     let session = Some(pending.session()).filter(|session| *session != GLOBAL).map(str::to_owned);
     let ask = match pending {
         Pending::Permission { action, resources, message, input, can_save, .. } => Ask::Approval(Approval {
@@ -140,6 +141,7 @@ pub fn request(pending: &Pending) -> Request {
             message: message.clone(),
             input: input.as_deref().map_or_else(Vec::new, inputs),
             can_always: *can_save,
+            always: always.to_vec(),
         }),
         Pending::Form { title, fields, .. } => {
             Ask::Questions(Questions { title: title.clone(), questions: fields.iter().map(question).collect() })
@@ -460,7 +462,7 @@ mod tests {
     #[test]
     fn requests_keep_who_asks_and_what() {
         let approval = json!({"id": "a", "sessionID": "s", "action": "shell", "resources": ["ls"], "save": ["ls *"]});
-        let approval = request(&parse_permission(&approval).unwrap());
+        let approval = request(&parse_permission(&approval).unwrap(), &["ls *".into()]);
         assert_eq!(approval.session.as_deref(), Some("s"));
         assert!(
             matches!(&approval.ask, Ask::Approval(approval) if approval.can_always && approval.resources == ["ls"])
@@ -469,7 +471,7 @@ mod tests {
             "options": [{"value": "top", "label": "Top", "description": ""}], "minItems": 1});
         let place = json!({"directory": "/work"});
         let form = json!({"id": "f", "sessionID": GLOBAL, "fields": [field], "location": place});
-        let form = request(&parse_form(&form).unwrap());
+        let form = request(&parse_form(&form).unwrap(), &[]);
         assert_eq!((form.session, form.directory.as_deref()), (None, Some("/work")));
         let Ask::Questions(questions) = form.ask else { panic!("no question") };
         assert_eq!((questions.questions[0].kind, questions.questions[0].fewest), (QuestionKind::Many, Some(1)));

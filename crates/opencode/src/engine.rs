@@ -134,6 +134,9 @@ pub struct Opencode {
     /// The files that are watched, by folder and path, and since when.
     watched: HashMap<(String, String), Instant>,
     halts: Halts,
+    /// What each approval would allow from then on, and the sessions that were asked about theirs.
+    always: HashMap<String, Vec<String>>,
+    always_asked: HashSet<String>,
     /// The terminals of each session, as they were last told.
     terminals: HashMap<String, Vec<String>>,
     /// Sessions, each with its directory, whose requests couldn't be read.
@@ -246,6 +249,8 @@ impl Opencode {
             contexts: Flights::default(),
             watched: HashMap::new(),
             halts: Halts::default(),
+            always: HashMap::new(),
+            always_asked: HashSet::new(),
             terminals: HashMap::new(),
             unread: HashSet::new(),
             asking: HashSet::new(),
@@ -515,7 +520,7 @@ impl Opencode {
     fn answer(&mut self, ticket: Ticket, id: &str, answer: Answer) {
         let gone = "This request was answered already, or an answer is on its way.";
         let Some(request) = self.requests.get(id) else { return self.refuse(ticket, Refusal::Failed(gone.into())) };
-        let fits = match translate::request(request).ask {
+        let fits = match translate::request(request, &[]).ask {
             Ask::Approval(_) => translate::decision(&answer).is_some(),
             Ask::Questions(_) => translate::decision(&answer).is_none(),
         };
@@ -899,6 +904,15 @@ impl Opencode {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
                 self.news.push(Update::Problem(why));
             }
+            Heard::Always { session, mut patterns } => {
+                self.always_asked.remove(&session);
+                let of_it = self.requests.iter().filter(|r| r.session() == session && self.lacks_always(r));
+                for id in of_it.map(|request| request.id().to_owned()).collect::<Vec<_>>() {
+                    // One that couldn't be read would be asked about for ever if nothing stood here.
+                    let known = patterns.remove(&id).unwrap_or_default();
+                    self.always.insert(id, known);
+                }
+            }
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, failed, asked_for } => self.went_on(&session, failed, asked_for),
@@ -1064,7 +1078,11 @@ impl Opencode {
             events.push((ty.to_owned(), data.clone()));
         }
         match ty {
-            "permission.asked" => self.asked(parse_permission(data)),
+            "permission.asked" => {
+                let id = data["id"].as_str().unwrap_or_default().to_owned();
+                self.always.insert(id, calls::always(data));
+                self.asked(parse_permission(data));
+            }
             "form.created" => self.asked(parse_form(data)),
             "permission.replied" => self.answered(data["requestID"].as_str().unwrap_or_default()),
             "form.replied" | "form.cancelled" => self.answered(data["id"].as_str().unwrap_or_default()),
@@ -1233,11 +1251,16 @@ impl Opencode {
         self.news.extend(changed.into_iter().map(|session| Update::Works { works: works.contains(&session), session }));
         self.told.works = works;
 
-        let requests: Vec<String> = self.requests.iter().map(|request| request.id().to_owned()).collect();
+        self.ask_what_always_allows();
+        let known = self.requests.iter().filter(|request| !self.lacks_always(request));
+        let requests: Vec<String> = known.map(|request| request.id().to_owned()).collect();
         let answered = self.told.requests.iter().filter(|id| !requests.contains(id)).cloned();
         self.news.extend(answered.map(Update::Answered));
-        let new = self.requests.iter().filter(|request| !self.told.requests.iter().any(|id| id == request.id()));
-        self.news.extend(new.map(|request| Update::Asked(translate::request(request))));
+        let new = self.requests.iter().filter(|request| requests.iter().any(|id| id == request.id()));
+        let new = new.filter(|request| !self.told.requests.iter().any(|id| id == request.id()));
+        let always = |request: &Pending| self.always.get(request.id()).map_or(&[][..], Vec::as_slice);
+        self.news.extend(new.map(|request| Update::Asked(translate::request(request, always(request)))));
+        self.always.retain(|id, _| self.requests.waits(id));
         self.told.requests = requests;
 
         let late = self.threads_late.iter().map(|root| (root.clone(), ThreadsNote::Late));
@@ -1268,6 +1291,21 @@ impl Opencode {
         if waits != self.told.waits {
             self.told.waits = waits;
             self.news.push(Update::Waits(waits));
+        }
+    }
+
+    /// Whether it isn't known yet what `request` would allow from then on.
+    fn lacks_always(&self, request: &Pending) -> bool {
+        matches!(request, Pending::Permission { can_save: true, .. }) && !self.always.contains_key(request.id())
+    }
+
+    fn ask_what_always_allows(&mut self) {
+        let lack = self.requests.iter().filter(|request| self.lacks_always(request));
+        let sessions: HashSet<String> = lack.map(|request| request.session().to_owned()).collect();
+        for session in sessions {
+            if self.link.is_some() && self.always_asked.insert(session.clone()) {
+                self.call(None, What::Always { session });
+            }
         }
     }
 

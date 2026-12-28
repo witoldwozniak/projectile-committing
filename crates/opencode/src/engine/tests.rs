@@ -747,3 +747,29 @@ fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
     code.hear_call(page(2));
     assert!(reply(window.hear(&mut code)).failure.is_none(), "one that was asked for later knows better");
 }
+
+#[test]
+fn an_approval_says_what_it_would_allow_from_then_on() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let approval =
+        |id: &str| json!({"id": id, "sessionID": ROOT, "action": "shell", "resources": ["ls"], "save": ["ls *"]});
+    let always = |store: &Store, id: &str| match store.request(id).map(|request| &request.ask) {
+        Some(Ask::Approval(approval)) => Some(approval.always.clone()),
+        _ => None,
+    };
+    event(&mut code, "permission.asked", approval("per_event"));
+    assert_eq!(always(window.hear(&mut code), "per_event"), Some(vec!["ls *".into()]));
+    asked.take(&code);
+
+    let listed = ["per_event", "per_listed"].map(|id| parse_permission(&approval(id)).unwrap());
+    let (session, directory, epoch) = (ROOT.to_owned(), Some(String::new()), code.requests.next_read());
+    let (permissions, forms) = (Ok(listed.to_vec()), Ok(Vec::new()));
+    code.hear(Incoming::Pending { session, directory, epoch, permissions, forms });
+    assert_eq!(always(window.hear(&mut code), "per_listed"), None, "it isn't known yet");
+    window.hear(&mut code);
+    assert_eq!(asked.take(&code), ["always ses_root"]);
+    let patterns = HashMap::from([("per_listed".to_owned(), vec!["ls *".to_owned()])]);
+    code.hear_call(Heard::Always { session: ROOT.into(), patterns });
+    assert_eq!(always(window.hear(&mut code), "per_listed"), Some(vec!["ls *".into()]));
+}

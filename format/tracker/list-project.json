@@ -1,5 +1,5 @@
 {
-  "about": "What belongs to a project: its issues, tasks, events, duels and reports. The project's own record isn't among them, and neither is a post to it.",
+  "about": "What belongs to a project: its issues, tasks, events, duels, reports and rules. The project's own record isn't among them, and neither is a post to it.",
   "request": {
     "method": "GET",
     "path": "/v1/records?project=project_1",
@@ -10,7 +10,7 @@
   "response": {
     "status": 200,
     "body": {
-      "revision": 13,
+      "revision": 14,
       "records": [
         {
           "id": "issue_1",
@@ -158,6 +158,30 @@
             "now": "A Worker checks the lamp.",
             "waits": "Which pictures the guide should have",
             "next": "The harbor"
+          }
+        },
+        {
+          "id": "rule_1",
+          "revision": 14,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468558000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468558500
+          },
+          "kind": "rule",
+          "fields": {
+            "project": "project_1",
+            "text": "Name every lamp after its room.",
+            "state": "on",
+            "from": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            }
           }
         }
       ]

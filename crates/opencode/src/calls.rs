@@ -69,6 +69,10 @@ pub(crate) enum What {
     Failure {
         session: String,
     },
+    /// What the approvals that a session waits for would allow from then on.
+    Always {
+        session: String,
+    },
     /// Whether the server went on with a session by itself after it restarted.
     Resumed {
         session: String,
@@ -203,6 +207,11 @@ pub(crate) enum Heard {
     AllDetails {
         asked: u64,
         sessions: Result<Vec<Value>, WireError>,
+    },
+    /// By the id of the approval. One that isn't named couldn't be read.
+    Always {
+        session: String,
+        patterns: HashMap<String, Vec<String>>,
     },
     Failure {
         session: String,
@@ -342,6 +351,12 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
+        What::Always { session } => {
+            let answer = server.get(&at(&session, "/permission")).await.unwrap_or_default();
+            let rows = answer["data"].as_array().into_iter().flatten();
+            let patterns = rows.filter_map(|row| Some((row["id"].as_str()?.to_owned(), always(row)))).collect();
+            vec![Heard::Always { session, patterns }]
+        }
         What::Resumed { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
             let resumed = last.is_ok_and(|last| went_on_by_itself(last["data"].as_array().map_or(&[], Vec::as_slice)));
@@ -479,6 +494,12 @@ fn context(window: &Value) -> Context {
 async fn details(server: &Server, session: String) -> Option<Heard> {
     let info = server.get(&at(&session, "")).await.ok()?;
     Some(Heard::Details { session, details: Details::of(&info["data"]) })
+}
+
+/// What an approval would allow from then on, from the server's words for it.
+pub(crate) fn always(approval: &Value) -> Vec<String> {
+    let patterns = approval["save"].as_array().into_iter().flatten();
+    patterns.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// Whether the newest thing that sent the agent to work was the server itself, after a restart. `messages` are the last

@@ -34,8 +34,10 @@ Every command is carried out. What the server can't do is refused with a reason:
 What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
-  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the
-  older pages are dropped and can be read again.
+  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are dropped
+  and can be read again.
+- **`Approval::always`** isn't in what OpenCode's client hands on. The event that asks has it, and for approvals that were
+  there already the adapter reads it, and tells of them only then. It is empty when that fails.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
   them again under their old ids. If one doesn't get back in, it comes back as `NotSent`.
