@@ -653,6 +653,20 @@ fn a_move_is_told_by_what_the_server_sends() {
 }
 
 #[test]
+fn what_the_harness_found_out_stays_after_the_answer() {
+    let mut stage = asked_move(Look::dark());
+    let id = "per_first_lamp".to_owned();
+    let answered = Update::Answered(id.clone());
+    stage.store.apply(answered.clone());
+    hear(&mut stage, &answered, &mut Tx::default());
+    assert!(stage.store.request(&id).is_none());
+    let words = words(&mut drawn(stage, LONE));
+    assert!(words.contains("The file moves: src/old.rs goes away"), "{words}");
+    assert!(words.contains("Something is at src/lamp.rs already"), "{words}");
+    assert!(words.contains("No longer waits"), "{words}");
+}
+
+#[test]
 fn what_cannot_be_read_is_told_above_the_change() {
     let mut page = asked_with(&format!("{HUNKS}rm -rf docs\n"), LONE);
     assert!(words(&mut page).contains("A part of this change can't be read here"));

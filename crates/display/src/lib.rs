@@ -566,15 +566,21 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
         }
         Update::AskedChange { request, path, patch } => {
-            let folder = s.store().request(request).and_then(|asks| match &asks.session {
+            // Read now and kept with the change: once the request is answered, the store forgets it.
+            let waits = s.store().request(request);
+            let folder = waits.and_then(|asks| match &asks.session {
                 Some(session) => s.directory(session),
                 None => asks.directory.clone(),
+            });
+            let asks = waits.and_then(|asks| match &asks.ask {
+                types::Ask::Approval(approval) => Some(approval.clone()),
+                types::Ask::Questions(_) => None,
             });
             let state = s.display_mut();
             let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
             // It names itself, and not its ticket.
             state.asked.retain(|_, asked| *asked != about);
-            state.changes.arrived_asked(request, path, patch, folder.as_deref());
+            state.changes.arrived_asked(request, path, patch, folder.as_deref(), asks.as_ref());
         }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {
