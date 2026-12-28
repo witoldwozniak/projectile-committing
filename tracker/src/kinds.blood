@@ -161,7 +161,12 @@ pub fn kinds() -> Vec<Kind> {
             name: "reminder"
             fields: [must("on", message()), must("at", .Time), must("note", .Text), must("done", .Flag)]
         },
-        Kind { name: "edit", fields: [must("on", message()), must("text", .TextOrNull)] },
+        Kind {
+            name: "edit"
+            fields: [must("on", message()), must("text", .TextOrNull)]
+            // The tracker doesn't know who wrote a message, so it can't let agents edit only their own.
+            agents: .Read
+        },
         Kind {
             name: "forward"
             fields: [must("on", message()), must("text", .Text), must("to", .Text), must("note", .Text)]
