@@ -34,7 +34,7 @@ use rune::{El, col};
 pub use browser::{Pdf, Spot, view};
 #[cfg(not(target_arch = "wasm32"))]
 pub use engine::{is_reader, read_for_the_window};
-pub use open::{File, Pdfs, draw, is};
+pub use open::{File, Pdfs, draw, is, key_of};
 #[cfg(not(target_arch = "wasm32"))]
 pub use reader::{Pdf, scenes, view};
 #[cfg(not(target_arch = "wasm32"))]
