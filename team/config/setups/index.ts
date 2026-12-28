@@ -3,17 +3,18 @@
 // what they have. The window writes the setup (setup.ts) and asks the plugin what is there over the RPC below.
 
 import { existsSync, realpathSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
-import { isKept, names, WHY } from "./guard.ts"
+import { changes, isKept, names, WHY } from "./guard.ts"
 import { judge, reaches } from "./judge.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
+import { Settings } from "./settings.ts"
 import { Shims } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { Tracker } from "./tracker.ts"
@@ -21,8 +22,13 @@ import { worktrees } from "./worktree.ts"
 
 const ID = "projectile-committing.setups"
 
+/** The version of what the window can ask and rely on. It grows when that changes. */
+const VERSION = 1
+
 /** What the server knows and no command of an agent gets. */
 const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
+/** Said when an agent is about to change what it is held to. */
+const SETTINGS = "This changes OpenCode's settings or a plugin, which say what agents may do. It is always asked for."
 /** How long what was found out about the tools counts, for what agents are told. The page always asks again. */
 const TOOLS_MS = 5 * 60_000
 /** How often the plugin looks whether the setup or the `justfile` changed. */
@@ -33,7 +39,7 @@ const SHOWN = 16_000
 const answer = { type: "object" } as const
 const RPC = {
 	id: ID,
-	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } } },
+	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
 
@@ -58,6 +64,8 @@ const plugin: Plugin.Plugin = {
 		const direnv = new Direnv()
 		const shims = new Shims()
 		const tracker = new Tracker()
+		const settings = new Settings(ctx.storage, directory)
+		await settings.remember()
 
 		/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
 		const environment = async (cwd: string, base: Env): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
@@ -106,13 +114,13 @@ const plugin: Plugin.Plugin = {
 			if (event.status === "completed" && secrets.values.length > 0) event.result = without(event.result, secrets.values)
 		})
 		/** The rules of the agent that acts, with those of the settings and without the session's. */
-		const rulesOf = async (sessionID: string, agent: string | undefined): Promise<readonly Rule[]> => {
+		const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {
 			const id = agent ?? ((await ctx.session.get({ sessionID } as Parameters<typeof ctx.session.get>[0])) as { agent?: string }).agent
 			const agents = listed(await ctx.agent.list()) as { id: string; permissions: Rule[] }[]
 			// The first one is the one that OpenCode takes when none is named.
 			const found = id === undefined ? agents[0] : agents.find((one) => one.id === id)
 			if (!Array.isArray(found?.permissions)) throw new Error(`the agent ${id ?? "of this thread"} isn't known`)
-			return found.permissions
+			return { id: found.id, rules: found.permissions }
 		}
 		await ctx.permission.hook("evaluate", async (event) => {
 			const refuse = (why: string) => {
@@ -124,8 +132,10 @@ const plugin: Plugin.Plugin = {
 			let ask: string | undefined
 			try {
 				const opaque = event.action === "shell" && typeof event.metadata?.reason === "string"
-				const rules = await rulesOf(event.sessionID, event.agent)
-				const why = denied(rules, { action: event.action, resources: event.resources, opaque })
+				await settings.remember()
+				const { id, rules } = await actor(event.sessionID, event.agent)
+				const asked = { action: event.action, resources: event.resources, opaque }
+				const why = denied(rules, asked) ?? (await settings.denied(id, rules, asked, event.action === "shell" ? (whole ?? event.resources.join("\n")) : undefined))
 				if (why) return refuse(why)
 				for (const command of event.action === "shell" ? [...event.resources, ...(whole ? [whole] : [])] : []) {
 					const inside = deniedInside(rules, command)
@@ -136,11 +146,18 @@ const plugin: Plugin.Plugin = {
 				return refuse(`What the settings and the agent's rules deny can't be read, so nothing is allowed: ${problem instanceof Error ? problem.message : problem}`)
 			}
 			if (event.action === "edit" || event.action === "external_directory" || event.action === "read") {
-				if (event.resources.some((path) => isKept(path.replace(/^local:/, ""), directory))) refuse(WHY)
+				const paths = event.resources.map((path) => path.replace(/^local:/, ""))
+				if (paths.some((path) => isKept(path, directory))) return refuse(WHY)
+				if (event.action === "edit" && paths.some((path) => settings.isOne(resolve(directory, path)))) {
+					event.effect = "ask"
+					event.message = SETTINGS
+				}
 				return
 			}
 			if (event.action !== "shell") return
-			if ([...event.resources, ...(whole ? [whole] : [])].some((command) => names(command, directory))) return refuse(WHY)
+			const commands = [...event.resources, ...(whole ? [whole] : [])]
+			if (commands.some((command) => names(command, directory))) return refuse(WHY)
+			if (commands.some((command) => changes(command, directory, (path, whole) => settings.isOne(path, whole)))) ask = SETTINGS
 			try {
 				const reason = event.metadata?.reason
 				const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
@@ -328,6 +345,7 @@ const plugin: Plugin.Plugin = {
 		// What the page shows
 
 		await ctx.rpc.register(RPC, {
+			version: async () => ({ version: VERSION }) as any,
 			look: async (_, { error }) => {
 				try {
 					await switching()
@@ -369,6 +387,7 @@ const plugin: Plugin.Plugin = {
 		let last = stamp()
 		let working = false
 		const timer = setInterval(async () => {
+			await settings.remember().catch((problem) => console.error("setups: what the settings deny isn't remembered:", problem))
 			const now = stamp()
 			if (now === last || working) return
 			last = now

@@ -28,26 +28,48 @@ export function isKept(path: string, folder: string, whole = false): boolean {
 }
 
 /** Whether a command names one of them. */
-export function names(command: string, folder: string): boolean {
+export const names = (command: string, folder: string) => touches(command, folder, (word, at, whole) => SURROUNDINGS.test(word) || (!word.includes("\0") && isKept(word, at, whole)))
+
+const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|eval|su|watch|busybox)$/
+
+/** Programs, and commands of Git, that leave alone what they name. */
+const LEAVES = /^(ls|ll|cat|head|tail|wc|grep|egrep|fgrep|rg|stat|file|diff|cmp|test|\[|\[\[|echo|printf|which|git (add|blame|commit|diff|grep|log|ls-files|show|status))( |$)/
+
+/** Whether a command may change a file that `isOne` says yes to. */
+export const changes = (command: string, folder: string, isOne: (path: string, whole: boolean) => boolean) =>
+	touches(command, folder, (word, at, whole) => !word.includes("\0") && isOne(resolve(at, tilde(word)), whole), true)
+
+function touches(command: string, folder: string, hit: (word: string, at: string, whole: boolean) => boolean, changing = false): boolean {
 	let at = folder
-	return read(command).commands.some(({ words, targets }) => {
+	return read(command).commands.some(({ words, targets, input }) => {
 		const [head, ...rest] = words
-		const all = [...rest, ...targets].flatMap(({ text }) => {
+		// What another shell is given to run: `sh -c '…'`, `bash <<< '…'`.
+		if (words.some(({ text }) => SHELL.test(basename(text)))) {
+			const inside = [...rest.map(({ text }) => text).filter((text) => /\s/.test(text)), ...input]
+			if (inside.some((text) => text !== command && touches(text, at, hit, changing))) return true
+		}
+		const leaves = changing && LEAVES.test(words.map(({ text }) => text).join(" "))
+		const all = [...(leaves ? [] : rest), ...targets].flatMap(({ text }) => {
 			const word = text.replaceAll("\0/.config/", "~/.config/").replaceAll("\0/.local/", "~/.local/")
 			// Also behind an option or a name: `--output=…`, `of=…`.
 			return word.includes("=") ? [word, word.slice(word.indexOf("=") + 1)] : [word]
 		})
-		if (head?.text === "cd" && rest[0]?.fixed) at = resolve(at, tilde(rest[0].text))
+		if (head?.text === "cd" && rest[0]?.fixed) {
+			at = resolve(at, tilde(rest[0].text))
+			return !changing && hit(".", at, false)
+		}
 		// Taking away or moving a folder takes what is in it.
 		const whole = head !== undefined && /^(rm|mv|rsync|chmod|chown)$/.test(basename(head.text))
-		return all.some((word) => word !== "" && (SURROUNDINGS.test(word) || (!word.includes("\0") && isKept(word, at, whole)))) || isKept(".", at)
+		if (all.some((word) => word !== "" && hit(word, at, whole))) return true
+		// In the folder itself, every command that isn't known to leave things alone may change them.
+		return !leaves && words.length > 0 && hit(".", at, false)
 	})
 }
 
 const tilde = (path: string) => (path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path)
 
 /** The path without links, as far as it exists. */
-function real(path: string): string {
+export function real(path: string): string {
 	try {
 		return realpathSync(path)
 	} catch {

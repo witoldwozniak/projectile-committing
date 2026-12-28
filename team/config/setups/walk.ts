@@ -12,6 +12,8 @@ export type Step =
 			speaks: boolean
 			/** It is known to run another command that stands among its words, such as `env`. */
 			launches: boolean
+			/** It writes to a file, or sets variables in front. */
+			writes: boolean
 			/** It puts more words behind the last one. */
 			more: boolean
 	  }
@@ -48,10 +50,10 @@ export function walk(source: string, itself: (program: string) => boolean, whole
 	return steps
 }
 
-function within({ words, input }: Simple, itself: (program: string) => boolean, whole: string, depth: number): Step[] {
+function within({ words, input, redirects, assigns }: Simple, itself: (program: string) => boolean, whole: string, depth: number): Step[] {
 	const [head, ...rest] = words
 	if (!head) return []
-	const step = { kind: "command" as const, words, speaks: false, launches: false, more: false }
+	const step = { kind: "command" as const, words, speaks: false, launches: false, more: false, writes: redirects || assigns }
 	if (!head.fixed) return [{ kind: "unclear" }, step]
 	const name = basename(head.text).toLowerCase()
 	const asks = name === "command" && rest[0]?.fixed === true && /^-p?[vV]/.test(rest[0].text)

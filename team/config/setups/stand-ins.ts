@@ -61,28 +61,28 @@ export class Server {
 			chmodSync(join(home, "bin", name), 0o755)
 		}
 		if (agents) cpSync(agents, join(home, "config/agents"), { recursive: true })
-		writeFileSync(
-			join(home, "config/opencode.json"),
-			JSON.stringify({
-				update: "disable",
-				share: "disabled",
-				model: "standin/standin",
-				providers: {
-					standin: {
-						name: "Stand-in",
-						package: "@opencode/ai/providers/openai-compatible",
-						settings: { baseURL: server.#model.url, apiKey: "none" },
-						models: { standin: { name: "Stand-in" } },
-					},
-				},
-				mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } },
-				...(plugin && { plugins: [{ package: import.meta.dir }] }),
-				...settings,
-			}),
-		)
+		// Like in the team's own folder: beside opencode.json, and not named in it.
+		if (plugin) {
+			mkdirSync(join(home, "config/plugins"))
+			writeFileSync(join(home, "config/plugins/setups.ts"), `export { default } from ${JSON.stringify(join(import.meta.dir, "index.ts"))}\n`)
+		}
+		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }))
 		await server.#serve(plugin)
 		return server
+	}
+
+	/** Replaces opencode.json, with `text` when it is no JSON. */
+	settings(settings: object | string) {
+		writeFileSync(join(this.home, "config/opencode.json"), typeof settings === "string" ? settings : JSON.stringify(settings))
+	}
+
+	/** Ends the server as a crash does, does something while it is gone, and starts it again. */
+	async restart(meanwhile: () => void = () => {}) {
+		this.#process?.kill("SIGKILL")
+		await this.#process?.exited
+		meanwhile()
+		await this.#serve(true)
 	}
 
 	async #serve(ours: boolean) {
@@ -100,6 +100,20 @@ export class Server {
 				OPENCODE_DISABLE_FREE_MODELS: "1",
 				OPENCODE_SERVER_PASSWORD: "test",
 				[TOKEN]: PASS_TOKEN,
+				// Not in opencode.json, so that the model is there when a test breaks that file.
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({
+					update: "disable",
+					share: "disabled",
+					model: "standin/standin",
+					providers: {
+						standin: {
+							name: "Stand-in",
+							package: "@opencode/ai/providers/openai-compatible",
+							settings: { baseURL: this.#model.url, apiKey: "none" },
+							models: { standin: { name: "Stand-in" } },
+						},
+					},
+				}),
 			},
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),
@@ -172,6 +186,14 @@ export class Server {
 		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words })
 		if (status !== 200) throw new Error(`The message was answered with ${status}`)
 		return words
+	}
+
+	/** Wakes a session without a message of the user, and has it run a command. */
+	async wake(session: string, command: string) {
+		const words = `Woken up, number ${++this.#said}.`
+		this.answers.push({ said: words, turns: [{ tools: [{ name: "shell", input: { command, description: "Try it" } }] }, { text: `Done with ${this.#said}.` }] })
+		await this.call("POST", `session/${session}/synthetic`, { text: words })
+		return this.outcome(session)
 	}
 
 	/** Has the agent run a command. Says how it went: what came back, or that it waits for the user, and why. */
