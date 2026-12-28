@@ -306,4 +306,44 @@ mod tests {
         let (at, field) = (top(&drawn, &place).unwrap(), field(&drawn));
         assert!(at + 30.0 < field, "{at}, and the text box is at {field}");
     }
+
+    #[test]
+    fn a_kept_message_that_goes_out_by_itself_moves_nothing() {
+        let (mut drawn, asked) = window(60, false);
+        let tell = |drawn: &mut Runtime<App>, update: Update| {
+            drawn.update(|s, tx| {
+                s.store.apply(update.clone());
+                super::super::text_box::hear(s, &update, tx);
+                hear(s, &update, tx);
+            });
+            drawn.frame(FRAME);
+        };
+        tell(&mut drawn, Update::Works { session: HERE.into(), works: true });
+        // Another model can't come into the work that goes on, so the message waits here until that is over.
+        drawn.update(|s, _| {
+            let model = types::ModelChoice { provider: "standin".into(), id: "large".into(), effort: None };
+            s.writing_mut().pick.model = Some(model);
+        });
+        run(&mut drawn, 30);
+        host::click(&mut drawn, &format!("other-{HERE}"));
+        assert!(drawn.state.writing().edit.text.is_empty(), "it is kept");
+        let list = format!("messages-{HERE}");
+        drawn.update(move |s, tx| {
+            s.problem = Some("Nobody has read this.".into());
+            tx.scroll_to_y(list, 0.0);
+        });
+        run(&mut drawn, 60);
+        let first = |drawn: &Runtime<App>| top(drawn, "message-msg_000").expect("the oldest one shows");
+        let before = first(&drawn);
+        let known = drawn.state.store.session(HERE).unwrap().clone();
+        let (outcome, idle) = (Some(types::Outcome::Succeeded), Some(crate::app::now_ms()));
+        tell(&mut drawn, Update::Session(Box::new(types::Session { outcome, idle, ..known })));
+        asked.take(&drawn.state.agents);
+        tell(&mut drawn, Update::Works { session: HERE.into(), works: false });
+        run(&mut drawn, 120);
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 1, "{went:?}");
+        assert_eq!(first(&drawn), before, "whoever reads further up stays there");
+        assert_eq!(drawn.state.problem.as_deref(), Some("Nobody has read this."));
+    }
 }
