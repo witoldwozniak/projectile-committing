@@ -25,7 +25,6 @@ rune-kit.workspace = true
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
 # OpenCode's views. Each goes when the part that replaces it is done: crates/opencode-crates.json.
-opencode-i18n.workspace = true
 opencode-kit.workspace = true
 opencode-ui.workspace = true
 session-view.workspace = true

@@ -81,9 +81,10 @@ priv fn refusal(status: u16, name: str, problem: Problem) -> http.Response {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"error\":\"$name\",\"message\":")
     std.json.push_str(mut out, problem.words())
-    if problem is .Conflict { record, .. } {
+    if problem is .Conflict { record, removed, .. } {
         out.push_str(",\"record\":")
         if record is .Some(now) { push_record(now, mut out) } else { out.push_str("null") }
+        if removed is .Some(revision) { out.push_str(",\"removed\":$revision") }
     }
     out.push_byte('}')
     json(status, out.into_str_lossy())

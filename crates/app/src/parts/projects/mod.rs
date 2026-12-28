@@ -7,7 +7,6 @@ use opencode_ui::style::HEADER_H;
 use projects::{Offered, Places, ProjectsHost};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
-use session_view::dock;
 use text_box::commands::{self, Own, What};
 use types::{State, Update, tracker};
 
@@ -72,7 +71,7 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = dock::shown(self).is_some();
+        let covered = super::approvals::waits(self);
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));

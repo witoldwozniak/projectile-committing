@@ -1,23 +1,21 @@
 {
-  "about": "Someone removed the record since. Nothing is saved, and the record comes as null.",
+  "about": "Someone removed the record since. Nothing is saved, the record comes as null, and `removed` is the number of the removal.",
   "request": {
     "method": "PUT",
-    "path": "/v1/records/issue_2",
+    "path": "/v1/records/reaction_2",
     "headers": {
       "authorization": "Bearer window-token",
       "content-type": "application/json"
     },
     "body": {
-      "revision": 2,
-      "kind": "issue",
+      "revision": 17,
+      "kind": "reaction",
       "fields": {
-        "project": "project_1",
-        "title": "Light all rooms",
-        "description": "It has no lamp yet.",
-        "size": "small",
-        "priority": "high",
-        "status": "open",
-        "position": 1.5
+        "on": {
+          "session": "ses_lighthouse",
+          "message": "msg_guide"
+        },
+        "emoji": "🎉"
       }
     }
   },
@@ -26,7 +24,8 @@
     "body": {
       "error": "conflict",
       "message": "The record was removed.",
-      "record": null
+      "record": null,
+      "removed": 18
     }
   }
 }
