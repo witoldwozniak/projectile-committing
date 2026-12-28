@@ -148,18 +148,23 @@ mod tests {
         let mut drawn = drawn(app, USUAL);
         host::click(&mut drawn, &format!("waits-{}", recordings::approval().id));
         assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
-        // The card also waits until its place on the screen stands still, which it learns from what was drawn.
-        for clock in [0.5, 0.6] {
-            drawn.state.poll(clock, &mut Tx::default());
-            drawn.invalidate();
-            drawn.frame(FRAME);
-        }
+        // The first click into a window that isn't in front only brings it there.
+        drawn.window_focus(true);
+        drawn.state.poll(0.5, &mut Tx::default());
+        drawn.invalidate();
+        drawn.frame(FRAME);
         // A touch right after the card came wasn't meant for it.
         host::click(&mut drawn, "once-per_waits");
         let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
         assert!(!asked.borrow().contains(&answer), "it was answered before it could be read");
         std::thread::sleep(std::time::Duration::from_millis(450));
         drawn.state.poll(1.0, &mut Tx::default());
+        // Away and back: what stands there has to be read again.
+        host::click(&mut drawn, "tab-home");
+        host::click(&mut drawn, "tab-chat");
+        host::click(&mut drawn, "once-per_waits");
+        assert!(!asked.borrow().contains(&answer), "a touch meant for something else answered it");
+        std::thread::sleep(std::time::Duration::from_millis(450));
         host::click(&mut drawn, "once-per_waits");
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }

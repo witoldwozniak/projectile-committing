@@ -191,6 +191,8 @@ impl App {
             changed = true;
         }
         changed |= projects::poll(self, tx) | display::poll(self, tx) | approvals::poll(self, tx);
+        let face = self.face();
+        changed |= self.approvals.shows(face);
         changed | conversation::poll(self, tx) | text_box::poll(self, tx)
     }
 
@@ -362,7 +364,16 @@ impl App {
     pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
         self.shown = None;
+        // Something else is under the finger now, so a touch on its way isn't meant for it.
+        let face = self.face();
+        self.approvals.moved(face);
         tx.blur();
+    }
+
+    /// Names what stands in the text box's place, when that is on screen.
+    fn face(&self) -> Option<String> {
+        let open = self.open.as_ref().filter(|_| self.tab == Tab::Chat && self.shown.is_none())?;
+        approvals::face(self, open, &self.directory(open))
     }
 
     /// Whether `session` takes messages from the user. A thread takes them from its coordinator only.
