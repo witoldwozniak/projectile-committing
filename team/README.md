@@ -81,7 +81,7 @@ start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
-`delivery.log` and `tracker.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+`delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start

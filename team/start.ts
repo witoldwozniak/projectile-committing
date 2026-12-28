@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
@@ -47,6 +47,8 @@ const ANSWER_MS = 10_000
 const END_MS = 8000
 /** How long the server waits for the tracker. The tests don't wait as long. */
 const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
+/** How many windows' logs are kept, that of the newest among them. */
+const WINDOW_LOGS = 5
 /** How much of a program's error output a message holds. */
 const ERRORS = 2000
 
@@ -222,6 +224,7 @@ class Team {
 	async #window(request: Request & { kind: "open" }, password: string) {
 		const says = this.#says
 		this.#says = undefined
+		const written = windowLog()
 		const child = Bun.spawn(["projectile-committing", ...(request.fresh ? ["--new"] : []), project], {
 			env: {
 				...process.env,
@@ -235,11 +238,14 @@ class Team {
 				PROJECTILE_COMMITTING_CONTROL: control,
 				PROJECTILE_COMMITTING_SAYS: says,
 			},
-			stdio: ["ignore", "inherit", "pipe"],
+			// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
+			stdio: ["ignore", written.file, written.file],
 		})
+		closeSync(written.file)
 		this.#windows.add(child)
-		const errors = await output(child.stderr)
 		const code = await child.exited
+		const errors = Bun.stripANSI(readFileSync(written.path, "utf8").slice(-ERRORS)).trim()
+		if (errors) console.error(errors)
 		// Closed by `run`, because the team ends.
 		if (!this.#windows.delete(child)) return
 		// A window that crashed doesn't end the work of the agents. Signing out ends a window too, maybe before this process.
@@ -269,6 +275,17 @@ class Team {
 			if (await working()) since = Date.now()
 		}
 	}
+}
+
+/** A file for what a window writes, such as why it crashed. Those of the last windows stay. */
+function windowLog() {
+	const folder = join(home, "logs")
+	mkdirSync(folder, { recursive: true, mode: 0o700 })
+	const before = readdirSync(folder).filter((name) => name.startsWith("window-")).sort()
+	for (const name of before.slice(0, -(WINDOW_LOGS - 1))) rmSync(join(folder, name), { force: true })
+	// The time first, so that the names are in order.
+	const path = join(folder, `window-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}.log`)
+	return { path, file: openSync(path, "wx", 0o600) }
 }
 
 function need(program: string, advice: string) {

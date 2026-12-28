@@ -2,6 +2,7 @@
 //! part draws and does is in `parts/`.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use host::{Beside, Host, Insert, Place};
@@ -42,6 +43,12 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+}
+
+/// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
+/// would end the program then, before everything is saved.
+fn last_words(words: &str) {
+    writeln!(std::io::stderr(), "{words}").ok();
 }
 
 /// Whether the tracker is there.
@@ -231,8 +238,7 @@ impl App {
         let before = self.problem.take();
         text_box::save(self);
         if let Some(problem) = std::mem::replace(&mut self.problem, before) {
-            // There is no window any more to say it in.
-            eprintln!("What you wrote and didn't send may be lost. {problem}");
+            last_words(&format!("What you wrote and didn't send may be lost. {problem}"));
         }
         let (start, tx) = (Instant::now(), &mut Tx::default());
         display::quit(self, tx);
@@ -257,12 +263,11 @@ impl App {
             && !unreadable
             && let Err(problem) = self.kept.keep(UNSAVED, left)
         {
-            // There is no window any more to say it in.
-            eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
+            last_words(&format!("What couldn't be saved in the work tracker is lost. {problem}"));
         }
         for (part, left) in display::to_keep(self) {
             if let Err(problem) = self.kept.keep(part, left) {
-                eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+                last_words(&format!("What you typed in a file and wasn't saved is lost. {problem}"));
             }
         }
     }

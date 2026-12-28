@@ -1,7 +1,7 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { testPort } from "./test-port.ts"
@@ -431,6 +431,24 @@ test("nothing is left of a team that was killed, and the next one starts", async
 	await until("the next window", () => windows().length === 2)
 	windows().forEach((pid) => process.kill(Number(pid)))
 	expect(written("problems")).toBe("")
+})
+
+test("a window can still write when its team was killed, and only the logs of the last windows stay", async () => {
+	const logs = join(home, ".local/share/projectile-committing/logs")
+	mkdirSync(logs, { recursive: true })
+	for (let day = 1; day < 8; day++) writeFileSync(join(logs, `window-2026-01-0${day}T00-00-00-000Z-abcd.log`), "")
+	program("projectile-committing", `echo $$ >> "$HOME/windows"; while [ ! -e "$HOME/close" ]; do sleep 0.05; done; echo "last words" >&2 && echo saved > "$HOME/saved"`)
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(readdirSync(logs)).toHaveLength(5)
+	expect(readdirSync(logs)).toContain("window-2026-01-07T00-00-00-000Z-abcd.log")
+	process.kill(team.pid, "SIGKILL")
+	await team.exited
+	writeFileSync(join(home, "close"), "")
+	await until("the end of the window", () => written("saved") !== "")
+	const newest = readdirSync(logs).sort().at(-1)!
+	expect(readFileSync(join(logs, newest), "utf8")).toBe("last words\n")
+	expect(statSync(join(logs, newest)).mode & 0o777).toBe(0o600)
 })
 
 test("a server that doesn't end when it is asked to is made to", async () => {
