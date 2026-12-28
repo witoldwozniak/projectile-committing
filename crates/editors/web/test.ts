@@ -42,12 +42,17 @@ export async function open(name: string, text?: string) {
   const context = await (await browser).newContext({ viewport: { width: 960, height: 700 } })
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   const problems: string[] = []
+  // Also what no test looks for: `close` says it.
+  const thrown: string[] = []
   const outside: string[] = []
   // When the page sent what, as cut out of the end of it.
   const log: string[] = []
   const view = async () => {
     const page = await context.newPage()
-    page.on("pageerror", (odd) => problems.push(String(odd)))
+    page.on("pageerror", (odd) => {
+      problems.push(String(odd))
+      thrown.push(String(odd))
+    })
     page.on("console", (said) => {
       // Chromium refuses pages the event "unload", which Excalidraw still asks for. It uses others too.
       if (said.type() === "error" && !said.text().includes("unload is not allowed")) problems.push(said.text())
@@ -88,6 +93,7 @@ export async function open(name: string, text?: string) {
       if (ended) throw new Error(ended)
       await gone
       rmSync(folder, { recursive: true })
+      if (thrown.length) throw new Error(`The page failed: ${thrown.join("; ")}`)
     },
   }
   const about = () => {

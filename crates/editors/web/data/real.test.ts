@@ -29,15 +29,19 @@ test("a new table is made, changed by both, and opens again as it was", async ()
   await it.close()
 })
 
-test("many cells typed quickly are all there", async () => {
-  const it = await open("a.csv", "a,b\n1,2\n3,4\n5,6\n")
+/** The table is drawn anew after every save. Each round is another moment for a key to fall into that. */
+test("many cells typed quickly are all there, each in its own place", async () => {
+  const rows = 30
+  const it = await open("a.csv", `a,b\n${"1,2\n".repeat(rows)}`)
   await cell(it.page, 0, 0).click()
-  for (const words of ["x", "y", "z"]) {
-    await it.page.keyboard.type(words)
+  for (let row = 0; row < rows; row++) {
+    await it.page.keyboard.type(`x${row}`)
     await it.page.keyboard.press("Enter")
+    if (row % 3 === 0) await sleep(row)
   }
-  await until(() => it.text() === "a,b\nx,2\ny,4\nz,6\n", "all three are on disk")
-  expect(it.heard).toEqual([])
+  const wanted = `a,b\n${Array.from({ length: rows }, (_, row) => `x${row},2\n`).join("")}`
+  await expect.poll(() => it.text()).toBe(wanted)
+  expect([it.heard, it.problems]).toEqual([[], []])
   await it.close()
 })
 

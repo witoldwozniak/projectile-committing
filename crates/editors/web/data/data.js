@@ -78,8 +78,15 @@ export function data(root, port) {
     // A newer one is on its way, and whoever waits wants that.
     if (mine !== turn) return loading;
     const same = answer.table === open.table && answer.columns.length === open.columns.length;
+    // What is on the screen stays, and can be typed in, until its rows are here again. The first say how wide the columns
+    // are.
+    const next = new Map();
+    const shown = same ? [...screen(), Math.floor((picked?.row ?? 0) / BLOCK)] : [];
+    const wanted = new Set([0, ...shown.filter((block) => block > 0 && block * BLOCK < answer.count)]);
+    await Promise.all([...wanted].map((block) => rowsAt(block, next, answer)));
+    if (mine !== turn) return loading;
     open = answer;
-    blocks = new Map();
+    blocks = next;
     if (!same) widths = [];
     const tables = button("table");
     tables.hidden = open.tables.length < 2;
@@ -87,13 +94,12 @@ export function data(root, port) {
     if (picked && (!same || picked.row >= open.count)) picked = undefined;
     for (const what of ["row", "column"]) button(what).hidden = !open.changes;
     button("remove").hidden = !open.changes;
-    // The first rows say how wide the columns are.
-    await rowsAt(0);
-    if (mine !== turn) return loading;
     measure();
     place();
     fillControls();
     if (!find(".chart").hidden) chart();
+    // The file changed once more between the two questions.
+    if ([...blocks.values()].some(({ stamp }) => stamp && stamp !== open.stamp)) return load();
   }
 
   function measure() {
@@ -111,18 +117,18 @@ export function data(root, port) {
   const layout = () => `${number()}px ${widths.map((width) => `${width}px`).join(" ")}`;
 
   /** The rows of a block, once they are here. Those that weren't looked at for long are forgotten. */
-  function rowsAt(block) {
-    const known = blocks.get(block);
+  function rowsAt(block, from = blocks, about = open) {
+    const known = from.get(block);
     if (known) {
-      blocks.delete(block);
-      blocks.set(block, known);
+      from.delete(block);
+      from.set(block, known);
       return known.wait;
     }
     const entry = {};
-    const from = blocks;
-    entry.wait = port.ask({ ask: "rows", table: open.table, first: block * BLOCK, count: BLOCK }).then(
+    entry.wait = port.ask({ ask: "rows", table: about.table, first: block * BLOCK, count: BLOCK }).then(
       (answer) => {
         entry.rows = answer.rows;
+        entry.stamp = answer.stamp;
         if (from === blocks) paint();
         // The file has changed since it was opened, and nobody said so yet.
         if (from === blocks && answer.stamp !== open.stamp) load();
@@ -132,8 +138,8 @@ export function data(root, port) {
         port.say(problem.message);
       },
     );
-    blocks.set(block, entry);
-    if (blocks.size > BLOCKS) blocks.delete(blocks.keys().next().value);
+    from.set(block, entry);
+    if (from.size > BLOCKS) from.delete(from.keys().next().value);
     return entry.wait;
   }
 
@@ -148,7 +154,11 @@ export function data(root, port) {
     return share * (open.count - visible() / ROW);
   }
 
+  /** Whether the table has to be drawn anew once the open field is done. */
+  let late = false;
   function place() {
+    late = Boolean(field);
+    if (late) return;
     const all = widths.reduce((sum, width) => sum + width, number());
     tall.style.height = `${height()}px`;
     tall.style.width = names.style.width = `${all}px`;
@@ -168,14 +178,25 @@ export function data(root, port) {
     paint();
   }
 
+  /** The numbers of the rows on the screen, and some around them. */
+  function range() {
+    const start = first();
+    return [Math.max(0, Math.floor(start) - 5), Math.min(open.count, Math.ceil(start + visible() / ROW) + 5)];
+  }
+  function screen() {
+    const [from, to] = range();
+    const all = [];
+    for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++) all.push(block);
+    return all;
+  }
+
   function paint() {
     if (field) return;
     const start = first();
-    const from = Math.max(0, Math.floor(start) - 5);
-    const to = Math.min(open.count, Math.ceil(start + visible() / ROW) + 5);
+    const [from, to] = range();
     const top = table.scrollTop - start * ROW;
     const rows = [];
-    for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++) rowsAt(block);
+    screen().forEach((block) => rowsAt(block));
     for (let at = from; at < to; at++) {
       const row = make("div", "row");
       row.setAttribute("role", "row");
@@ -235,30 +256,34 @@ export function data(root, port) {
     const cell = picked.row < 0 ? { text: open.columns[picked.column].name } : cellAt(picked.row, picked.column);
     if (!open.changes || cell === undefined) return;
     if (kindOf(cell) === "odd") return port.say("This cell can't be changed here. Ask the agent.");
-    const place = shownAt(picked);
-    if (!place) return;
+    const spot = shownAt(picked);
+    if (!spot) return;
     const before = wordsOf(cell);
     field = make("textarea");
     field.value = typed ?? before;
     field.setAttribute("aria-label", "Cell");
-    place.append(field);
-    place.classList.add("typed");
+    spot.append(field);
+    spot.classList.add("typed");
     field.focus();
     if (typed === undefined) field.select();
     port.typing?.(true);
     const now = field;
-    const at = { ...picked, stamp: open.stamp };
+    // What the person saw around the cell, to find it again if somebody else changes the file first.
+    const row = picked.row < 0 ? undefined : rowAt(picked.row);
+    const at = { ...picked, stamp: open.stamp, seen: { names: columnNames(), row } };
     const done = (keep) => {
       if (field !== now) return;
       field = undefined;
       const text = now.value;
       now.remove();
-      place.classList.remove("typed");
+      spot.classList.remove("typed");
       port.typing?.(false);
       table.focus({ preventScroll: true });
       if (keep && text !== before) {
-        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp);
-      } else paint();
+        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp, at.seen);
+      }
+      if (late) place();
+      else paint();
     };
     endField = () => done(true);
     now.addEventListener("blur", () => {
@@ -281,9 +306,7 @@ export function data(root, port) {
   /** What the file was before a change of ours, and what it is since. */
   const ours = new Map();
   /** One change after the other. Each is made from the file as the one before it left it. */
-  function change(what, stamp = open.stamp) {
-    // What the person saw around the cell, to find it again if somebody else changes the file first.
-    const seen = what.set && { names: columnNames(), row: what.set.row === null ? undefined : rowAt(what.set.row) };
+  function change(what, stamp = open.stamp, seen = undefined) {
     last = last.then(async () => {
       let from = stamp;
       let refused = false;
@@ -297,7 +320,8 @@ export function data(root, port) {
         port.say((field || ends) && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
       }
       await load();
-      if (!refused || !what.set || field || ends) return;
+      // Emptying a cell with Delete can simply be done again.
+      if (!refused || !seen || field || ends) return;
       let row = -1;
       for (let from; what.set.row !== null && from !== blocks; ) {
         // Again, when the file changed once more meanwhile.
@@ -325,7 +349,7 @@ export function data(root, port) {
     const wanted = JSON.stringify(seen);
     const near = [-1, 0, 1].map((step) => Math.floor(was / BLOCK) + step);
     const there = near.filter((block) => block >= 0 && block * BLOCK < open.count);
-    await Promise.all(there.map(rowsAt));
+    await Promise.all(there.map((block) => rowsAt(block)));
     const found = there.flatMap((block) =>
       (blocks.get(block)?.rows ?? []).flatMap((row, at) => (JSON.stringify(row) === wanted ? [block * BLOCK + at] : [])),
     );
