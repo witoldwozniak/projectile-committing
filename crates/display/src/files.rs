@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use look::{Look, space, text};
 use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
@@ -51,9 +52,28 @@ struct Content {
     kind: Kind,
     /// `None`: it isn't text.
     text: Option<Words>,
+    /// What another part draws when it isn't text.
+    raw: Arc<[u8]>,
     picture: Option<Image>,
     /// Grows with each content, for what draws it from a copy.
     version: u64,
+}
+
+/// A file for the view of another part.
+pub struct Drawn<'a> {
+    /// Nothing else on screen has this key.
+    pub key: String,
+    pub session: &'a str,
+    pub file: &'a Id,
+    pub content: Raw<'a>,
+    /// Another one for each content that came from the disk. What the user types doesn't change it.
+    pub version: u64,
+}
+
+pub enum Raw<'a> {
+    /// As the user sees it, with what they typed and nobody saved yet.
+    Text(&'a str),
+    Bytes(&'a Arc<[u8]>),
 }
 
 /// A file with text, which the user can change.
@@ -65,7 +85,8 @@ struct Words {
 }
 
 impl Files {
-    pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, waker: Waker) {
+    /// `another`: a part of its own draws this file.
+    pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, another: bool, waker: Waker) {
         let known = self.known.entry(id.clone()).or_default();
         (known.asked, known.problem) = (false, None);
         let Some(bytes) = kind::bytes(file) else {
@@ -73,7 +94,8 @@ impl Files {
             return;
         };
         let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
-        let kind = kind::of(&id.1, text.as_deref());
+        let kind = if another { Kind::Another } else { kind::of(&id.1, text.as_deref()) };
+        let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
             let cache = self.pictures.get_or_insert_with(|| ImageCache::new(waker));
             cache.load(bytes)
@@ -101,7 +123,7 @@ impl Files {
             }
             (_, None) => None,
         };
-        known.content = Some(Content { kind, text, picture, version: number });
+        known.content = Some(Content { kind, text, raw, picture, version: number });
     }
 
     pub fn unread(&mut self, id: &Id, why: &str) {
@@ -292,6 +314,13 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         (Some(why), _) => frame::note(look, "The file didn't load", why),
         (None, None) => frame::note(look, "Reading the file…", ""),
         (None, Some(content)) => match (files.formatted(id), &content.text) {
+            (Some(Kind::Another), words) => s.draw(Drawn {
+                key: format!("{key}-view"),
+                session,
+                file: id,
+                content: words.as_ref().map_or(Raw::Bytes(&content.raw), |words| Raw::Text(words.shared.text())),
+                version: content.version,
+            }),
             (Some(Kind::Picture), _) => picture(look, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
@@ -306,7 +335,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
     let words = known.content.as_ref().and_then(|content| content.text.as_ref());
     let toggle = known.content.as_ref().filter(|content| content.kind.formats() && content.text.is_some()).map(|_| {
         let (id, words) = (id.clone(), if known.source { "Formatted" } else { "Source" });
-        look::button(look, &format!("{key}-source"), words).h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, &format!("{key}-source"), words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
             let known = s.display_mut().files.known.get_mut(&id).expect("it is drawn");
             known.source = !known.source;
         })
@@ -349,7 +378,7 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     };
     let choice = |key: &str, words: &str, keep: Keep| {
         let id = id.clone();
-        look::button(look, key, words).h(24.0).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).h(look.icon).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.now();
             let Some(known) = s.display_mut().files.known.get_mut(&id).and_then(|known| known.content.as_mut()) else {
                 return;
@@ -436,7 +465,8 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
-/// Puts `text` into the editor as if the user had typed it, for scenes and tests.
+/// The user made this text out of the file, in a view of another part or a scene. It is saved, agents wait, and what an
+/// agent changes meanwhile is brought together with it, as for what is typed into the editor here.
 pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     if let Some(words) = s.display_mut().files.words_mut(id) {
         words.edit.replace_text_recorded(text);

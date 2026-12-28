@@ -25,6 +25,9 @@ use crate::{DisplayHost, Seen, State, frame};
 /// The name under which a page of the project knows itself.
 const ITSELF: &str = "page.html";
 
+/// The browser and the user's sign-ins are in `~/.local/state` under this name.
+pub const HOME: &str = "projectile-committing";
+
 #[derive(Default)]
 pub struct Web {
     /// Made with the first page. Without one, nothing of the browser runs or is looked for.
@@ -181,6 +184,10 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
 fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profile)>, waker: &Waker) {
     let State { web, files, .. } = s.display_mut();
     let host = web.host.get_or_insert_with(|| {
+        // Without this it would share its folder, and so the sign-ins, with OpenCode's own app.
+        if let Some(home) = rune::dirs::AppDirs::new(HOME) {
+            browser_pane::installer::set_home(home);
+        }
         let mut host = BrowserHost::new();
         host.set_waker(waker.clone());
         host.set_color_scheme(true);
@@ -423,7 +430,7 @@ fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let asked = tab.prompts.dialog.open()?;
     let (id, asked_id) = (tab.id, asked.id);
     let answer = |key: &str, words: &str, yes: bool| {
-        look::button(look, key, words).h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().web.host_mut().answer_dialog(id, asked_id, yes, String::new(), false);
         })
     };

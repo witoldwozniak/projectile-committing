@@ -144,7 +144,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         FileNode::label,
     )
     .name("Files")
-    .row(|node, row| TreeItem::file(node, row))
+    .row(TreeItem::file)
     .open_on_click(true)
     .on_open(move |s: &mut H, path, tx: &mut Tx| {
         crate::show(s, &session, Item::File { path: path.to_owned(), lines: None }, host::Beside::Tab, tx);

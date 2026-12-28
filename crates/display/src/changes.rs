@@ -98,7 +98,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let changes = s.display().changes.0.get(id);
     let kind = |since: Since, words: &str| {
         let chosen = id.1 == since;
-        let button = look::button(look, &format!("since-{words}"), words).h(24.0);
+        let button = look::button(look, &format!("since-{words}"), words).h(look.icon);
         let button = if chosen { button.fill(look.selected) } else { button };
         let session = session.to_owned();
         button.on_press(move |s: &mut H, tx: &mut Tx| {

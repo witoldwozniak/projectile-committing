@@ -131,7 +131,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
     let Some((id, runs)) = find(s, session, name) else {
         let (start, words) = ((session.to_owned(), name.to_owned()), format!("Nothing runs as {name}"));
         let button = look::button(look, "terminal-start", "Start it").on_press(move |s: &mut H, _: &mut Tx| {
-            s.send(Command::StartTerminal { session: start.0.clone(), name: start.1.clone() });
+            s.send(Command::StartTerminal { session: start.0.clone(), name: start.1.clone(), command: None });
         });
         return frame::note(look, &words, "").child(button);
     };
@@ -147,7 +147,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
     };
     let end = {
         let id = id.clone();
-        look::button(look, "terminal-end", "End it").h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, "terminal-end", "End it").h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
             s.send(Command::EndTerminal { terminal: id.clone() });
         })
     };

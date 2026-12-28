@@ -157,7 +157,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         let (session, id) = (session.to_owned(), tab.id.clone());
         let close =
             look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
-        close.size(20.0, 20.0).on_press(move |s: &mut H, _: &mut Tx| {
+        close.size(look.icon, look.icon).on_press(move |s: &mut H, _: &mut Tx| {
             crate::ask(s, &session, Ask::Close { tab: id.clone() });
         })
     };
@@ -251,7 +251,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     let new = {
         let (session, name) = (session.to_owned(), next.expect("there is always a next number"));
         look::button(look, "open-terminal", "New terminal").on_press(move |s: &mut H, tx: &mut Tx| {
-            s.send(Command::StartTerminal { session: session.clone(), name: name.clone() });
+            s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
             crate::show(s, &session, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
         })
     };
@@ -271,6 +271,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
         .children(running)
         .child(new)
+        .children(s.more(session))
         .children(threads);
     let address = {
         let session = session.to_owned();
@@ -356,7 +357,7 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
 pub fn bar(look: &Look) -> El {
     row()
         .w_full()
-        .h(size::ROW + space::XS)
+        .h(look.row + space::XS)
         .shrink_by(0.0)
         .items_center()
         .gap(space::S)

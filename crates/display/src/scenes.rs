@@ -41,6 +41,24 @@ impl DisplayHost for Window {
         };
         terminal::TerminalSession::spawn_stream(config, Some(restore), self.waker()).map(|(session, _)| session)
     }
+    /// A view of another part, as an editor and PDFs have one.
+    #[cfg(test)]
+    fn draws(&self, path: &str) -> bool {
+        path.ends_with(".tide")
+    }
+    #[cfg(test)]
+    fn draw(&self, file: Drawn) -> El {
+        let (id, says) = match file.content {
+            Raw::Text(text) => (file.file.clone(), format!("The tide says {text}")),
+            Raw::Bytes(bytes) => (file.file.clone(), format!("The tide has {} bytes", bytes.len())),
+        };
+        let higher = look::button(self.look(), "higher", &says);
+        higher.on_press(move |s: &mut Window, _: &mut Tx| typed(s, &id, "high"))
+    }
+    #[cfg(test)]
+    fn more(&self, _: &str) -> Vec<El> {
+        vec![look::button(self.look(), "open-tide", "New tide")]
+    }
 }
 
 const GUIDE: &str = "# The first room\n\nYou find the door where the path meets the sea. Bring **the small lamp**.\n\n\
@@ -201,7 +219,7 @@ fn clash(look: Look) -> Window {
     files::typed(&mut stage, &id, &LAMP.replace("from_secs(12)", "from_secs(15)"));
     let theirs = kind::base64(LAMP.replace("from_secs(12)", "from_secs(20)").as_bytes());
     let file = Attachment { data: Some(theirs), ..Attachment::default() };
-    stage.part.files.arrived(&id, &file, "2", std::sync::Arc::new(|| {}));
+    stage.part.files.arrived(&id, &file, "2", false, std::sync::Arc::new(|| {}));
     stage
 }
 

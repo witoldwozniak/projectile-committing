@@ -10,6 +10,8 @@ pub enum Kind {
     Picture,
     /// A web page of the project.
     Page,
+    /// Another part of the app draws it: [`crate::DisplayHost::draws`].
+    Another,
     /// Any other text, with colors for its language.
     Text,
     /// Nothing here can show it.
@@ -19,7 +21,7 @@ pub enum Kind {
 impl Kind {
     /// Whether it has a formatted view besides its text.
     pub fn formats(self) -> bool {
-        matches!(self, Kind::Markdown | Kind::Table(_) | Kind::Picture | Kind::Page)
+        matches!(self, Kind::Markdown | Kind::Table(_) | Kind::Picture | Kind::Page | Kind::Another)
     }
 }
 

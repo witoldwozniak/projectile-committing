@@ -48,6 +48,38 @@ fn what_is_not_there_is_said() {
 }
 
 #[test]
+fn another_part_draws_its_files_and_changes_them() {
+    let mut stage = one(Look::dark(), a("a.tide"));
+    let arrives = |stage: &mut Window, content: &[u8]| {
+        let file = Attachment { data: Some(kind::base64(content)), ..Attachment::default() };
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+    };
+    arrives(&mut stage, b"low");
+    let mut both = drawn(stage, LONE);
+    click(&mut both, "higher");
+    assert!(words(&mut both).contains("The tide says high"));
+    both.update(|s, tx| {
+        s.now += 2_000;
+        poll(s, tx);
+    });
+    let saved = Done::Sent(Command::Write {
+        directory: "/work/lighthouse".into(),
+        path: "a.tide".into(),
+        text: "high".into(),
+        from: Some("1".into()),
+    });
+    assert!(both.state.done.contains(&saved), "{:?}", both.state.done);
+    assert!(asked(&both.state).iter().any(|(method, _)| method == "typing"), "agents wait");
+    let key = format!("file-0-{}-source", "a.tide");
+    click(&mut both, &key);
+    assert!(!words(&mut both).contains("The tide says"), "its source shows");
+
+    let mut stage = one(Look::dark(), a("a.tide"));
+    arrives(&mut stage, &[0, 159, 146]);
+    assert!(words(&mut drawn(stage, LONE)).contains("The tide has 3 bytes"));
+}
+
+#[test]
 fn a_split_folds_into_tabs_without_room_and_comes_back() {
     let sides = |width: f32| {
         let drawn = drawn(split(Look::dark()), (width, 700.0));
@@ -250,7 +282,7 @@ fn a_new_terminal_gets_a_name_that_is_free() {
     stage.done.clear();
     let mut drawn = drawn(stage, LONE);
     click(&mut drawn, "open-terminal");
-    let started = Command::StartTerminal { session: ROOT.into(), name: "Terminal 2".into() };
+    let started = Command::StartTerminal { session: ROOT.into(), name: "Terminal 2".into(), command: None };
     assert_eq!(drawn.state.done[0], Done::Sent(started));
 }
 
@@ -318,7 +350,9 @@ mod browser {
         let start = Instant::now();
         loop {
             each(drawn);
-            drawn.update(|s, tx| drop(poll(s, tx)));
+            drawn.update(|s, tx| {
+                poll(s, tx);
+            });
             drawn.frame(1.0 / 60.0);
             let (title, state) = drawn.state.part.web.says();
             if done(&title) {
@@ -369,6 +403,10 @@ mod browser {
         mine.set_viewport((620.0, 700.0), 1.0);
         until(&mut mine, "the page gets its new width", |title| title.ends_with("|620"), |_| ());
 
+        // The sign-ins are in a folder of this app's own, not in that of OpenCode's.
+        let home = rune::dirs::AppDirs::new(web::HOME).unwrap().state().to_owned();
+        assert!(browser_pane::shared_profile_dir().starts_with(&home));
+
         // The user's second page has the cookie, and the agents' hasn't.
         let mut again = web(&address, Profile::User);
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
@@ -385,7 +423,7 @@ mod browser {
         );
         let mut stage = one(Look::dark(), a("docs/page.html"));
         let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
-        stage.part.files.arrived(&id("docs/page.html"), &file, "2", std::sync::Arc::new(|| {}));
+        stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
         let mut alone = drawn(stage, LONE);
         until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
         // The web pages above are still open and may ask for their icon.

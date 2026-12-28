@@ -34,6 +34,7 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+pub use files::{Drawn, Id, Raw, typed};
 pub use frame::{layer, view};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
@@ -124,6 +125,22 @@ pub trait DisplayHost: Host {
     /// Attaches to a terminal of the harness by its id (`crates/opencode/src/terminal.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
+
+    /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
+    /// here. A file with text keeps its source behind a button.
+    fn draws(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// That view. What the user changes in it goes to [`typed`].
+    fn draw(&self, file: Drawn) -> El {
+        unreachable!("no part draws {}", file.file.1)
+    }
+
+    /// Buttons of other parts for what "+" opens in `session`, such as a new document.
+    fn more(&self, _session: &str) -> Vec<El> {
+        Vec::new()
+    }
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
@@ -275,7 +292,8 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::File { ticket, file, version } => {
             if let Some(Asked::Read(id)) = s.display_mut().asked.remove(ticket) {
                 let waker = s.waker();
-                s.display_mut().files.arrived(&id, file, version, waker);
+                let another = s.draws(&id.1);
+                s.display_mut().files.arrived(&id, file, version, another, waker);
             }
         }
         Update::Written { ticket, version } => {
