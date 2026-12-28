@@ -95,6 +95,7 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   the user (`format/README.md`, "Finding it and signing in").
 - The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
   A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
+- A check that the Coordinator adds to a task without one is named as the Coordinator's, to the Worker and in the timeline.
 - A Worker whose task was ended gets no messages of other agents, because each would start it.
 - When the user's window writes no such event, only the record says it. Then an agent that sets the task back to `working` within
   the two seconds before the plugin looks hides the stop. An end by an agent with the tracker's own tools holds too, and so does

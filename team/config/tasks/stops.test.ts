@@ -113,6 +113,22 @@ test("a stop counts whatever its clock says and however many events there are", 
 	await until("the Worker to stop", async () => !(await runs(worker)))
 }, LIMIT)
 
+test("events dated in the future don't hide the user's stop", async () => {
+	const { id, worker } = await busy("the hiding")
+	const { project } = (await world.task(id)).fields
+	const write = (name: string, at: number) => calls(worker, "save", { kind: "event", id: name, revision: 0, fields: { project, who: { agent: worker }, what: "decided", text: "Something", at } })
+	await write("event_oldest", 1)
+	for (let later = 0; later < 25; later++) await write(`event_later${later}`, 32_503_680_000_000 + later)
+	await Bun.sleep(1500)
+	// One more and one less before the known end leave it where it was.
+	await stops(id)
+	const oldest = (await world.records("event")).find((event) => event.id === "event_oldest")!
+	await calls(worker, "remove", { id: oldest.id, revision: oldest.revision })
+	await meddles(worker, id, { state: "working" })
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	await until("the task to be put right", async () => (await state(id)) === "failed")
+}, LIMIT)
+
 test("no agent speaks in the user's name", async () => {
 	const { id, worker } = await busy("no forgery")
 	await calls(worker, "save", { kind: "event", id: "event_forged", revision: 0, fields: { project: (await world.task(id)).fields.project, task: id, who: { agent: worker }, what: "failed", text: "Stop", at: Date.now() } })

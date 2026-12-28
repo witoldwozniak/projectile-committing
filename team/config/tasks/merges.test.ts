@@ -178,6 +178,7 @@ test("undoing a task takes back exactly its commits, in a change that is reviewe
 	expect(said).toContain(commit!)
 	const taken = /Started (task_[0-9a-f]+)/.exec(said)![1]!
 	await until("the change", async () => (await state(taken)) === "done")
+	expect(await world.use(coordinator, "task_undo", { task: id, why: "Once more" })).toContain(`The task ${taken} takes back ${id} already`)
 	const worker = (await world.task(taken)).fields.session!
 	const { directory } = (await world.info(worker)).location
 	const branch = world.git(directory, "branch", "--show-current")
@@ -190,6 +191,7 @@ test("undoing a task takes back exactly its commits, in a change that is reviewe
 	expect([file("a.txt"), file("d.txt")]).toEqual(["two", "later"])
 	expect(() => file("c.txt")).toThrow()
 	expect((await world.events(id)).at(-1)).toMatchObject({ what: "undone", who: { agent: coordinator } })
+	expect(await world.use(coordinator, "task_undo", { task: id, why: "Once more" })).toContain(`was taken back already, by the task ${taken}`)
 	expect(await world.use(coordinator, "task_undo", { task: taken.replace(/.$/, "x"), why: "x" })).toContain("has no task")
 }, LIMIT)
 
@@ -208,4 +210,7 @@ test("what doesn't go back by itself is left to the Worker, and later work is na
 	const { directory } = (await world.info(worker)).location
 	await until("its first message", async () => JSON.stringify(await world.messages(worker)).includes(`These didn't go by themselves, because later work changed the same lines: ${commit}`))
 	expect([world.git(directory, "status", "--porcelain"), readFileSync(join(directory, "name.txt"), "utf8")]).toEqual(["", "better lamp\n"])
+	// One that failed took nothing back, so it can be tried again.
+	await until("it to fail", async () => (await state(/Started (task_[0-9a-f]+)/.exec(said)![1]!)) === "failed")
+	expect(await world.use(coordinator, "task_undo", { task: first.id, why: "To see again" })).toContain("Started task_")
 }, LIMIT)
