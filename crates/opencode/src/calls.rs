@@ -485,7 +485,13 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 _ => server.cancel_form_in(&session, &request, directory.as_deref()).await,
             };
             let told = Heard::Answered { request, taken: sent.is_ok() };
-            std::iter::once(told).chain(done(ticket, sent)).collect()
+            let answered = match &sent {
+                Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
+                    vec![refused(ticket, Refusal::Failed("This was answered elsewhere.".into()))]
+                }
+                _ => done(ticket, sent),
+            };
+            std::iter::once(told).chain(answered).collect()
         }
         What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
         What::Start(new) => start(server, shared, *new).await,
@@ -1066,6 +1072,28 @@ mod tests {
             if last {
                 return told;
             }
+        }
+    }
+
+    #[test]
+    fn a_request_that_is_gone_was_answered_elsewhere() {
+        let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
+        for (status, why) in [(404, Some("This was answered elsewhere.")), (500, None)] {
+            let gone = gone.clone();
+            let (server, asked) = played(move |_, _| Some((status, gone.clone())));
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            for answer in [Answer::Once, Answer::Answers(json!({"color": "red"})), Answer::Dismiss] {
+                let what = What::Answer { session: "s".into(), request: "r".into(), directory: None, answer };
+                calls(Call { ticket: Some(Ticket(1)), what });
+                let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert!(matches!(next(), Heard::Answered { taken: false, .. }));
+                let Heard::Update(Update::Refused { why: said, .. }) = next() else { panic!("it was refused") };
+                match why {
+                    Some(why) => assert_eq!(said.words(), why),
+                    None => assert!(said.words().contains("500"), "{}", said.words()),
+                }
+            }
+            assert_eq!(asked.lock().unwrap().len(), 3);
         }
     }
 

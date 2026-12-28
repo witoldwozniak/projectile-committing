@@ -34,6 +34,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
         scene("approvals/approval-elsewhere", "It runs in another folder than the thread's", (760.0, 300.0), elsewhere),
         scene("approvals/approval-changed", "What will run isn't what the call says", (760.0, 360.0), changed),
+        scene("approvals/approval-unsure", "The app can't tell what of it will run", (760.0, 380.0), unsure),
         scene("approvals/approval-anew", "It changed while it stood there", (760.0, 380.0), anew),
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
@@ -141,6 +142,16 @@ fn changed(look: Look) -> Window {
         shell(approval, json!({"command": "ls docs"}));
         approval.resources = vec!["rm -rf docs".into()];
         approval.always = vec!["rm *".into()];
+    })
+}
+
+/// The harness takes backslashes away inside backticks, so its words aren't in the line.
+fn unsure(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let command = "echo `echo \\`rm -r docs\\``";
+        shell(approval, json!({"command": command}));
+        approval.resources = vec![command.into(), "echo `rm -r docs`".into(), "rm -r docs".into()];
+        approval.always = vec!["echo *".into(), "rm *".into()];
     })
 }
 

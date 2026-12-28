@@ -10,9 +10,9 @@ use opencode_kit::path::encode_path;
 use serde_json::{Value, json};
 use types::agents::{Prompt, Waiting, When};
 use types::{
-    Agent, Answer, Approval, Ask, Attachment, Catalog, Change, ChangeKind, Choice, Compaction, Failure, Message, Model,
-    ModelChoice, Notice, Outcome, Part, Project, Provider, Question, QuestionKind, Questions, Reply, Request, Retry,
-    Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
+    Agent, Answer, Approval, Ask, Attachment, Catalog, Change, ChangeKind, Choice, Compaction, Failure, Fits, Message,
+    Model, ModelChoice, Notice, Outcome, Part, Project, Provider, Question, QuestionKind, Questions, Reply, Request,
+    Retry, Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
 };
 
 use crate::approvals::Rest;
@@ -148,8 +148,8 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 step: rest.step.clone(),
                 folder: rest.folder.clone(),
             };
-            // A hook changed the command, and maybe the folder with it.
-            let folder = approval.folder.clone().filter(|_| approval.fits());
+            // Maybe a hook changed the command, and the folder with it.
+            let folder = approval.folder.clone().filter(|_| approval.fits() == Fits::Yes);
             Ask::Approval(Approval { folder, ..approval })
         }
         Pending::Form { title, fields, .. } => {

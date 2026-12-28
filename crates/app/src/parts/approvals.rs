@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_counts_in_a_window_that_has_been_in_front_for_a_while() {
+    fn a_click_counts_only_in_a_window_that_has_been_in_front_for_a_while() {
         let mut drawn = window();
         event(&mut drawn, "permission.asked", approval(ROOT));
         let click = |drawn: &mut Runtime<App>| {
@@ -179,13 +179,15 @@ mod tests {
             frame(drawn);
             drawn.state.store.answering("per_ses_root")
         };
-        // The person comes back to the window, which the system tells the app.
+        // It stood there for long, and the person comes back to the window, which the system tells the app.
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         drawn.window_focus(false);
         drawn.state.focused = false;
         frame(&mut drawn);
         drawn.window_focus(true);
         drawn.state.focused = true;
         frame(&mut drawn);
+        assert!(!click(&mut drawn), "it only brought the window to the front");
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         assert!(click(&mut drawn), "it is the first click since then, but the card could be read before");
     }

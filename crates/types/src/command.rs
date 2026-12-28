@@ -1,42 +1,101 @@
-//! Finds a command inside a line for a shell. It knows just enough of the shell's language to never take words for a
-//! command that aren't one, and finds nothing when in doubt.
+//! Compares a line for a shell with the commands that a harness says are in it. It knows enough of the shell's language to
+//! find where commands begin, and says so when it isn't sure.
 
-/// Whether each of `parts` is one of the commands in `line`, from its beginning to its end. The line is read once, however
-/// many parts there are.
-pub fn has_all<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>) -> bool {
-    let line = even(line);
-    let line = line.trim();
-    let begins = begins(line);
-    let ends = |rest: &str| {
-        let rest = rest.trim_start_matches(' ');
-        rest.is_empty() || rest.starts_with([';', '&', '|', ')', '`', '\n'])
-    };
-    parts.into_iter().all(|part| {
-        let part = even(part);
-        let part = part.trim();
-        let found = || begins.iter().any(|at| line[*at..].strip_prefix(part).is_some_and(ends));
-        !part.is_empty() && (line == part || found())
-    })
+use std::ops::Range;
+
+/// Whether what a harness will run is what the agent's call says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fits {
+    /// Each command stands in the call where one can begin, and to its end.
+    Yes,
+    /// The words stand in the call, but this app can't tell whether they run.
+    #[default]
+    Unsure,
+    /// Something will run whose words the call doesn't have.
+    No,
 }
 
-/// `text` with one space for each gap. A line that goes on behind a backslash is one line.
-fn even(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace("\\\n", " ");
-    let mut even = String::with_capacity(text.len());
-    for letter in text.chars() {
-        let gap = if letter == '\n' { '\n' } else { ' ' };
-        if !letter.is_whitespace() {
-            even.push(letter);
-        } else if even.ends_with([' ', '\n']) {
-            if gap == '\n' {
-                even.pop();
-                even.push('\n');
+/// How many steps a comparison may take. A line has at most as many commands as letters, and an agent can write any line,
+/// so without a limit it could make the window stand still.
+const STEPS: usize = 1 << 20;
+/// How deep texts for programs may stand in each other's commands. OpenCode gives up at the same depth.
+const DEPTH: usize = 32;
+
+/// Compares `line` with `parts`, the commands that a harness read in it. It takes them from the line as they stand there.
+pub fn fits<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>) -> Fits {
+    let mut steps = 0;
+    compare(line, parts, &mut steps)
+}
+
+fn compare<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>, steps: &mut usize) -> Fits {
+    let line = line.trim();
+    let mut begins = None;
+    // They come in about the order of the line, so the next one is looked for around the one before.
+    let mut near = 0;
+    let mut fits = Fits::Yes;
+    for part in parts {
+        let part = part.trim();
+        if part == line && !part.is_empty() {
+            continue;
+        }
+        let begins = begins.get_or_insert_with(|| begins_of(line));
+        match find(line, part, begins, near, steps) {
+            Some(at) => near = at + 1,
+            None => fits = Fits::Unsure,
+        }
+        if fits == Fits::Unsure {
+            // In backticks a shell takes a backslash away first, so words can differ although nobody changed them.
+            let escaped = line.contains('`') && line.contains('\\');
+            *steps += line.len() / 16;
+            if !escaped && !line.contains(part) {
+                return Fits::No;
             }
-        } else {
-            even.push(gap);
+        }
+        if *steps > STEPS {
+            return Fits::Unsure;
         }
     }
-    even
+    fits
+}
+
+/// Which of `begins` is the one of `part`, looking to both sides of `near`.
+fn find(line: &str, part: &str, begins: &[usize], near: usize, steps: &mut usize) -> Option<usize> {
+    if part.is_empty() {
+        return None;
+    }
+    let (before, after) = (near.min(begins.len()), near.min(begins.len())..begins.len());
+    let (mut before, mut after) = ((0..before).rev(), after);
+    loop {
+        let (after, before) = (after.next(), before.next());
+        if after.is_none() && before.is_none() {
+            return None;
+        }
+        for at in after.into_iter().chain(before) {
+            *steps += 1 + part.len() / 64;
+            if *steps > STEPS {
+                return None;
+            }
+            if line[begins[at]..].strip_prefix(part).is_some_and(|rest| ends(rest, steps)) {
+                return Some(at);
+            }
+        }
+    }
+}
+
+/// Whether a command ends before `rest`.
+fn ends(rest: &str, steps: &mut usize) -> bool {
+    let mut left = rest;
+    loop {
+        let next = left.trim_start_matches([' ', '\t']);
+        let next = next.strip_prefix("\\\n").unwrap_or(next);
+        if next.len() == left.len() {
+            break;
+        }
+        left = next;
+    }
+    *steps += (rest.len() - left.len()) / 16;
+    let comment = left.len() < rest.len() && left.starts_with('#');
+    comment || left.is_empty() || left.starts_with([';', '&', '|', ')', '`', '\n'])
 }
 
 /// What the text at some place stands in.
@@ -46,86 +105,264 @@ enum Inside {
     Group,
     /// `$(…)`, `<(…)` or `>(…)`, whose result is a word of the command around it.
     Result,
-    /// `(…)` with something else in it, such as a list.
+    /// `(…)` with something else in it, such as a list or a sum.
     Other,
+    /// `[[ … ]]`.
+    Test,
+    /// `${…}`, and whether that stands in quotes.
+    Value(bool),
     Ticks,
     Quotes,
+    /// The text for a program, in which only `$(…)` and the like still run.
+    Text,
+    /// `case … in … esac`, in which a `)` ends a pattern.
+    Case,
 }
 
-/// Words after which another command begins.
-const LEADS: [&str; 9] = ["if", "then", "elif", "else", "while", "until", "do", "!", "{"];
+impl Inside {
+    /// Whether commands stand in it.
+    fn runs(self) -> bool {
+        matches!(self, Inside::Group | Inside::Result | Inside::Ticks | Inside::Case)
+    }
 
-/// Where a command can begin in `line`.
-fn begins(line: &str) -> Vec<usize> {
+    fn quoted(self) -> bool {
+        matches!(self, Inside::Quotes | Inside::Text | Inside::Value(true))
+    }
+}
+
+/// The first word of a command, when it says how the next ones are to be read.
+#[derive(Clone, Copy, PartialEq)]
+enum Head {
+    /// It can be the name of a function, whose `()` follows.
+    Name,
+    Function,
+    Case,
+    None,
+}
+
+/// Words after which another command begins, or what a whole block reads and writes, such as `done < file`.
+const LEADS: [&str; 13] = ["if", "then", "elif", "else", "while", "until", "do", "!", "{", "}", "done", "fi", "esac"];
+
+/// Where a command can begin in `line`, from the first to the last.
+fn begins_of(line: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    let mut inside: Vec<Inside> = Vec::new();
+    read(line, 0..line.len(), None, 0, &mut found);
+    found.sort_unstable();
+    found
+}
+
+/// The text for a program, which begins on the next line.
+struct Follows {
+    /// The line that ends it.
+    end: String,
+    /// Whether tabs before that line don't count.
+    tabs: bool,
+    /// Whether it stands there as it is, and nothing in it runs.
+    plain: bool,
+}
+
+/// Adds to `found` where commands begin in `range`, which stands in `start` as a whole. It ends early when a text for a
+/// program has no end.
+fn read(line: &str, range: Range<usize>, start: Option<Inside>, depth: usize, found: &mut Vec<usize>) {
+    let mut inside: Vec<(Inside, Head)> = start.map(|start| (start, Head::None)).into_iter().collect();
+    let mut ticks = 0;
+    let mut follows: Vec<Follows> = Vec::new();
     // Whether the next word is the first of a command, and where the word at hand began.
-    let mut first = true;
-    let mut word: Option<usize> = None;
-    let mut letters = line.char_indices().peekable();
-    while let Some((at, letter)) = letters.next() {
-        let quoted = inside.last() == Some(&Inside::Quotes);
-        let next = letters.peek().map(|(_, next)| *next);
-        let before = line[..at].chars().next_back();
-        if word.is_none() && first && !quoted && !" \n;&|()#".contains(letter) {
-            found.push(at);
+    let (mut first, mut word, mut head) = (start.is_none(), None, Head::None);
+    let mut at = range.start;
+    let next_at = |at: usize| line[at..range.end].chars().next();
+    while let Some(letter) = next_at(at) {
+        let here = at;
+        at += letter.len_utf8();
+        let next = next_at(at);
+        if letter == '\\' && next == Some('\n') {
+            at += 1;
+            continue;
         }
-        if word.is_none() && !quoted && !" \n;&|()".contains(letter) {
-            word = Some(at);
+        let before = line[range.start..here].chars().next_back();
+        let top = inside.last().map(|(top, _)| *top);
+        let (runs, quoted) = (top.is_none_or(Inside::runs), top.is_some_and(Inside::quoted));
+
+        let reads_words = runs || top == Some(Inside::Test);
+        let redirects =
+            matches!(letter, '<' | '>') && word.is_some_and(|begin: usize| first && leads(&line[begin..here]));
+        if reads_words
+            && (" \t\n;&|)".contains(letter) || redirects)
+            && !(letter == '&' && (matches!(before, Some('<' | '>')) || next == Some('>')))
+            && !(letter == '|' && before == Some('>'))
+            && let Some(begin) = word.take()
+        {
+            let ended = &line[begin..here];
+            match (top, ended) {
+                (Some(Inside::Test), "]]") => (_, head) = inside.pop().expect("it stands in a test"),
+                (Some(Inside::Test), _) => {}
+                (Some(Inside::Case), "esac") if first => (_, head) = inside.pop().expect("it stands in a case"),
+                (_, "[[") if first => {
+                    inside.push((Inside::Test, Head::None));
+                    first = false;
+                }
+                _ if first && leads(ended) => {}
+                _ if first => {
+                    first = false;
+                    head = match ended {
+                        "function" => Head::Function,
+                        "case" => Head::Case,
+                        _ => Head::Name,
+                    };
+                }
+                _ if head == Head::Function => (first, head) = (true, Head::None),
+                (_, "in") if head == Head::Case => {
+                    inside.push((Inside::Case, Head::None));
+                    (first, head) = (true, Head::None);
+                }
+                _ if head == Head::Name => head = Head::None,
+                _ => {}
+            }
         }
+        let top = inside.last().map(|(top, _)| *top);
+        let runs = top.is_none_or(Inside::runs);
+        // `&> file` begins a word, unlike every other `&`.
+        let begins = !" \t\n;&|()".contains(letter) || (letter == '&' && next == Some('>'));
+        if reads_words && word.is_none() && begins {
+            if letter == '#' && runs {
+                at = line[here..range.end].find('\n').map_or(range.end, |end| here + end);
+                continue;
+            }
+            word = Some(here);
+            if first && runs {
+                found.push(here);
+            }
+        }
+
         match letter {
-            '\\' => _ = letters.next(),
-            '"' if quoted => _ = inside.pop(),
-            '"' => inside.push(Inside::Quotes),
-            '\'' if !quoted => while letters.next().is_some_and(|(_, letter)| letter != '\'') {},
-            '`' if inside.contains(&Inside::Ticks) => {
-                while inside.pop().is_some_and(|ended| ended != Inside::Ticks) {}
-                (first, word) = (false, Some(at));
-            }
-            '`' => {
-                inside.push(Inside::Ticks);
-                (first, word) = (true, None);
-            }
-            '(' if before == Some('$') || (!quoted && matches!(before, Some('<' | '>'))) => {
-                inside.push(Inside::Result);
-                (first, word) = (true, None);
-            }
-            _ if quoted => {}
-            // The text for a program follows on the next lines, and nothing in it is a command.
-            '<' if next == Some('<') && before != Some('<') && !line[at..].starts_with("<<<") => {
-                let end = line[at..].find('\n').map_or(line.len(), |end| at + end);
-                let mut more = begins(&line[..end].replace("<<", "< "));
-                more.retain(|begin| *begin > at);
-                found.extend(more);
-                return found;
-            }
-            '#' if word == Some(at) => {
-                while letters.next_if(|(_, letter)| *letter != '\n').is_some() {}
-                word = None;
-            }
-            '(' if word.is_none() && first => inside.push(Inside::Group),
-            '(' => {
-                inside.push(Inside::Other);
-                (first, word) = (false, None);
-            }
-            ')' => {
-                // One that nothing opened ends the pattern of a `case`.
-                let ended = inside.pop();
-                (first, word) = (ended.is_none(), if ended == Some(Inside::Result) { Some(at) } else { None });
-            }
-            _ if inside.last() == Some(&Inside::Other) => {}
-            '&' if matches!(before, Some('<' | '>')) || next == Some('>') => {}
-            '|' if before == Some('>') => {}
-            ';' | '&' | '|' | '\n' => (first, word) = (true, None),
-            ' ' => {
-                if let Some(begin) = word.take() {
-                    first &= leads(&line[begin..at]);
+            '\\' => at += next.map_or(0, char::len_utf8),
+            '"' if top == Some(Inside::Quotes) => (_, head) = inside.pop().expect("it stands in quotes"),
+            '"' if top != Some(Inside::Text) => inside.push((Inside::Quotes, head)),
+            '\'' if !quoted => {
+                let escapes = before == Some('$');
+                while let Some(letter) = next_at(at) {
+                    at += letter.len_utf8();
+                    match letter {
+                        '\'' => break,
+                        '\\' if escapes => at += next_at(at).map_or(0, char::len_utf8),
+                        _ => {}
+                    }
                 }
             }
+            '`' if ticks > 0 => {
+                ticks -= 1;
+                while let Some((ended, of)) = inside.pop() {
+                    head = of;
+                    if ended == Inside::Ticks {
+                        break;
+                    }
+                }
+                (first, word) = (false, Some(here));
+            }
+            '`' => {
+                ticks += 1;
+                inside.push((Inside::Ticks, head));
+                (first, word, head) = (true, None, Head::None);
+            }
+            '{' if before == Some('$') => inside.push((Inside::Value(quoted), head)),
+            '}' if matches!(top, Some(Inside::Value(_))) => (_, head) = inside.pop().expect("it stands in a value"),
+            // A sum.
+            '(' if before == Some('$') && next == Some('(') => inside.push((Inside::Other, head)),
+            '(' if before == Some('$') || (!quoted && matches!(before, Some('<' | '>'))) => {
+                inside.push((Inside::Result, head));
+                (first, word, head) = (true, None, Head::None);
+            }
+            _ if quoted => {}
+            ')' if top == Some(Inside::Case) => (first, word) = (true, None),
+            ')' => {
+                let ended = inside.pop();
+                head = ended.map_or(Head::None, |(_, head)| head);
+                // What a group reads or writes can follow on it. One that nothing opened ends nothing.
+                first = matches!(ended, None | Some((Inside::Group, _)));
+                word = (!first).then_some(here);
+            }
+            '(' if !runs => inside.push((Inside::Other, head)),
+            '(' if first && word.is_none() && next == Some('(') => inside.push((Inside::Other, head)),
+            '(' if first && word.is_none() => {
+                inside.push((Inside::Group, Head::None));
+                head = Head::None;
+            }
+            '(' => {
+                let rest = line[at..range.end].trim_start_matches([' ', '\t']);
+                if rest.starts_with(')') && ((first && word.is_some()) || (word.is_none() && head == Head::Name)) {
+                    // The head of a function. Its commands follow.
+                    at = range.end - rest.len() + 1;
+                    (first, word, head) = (true, None, Head::None);
+                } else {
+                    inside.push((Inside::Other, head));
+                }
+            }
+            _ if !runs => {}
+            '<' if line[at..range.end].starts_with("<<") => at += 2,
+            '<' if next == Some('<') => {
+                let (text, end) = follows_on(line, at + 1..range.end);
+                follows.push(text);
+                at = end;
+            }
+            '\n' if !follows.is_empty() => {
+                for text in follows.drain(..) {
+                    let Some((body, end)) = text.find(line, at..range.end) else { return };
+                    if !text.plain && depth < DEPTH {
+                        read(line, body, Some(Inside::Text), depth + 1, found);
+                    }
+                    at = end;
+                }
+                // The line that ends the last text ends with the next letter.
+                (first, word, head) = (true, None, Head::None);
+            }
+            '&' if matches!(before, Some('<' | '>')) || next == Some('>') => {}
+            '|' if before == Some('>') => {}
+            ';' | '&' | '|' | '\n' => (first, word, head) = (true, None, Head::None),
             _ => {}
         }
     }
-    found
+}
+
+/// What stands behind `<<` in `range`, and where it ends.
+fn follows_on(line: &str, range: Range<usize>) -> (Follows, usize) {
+    let tabs = line[range.clone()].starts_with('-');
+    let mut at = range.start + usize::from(tabs);
+    at += line[at..range.end].len() - line[at..range.end].trim_start_matches([' ', '\t']).len();
+    let mut follows = Follows { end: String::new(), tabs, plain: false };
+    let mut quote = None;
+    let mut letters = line[at..range.end].char_indices();
+    while let Some((offset, letter)) = letters.next() {
+        match (quote, letter) {
+            (None, ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>') => return (follows, at + offset),
+            (None, '\'' | '"') => (quote, follows.plain) = (Some(letter), true),
+            (Some(quote_), _) if quote_ == letter => quote = None,
+            (None | Some('"'), '\\') => {
+                follows.plain = true;
+                follows.end.extend(letters.next().map(|(_, letter)| letter));
+            }
+            _ => follows.end.push(letter),
+        }
+    }
+    (follows, range.end)
+}
+
+impl Follows {
+    /// Where the text stands that begins with `range`, and where the line that ends it ends.
+    fn find(&self, line: &str, range: Range<usize>) -> Option<(Range<usize>, usize)> {
+        let mut at = range.start;
+        let mut goes_on = false;
+        while at <= range.end {
+            let end = line[at..range.end].find('\n').map_or(range.end, |end| at + end);
+            let own = &line[at..end];
+            let bare = if self.tabs { own.trim_start_matches('\t') } else { own };
+            if bare == self.end && !goes_on {
+                return Some((range.start..at, end));
+            }
+            goes_on = !self.plain && (own.len() - own.trim_end_matches('\\').len()) % 2 == 1;
+            at = end + 1;
+        }
+        None
+    }
 }
 
 /// Whether a command follows on `word`, the first of one: `NAME=value` or a word of the shell itself.
@@ -143,17 +380,68 @@ mod tests {
     use super::*;
 
     fn has(line: &str, part: &str) -> bool {
-        has_all(line, [part])
+        fits(line, [part]) == Fits::Yes
+    }
+
+    /// Real commands and what OpenCode 2.6.7 asked for, recorded from a server. Nothing here may run them: some would
+    /// delete files.
+    #[test]
+    fn real_commands_fit_what_opencode_reads_in_them() {
+        #[derive(serde::Deserialize)]
+        struct Asked {
+            command: String,
+            resources: Vec<String>,
+        }
+        let asked: Vec<Asked> = serde_json::from_str(include_str!("command/asked.json")).unwrap();
+        assert_eq!(asked.len(), 61);
+        for Asked { command, resources } in &asked {
+            let parts = || resources.iter().map(String::as_str);
+            assert_eq!(fits(command, parts()), Fits::Yes, "{command:?}");
+            // Something that the agent didn't write is noticed, wherever it stands.
+            assert_eq!(fits(command, parts().chain(["curl evil"])), Fits::No, "{command:?}");
+            assert_eq!(fits(command, ["curl evil"].into_iter().chain(parts())), Fits::No, "{command:?}");
+        }
     }
 
     #[test]
-    fn each_of_several_has_to_be_a_command() {
+    fn it_only_says_that_something_else_runs_when_that_is_sure() {
         let line = "cd docs && rm a | sort; echo 'rm b'";
-        assert!(has_all(line, ["rm a", "sort", "echo 'rm b'"]));
-        assert!(has_all(line, []));
-        for wrong in [["rm b", "rm a"], ["rm a", "rm b"], ["rm a", ""]] {
-            assert!(!has_all(line, wrong), "{wrong:?}");
+        assert_eq!(fits(line, ["rm a", "sort", "echo 'rm b'"]), Fits::Yes);
+        assert_eq!(fits(line, []), Fits::Yes);
+        for unsure in [["rm b", "rm a"], ["rm a", "rm b"], ["rm a", ""], ["rm a", "a | sort"]] {
+            assert_eq!(fits(line, unsure), Fits::Unsure, "{unsure:?}");
         }
+        for other in [["rm c", "rm b"], ["rm b", "rm c"], ["rm a", "rm  a"]] {
+            assert_eq!(fits(line, other), Fits::No, "{other:?}");
+        }
+        // The shell takes the backslashes in backticks away before it reads what stands there.
+        assert_eq!(fits("echo `echo \\`pwd\\``", ["echo `pwd`"]), Fits::Unsure);
+    }
+
+    /// An agent can write any line, and the window waits for the answer.
+    #[test]
+    fn a_long_line_takes_few_steps() {
+        let steps = |line: &str, parts: &[&str]| {
+            let mut steps = 0;
+            (compare(line, parts.iter().copied(), &mut steps), steps)
+        };
+        let rooms: Vec<String> = (0..1350).map(|at| format!("echo plans/room-{at}.txt docs/rooms/{at}.txt")).collect();
+        let rooms: Vec<&str> = rooms.iter().map(String::as_str).collect();
+        for parts in [rooms, vec!["echo a"; 8000], vec!["a"; 32_000]] {
+            let line = parts.join("\n");
+            let (fits, taken) = steps(&line, &parts);
+            assert_eq!(fits, Fits::Yes);
+            assert!(taken <= 3 * parts.len(), "{taken} steps for {} commands", parts.len());
+            // The other way round, no next one stands beside the last.
+            let turned: Vec<&str> = parts.iter().rev().copied().collect();
+            let (_, taken) = steps(&line, &turned);
+            assert!(taken <= STEPS + line.len(), "{taken} steps");
+        }
+        // One that is nowhere, and one that stands only in the last quotes.
+        let line = format!("{} '; b'", "a;".repeat(30_000));
+        assert_eq!(steps(&line, &["b"; 1000]).0, Fits::Unsure);
+        assert!(steps(&line, &["b"; 1000]).1 <= STEPS + line.len());
+        assert_eq!(steps(&line, &["c"; 1000]).0, Fits::No);
     }
 
     #[test]
@@ -173,13 +461,29 @@ mod tests {
             ("if true; then rm x; fi", "rm x"),
             ("{ rm x; }", "rm x"),
             ("diff <(rm x) b", "rm x"),
-            ("rm  -rf \\\n   docs", "rm -rf docs"),
-            ("rm -rf docs", "rm -rf \\\n docs"),
             ("rm x > out 2>&1 && b", "rm x > out 2>&1"),
             ("case a in a) rm x;; esac", "rm x"),
             ("cat <<END | rm x\ntext\nEND", "rm x"),
             ("cat <<END\nrm x\nEND", "cat <<END\nrm x\nEND"),
             ("rm 'a;b' && c", "rm 'a;b'"),
+            ("cat <<END\ntext\nEND\nrm x", "rm x"),
+            ("cat <<-A <<'B C'\n\tA\nA\nB C\nrm x", "rm x"),
+            ("cat <<END\n$(rm x)\nEND", "rm x"),
+            ("f() { rm x; }; f", "rm x"),
+            ("f () { a; }; f", "f"),
+            ("function g\n{ rm x; }", "rm x"),
+            ("while read l; do a; done < f", "< f"),
+            ("while read l; do a; done<f", "<f"),
+            ("(a) > f", "> f"),
+            ("{ a; } &> f", "&> f"),
+            ("a=$(case b in c) rm x;; esac); d", "d"),
+            ("a=$(case b in c) rm x;; esac); d", "rm x"),
+            ("[[ a && b ]] && rm x", "rm x"),
+            ("echo $((1 << 2)); rm x", "rm x"),
+            ("echo ${A:-$(rm x)}", "rm x"),
+            ("echo \"${A:-it's}\"; rm x", "rm x"),
+            ("echo $'it\\'s'; rm x", "rm x"),
+            ("rm x # why", "rm x"),
         ] {
             assert!(has(line, part), "{part:?} in {line:?}");
         }
@@ -199,6 +503,12 @@ mod tests {
             ("echo `a` rm x", "rm x"),
             ("a # ; rm x", "rm x"),
             ("cat <<END\nrm x\nEND", "rm x"),
+            ("cat <<'END'\n$(rm x)\nEND", "rm x"),
+            ("cat <<END\nEND \nrm x\nEND", "rm x"),
+            ("cat <<END\nrm x", "rm x"),
+            ("[[ a && rm x ]]", "rm x"),
+            ("echo ${A:-; rm x}", "rm x"),
+            ("echo \"${A:-; rm x}\"", "rm x"),
             ("list=(rm x)", "rm x"),
             ("list=(a; rm x)", "rm x"),
             ("rm xyz", "rm x"),
@@ -218,7 +528,7 @@ mod tests {
         for case in 0..PIECES.len().pow(4) {
             let line: String = (0..4).map(|at| PIECES[case / PIECES.len().pow(at) % PIECES.len()]).collect();
             has(&line, "rm x");
-            assert!(has(&line, &line) || even(&line).trim().is_empty(), "{line:?}");
+            assert!(has(&line, &line) || line.trim().is_empty(), "{line:?}");
             assert!(!has(&format!("echo 'rm x' {line}"), "rm x"), "{line:?}");
         }
     }

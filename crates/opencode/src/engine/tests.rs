@@ -5,7 +5,7 @@ use opencode_kit::async_task::async_queue;
 use opencode_kit::client::{Request as Read, SESSION_INDEX_PATH};
 use opencode_kit::wire_error::WireKind;
 use serde_json::json;
-use types::{Message, Reply, State, StepState, Store};
+use types::{Fits, Message, Reply, State, StepState, Store};
 
 use super::*;
 use crate::testing::{Asked, DeltaKind, StreamDelta, approval, opencode, parse_project, refused, session};
@@ -841,16 +841,16 @@ fn an_approval_is_told_when_it_is_known_whole_or_its_time_is_up() {
     code.hear_call(Heard::Approval { id: "per_a".into(), rest: call("cd . && ls") });
     let approval = told(window.hear(&mut code), "per_a");
     assert_eq!((approval.always.len(), approval.folder.as_deref()), (1, Some("/work")));
-    assert!(approval.step.is_some() && approval.fits());
+    assert!(approval.step.is_some() && approval.fits() == Fits::Yes);
     assert!(window.0.request("per_b").is_none());
     // The server doesn't answer. The person hears of it all the same, with what is known.
     code.approvals_grow_old();
     let approval = told(window.hear(&mut code), "per_b");
     assert_eq!((approval.step, approval.always), (None, vec!["ls *".to_owned()]));
     // The call comes later, and a hook has changed it since: the folder may be wrong too.
-    code.hear_call(Heard::Approval { id: "per_b".into(), rest: call("echo ls") });
+    code.hear_call(Heard::Approval { id: "per_b".into(), rest: call("echo lamps") });
     let approval = told(window.hear(&mut code), "per_b");
-    assert!(approval.step.is_some() && !approval.fits());
+    assert!(approval.step.is_some() && approval.fits() == Fits::No);
     assert_eq!((approval.folder, window.0.requests().len()), (None, 2));
     assert!(code.poll().is_empty(), "nothing is told twice");
 }

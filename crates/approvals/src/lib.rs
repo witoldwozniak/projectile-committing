@@ -14,7 +14,7 @@ use look::{space, text};
 use question::Given;
 use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
-use types::{Answer, Ask, Automation, Command, Request, Ticket, Update, UsedUpBy, tracker};
+use types::{Answer, Ask, Automation, Command, Fits, Request, Ticket, Update, UsedUpBy, tracker};
 
 mod approval;
 mod card;
@@ -69,8 +69,8 @@ struct Stands {
     face: Option<String>,
     /// The request as it was drawn. It can change: the whole call can come later than the approval.
     request: Option<Request>,
-    /// [`types::Approval::fits`], found out once: it takes long for a long command, and a card is drawn often.
-    fits: bool,
+    /// [`types::Approval::fits`], found out once, because a card is drawn often.
+    fits: Fits,
     /// The [`State::turn`] in which it became what it is.
     turn: u64,
     /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
@@ -111,8 +111,8 @@ struct Room {
 
 impl State {
     /// Whether what will run is in the call that `session` shows. Not when nobody looked.
-    fn fits(&self, session: &str) -> bool {
-        self.places.get(session).is_some_and(|stands| stands.fits)
+    fn fits(&self, session: &str) -> Fits {
+        self.places.get(session).map_or(Fits::Unsure, |stands| stands.fits)
     }
 
     fn low(&self, session: &str) -> bool {
@@ -511,9 +511,9 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
-        let fits = request.as_ref().is_none_or(|request| match &request.ask {
+        let fits = request.as_ref().map_or(Fits::Yes, |request| match &request.ask {
             Ask::Approval(approval) => approval.fits(),
-            Ask::Questions(_) => true,
+            Ask::Questions(_) => Fits::Yes,
         });
         places.insert(session, Stands { face, request, fits, turn: next, since: None, changed: tells });
         *turn = next;

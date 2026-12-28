@@ -22,6 +22,7 @@ mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};
 pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, ShortcutFrom, ShortcutKind};
+pub use command::Fits;
 pub use family::Family;
 pub use item::{Item, Profile};
 pub use message::{

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use look::{corner, space, text};
 use rune::{El, Tx, col, row};
 use serde_json::{Map, Value};
-use types::{Answer, Approval, Automation, Change, ChangeKind, Request, Runs};
+use types::{Answer, Approval, Automation, Change, ChangeKind, Fits, Request, Runs};
 
 use crate::card::{self, Card};
 use crate::{ApprovalsHost, asks, give, usable};
@@ -15,7 +15,7 @@ const COMMANDS: f32 = 220.0;
 const COVERS: f32 = 240.0;
 
 /// Something to judge by, in its box.
-enum Line {
+pub enum Line {
     /// Our own words, as a warning and as a heading.
     Says(&'static str),
     Note(&'static str),
@@ -70,6 +70,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         facts.push(fact("When", card::note(look, when).color(look.waits)));
     }
     let known = approval.step.is_some();
+    let sure = fits == Fits::Yes;
     let says = match &approval.automation {
         // What it runs has to be known to be allowed for good.
         Some(Automation { runs: None, .. }) => None,
@@ -77,16 +78,17 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             Some("All runs from now on. It doesn't ask again, and nobody watches".to_owned())
         }
         Some(_) => Some("All runs from now on".to_owned()),
-        None if known && !fits => Some("What OpenCode will run, this one time".to_owned()),
+        None if known && fits == Fits::No => Some("What OpenCode will run, this one time".to_owned()),
+        None if known && !sure => Some("What OpenCode reads in it, this one time".to_owned()),
         None if known => Some("Only what stands above, this one time".to_owned()),
         None => Some("The whole call, this one time, also what is missing above".to_owned()),
     };
     let allow = if by_itself { "Allow every run" } else { "Allow once" };
     let allowed = says.as_deref().unwrap_or("Not offered here: it isn't known what it would run");
-    let color = if by_itself || !known || !fits { look.waits } else { look.text };
+    let color = if by_itself || !known || !sure { look.waits } else { look.text };
     facts.push(fact(allow, card::note(look, allowed).color(color)));
     // Nothing is allowed for good that can't be seen whole.
-    let always = approval.can_always && known && fits && !by_itself;
+    let always = approval.can_always && known && sure && !by_itself;
     if always {
         facts.push(fact("Always allow", covers(s, request, approval)));
     } else if approval.can_always && !by_itself {
@@ -94,10 +96,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             "Always allow",
             card::note(
                 look,
-                if known {
-                    "Not offered here: the call isn't what will run"
-                } else {
-                    "Not offered here: the whole call isn't known"
+                match fits {
+                    _ if !known => "Not offered here: the whole call isn't known",
+                    Fits::No => "Not offered here: the call isn't what will run",
+                    _ => "Not offered here: it isn't sure what will run",
                 },
             ),
         ));
@@ -127,7 +129,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
 }
 
 impl Line {
-    fn told(&self) -> Option<&str> {
+    pub fn told(&self) -> Option<&str> {
         match self {
             Line::Says(_) | Line::Note(_) | Line::Small(_) => None,
             Line::Message(words) | Line::Code(words) => Some(words),
@@ -162,9 +164,12 @@ fn itself(approval: &Approval) -> bool {
 }
 
 /// All that is known of what is asked for, the main thing first.
-fn lines(approval: &Approval, fits: bool) -> Vec<Line> {
+pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     let mut lines = Vec::new();
-    if !fits {
+    if fits == Fits::Unsure {
+        lines.push(Line::Says("This app can't tell for sure what of this will run."));
+    }
+    if fits == Fits::No {
         // Another plugin can change a call after the model wrote it. So what will really run comes first.
         lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:"));
         lines.extend(approval.resources.iter().map(|resource| Line::Code(resource.clone())));
@@ -176,7 +181,6 @@ fn lines(approval: &Approval, fits: bool) -> Vec<Line> {
     let code = |name: &str, value: &str| Line::Code(format!("{name}: {value}"));
     if let Some(Automation { name, runs, .. }) = &approval.automation {
         lines.push(match runs {
-            Some(Runs::Command(command)) if !fits => Line::Small(command.clone()),
             Some(Runs::Command(command)) => Line::Code(command.clone()),
             Some(Runs::Code(script)) => Line::Code(script.clone()),
             Some(Runs::Prompt(prompt)) => code("An agent is told", prompt),
@@ -189,10 +193,7 @@ fn lines(approval: &Approval, fits: bool) -> Vec<Line> {
     let step = approval.step.as_deref();
     let given = step.and_then(|step| step.input.as_object()).unwrap_or(&empty);
     let command = given.get("command").and_then(Value::as_str);
-    let written = |command: &str| {
-        if fits { Line::Code(command.to_owned()) } else { Line::Small(command.to_owned()) }
-    };
-    lines.extend(command.map(written));
+    lines.extend(command.map(|command| Line::Code(command.to_owned())));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
     lines.extend(changes.iter().map(|change| {
         let Change { path, added, removed, patch, change } = change;
@@ -207,12 +208,12 @@ fn lines(approval: &Approval, fits: bool) -> Vec<Line> {
 
     // What the harness made of it. It leaves out some of a call, such as `cd`.
     let resources = || approval.resources.iter().filter(|resource| *resource != "*");
-    if resources().next().is_some() && fits {
+    if resources().next().is_some() && fits != Fits::No {
         let of_command = runs(approval).is_some() && itself(approval);
         if step.is_some() || of_command {
             lines.push(Line::Note(if of_command { "What OpenCode reads in it:" } else { "OpenCode asks for:" }));
         }
-        let main = step.is_none() && !of_command;
+        let main = (step.is_none() && !of_command) || fits == Fits::Unsure;
         lines.extend(resources().map(|to| if main { Line::Code(to.clone()) } else { Line::Small(to.clone()) }));
     }
 
@@ -250,6 +251,9 @@ fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El
     let whom = format!(
         "For every agent in {project} and its clones, from now on, also what waits already. Can't be taken back here."
     );
+    // A command's pattern goes on to its end, and `>` belongs to it.
+    let writes = patterns.is_some() && runs(approval).is_some() && itself(approval);
+    let writes = writes.then(|| card::note(look, "Also when it writes to a file with >").color(look.waits));
     let says = card::note(look, says).color(look.text);
-    col().gap(2.0).child(says).children(patterns).child(card::note(look, whom).color(look.waits))
+    col().gap(2.0).child(says).children(patterns).children(writes).child(card::note(look, whom).color(look.waits))
 }

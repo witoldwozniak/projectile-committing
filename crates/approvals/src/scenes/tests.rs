@@ -172,6 +172,7 @@ fn an_approval_says_what_where_and_for_how_long() {
         FOLDER,
         "this one time",
         "ls *",
+        "Also when it writes to a file with >",
         "For every agent in the project Lighthouse and its clones, from now on",
     ];
     // The recording's project has its folder's name.
@@ -256,10 +257,33 @@ fn a_call_that_was_changed_is_not_taken_at_its_word() {
 }
 
 #[test]
+fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
+    let mut drawn = drawn(unsure(Look::dark()));
+    let words = host::words(&mut drawn);
+    for wanted in ["This app can't tell for sure what of this will run", "What OpenCode reads in it, this one time"] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(!words.contains("OpenCode will run") && !words.contains("Only what stands above"), "{words}");
+    let request = drawn.state.store.requests()[0].clone();
+    let Ask::Approval(approval) = &request.ask else { panic!("it is an approval") };
+    // All of the call and of what the harness reads in it stands there as large as a command does elsewhere.
+    let large = |lines: Vec<super::super::approval::Line>| {
+        lines.into_iter().filter_map(|line| line.told().map(str::to_owned)).collect::<Vec<_>>().join("\n")
+    };
+    let shown = large(super::super::approval::lines(approval, approval.fits()));
+    assert!(approval.resources.iter().all(|resource| shown.contains(resource)), "{shown}");
+    let Ask::Approval(changed) = changed(Look::dark()).store.requests()[0].ask.clone() else { panic!("an approval") };
+    let shown = large(super::super::approval::lines(&changed, changed.fits()));
+    assert!(shown.contains("rm -rf docs") && shown.lines().any(|line| line == "ls docs"), "{shown}");
+    assert!(drawn.find(&format!("always-{}", request.id)).is_none());
+    assert!(drawn.find(&format!("once-{}", request.id)).is_some());
+}
+
+#[test]
 fn a_line_that_goes_on_is_the_same_command() {
     let mut stage = approval_as(Look::dark(), |approval| {
         shell(approval, json!({"command": "ls \\\n  docs && pwd"}));
-        approval.resources = vec!["ls docs".into(), "pwd".into()];
+        approval.resources = vec!["ls \\\n  docs".into(), "pwd".into()];
     });
     stage.part.shown_for(TOO_SOON);
     assert!(!host::words(&mut drawn(stage)).contains("OpenCode will run"));
