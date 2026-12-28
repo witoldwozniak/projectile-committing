@@ -1254,7 +1254,7 @@ fn a_file_that_is_moved_is_named_with_both_paths() {
     let header = |old: &str| format!("--- {old}\n+++ {old}\n@@ -1,1 +1,1 @@\n-a\n+b\n");
     let moved = |path: &str, old: &str| {
         let words = host::words(&mut drawn(changed_by_patch(change(path, &header(old)), "+b")));
-        words.contains(&format!("{old} is moved: it becomes {path} and is removed."))
+        words.contains(&format!("{old} is moved to {path}. A file that is there already is replaced."))
     };
     assert!(moved("docs/new.md", "/work/lighthouse/docs/old.md"));
     assert!(moved("docs/Guide.md", "/work/lighthouse/docs/guide.md"), "only another case");
@@ -1262,7 +1262,7 @@ fn a_file_that_is_moved_is_named_with_both_paths() {
     // Nothing in it changes, so the harness has no lines to show.
     let only = "Index: /w/a.md\n===\n--- /w/a.md\n+++ /w/a.md\n";
     let words = host::words(&mut drawn(changed_by_patch(change("b.md", only), "*** Move to: b.md")));
-    assert!(words.contains("/w/a.md is moved: it becomes b.md"), "{words}");
+    assert!(words.contains("/w/a.md is moved to b.md"), "{words}");
 }
 
 #[test]
@@ -1287,7 +1287,9 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     let patch = "--- a.py\n+++ a.py\n@@ -1,2 +1,2 @@\n if lamp:\n-    off()\n+    on()\n";
     let words = |written: &str| host::words(&mut drawn(changed_by_patch(change("a.py", patch), written)));
     let indented = words("*** Update File: a.py\n     if lamp:\n-        off()\n+        on()\n");
-    assert!(indented.contains("without all of their indentation") && indented.contains("+        on()"), "{indented}");
+    let at = |wanted: &str| indented.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{indented}"));
+    let says = at("OpenCode leaves out some of the indentation here. The patch itself stands below.");
+    assert!(says < at("+    on()") && at("+    on()") < at("+        on()"), "{indented}");
     let same = words("*** Update File: a.py\n if lamp:\n-    off()\n+    on()\n");
     assert!(!same.contains("indentation"), "{same}");
 }

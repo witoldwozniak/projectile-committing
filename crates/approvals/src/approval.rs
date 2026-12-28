@@ -294,12 +294,8 @@ fn blanks_only(patch: &str) -> bool {
 /// What has to be said about `change` because its lines don't show it.
 fn unseen(change: &Change, whole: bool) -> Vec<Line> {
     let path = card::plain(&change.path);
-    let moved = moved_from(change).map(|old| {
-        format!(
-            "{} is moved: it becomes {path} and is removed. A {path} that is there already is replaced.",
-            card::plain(old)
-        )
-    });
+    let moved = moved_from(change)
+        .map(|old| format!("{} is moved to {path}. A file that is there already is replaced.", card::plain(old)));
     let blanks = whole && change.patch.as_deref().is_some_and(blanks_only);
     let blanks = blanks.then(|| format!("In {path} only spaces, tabs or the ends of lines change."));
     moved.into_iter().chain(blanks).map(|says| Line::Says(says.into())).collect()
@@ -364,6 +360,13 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     let command = given.get("command").and_then(Value::as_str);
     lines.extend(command.map(|command| Line::Code(command.to_owned())));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
+    let whole = !changes.is_empty() && changes.iter().all(|change| change.patch.is_some());
+    let written = given.get("patchText").and_then(Value::as_str).filter(|written| whole && differs(written, changes));
+    if written.is_some() {
+        lines.push(Line::Says(
+            "OpenCode leaves out some of the indentation here. The patch itself stands below.".into(),
+        ));
+    }
     lines.extend(changes.iter().flat_map(|change| {
         let mut lines = unseen(change, !approval.cut.contains(&change.path));
         let Change { path, added, removed, patch, change } = change;
@@ -390,15 +393,11 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     }
 
     // The changes say what was given to a tool for files.
-    let whole = !changes.is_empty() && changes.iter().all(|change| change.patch.is_some());
     let named = |given: &Value| approval.automation.as_ref().is_some_and(|own| given.as_str() == Some(&own.name));
     let rest = given.iter().filter(|(name, given)| *name != "command" && !whole && !named(given));
     lines.extend(rest.map(|(name, given)| code(name, &value(given))));
-    let written = given.get("patchText").and_then(Value::as_str);
-    if let Some(written) = written.filter(|written| whole && differs(written, changes)) {
-        lines.push(Line::Says(
-            "OpenCode shows these lines without all of their indentation. As the agent wrote them:".into(),
-        ));
+    if let Some(written) = written {
+        lines.push(Line::Note("The patch as the agent wrote it:"));
         lines.push(Line::Code(written.to_owned()));
     }
     let more = approval.input.iter().filter(|(name, _)| !given.contains_key(name));

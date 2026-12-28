@@ -39,6 +39,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
         scene("approvals/approval-cut", "A change so large that only its beginning is there", (760.0, 520.0), cut),
         scene("approvals/approval-cut-narrow", "The same in a narrow column", (320.0, 620.0), cut),
+        scene("approvals/approval-moved", "A file moves, and only blanks change in it", (760.0, 480.0), moved),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
@@ -187,6 +188,26 @@ fn file(look: Look) -> Window {
             step: Some(Box::new(step)),
             ..Approval::default()
         };
+    })
+}
+
+/// OpenCode's `patch` names only the new path, and leaves out the indentation that all lines share.
+fn moved(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let old = "/work/lighthouse/docs/guide.py";
+        let change = Change {
+            path: "docs/rooms/guide.py".into(),
+            change: ChangeKind::Modified,
+            added: 1,
+            removed: 1,
+            patch: Some(format!("--- {old}\n+++ {old}\n@@ -7,2 +7,2 @@\n if lamp:\n-    light()\n+    light()  \n")),
+        };
+        let written = "*** Begin Patch\n*** Update File: docs/guide.py\n*** Move to: docs/rooms/guide.py\n@@\n     if lamp:\n-        light()\n+        light()  \n*** End Patch";
+        approval.action = "edit".into();
+        approval.resources = vec!["docs/guide.py".into(), "docs/rooms/guide.py".into()];
+        approval.always = vec!["*".into()];
+        let input = json!({"patchText": written});
+        approval.step = Some(Box::new(Step { tool: "patch".into(), input, changes: vec![change], ..Step::default() }));
     })
 }
 
