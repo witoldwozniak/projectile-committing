@@ -40,7 +40,8 @@ Every command but `Setups` is carried out. What the server can't do is refused w
 - Nothing new gets full access while a file of the settings can't be read.
 - A file outside the session's folder isn't written, and no new file whose path has a link in it.
 - `Rewind` and `UndoRewind` that would overwrite what the person changed by hand (`Refusal::Overwrites`), until the command
-  says `overwrite`.
+  says `overwrite`. That covers the files named last for this step, as they were then. When another file, or other contents
+  of a named one, would be overwritten by now, the command is refused again with the new list.
 
 What to know about the rest:
 
@@ -61,13 +62,15 @@ What to know about the rest:
   /api/session/<id>/prompt` finds a server that runs as a service and signs in by itself, and a skill that comes with
   OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
 - **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
-  `LookUp`. `Open` alone can't tell it from a new one.
+  `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
+  conversations, so many threads push no conversation off the list.
 - **How a request ended** (`Ended`) comes right before its `Answered`. A dismissed question is `Unanswered`, whoever
   dismissed it elsewhere. A request that is gone when a lost connection is back is `Unknown`.
 - **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's client
   hands on a command without its folder and what stands around it, and a file without its change, so the adapter reads
   the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has no
   `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`).
+  A change of more than 200,000 bytes is cut at the end of a line, and `Approval::cut` names its file.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   then `folder` is left out. A hook that changes only the folder can't be noticed.
@@ -84,7 +87,9 @@ What to know about the rest:
   so the adapter looks for what is the person's (`going_back.rs`). A file was changed by hand (`files`) when a turn doesn't
   find it as the turn before left it, or when it isn't as the last turn left it, by the hashes in the server's diffs. It is
   `unclear` when it changed while the agent worked and no tool that edits files named it: the agent may have done it with
-  a command, or the person in the meantime.
+  a command, or the person in the meantime. What was named is kept by this window only. For a file that the server doesn't
+  let be read, such as a link that leads out of the folder, or one outside the session's folder, the adapter can't notice
+  other contents. What is changed in the moment between the look and the step isn't noticed either.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass. "Accept
   edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are none of
   the three show as `None`.
@@ -93,6 +98,8 @@ What to know about the rest:
   changes, when the settings change, and with each connection. A session that nobody used for a week gets them when it's
   used again, because the server loads the folder of every session that is looked at. The adapter waits until the server
   has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
+  Which denials it wrote stands in the session's metadata under `projectile-committing-denied`, so those that somebody
+  else added to the session stay when the mode or the settings change.
 - **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched, and
   shows no mode.
 - **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What

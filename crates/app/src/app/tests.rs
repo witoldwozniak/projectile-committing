@@ -576,6 +576,40 @@ fn a_message_of_another_session_is_opened_and_scrolled_to() {
     assert!(!shown(&drawn, "message-msg_099"), "a session by itself opens at its end");
 }
 
+/// The chat asks about the files, so the same isn't said above the text box, unless nobody sees the question.
+#[test]
+fn a_question_about_files_is_not_said_twice() {
+    let mut app = app();
+    exists(&mut app);
+    let session = app.open.clone();
+    let said = types::UserMessage { id: "msg_1".into(), created: Some(1), text: "Go.".into(), ..Default::default() };
+    let messages = vec![types::Message::User(said)];
+    app.store.apply(Update::Messages { session: session.clone(), messages, older: false });
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let mut asks = |elsewhere: bool| {
+        drawn.update(|app, _| (app.page, app.problem) = (Page::Talk, None));
+        let ([x, y, ..], _) = drawn.presented("message-msg_1").expect("the message is there");
+        drawn.pointer_move(x + 100.0, y + 10.0);
+        for key in ["more-msg_1", "do-rewind-msg_1", "rewind-files"] {
+            drawn.frame(1.0);
+            host::click(&mut drawn, key);
+        }
+        // Its ticket is the newest, and there aren't many.
+        let why = types::Refusal::Overwrites { why: "Files.".into(), files: vec!["a".into()], unclear: Vec::new() };
+        let refused = |ticket| Update::Refused { ticket: types::Ticket(ticket), why: why.clone() };
+        let ours =
+            (0..1000).rev().find(|ticket| crate::parts::conversation::shows_itself(&drawn.state, &refused(*ticket)));
+        let ours = refused(ours.expect("it was sent"));
+        drawn.update(|app, tx| {
+            app.page = if elsewhere { Page::Start } else { Page::Talk };
+            app.hear(&ours, tx);
+        });
+        drawn.state.problem.clone()
+    };
+    assert_eq!(asks(false), None);
+    assert_eq!(asks(true).as_deref(), Some("Files."));
+}
+
 #[test]
 fn messages_that_could_not_be_read_again_are_said_to_be_missing() {
     let (mut app, asked) = asking();
@@ -1058,14 +1092,14 @@ fn a_window_that_closes_keeps_all_three_that_are_on_their_way() {
     app.page = Page::Talk;
     app.tracker = Box::new(Told::new().0);
     let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
-    app.keep(display::PART, json!({"unsaved": unsaved, "pages": {}}));
+    app.keep(::display::PART, json!({"unsaved": unsaved, "pages": {}}));
     ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
     text_box::insert(&mut app, ROOT, host::Insert::Text("half a thought".into()), &mut Tx::default());
     app.save(a_reaction());
     app.quit();
     assert!(app.kept.part("text-box").unwrap().to_string().contains("half a thought"));
     assert_eq!(unsaved::kept(app.kept.part(UNSAVED).unwrap()).unwrap(), [a_reaction()]);
-    assert_eq!(app.kept.part(display::PART).unwrap()["unsaved"][0]["text"], "mine");
+    assert_eq!(app.kept.part(::display::PART).unwrap()["unsaved"][0]["text"], "mine");
 }
 
 #[test]
