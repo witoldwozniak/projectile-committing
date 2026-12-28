@@ -2,6 +2,7 @@
 //! ours, and the one that stays when all of OpenCode's views are replaced. `README.md` says what it can do today.
 
 mod approvals;
+mod authors;
 mod calls;
 mod catalog;
 mod computer;
@@ -20,6 +21,7 @@ mod runs;
 mod server;
 mod sessions;
 mod talk;
+#[cfg(not(target_arch = "wasm32"))]
 mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
