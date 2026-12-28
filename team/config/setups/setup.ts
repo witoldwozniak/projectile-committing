@@ -23,9 +23,14 @@ export interface Setup {
 }
 
 export interface Setups {
+	/** Where the agents' own token for Proton Pass is. */
+	agents_token: string
 	general: Setup
 	projects: Record<string, Setup>
 }
+
+/** Where that is when nobody says otherwise. `crates/types/src/setup.rs` has the same. */
+export const AGENTS_TOKEN = "pass://Agents/projectile-committing-agents/token"
 
 /** Something that the user has to know or do. It never holds a secret. */
 export class Problem extends Error {}
@@ -50,7 +55,7 @@ export class SetupFile {
 	/** What is in the file now. It is read again only when it changed. */
 	setups(): Setups {
 		const stat = statSync(this.path, { throwIfNoEntry: false })
-		if (!stat) return { general: empty(), projects: {} }
+		if (!stat) return { agents_token: AGENTS_TOKEN, general: empty(), projects: {} }
 		const stamp = `${stat.ino} ${stat.mtimeMs} ${stat.size}`
 		if (this.#read?.stamp !== stamp) this.#read = { stamp, setups: parse(readFileSync(this.path, "utf8"), this.path) }
 		return this.#read.setups
@@ -138,7 +143,9 @@ function parse(text: string, path: string): Setups {
 	}
 	const all = map(root, "the file")
 	const projects = Object.entries(map(all.projects, "projects")).map(([home, own]) => [home, setup(own, home)] as const)
-	return { general: setup(all.general, "general"), projects: Object.fromEntries(projects) }
+	const token = all.agents_token ?? AGENTS_TOKEN
+	if (!text_(token) || !isReference(token)) throw wrong("`agents_token` has to be a reference: pass://vault/item/field")
+	return { agents_token: token, general: setup(all.general, "general"), projects: Object.fromEntries(projects) }
 }
 
 export function isReference(text: string) {
