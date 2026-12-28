@@ -31,6 +31,8 @@ pub struct Policy {
     pub ahead: usize,
     /// What the agent does is said after so long without a word.
     pub doing_after: f32,
+    /// So long a "yes" answers the question whether to send something. After that it is a message like any other.
+    pub question_waits: f32,
     /// Voices stay loaded for so long after the last conversation.
     pub unloaded_after: f32,
     pub keeps_up: KeepsUp,

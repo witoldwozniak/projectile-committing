@@ -19,6 +19,8 @@ pub type Out<'a> = &'a mut dyn FnMut(&[f32]) -> bool;
 trait Model: Send {
     /// Samples in a second.
     fn rate(&self) -> usize;
+    /// How many letters it can say at once.
+    fn longest(&self) -> usize;
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String>;
 }
 
@@ -62,16 +64,48 @@ impl Voice {
             text = polish::prepare(&text, self.respell);
         }
         let mut speed = Resampler::new(self.model.rate());
-        let mut wanted = true;
-        self.model.speak(&text, &mut |sound| {
-            wanted = out(&speed.push(sound));
-            wanted
-        })?;
-        if wanted {
-            out(&speed.end());
+        for piece in pieces(&text, self.model.longest()) {
+            let (mut wanted, mut samples) = (true, 0);
+            self.model.speak(piece, &mut |sound| {
+                samples += sound.len();
+                wanted = out(&speed.push(sound));
+                wanted
+            })?;
+            if !wanted {
+                return Ok(());
+            }
+            if !could_be_all(piece, samples as f32 / self.model.rate() as f32) {
+                return Err(
+                    "The voice left out a part of a sentence. Read it on the screen, or choose another voice".into()
+                );
+            }
         }
+        out(&speed.end());
         Ok(())
     }
+}
+
+/// Whether so many seconds are enough for the text. Nobody speaks 40 letters in a second.
+fn could_be_all(text: &str, seconds: f32) -> bool {
+    text.chars().filter(|c| c.is_alphanumeric()).count() as f32 <= 40.0 * seconds
+}
+
+/// Parts that aren't longer than that, cut where one would take a breath, or else between words.
+fn pieces(text: &str, longest: usize) -> Vec<&str> {
+    let mut all = Vec::new();
+    let mut rest = text.trim();
+    while let Some((limit, _)) = rest.char_indices().nth(longest) {
+        let begin = &rest[..limit];
+        let breath = begin.rfind([',', ';', ':', '–']).filter(|at| *at > limit / 3);
+        let at = breath.map(|at| at + begin[at..].chars().next().map_or(1, char::len_utf8));
+        let at = at.or(begin.rfind(' ')).filter(|at| *at > 0).unwrap_or(limit);
+        all.push(rest[..at].trim());
+        rest = rest[at..].trim();
+    }
+    if !rest.is_empty() {
+        all.push(rest);
+    }
+    all
 }
 
 /// Changes the speed of samples to [`SPEAKS`], piece by piece.
@@ -118,6 +152,52 @@ fn exists(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_sentence_is_cut_and_loses_nothing() {
+        let sentence = "Najpierw sprawdziłem testy, potem dokumentację; ".repeat(25);
+        for text in [&*sentence, &"słowo ".repeat(300), &"ż".repeat(1040), "krótko", ""] {
+            let all = pieces(text, 300);
+            assert!(all.iter().all(|piece| (1..=300).contains(&piece.chars().count())));
+            let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            assert_eq!(letters(&all.concat()), letters(text));
+        }
+    }
+
+    /// Says nothing after so many letters, like a model that has a limit.
+    struct Stops(usize, Vec<String>);
+
+    impl Model for Stops {
+        fn rate(&self) -> usize {
+            SPEAKS
+        }
+        fn longest(&self) -> usize {
+            100
+        }
+        fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
+            self.1.push(text.to_owned());
+            out(&vec![0.5; text.chars().count().min(self.0) * SPEAKS / 15]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_voice_that_leaves_something_out_says_so() {
+        let text = "One two three four five six seven, ".repeat(20);
+        for (stops, fine) in [(100, true), (20, false), (0, false)] {
+            let mut voice = Voice { model: Box::new(Stops(stops, Vec::new())), respell: false, language: "en".into() };
+            let mut samples = 0;
+            let result = voice.speak(&text, &mut |sound| {
+                samples += sound.len();
+                true
+            });
+            assert_eq!(result.is_ok(), fine, "{stops}");
+            assert!(!fine || samples / SPEAKS > 40, "all of it is said");
+        }
+        // Whoever is stopped has left nothing out.
+        let mut voice = Voice { model: Box::new(Stops(1, Vec::new())), respell: false, language: "en".into() };
+        assert!(voice.speak(&text, &mut |_| false).is_ok());
+    }
 
     #[test]
     fn the_speed_changes_and_the_length_does_not() {

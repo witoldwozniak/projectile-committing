@@ -121,6 +121,7 @@ fn on(look: Look) -> Window {
     tell(&mut s, setup(true));
     let session = session(&s);
     switch(&mut s, &session, &mut Tx::default());
+    tell(&mut s, Tell::Microphone { open: true });
     tell(&mut s, Tell::State { state: Now::Listening });
     s
 }
@@ -587,6 +588,11 @@ mod tests {
         assert_eq!((sent(&drawn.state), kept(&drawn.state)), (vec![(&*id, &*long)], vec![]));
         assert_eq!(drawn.state.part.asked, [Ask::Settled], "it isn't asked aloud any more");
         assert!(drawn.find(&format!("voice-send-{id}")).is_none());
+        // Neither does the next window find them again.
+        let mut next = window(Look::dark());
+        next.kept = drawn.state.kept.clone();
+        poll(&mut next);
+        assert_eq!((kept(&next), next.done.len()), (vec![], 0));
         // A "yes" that was said at the same moment sends nothing twice.
         tell(&mut drawn.state, Tell::Checked { send: true });
         assert_eq!(sent(&drawn.state).len(), 1);
@@ -631,6 +637,12 @@ mod tests {
             poll(&mut s);
             assert_eq!(kept(&s).len(), 1, "{what}: only once");
         }
+        // What can't be read any more is at least told.
+        let mut s = window(Look::dark());
+        s.kept.insert("voice".into(), serde_json::json!({ "words": "Delete it." }));
+        poll(&mut s);
+        poll(&mut s);
+        assert!(matches!(&s.done[..], [Done::Said(said)] if said.contains("Delete it.")), "{:?}", s.done);
         // What they say next goes its own way.
         let mut s = doubtful("Delete it.");
         let turn = next(&s, false);
@@ -645,25 +657,18 @@ mod tests {
 
     #[test]
     fn every_place_says_that_the_microphone_is_on() {
-        for (scene, now, is_on) in [
-            (on as fn(Look) -> Window, Now::Listening, true),
-            (on, Now::Thinking, true),
-            (on, Now::OnlySpeaking, true),
-            (on, Now::Paused, false),
-            (on, Now::Off, false),
-            (holding, Now::Listening, false),
-            (holding, Now::Speaking, false),
-            (holding, Now::Hearing, true),
-        ] {
-            let mut s = scene(Look::dark());
-            tell(&mut s, Tell::State { state: now });
-            assert_eq!(crate::sign(&s).is_some(), is_on, "{now:?}");
+        for scene in [on as fn(Look) -> Window, holding] {
+            // Whatever the program does, only the microphone counts.
+            for now in [Now::Listening, Now::Hearing, Now::Thinking, Now::OnlySpeaking, Now::Paused, Now::Off] {
+                for open in [false, true] {
+                    let mut s = scene(Look::dark());
+                    tell(&mut s, Tell::TooLong);
+                    tell(&mut s, Tell::Microphone { open });
+                    tell(&mut s, Tell::State { state: now });
+                    assert_eq!(crate::sign(&s).is_some(), open, "{now:?}");
+                }
+            }
         }
-        // After a very long turn it is closed, also while the answer is read out.
-        let mut s = on(Look::dark());
-        tell(&mut s, Tell::TooLong);
-        tell(&mut s, Tell::State { state: Now::OnlySpeaking });
-        assert!(crate::sign(&s).is_none());
         // It leads to the thread, and closes the microphone.
         let s = on(Look::dark());
         let id = session(&s);
@@ -672,6 +677,8 @@ mod tests {
         assert!(matches!(drawn.state.done.last(), Some(Done::Went(Place::Session(there))) if *there == id));
         click(&mut drawn, "voice-sign-off");
         assert_eq!(drawn.state.part.asked.last(), Some(&Ask::Stop));
+        assert!(crate::sign(&drawn.state).is_some(), "it is open until the program has closed it");
+        tell(&mut drawn.state, Tell::Microphone { open: false });
         assert!(crate::sign(&drawn.state).is_none());
     }
 

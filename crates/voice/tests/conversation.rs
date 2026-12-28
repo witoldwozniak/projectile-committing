@@ -798,6 +798,12 @@ fn stopping_closes_the_microphone_and_the_speaker_and_keeps_what_was_said() {
         talking.until("it is off", 1.0, |tell| *tell == Tell::State { state: State::Off });
         thread::sleep(Duration::from_millis(100));
         assert_eq!(talking.room.open(), (false, false), "locked: {lock}");
+        let told: Vec<bool> = talking
+            .told
+            .iter()
+            .filter_map(|(_, tell)| if let Tell::Microphone { open } = tell { Some(*open) } else { None })
+            .collect();
+        assert_eq!(told, [true, false], "the window knows");
         let (_, tell) = talking.until("what was said", 20.0, |tell| matches!(tell, Tell::Turn { .. }));
         assert!(matches!(tell, Tell::Turn { to, .. } if to == "1 here"));
         assert_eq!(talking.room.open(), (false, false));

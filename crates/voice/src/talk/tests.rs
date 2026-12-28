@@ -22,6 +22,8 @@ struct Room {
     made: Vec<String>,
     /// Holds back what the models answer.
     slow: bool,
+    /// The voice says that it's done, and has said nothing.
+    mute: bool,
     waiting: Vec<Do>,
     /// Whether the microphone is open.
     microphone: bool,
@@ -48,6 +50,7 @@ fn room() -> Room {
         told: Vec::new(),
         made: Vec::new(),
         slow: false,
+        mute: false,
         waiting: Vec::new(),
         microphone: false,
         began: None,
@@ -84,7 +87,7 @@ impl Room {
                     sound.extend(vec![self.words.len() as f32 - 1.0; WORD]);
                 }
                 self.made.push(text);
-                self.talk.sound(line, &sound);
+                self.talk.sound(line, if self.mute { &[] } else { &sound });
                 self.talk.spoken(line, Ok(()));
             }
             Do::LookBack { .. } => {
@@ -420,6 +423,60 @@ fn a_yes_counts_only_right_after_the_question_was_heard() {
         }
         room.silence(4.0);
         assert!(matches!(answers(&mut room, "Yes.")[..], [Tell::Turn { check: false, .. }]), "{event}");
+    }
+}
+
+/// The user is heard badly, and an approval arrives before that is written down: while they talk, or after it.
+#[test]
+fn a_yes_after_an_approval_that_was_waiting_sends_nothing() {
+    for while_they_talk in [true, false] {
+        let mut room = room();
+        room.talk.open = 0;
+        room.slow = !while_they_talk;
+        room.user_talks(1.0);
+        if !while_they_talk {
+            room.silence(3.2);
+        }
+        room.talk.read(&Reading::Approval { of: "publish".into(), cut: false });
+        room.catch_up();
+        room.silence(9.0);
+        let heard = room.played();
+        assert!(heard.contains("I understood: Run the tests.") && heard.ends_with("screen: publish"), "{heard}");
+        room.told.clear();
+        let answers = answers(&mut room, "Yes.");
+        assert!(matches!(answers[..], [Tell::Turn { check: false, .. }]), "{while_they_talk}: {answers:?}");
+    }
+}
+
+#[test]
+fn a_yes_to_words_that_made_no_sound_asks_again() {
+    let mut room = room();
+    room.mute = true;
+    room.talk.open = 0;
+    room.user_talks(1.0);
+    room.silence(5.0);
+    assert_eq!(room.played(), "");
+    room.mute = false;
+    room.told.clear();
+    assert_eq!(answers(&mut room, "Yes."), []);
+    room.silence(5.0);
+    assert_eq!(answers(&mut room, "Yes."), [Tell::Checked { send: true }]);
+}
+
+#[test]
+fn a_yes_that_comes_late_or_may_be_incomplete_sends_nothing() {
+    for (after, check) in [(25.0, false), (40.0, false), (5.0, true)] {
+        let mut room = asked(after);
+        if check {
+            // As if the voice had only just begun, so it could be the end of "No, don't say yes."
+            room.talk.unclear = Some((0, 0));
+        }
+        let answers = answers(&mut room, "Yes.");
+        if after == 25.0 {
+            assert_eq!(answers, [Tell::Checked { send: true }]);
+        } else {
+            assert!(matches!(answers[..], [Tell::Turn { check: told, .. }] if told == check), "{after}: {answers:?}");
+        }
     }
 }
 

@@ -130,6 +130,10 @@ pub enum Tell {
     State {
         state: State,
     },
+    /// The microphone was opened or closed.
+    Microphone {
+        open: bool,
+    },
     /// What the user said, once they have finished, with the `to` of the [`Ask::Listen`] that it began under. It can
     /// come after that thread was left. `heard` is there when they talked over an answer.
     Turn {
@@ -315,7 +319,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (16, 12));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (16, 13));
     }
 
     #[test]

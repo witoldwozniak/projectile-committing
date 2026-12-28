@@ -51,8 +51,8 @@ pub struct State {
     check: Option<(String, String)>,
     /// Whether what was left of it by an earlier window was taken over.
     restored: bool,
-    /// The microphone was closed after a very long turn.
-    closed: bool,
+    /// The program has the microphone open.
+    microphone: bool,
     held: bool,
     /// Whether the settings stand over the bar.
     open: bool,
@@ -81,16 +81,9 @@ impl State {
         self.session.as_deref()
     }
 
-    /// Whether the microphone is open, as far as it was told.
+    /// Whether the microphone is open, also in the moment until it closes.
     pub fn microphone_is_on(&self) -> bool {
-        use voice_wire::State::{Hearing, Off, Paused, Starting};
-        let holds = self.setup.as_ref().is_some_and(|setup| setup.choices.hold);
-        let on = match self.now {
-            Off | Starting | Paused => false,
-            Hearing => true,
-            _ => !holds && !self.closed,
-        };
-        on && self.session.is_some()
+        self.microphone
     }
 
     /// Whether the user has to ask for listening. Until the models are there it is of no use.
@@ -135,7 +128,7 @@ fn listen<H: VoiceHost>(s: &mut H, pressed: bool) {
     voice.count += 1;
     let to = format!("{} {session}", voice.count);
     voice.listening = Some(to.clone());
-    (voice.unsure, voice.closed) = (false, false);
+    voice.unsure = false;
     s.ask_voice(Ask::Listen { to, pressed });
 }
 
@@ -143,8 +136,7 @@ fn listen<H: VoiceHost>(s: &mut H, pressed: bool) {
 /// there.
 fn listen_again<H: VoiceHost>(s: &mut H) {
     if let Some(to) = s.voice().listening.clone() {
-        let voice = s.voice_mut();
-        (voice.unsure, voice.closed) = (false, false);
+        s.voice_mut().unsure = false;
         s.ask_voice(Ask::Listen { to, pressed: true });
     }
 }
@@ -200,14 +192,14 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
             s.voice_mut().now = state;
         }
         Tell::Turn { to, text, heard, check } => turn(s, &to, text, heard, check, tx),
+        Tell::Microphone { open } => s.voice_mut().microphone = open,
         Tell::Checked { send: true } => send_checked(s),
         Tell::Checked { send: false } => put_away(s, tx),
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
         Tell::TooLong => {
             // The key has to be pressed again.
-            let voice = s.voice_mut();
-            (voice.held, voice.closed) = (false, true);
+            s.voice_mut().held = false;
             s.say("You talked for as long as one message can be. It was sent, and the microphone is closed.".into());
         }
         Tell::Locked => {
@@ -367,10 +359,18 @@ pub fn hear_tracker<H: VoiceHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     if !std::mem::replace(&mut s.voice_mut().restored, true)
-        && let Some(Ok(Some(left))) = s.kept(KEPT).cloned().map(serde_json::from_value)
+        && let Some(left) = s.kept(KEPT).cloned()
     {
-        s.voice_mut().check = Some(left);
-        put_away(s, tx);
+        match serde_json::from_value(left.clone()) {
+            Ok(words) => {
+                s.voice_mut().check = words;
+                put_away(s, tx);
+            }
+            Err(why) => {
+                s.keep(KEPT, serde_json::Value::Null);
+                s.say(format!("Something you said wasn't sent, and it can't be read any more ({why}): {left}"));
+            }
+        }
     }
     let is_known = |session: &&String| s.store().session(session).is_some() || s.store().is_gone(session);
     let started: Vec<String> = s.voice().starting.keys().filter(is_known).cloned().collect();

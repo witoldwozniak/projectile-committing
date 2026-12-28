@@ -18,8 +18,15 @@ use crate::store::Invented;
 /// The biggest one takes half a minute to load from a slow disk.
 const LOADS: Duration = Duration::from_secs(120);
 
-/// Nothing is heard of a sentence for so long only when the program hangs. The slowest voice begins after 6 seconds.
-const HANGS: Duration = Duration::from_secs(30);
+/// Reverb stops after 20 seconds of speech, which is about 320 letters, and says that it's done. Kokoro and Reverb also
+/// send nothing before all of it is ready, so short pieces are heard sooner.
+const LONGEST: usize = 160;
+
+/// Nothing comes of a text for so long only when the program hangs. Kokoro takes 8 seconds for 185 letters on 4 processor
+/// cores, and this leaves a slower computer eight times as long.
+fn hangs(text: &str) -> Duration {
+    Duration::from_secs_f32(15.0 + 0.3 * text.chars().count() as f32)
+}
 
 pub struct Llama {
     how: How,
@@ -120,7 +127,8 @@ impl Llama {
         let source = move |send: &dyn Fn(Piece) -> bool| speak(request, &ask.to_string(), send);
         let (mut waiting, mut known) = (Vec::new(), *said);
         let rate = &mut self.rate;
-        let ended = receive(HANGS, source, &mut |piece| {
+        let patience = hangs(text);
+        let ended = receive(patience, source, &mut |piece| {
             match piece {
                 // Whoever stops reading makes the server stop too.
                 None => return Ok(out(&[])),
@@ -139,7 +147,7 @@ impl Llama {
         match ended {
             Ok(Ended::Complete | Ended::Unwanted) => Ok(()),
             Ok(Ended::Silent) => {
-                Err(self.server.failed(&format!("nothing came of it for {} seconds", HANGS.as_secs())))
+                Err(self.server.failed(&format!("nothing came of it for {} seconds", patience.as_secs())))
             }
             Err(why) => Err(self.server.failed(&why)),
         }
@@ -255,6 +263,10 @@ fn arguments(port: u16) -> Vec<String> {
 impl Model for Llama {
     fn rate(&self) -> usize {
         self.rate
+    }
+
+    fn longest(&self) -> usize {
+        LONGEST
     }
 
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {

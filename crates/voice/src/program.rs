@@ -373,8 +373,15 @@ impl Program<'_> {
         Ok(())
     }
 
+    /// Closes it, and tells so.
+    fn close_microphone(&mut self) {
+        if self.microphone.take().is_some() {
+            self.tells.push(Tell::Microphone { open: false });
+        }
+    }
+
     fn set_microphone(&mut self, open: bool) {
-        self.microphone = None;
+        self.close_microphone();
         if !open {
             return;
         }
@@ -382,7 +389,10 @@ impl Program<'_> {
         // What it heard before is no help any more.
         self.echo = Echo::new();
         match self.devices.microphone(hear) {
-            Ok(microphone) => self.microphone = Some((number, microphone)),
+            Ok(microphone) => {
+                self.microphone = Some((number, microphone));
+                self.tells.push(Tell::Microphone { open: true });
+            }
             Err(why) => {
                 self.problem(why);
                 self.close();
@@ -394,7 +404,7 @@ impl Program<'_> {
         // What was said until now is still written down.
         self.talk.stop();
         self.speaker = None;
-        self.microphone = None;
+        self.close_microphone();
         self.listens = false;
         self.sampled = None;
         // A graphics card has better things to keep than a voice that nobody hears.

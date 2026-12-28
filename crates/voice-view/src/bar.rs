@@ -110,17 +110,31 @@ fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
 /// is talked with. It leads there, and the button beside it closes the microphone. None: the microphone is closed.
 pub fn sign<H: VoiceHost>(s: &H) -> Option<El> {
     let voice = s.voice();
-    let session = voice.session.clone().filter(|_| voice.microphone_is_on())?;
+    if !voice.microphone_is_on() {
+        return None;
+    }
+    // None while it is being closed.
+    let session = voice.session.clone();
     let look = s.look();
     let dot = el().shrink_by(0.0).size(8.0, 8.0).radius(4.0).fill(look.done);
-    let says = format!("The microphone is on: {}", s.name(&session));
+    let says = match &session {
+        Some(session) => format!("The microphone is on: {}", s.name(session)),
+        None => "The microphone is on".to_owned(),
+    };
     let words = rune::text(says.clone()).font(text::SMALL).color(look.text).max_lines(1);
     let there = session.clone();
     let go = row().key("voice-sign").role("button").focusable(true).label(says).min_w(0.0).h(look.row).items_center();
     let go = go.gap(space::S).px(space::S).child(dot).child(words);
-    let go = go.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(there.clone()), tx));
+    let go = go.on_press(move |s: &mut H, tx: &mut Tx| {
+        if let Some(there) = there.clone() {
+            s.go(Place::Session(there), tx);
+        }
+    });
     let off = look::icon_button(look, "voice-sign-off", "Close the microphone", &icons::STOP);
-    let off = off.on_press(move |s: &mut H, tx: &mut Tx| switch(s, &session, tx));
+    let off = off.on_press(move |s: &mut H, tx: &mut Tx| match s.voice().session.clone() {
+        Some(session) => switch(s, &session, tx),
+        None => s.ask_voice(Ask::Stop),
+    });
     Some(row().min_w(0.0).items_center().radius(corner::ROW).fill(look.raised).child(go).child(off))
 }
 

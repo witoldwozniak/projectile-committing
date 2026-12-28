@@ -73,14 +73,16 @@ speaks like that recording of its own. No voice is copied from a person.
   word or two alone stays without effect.
 - What the user began to say in that time is never sent by itself, because the canceller can have taken away a "don't". It
   stands in the bar, with "Send" and "Change". The voice reads it back once and asks whether to send it. "Yes, send it" or
-  "no" answers that question if it comes right after it. An approval is never given by voice. When it isn't clear when they began, the
+  "no" answers that question for half a minute, unless something else is said in between. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
 
 ## When something doesn't answer
 
-- `llama-server` is started again when it died or when nothing came of a sentence for 30 seconds. The sentence goes on where
+- `llama-server` is started again when it died or when nothing came of a sentence for much
+  longer than a slow computer needs, which is 15 to 60 seconds. The sentence goes on where
   it was. "Quiet" doesn't wait for it.
 - Voices are closed 5 minutes after the last conversation.
+- A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
 - A download ends when nothing came for a minute, and can be cancelled.
 
 ## Connecting it with the chat
@@ -90,7 +92,8 @@ else of the app knows them.
 
 1. **The program.** Build `voice` beside the window's own program and start it with `voice_wire::Program::start` at the
    first `VoiceHost::ask_voice`, not before. Give everything from `Program::hear` to `voice_view::hear_voice`. When `hear` or
-   `ask` fails, tell the user and give `Tell::State { state: Off }`, because nobody listens any more.
+   `ask` fails, tell the user and give `Tell::State { state: Off }` and `Tell::Microphone { open: false }`, because
+   nobody listens any more.
 2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes. `poll` has to run for as long as a
    thread is switched to voice, also while another one is open.
 3. **The held key.** `voice_view::key_up` at the root of the window (`El::on_key_up`), and `voice_view::focus(s, false)`

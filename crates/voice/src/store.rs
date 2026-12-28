@@ -285,11 +285,11 @@ impl Store {
     }
 
     /// Says to the other programs that a download runs, until this is dropped or the program ends in any way.
-    fn busy(&self) -> Result<File, String> {
+    fn busy(&self) -> Result<Busy, String> {
         fs::create_dir_all(&self.root).map_err(|why| why.to_string())?;
         let file = File::create(self.root.join(BUSY)).map_err(|why| why.to_string())?;
         file.lock_shared().map_err(|why| why.to_string())?;
-        Ok(file)
+        Ok(Busy(file))
     }
 
     /// Deletes what downloads left that were cut off, such as by switching the computer off. While one runs, here or in
@@ -354,6 +354,16 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+/// Holds the lock of a download.
+struct Busy(File);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        // Closing it isn't enough: a program that is being started at this moment has a copy, and would hold the lock on.
+        self.0.unlock().ok();
     }
 }
 
@@ -554,6 +564,8 @@ mod tests {
         stays.iter().for_each(|path| fs::write(path, "abc").unwrap());
         store.tidy().unwrap();
         assert!(part.exists() && unpacking.exists(), "another program works on them");
+        // As a program has it that is just being started.
+        let _copy = running.0.try_clone().unwrap();
         drop(running);
         store.tidy().unwrap();
         assert!(!part.exists() && !unpacking.exists());

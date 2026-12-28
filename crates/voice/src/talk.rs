@@ -138,6 +138,8 @@ struct Question {
     words: String,
     /// They heard them to the end, so they know what they say yes to.
     heard: bool,
+    /// Frames of silence after the question.
+    waits: usize,
 }
 
 struct Said {
@@ -291,7 +293,7 @@ impl Talk {
         let (language, back, question) = phrases::check(&known, &words);
         self.push(Kind::Words, back, language.into(), None, 0);
         self.push(Kind::Question, question, language.into(), None, 1);
-        self.asks = Some(Question { words, heard: false });
+        self.asks = Some(Question { words, heard: false, waits: 0 });
     }
 
     /// Whether there is nothing left to play.
@@ -558,6 +560,12 @@ impl Talk {
     fn wait(&mut self) {
         let calm = !self.is_interrupted() && self.lines.is_empty();
         self.quiet = if calm { self.quiet + 1 } else { 0 };
+        if calm && let Some(question) = &mut self.asks {
+            question.waits += 1;
+            if question.waits > frames(self.policy.question_waits) {
+                self.asks = None;
+            }
+        }
         if self.to.is_some() && calm && !self.paused && self.quiet >= frames(self.policy.doing_after) {
             self.quiet = 0;
             if let Some(what) = self.doing.take() {
@@ -812,7 +820,7 @@ impl Talk {
                 continue;
             }
             let Some(line) = self.lines.front_mut() else { break };
-            if line.played == 0 && matches!(line.kind, Kind::Answer(_)) {
+            if line.played == 0 && !matches!(line.kind, Kind::Words | Kind::Question) {
                 // Whatever they say now is about this.
                 self.asks = None;
             }
@@ -849,7 +857,8 @@ impl Talk {
 
     fn was_heard(&mut self, line: Line) {
         if let (Kind::Words, Some(question)) = (&line.kind, &mut self.asks) {
-            question.heard = true;
+            // A voice can say that it's done without having said anything.
+            question.heard = line.sound.iter().any(|sample| sample * sample > AUDIBLE);
         }
         let Kind::Answer(id) = line.kind else { return };
         if self.heard.as_ref().is_none_or(|heard| heard.answer != id) {
