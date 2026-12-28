@@ -1823,6 +1823,46 @@ fn a_files_card_turns_into_its_tab_and_back() {
 }
 
 #[test]
+fn a_double_click_on_a_file_shows_it_once() {
+    let mut drawn = scene("conversation/cards");
+    let card = "file-turn-m01-src/map.rs";
+    click(&mut drawn, card);
+    drawn.state.clock += 0.2;
+    click(&mut drawn, card);
+    assert_eq!(drawn.state.done.len(), 1);
+    drawn.state.clock += 1.0;
+    click(&mut drawn, card);
+    assert_eq!(drawn.state.done.len(), 2, "later it brings the tab to the front");
+}
+
+#[test]
+fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
+    use types::Author as By;
+    let written = |id: &str, by: By| {
+        Message::User(types::UserMessage {
+            id: id.into(),
+            created: Some(START),
+            text: "Hello.".into(),
+            by,
+            ..Default::default()
+        })
+    };
+    let shown = |by: By| words(&mut open(with(Look::dark(), vec![written("m1", by)], Vec::new())));
+    let you = shown(By::Program("You".into()));
+    assert!(you.lines().any(|line| line == "PROGRAM"), "{you}");
+    assert!(!shown(By::User).contains("PROGRAM"));
+    for name in ["", "  "] {
+        assert!(shown(By::Program(name.into())).contains("Sent from another program"));
+    }
+    let agent = shown(By::Agent("ses_nobody_knows".into()));
+    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New conversation"), "{agent}");
+    // Where only words name it, they say what it is.
+    let by = Author::Program("you".into());
+    let s = with(Look::dark(), vec![user("m1", 1, "Hello.")], vec![reaction("r1", by, "m1", "👍")]);
+    assert!(words(&mut open(s)).contains("by you (program)"));
+}
+
+#[test]
 fn only_the_card_that_was_opened_turns_into_the_tab() {
     let mut drawn = scene("conversation/cards");
     drawn.update(|s, tx| {

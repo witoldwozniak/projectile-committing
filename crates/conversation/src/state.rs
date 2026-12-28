@@ -20,6 +20,8 @@ const SETTLED: f64 = 1.5;
 const FLASH: f64 = 1.5;
 /// How long a question has to be on screen before a click can answer it.
 const READ: f64 = 0.5;
+/// A second click on a file this soon belongs to the first one.
+const DOUBLE_CLICK: f64 = 0.5;
 
 /// What the view itself keeps, for every session that is drawn: folds, menus, how far it is scrolled.
 #[derive(Default)]
@@ -92,6 +94,8 @@ pub(crate) struct Room {
     pub cards: HashMap<String, Card>,
     /// One that was opened just now, with the name of the tab.
     opens: Option<(String, Card)>,
+    /// The tab that was asked for last, and when.
+    shown: Option<(String, f64)>,
     /// The changes of the steps that were opened.
     pub diffs: HashMap<String, DiffState>,
 }
@@ -285,6 +289,15 @@ impl Room {
             self.closing.remove(fold);
             self.open.insert(fold.to_owned());
         }
+    }
+
+    /// Whether a click on the file whose tab is `name` shows it, and isn't the second one of a double click.
+    pub fn shows(&mut self, name: &str, now: f64) -> bool {
+        let again = self.shown.as_ref().is_some_and(|(shown, at)| shown == name && now - at < DOUBLE_CLICK);
+        if !again {
+            self.shown = Some((name.to_owned(), now));
+        }
+        !again
     }
 
     /// The card with the key `key` is about to turn into the tab `name`. Another one that did so before lets go of it
