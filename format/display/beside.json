@@ -5,7 +5,7 @@
     "path": "/api/rpc/command-center.canvas/beside?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
-        "path": "docs/guide.md"
+        "path": "docs/map.svg"
       }
     }
   },
@@ -13,7 +13,7 @@
     "status": 200,
     "body": {
       "output": {
-        "data": "IyBndWlkZQ=="
+        "data": "PHN2Zy8+"
       }
     }
   }
