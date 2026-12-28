@@ -30,6 +30,9 @@ impl EditorsHost for App {
     fn waker(&self) -> Waker {
         App::waker(self)
     }
+    fn has_clipboard(&self) -> bool {
+        true
+    }
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
         let id = (directory.to_owned(), path.to_owned());
         let on = |session: &&str| display::DisplayHost::directory(self, session).as_deref() == Some(directory);

@@ -45,6 +45,8 @@ mod server;
 pub use frame::{File, Keep, Stands};
 pub use new::{FOLDER, buttons, make};
 pub use scenes::scenes;
+#[cfg(not(target_arch = "wasm32"))]
+pub use server::Clip;
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[
@@ -236,6 +238,38 @@ pub trait EditorsHost: Host {
     /// Wakes the window from another thread, when a page has sent something.
     fn waker(&self) -> Waker;
 
+    /// Whether the window has the clipboard for pages, with [`Self::copy`] and [`Self::paste`]. A browser of the user's own
+    /// needs nobody for that.
+    fn has_clipboard(&self) -> bool {
+        false
+    }
+
+    /// Puts what a page copied on the clipboard.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy(&mut self, clip: Clip, tx: &mut Tx) {
+        use base64::Engine;
+        let png = clip.image.and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok());
+        let mut content = rune::ClipboardContent::new(clip.text);
+        if let Some(html) = clip.html {
+            content = content.with_html(html);
+        }
+        if let Some(image) = png.and_then(rune::ClipboardImage::from_png) {
+            content = content.with_image(image);
+        }
+        tx.copy_rich(content);
+    }
+
+    /// Reads the clipboard for the page of the file at `place`, and hands it to [`pasted`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn paste(&mut self, place: (String, String), tx: &mut Tx) {
+        tx.read_clipboard(move |s: &mut Self, content, _| {
+            use base64::Engine;
+            let image = content.image().map(|image| base64::engine::general_purpose::STANDARD.encode(image.png()));
+            let clip = Clip { text: content.text().to_owned(), html: content.html().map(str::to_owned), image };
+            pasted(s.editors(), &place, clip);
+        });
+    }
+
     /// Shows the file on the display: of `session` if there is one, otherwise wherever the user sees it best. Its folder is
     /// `directory`, which needn't be that of the open session.
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
@@ -254,6 +288,27 @@ pub trait EditorsHost: Host {
         let button = look::button(look, &format!("open-{address}"), "Open it in the browser").on_press(opens);
         rune::col().w_full().h_full().center().gap(look::space::M).child(words).child(button)
     }
+}
+
+/// What is on the clipboard goes to the page that asked for it with [`EditorsHost::paste`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pasted(state: &State, place: &(String, String), clip: Clip) {
+    let page = state.pages.get(place).or(state.parts.get(place).and_then(|part| part.page.as_ref()));
+    page.into_iter().for_each(|page| page.pasted(clip.clone()));
+}
+
+/// Carries out what pages want of the clipboard.
+#[cfg(not(target_arch = "wasm32"))]
+fn clipboard<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    let state = s.editors();
+    let parts = state.parts.iter().filter_map(|(place, part)| Some((place, part.page.as_ref()?)));
+    let (mut copied, mut pastes) = (Vec::new(), Vec::new());
+    for (place, page) in state.pages.iter().chain(parts) {
+        copied.extend(page.copied());
+        pastes.extend(page.pastes().then(|| place.clone()));
+    }
+    copied.into_iter().for_each(|clip| s.copy(clip, tx));
+    pastes.into_iter().for_each(|place| s.paste(place, tx));
 }
 
 /// Opens a file for [`view`]. Does nothing when it is open.
@@ -486,6 +541,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         changed |= parts::poll(s, tx);
+        clipboard(s, tx);
     }
     let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
@@ -535,7 +591,7 @@ fn follow<H: EditorsHost>(s: &mut H) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
-    let (now, waker) = (s.clock(), s.waker());
+    let (now, waker, clipboard) = (s.clock(), s.waker(), s.has_clipboard());
     let fresh = |place: &&(String, String)| !s.editors().pages.contains_key(*place);
     let kept: BTreeMap<_, _> =
         s.editors().files.keys().filter(fresh).map(|place| (place.clone(), parts::kept(s, place))).collect();
@@ -584,7 +640,7 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         let server = server.as_ref().expect("started above");
         let page = pages.entry(place.clone());
         page.or_insert_with(|| {
-            let page = server.page(assets, file.turn(), file.text(), waker.clone());
+            let page = server.page(assets, file.turn(), file.text(), waker.clone(), clipboard);
             kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
             page
         })

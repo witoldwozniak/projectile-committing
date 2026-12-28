@@ -118,7 +118,7 @@ pub fn close<H: EditorsHost>(s: &mut H, place: &At) {
 }
 
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
-    let (now, waker) = (s.clock(), s.waker());
+    let (now, waker, clipboard) = (s.clock(), s.waker(), s.has_clipboard());
     let kept = s.kept(KEPT).cloned().unwrap_or_default();
     let State { parts, pages, server, .. } = s.editors_mut();
     let (mut watch, mut blind, mut told) = (Vec::new(), Vec::new(), Vec::new());
@@ -141,7 +141,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
                 }
             }
             let server = server.as_ref().expect("started above");
-            let page = server.page(part.assets, part.turn, "", waker.clone()).answered_by(answers, part.new);
+            let page = server.page(part.assets, part.turn, "", waker.clone(), clipboard).answered_by(answers, part.new);
             page.keep(kept[name(place)].clone());
             part.page = Some(page);
         }

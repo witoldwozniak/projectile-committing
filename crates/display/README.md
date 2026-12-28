@@ -52,8 +52,9 @@ An editor that is a web page, served by its part on this computer, is drawn with
   When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
   up to the part that serves it.
 - Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
-- Ctrl+Z, Ctrl+Shift+Z and Ctrl+A reach the page as keys. In every other page they are commands of the browser, which know
-  only text fields.
+- Ctrl+Z, Ctrl+Shift+Z and Ctrl+A reach the page as keys, and so do Ctrl+C, Ctrl+X and Ctrl+V. In every other page they are
+  commands of the browser, which know only text. The page has to do the clipboard itself, with the help of its part of the
+  window: `crates/editors/web/clipboard.ts`.
 - **It can't be left.** A plain link, a form or `location` that leads to another server is stopped, and its address goes
   where the user's links go, like that of `window.open`. Only the web and mail are followed. Its own server's pages may
   replace each other. If a page of another server gets there all the same, such as from a frame, the user sees a note with

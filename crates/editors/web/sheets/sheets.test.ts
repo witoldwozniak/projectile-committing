@@ -173,8 +173,9 @@ test("the user is asked when both changed the same cell", async () => {
   await done(sheet)
 })
 
-test("cells are copied and pasted, and undone", async () => {
-  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+for (const [where, clipboard] of [["a browser", undefined], ["the window", "from elsewhere"]] as const)
+test(`cells are copied and pasted, and undone, in ${where}`, async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written), clipboard)
   await ready(sheet, 1)
   await click(sheet, 2, 1)
   await press(sheet, "Control+c")
@@ -375,4 +376,17 @@ test("a cell that has ended but wasn't sent yet counts as open", async () => {
   await until(() => cell(sheet, 5, 3)?.v === 42, "the cell is saved after all")
   await saved(sheet)
   await sheet.close()
+})
+
+test("what another program copied is pasted into a cell once, and a cut cell moves", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written), "from elsewhere")
+  await ready(sheet, 1)
+  await click(sheet, 5, 1)
+  await press(sheet, "Control+v")
+  await until(() => cell(sheet, 5, 1)?.v === "from elsewhere", "the text is in the cell")
+  await press(sheet, "Control+x")
+  await click(sheet, 6, 2)
+  await press(sheet, "Control+v")
+  await until(() => cell(sheet, 6, 2)?.v === "from elsewhere" && !cell(sheet, 5, 1)?.v, "it has moved")
+  await done(sheet)
 })

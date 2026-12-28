@@ -30,6 +30,11 @@ makes the file and refuses a second one of the same name, so two windows never g
 and then writes, so there two windows could, if both ask in the same moment. Baku makes a new build by itself, in the
 same folder.
 
+**The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
+text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and
+the events for copying and pasting work in the page as everywhere, so an editor from outside needs no change. A page can
+read the clipboard at any time, not only when the user presses Ctrl+V, so nothing that an agent wrote may ever run in one.
+
 **What agents are told** is `about` and `blank` of each editor, in `team/config/canvas/kinds.json`. `canvas_look` says it
 when an agent asks for a kind. A test fails when the file is out of date, and writes it with
 `KINDS=write cargo test -p editors agents_are_told`.

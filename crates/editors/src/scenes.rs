@@ -18,6 +18,19 @@ impl EditorsHost for Window {
     fn waker(&self) -> types::agents::Waker {
         std::sync::Arc::new(|| ())
     }
+    // One of its own, for a test that puts something there first.
+    fn has_clipboard(&self) -> bool {
+        self.kept.contains_key("clipboard")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy(&mut self, clip: Clip, _: &mut Tx) {
+        self.kept.insert("clipboard".into(), json!(clip));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn paste(&mut self, place: (String, String), _: &mut Tx) {
+        let clip = serde_json::from_value(self.kept["clipboard"].clone()).expect("only `copy` and a test put it there");
+        pasted(&self.part, &place, clip);
+    }
 }
 
 const FOLDER: &str = "/work/lighthouse";
@@ -489,5 +502,38 @@ mod tests {
         open(&mut stage, directory, "in.md", &mut Tx::default());
         assert!(stage.done[before..].iter().any(asks), "one inside is as good as any");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn files_of_the_same_name_in_two_projects_never_mix() {
+        for (path, one, two) in [
+            (DOC, "one\n", "two\n"),
+            (BOARD, r#"{"type":"excalidraw","elements":[]}"#, r#"{"type":"excalidraw","elements":[],"by":"two"}"#),
+        ] {
+            let mut stage = opened(Look::dark(), path, one);
+            open(&mut stage, "/work/harbor", path, &mut Tx::default());
+            arrives(&mut stage, two);
+            let files = [(FOLDER, one), ("/work/harbor", two)];
+            for (folder, text) in files {
+                assert_eq!(stage.part.file(folder, path).unwrap().text(), text);
+            }
+            if path == BOARD {
+                assert_ne!(stage.part.address(FOLDER, path), stage.part.address("/work/harbor", path));
+                continue;
+            }
+            // What is typed where the second one is drawn goes to the second one.
+            let harbor = |s: &Window, _: &mut Cx<Window>| view(s, LIGHTHOUSE_COORDINATOR, "/work/harbor", DOC);
+            let mut drawn = host::draw(stage, SIZE, harbor);
+            host::click(&mut drawn, &format!("doc-text-/work/harbor/{DOC}"));
+            press(&mut drawn, Key::End, true);
+            press(&mut drawn, Key::Text("more".into()), false);
+            press(&mut drawn, Key::Text("s".into()), true);
+            assert_eq!(text(&drawn), one);
+            let writes = drawn.state.done.iter().filter_map(|done| match done {
+                host::Done::Sent(Command::Write { directory, text, .. }) => Some((&**directory, &**text)),
+                _ => None,
+            });
+            assert_eq!(writes.collect::<Vec<_>>(), [("/work/harbor", "two\nmore")]);
+        }
     }
 }

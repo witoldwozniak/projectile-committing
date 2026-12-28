@@ -580,12 +580,13 @@ fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
     Some(line.child(words))
 }
 
-/// Undo, redo and "select all" as keys that the page itself gets. The pane takes them for commands of the browser, which
-/// know only text fields: an editor with steps of its own would never hear of them. A text field in the page still does the
-/// same with the key. Written as text, the pane hands a key on.
+/// Undo, redo, "select all" and those of the clipboard as keys that the page itself gets. The pane takes them for commands
+/// of the browser, which know only text: an editor with steps, shapes or cells of its own would never hear of them. A text
+/// field in the page still does the same with the key, but for the clipboard: the page has to do that with the window's
+/// help, because on Wayland the browser's own clipboard isn't the user's. Written as text, the pane hands a key on.
 fn for_the_page(pressed: &KeyEvent) -> Option<KeyEvent> {
     let Key::Command(letter) = pressed.key else { return None };
-    let ours = matches!(letter.to_ascii_lowercase(), 'z' | 'a') && !pressed.mods.alt;
+    let ours = matches!(letter.to_ascii_lowercase(), 'z' | 'a' | 'c' | 'x' | 'v') && !pressed.mods.alt;
     ours.then(|| KeyEvent { key: Key::Text(letter.to_string()), ..pressed.clone() })
 }
 
@@ -715,11 +716,11 @@ mod tests {
             for_the_page(&KeyEvent { key: Key::Command(letter), mods }).map(|key| (key.key.clone(), key.mods))
         };
         let shift = Mods { shift: true, ..ctrl };
-        for (letter, mods) in [('z', ctrl), ('z', shift), ('a', ctrl)] {
+        for (letter, mods) in [('z', ctrl), ('z', shift), ('a', ctrl), ('c', ctrl), ('x', ctrl), ('v', ctrl)] {
             assert_eq!(gets(letter, mods), Some((Key::Text(letter.to_string()), mods)));
         }
-        // The pane has the clipboard for these, and hands on all others by itself.
-        for letter in ['c', 'x', 'v', 's', 'f'] {
+        // It hands on all others by itself.
+        for letter in ['s', 'f'] {
             assert_eq!(gets(letter, ctrl), None);
         }
     }

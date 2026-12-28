@@ -1,5 +1,6 @@
 // What every editor in a browser has in common: how it gets its file and hands back what the user changed. The other side
 // is ../src/server.rs, which says what is asked and answered.
+import { useWindowsClipboard } from "./clipboard"
 
 export interface Editor {
   /** Shows the text of the file, in place of what is shown. `first` is the first time. Whatever the editor makes of the
@@ -162,7 +163,11 @@ export function connect(editor: Editor): () => void {
   }
 
   async function listen() {
-    if (!viewer) viewer = (await answered(post("open", ""))).viewer
+    if (!viewer) {
+      const open = await answered(post("open", ""))
+      viewer = open.viewer
+      if (open.clipboard) useWindowsClipboard((path, body) => post(`${path}?viewer=${viewer}`, body))
+    }
     opened(viewer)
     while (!over) {
       const next: { turn: number; text: string; mixed: boolean } | undefined = await answered(
