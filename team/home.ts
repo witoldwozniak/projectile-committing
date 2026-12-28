@@ -93,7 +93,7 @@ function moveWorktrees(home: string, old: string) {
 	for (const name of readdirSync(known)) {
 		const note = join(known, name, "gitdir")
 		if (!existsSync(note))
-			throw new Problem(`${note} is missing, so Git has lost a worktree. Run \`git worktree prune\` in ${join(home, "project")} to forget it, then start again.`)
+			throw new Problem(`${note} is missing, so Git has lost a worktree. In ${join(home, "project")}, run \`git worktree repair\` with the path of the worktree, then start again. Only when the worktree's folder is gone, run \`git worktree prune\` instead: it forgets the worktree and what was staged there.`)
 		move(note)
 		const back = readFileSync(note, "utf8").trim()
 		// Its folder can be gone without Git knowing of it yet.
