@@ -15,8 +15,10 @@ use types::{Update, tracker};
 pub mod docs;
 mod frame;
 pub mod merge;
+mod scenes;
 
 pub use frame::{File, Keep, Stands};
+pub use scenes::scenes;
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[&docs::Docs];
@@ -52,6 +54,7 @@ pub fn editor(path: &str) -> Option<&'static dyn Editor> {
 #[derive(Default)]
 pub struct State {
     files: BTreeMap<(String, String), File>,
+    docs: BTreeMap<(String, String), docs::Doc>,
 }
 
 impl State {
@@ -95,11 +98,11 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
     Ok(())
 }
 
-/// The editor with the file, which [`open`] was called for.
-pub fn view<H: EditorsHost>(s: &H, directory: &str, path: &str) -> El {
+/// The editor with the file, which [`open`] was called for. `session` is whose display it is on.
+pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
     let Some(file) = s.editors().file(directory, path) else { panic!("{path} isn't open") };
     frame::view(s, file, |_| match file.editor().name() {
-        "document" => docs::view(s, file),
+        "document" => docs::view(s, session, file),
         other => unreachable!("no view for a {other}"),
     })
 }
@@ -134,7 +137,12 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.say(format!("{path} was closed and couldn't be saved: {why}"));
         s.show(types::Item::File { path, lines: None }, host::Beside::Tab, tx);
     }
-    s.editors_mut().files.retain(|_, file| !file.is_closed());
+    let State { files, docs } = s.editors_mut();
+    files.retain(|_, file| !file.is_closed());
+    docs.retain(|place, _| files.contains_key(place));
+    for (place, file) in files.iter().filter(|(_, file)| file.editor().name() == docs::Docs.name()) {
+        docs.entry(place.clone()).or_default().follow(file);
+    }
     changed
 }
 
