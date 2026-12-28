@@ -481,8 +481,8 @@ impl App {
         self.refused -= 1;
         let ticket = Ticket(self.refused);
         if let Command::Send { session, prompt, .. } = command {
-            let (message, text, why) = (prompt.id, prompt.text, why.clone());
-            self.news.push(Update::NotSent { session, message, text, why });
+            let (message, text, files, why) = (prompt.id, prompt.text, prompt.files, why.clone());
+            self.news.push(Update::NotSent { session, message, text, files, why });
         }
         self.news.push(Update::Refused { ticket, why });
         ticket
