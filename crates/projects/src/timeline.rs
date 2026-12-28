@@ -19,13 +19,16 @@ const STEP: usize = 30;
 const BRIEF: Time = 5 * bits::MINUTE;
 /// The same for whoever stayed on the page and did nothing, because reading takes no hands.
 const READS: Time = 30 * bits::MINUTE;
-/// How long the page has to be in front until the user counts as there without doing anything, in seconds.
+/// How long the page has to stay in front after the pointer moved until the user counts as there, in seconds.
 const GLANCE: f64 = 10.0;
 
 #[derive(Default)]
 pub struct State {
-    /// When the page came to the front, on the window's clock. `None` while it isn't there.
-    front: Option<f64>,
+    /// Where the pointer was first since the page is in front.
+    pointer: Option<(f32, f32)>,
+    /// When it moved from there, on the window's clock. On a page that comes to the front while nobody is at the computer
+    /// it never does.
+    since: Option<f64>,
     /// The user was really there since then.
     there: bool,
     /// How far the page was scrolled when it was drawn last.
@@ -182,19 +185,18 @@ fn earliest<H: ProjectsHost>(s: &H) -> Option<Time> {
 }
 
 /// Remembers when the user was there. The page alone doesn't count: every window opens on it. They were there when they did
-/// something on it ([`touch`]), or when it was in front for [`GLANCE`].
+/// something on it ([`touch`]), or when it stayed in front for [`GLANCE`] after the pointer
+/// moved on it.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
     if !in_front(s) {
         let timeline = &mut s.projects_mut().timeline;
-        (timeline.front, timeline.there, timeline.scrolled) = (None, false, None);
+        (timeline.pointer, timeline.since, timeline.there, timeline.scrolled) = (None, None, false, None);
         return std::mem::take(&mut timeline.earlier);
     }
     let timeline = &mut s.projects_mut().timeline;
-    let left = GLANCE - (clock - *timeline.front.get_or_insert(clock));
-    if timeline.there {
-        return false;
-    }
+    let Some(since) = timeline.since.filter(|_| !timeline.there) else { return false };
+    let left = GLANCE - (clock - since);
     if left > 0.0 {
         tx.wake_after(std::time::Duration::from_secs_f64(left));
         return false;
@@ -231,8 +233,25 @@ pub fn touch<H: ProjectsHost>(s: &mut H) -> bool {
     false
 }
 
+/// The pointer is at `point`. The first time only says where it rests: a page that comes to the front under it hears of it
+/// too.
+pub fn pointed<H: ProjectsHost>(s: &mut H, point: (f32, f32)) {
+    let clock = s.clock();
+    let timeline = &mut s.projects_mut().timeline;
+    if *timeline.pointer.get_or_insert(point) != point {
+        timeline.since.get_or_insert(clock);
+    }
+}
+
 /// Lets `page`, the page that the timeline is on, say when the user does something there.
-pub fn watch<H: ProjectsHost>(page: El) -> El {
+pub fn watch<H: ProjectsHost>(s: &H, page: El) -> El {
+    let timeline = &s.projects().timeline;
+    // Only until it is known, because each move that is heard draws the page again.
+    let page = if timeline.there || timeline.since.is_some() {
+        page
+    } else {
+        page.on_pointer_move(|s: &mut H, at| pointed(s, (at.x, at.y)))
+    };
     page.on_any_press(|s: &mut H, _, at, _| {
         // It hears of every press in the window, and one on the strip leads away from here.
         if (0.0..=at.w).contains(&at.x) && (0.0..=at.h).contains(&at.y) {

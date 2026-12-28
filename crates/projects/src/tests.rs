@@ -339,10 +339,12 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     assert!(words(&mut drawn(stage)).contains("You left off here"));
 }
 
-/// The user is on `place` for `long`, and does something there or not.
+/// The user is on `place` for `long` and moves the pointer. `acts`: they click there too.
 fn stay(s: &mut Window, place: Place, long: types::Time, acts: bool) {
     s.place = place;
     timeline::poll(s, &mut Tx::default());
+    timeline::pointed(s, (0.0, 0.0));
+    timeline::pointed(s, (9.0, 9.0));
     if acts {
         timeline::touch(s);
     }
@@ -1152,4 +1154,48 @@ fn nothing_moves_in_the_palette_when_something_changes_behind_it() {
     assert!(after[before.len()..].contains(&"#tides".to_owned()), "what is new comes after them");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Sent(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() })]);
+}
+
+#[test]
+fn a_night_with_nobody_at_the_window_stays_new() {
+    // Home stays in front all night, and in the second case it comes to the front again while everybody sleeps.
+    for comes_again in [false, true] {
+        let mut stage = start(Look::dark());
+        let later = |s: &mut Window, by: types::Time| {
+            s.now += by;
+            s.clock += by as f64 / 1_000.0;
+            timeline::poll(s, &mut Tx::default());
+        };
+        stay(&mut stage, Place::Home, 12_000, false);
+        let evening = stage.now;
+        later(&mut stage, bits::HOUR);
+        let event = stage.now;
+        if comes_again {
+            stage.part.away = true;
+            later(&mut stage, bits::HOUR);
+            stage.part.away = false;
+        }
+        (0..60).for_each(|_| later(&mut stage, bits::MINUTE));
+        assert!(timeline::line(&stage) <= evening);
+        // In the morning somebody clicks.
+        timeline::touch(&mut stage);
+        assert!(timeline::line(&stage) <= evening && evening < event, "it came to the front again: {comes_again}");
+    }
+}
+
+#[test]
+fn a_pointer_that_moved_and_ten_seconds_are_a_look() {
+    // One report of where it is isn't a move.
+    for (moves, counts) in [(0, false), (1, false), (2, true)] {
+        let mut drawn = drawn(start(Look::dark()));
+        let left = drawn.state.part.kept.timeline.last;
+        (0..moves).for_each(|step| {
+            drawn.pointer_move(700.0 + step as f32, 300.0);
+            drawn.frame(1.0 / 60.0);
+        });
+        (0..12).for_each(|_| {
+            drawn.frame(1.0);
+        });
+        assert_eq!(drawn.state.part.kept.timeline.last != left, counts, "{moves} moves");
+    }
 }
