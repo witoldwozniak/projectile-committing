@@ -256,7 +256,7 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
     let state = s.projects();
-    state.finder.is_some() || state.menu.is_some() || !state.notes.is_empty()
+    state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
 }
 
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.

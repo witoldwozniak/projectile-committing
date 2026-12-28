@@ -84,6 +84,11 @@ pub fn questions<H: ProjectsHost>(s: &H) -> usize {
     asked(s).count()
 }
 
+/// The notes that are drawn over the window. A question that was closed is on Home only.
+pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
+    s.projects().notes.all.iter().filter(|shown| !shown.closed)
+}
+
 /// What names the notes that are on screen or on Home.
 pub fn keys<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &str> {
     s.projects().notes.all.iter().map(|shown| &*shown.note.key)
@@ -195,7 +200,7 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
 
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
-    let notes: Vec<&Shown> = s.projects().notes.all.iter().filter(|shown| !shown.closed).collect();
+    let notes: Vec<&Shown> = on_screen(s).collect();
     if notes.is_empty() {
         return None;
     }

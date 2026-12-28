@@ -1412,11 +1412,13 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     settle(&mut drawn);
     assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
     assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"]);
+    assert!(covers(&drawn.state));
     // Closed, it is still on Home, and stays closed when it comes again.
     click(&mut drawn, &format!("close-note-{key}"));
     drawn.update(|s, _| show_note(s, note.clone()));
     settle(&mut drawn);
     assert!(drawn.find(&corner).is_none() && drawn.find(&home).is_some());
+    assert!(!covers(&drawn.state), "nothing is over the window any more");
     click(&mut drawn, &home);
     click(&mut drawn, &format!("home-go_on-{key}"));
     assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "stop".into() }], "once");
