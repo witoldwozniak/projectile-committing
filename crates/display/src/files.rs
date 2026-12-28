@@ -13,11 +13,13 @@ use rune_kit::{
     Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
     TableState,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use types::{Attachment, Command, Item, Refusal, Time};
 
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
-use crate::shared::{AGAIN, Next, QUIET, Shared};
+use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
 use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
@@ -28,6 +30,8 @@ pub struct Files {
     known: HashMap<Id, File>,
     /// When the plugin was last told that the user types in a view of another part.
     told: HashMap<Id, Time>,
+    /// An earlier window left something that isn't saved yet.
+    pub left: bool,
     /// Reads pictures in the background.
     pictures: Option<ImageCache>,
 }
@@ -117,28 +121,87 @@ impl Files {
                 Some(words)
             }
             (None, Some(text)) => {
-                let mut words = Words {
-                    edit: TextEdit::default(),
-                    shared: Shared::new(text, version.to_owned()),
-                    rows: Vec::new(),
-                    table: TableState::new().key(format!("table-{}", id.1)),
-                };
+                let mut words = Words::new(Shared::new(text, version.to_owned()), &id.1);
                 words.show(kind);
                 words.edit.set_caret(0);
                 Some(words)
             }
+            // Somebody put something else in the place of what the user typed.
+            (Some(mut words), None) if words.shared.unsaved() => {
+                words.shared.unread("The file isn't text any more. What you typed is still here.".to_owned());
+                Some(words)
+            }
             (_, None) => None,
         };
+        let kind = if kind == Kind::Other && text.is_some() { Kind::Text } else { kind };
         known.content = Some(Content { kind, text, raw, picture, version: number, from: version.to_owned() });
     }
 
     pub fn unread(&mut self, id: &Id, why: &str) {
         let known = self.known.entry(id.clone()).or_default();
         known.asked = false;
-        let kept = known.words_mut().is_some_and(|words| words.shared.gone());
-        if !kept {
-            (known.problem, known.content) = (Some(why.to_owned()), None);
+        match known.words_mut().filter(|words| words.shared.unsaved()) {
+            // What the user typed makes a deleted file again. Any other failure says nothing about what is in the file.
+            Some(words) if why == missing(&id.1) => _ = words.shared.gone(),
+            Some(words) => words.shared.unread(why.to_owned()),
+            None => (known.problem, known.content) = (Some(why.to_owned()), None),
         }
+    }
+
+    /// What the user typed and no file has.
+    fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
+        let words =
+            self.known.iter().filter_map(|(id, known)| Some((id, &known.content.as_ref()?.text.as_ref()?.shared)));
+        words.filter(|(_, shared)| shared.unsaved())
+    }
+
+    /// The same for the next window, or `None` when all is saved.
+    pub fn to_keep(&self) -> Option<Value> {
+        let left = self.unsaved().map(|((directory, path), shared)| Left {
+            directory: directory.clone(),
+            path: path.clone(),
+            unsaved: shared.to_keep().expect("it is unsaved"),
+        });
+        let left: Vec<Left> = left.collect();
+        (!left.is_empty()).then(|| serde_json::to_value(left).expect("it has text keys only"))
+    }
+
+    /// Takes in what an earlier window kept. Each file is read and saved as if it had been typed now.
+    pub fn restore(&mut self, kept: &Value, now: Time) -> Result<(), String> {
+        let left: Vec<Left> = serde_json::from_value(kept.clone()).map_err(|problem| problem.to_string())?;
+        for Left { directory, path, unsaved } in left {
+            let known = self.known.entry((directory, path.clone())).or_default();
+            if known.content.is_some() {
+                continue;
+            }
+            let (kind, shared) = (kind::of(&path, Some(&unsaved.text)), Shared::left(unsaved, now));
+            let mut words = Words::new(shared, &path);
+            words.show(kind);
+            let (raw, from) = (Arc::default(), String::new());
+            known.content = Some(Content { kind, text: Some(words), raw, picture: None, version: 0, from });
+            self.left = true;
+        }
+        Ok(())
+    }
+
+    /// The files that wait for the user.
+    pub fn stuck_names(&self) -> Vec<String> {
+        self.unsaved().filter(|(_, shared)| shared.stuck().is_some()).map(|((_, path), _)| path.clone()).collect()
+    }
+
+    /// Writes at once what rests, because the window closes.
+    pub fn hurry(&mut self) {
+        self.known.values_mut().filter_map(File::words_mut).for_each(|words| words.shared.hurry());
+    }
+
+    /// Whether something is on its way to a file, or will be.
+    pub fn saving(&self) -> bool {
+        self.unsaved().any(|(_, shared)| shared.stuck().is_none())
+    }
+
+    /// Why what the user typed in `id` isn't saved, when nothing goes on without them.
+    pub fn stuck(&self, id: &Id) -> Option<&str> {
+        self.known.get(id)?.content.as_ref()?.text.as_ref()?.shared.stuck()
     }
 
     pub fn changed(&mut self, id: &Id) {
@@ -212,7 +275,26 @@ impl File {
     }
 }
 
+/// What an earlier window left of a file.
+#[derive(Serialize, Deserialize)]
+struct Left {
+    directory: String,
+    path: String,
+    #[serde(flatten)]
+    unsaved: Unsaved,
+}
+
+/// What the harness says of a file that isn't there.
+fn missing(path: &str) -> String {
+    format!("There is no file {path}.")
+}
+
 impl Words {
+    fn new(shared: Shared, path: &str) -> Words {
+        let table = TableState::new().key(format!("table-{path}"));
+        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table }
+    }
+
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
     fn show(&mut self, kind: Kind) {
         let text = self.shared.text();
@@ -273,6 +355,8 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let ids: Vec<Id> =
         s.display().files.known.iter().filter(|(_, known)| known.content.is_some()).map(|(id, _)| id.clone()).collect();
     for id in ids {
+        let seen = shown(s, &id);
+        s.display_mut().files.words_mut(&id).into_iter().for_each(|words| words.shared.seen(seen));
         while let Some(next) = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.next(now)) {
             let (directory, path) = id.clone();
             match next {
@@ -286,6 +370,23 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let wake = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.wake());
         wake.into_iter().for_each(|at| wake_at(now, at, tx));
     }
+}
+
+/// Whether the file is open on a display that is known here, or in the dialog.
+fn shown<H: DisplayHost>(s: &H, (directory, path): &Id) -> bool {
+    let is = |item: &Item| matches!(item, Item::File { path: one, .. } if one == path);
+    let here = |session: &str| s.directory(session).as_deref() == Some(directory);
+    let state = s.display();
+    state.canvases.all().any(|(session, canvas)| canvas.tabs().any(|tab| is(&tab.item)) && here(session))
+        || state.over.as_ref().is_some_and(|(session, item)| is(item) && here(session))
+}
+
+/// The user closes `item`. Says so when it has text of theirs that isn't saved. The text stays for when they open it again.
+pub fn closes<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
+    let Item::File { path, .. } = item else { return };
+    let id = (s.directory(session).unwrap_or_default(), path.clone());
+    let Some(why) = s.display().files.stuck(&id).map(str::to_owned) else { return };
+    s.say(format!("What you typed in {path} isn't saved: {why}. It's still there when you open the file again."));
 }
 
 /// Scrolls to the lines that somebody named, once the text is drawn.
@@ -411,11 +512,12 @@ fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
 
 /// Asks what becomes of lines that both changed.
 fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
-    let places = words.shared.clash()?.places();
+    let clash = words.shared.clash()?;
+    let places = clash.places();
     let words = if places == 1 {
-        "An agent changed the same lines as you.".to_owned()
+        "An agent changed the same lines as you, to this:".to_owned()
     } else {
-        format!("An agent changed the same lines as you, in {places} places.")
+        format!("An agent changed the same lines as you in {places} places, to this:")
     };
     let choice = |key: &str, words: &str, keep: Keep| {
         let id = id.clone();
@@ -431,16 +533,23 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
             }
         })
     };
-    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    // What the agent wrote there. Their own lines the user sees in the file.
+    let theirs = clash.theirs().map(|lines| if lines.is_empty() { "(took the lines away)\n" } else { lines });
+    let theirs = theirs.collect::<Vec<_>>().join("…\n");
+    let theirs = rune::text(theirs.trim_end().to_owned()).font(text::CODE).color(look.text).wrap();
+    let theirs = col().w_full().px(space::M).pb(space::S).child(theirs);
+    let theirs =
+        col().key("file-theirs").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(theirs);
+    let bar = row().w_full().items_center().gap(space::S).px(space::M).py(space::S);
     let bar = bar
         .key("file-question")
         .role("alert")
         .child(rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0));
-    Some(
-        bar.child(choice("keep-both", "Keep both", Keep::Both))
-            .child(choice("keep-mine", "Keep mine", Keep::Mine))
-            .child(choice("keep-theirs", "Take the agent's", Keep::Theirs)),
-    )
+    let bar = bar
+        .child(choice("keep-both", "Keep both", Keep::Both))
+        .child(choice("keep-mine", "Keep mine", Keep::Mine))
+        .child(choice("keep-theirs", "Take the agent's", Keep::Theirs));
+    Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
 }
 
 fn picture(look: &Look, content: &Content) -> El {

@@ -6,6 +6,7 @@
 //! answers go in again. An editor with a view of its own, such as the one for whiteboards, uses it the same way with the
 //! file's text.
 
+use serde::{Deserialize, Serialize};
 use types::Time;
 
 use crate::merge::{Clash, Keep, Merged, merge};
@@ -44,8 +45,21 @@ pub struct Shared {
     clash: Option<(String, Option<String>, Clash)>,
     /// Why it wasn't saved. The next key tries again.
     failed: Option<String>,
+    /// Why it couldn't be read. The next key tries again, and so does whatever says that the file changed.
+    unread: Option<String>,
     typed: Option<Time>,
     told: Option<Time>,
+    /// Nobody sees the file, so nobody can answer what it waits for.
+    unseen: bool,
+}
+
+/// What the user typed and no file has, for the next window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unsaved {
+    pub text: String,
+    /// What it was made from.
+    pub base: String,
+    pub version: Option<String>,
 }
 
 impl Shared {
@@ -59,9 +73,39 @@ impl Shared {
             reading: false,
             clash: None,
             failed: None,
+            unread: None,
             typed: None,
             told: None,
+            unseen: false,
         }
+    }
+
+    /// What an earlier window left. The file is read first, and what changed in it meanwhile is brought together with it.
+    pub fn left(left: Unsaved, now: Time) -> Shared {
+        let shared = Shared::new(left.base, String::new());
+        Shared { text: left.text, version: left.version, old: true, typed: Some(now), ..shared }
+    }
+
+    /// What isn't in the file yet, if anything.
+    pub fn to_keep(&self) -> Option<Unsaved> {
+        let (text, base, version) = (self.text.clone(), self.base.clone(), self.version.clone());
+        self.unsaved().then_some(Unsaved { text, base, version })
+    }
+
+    /// Why nothing saves the text before the user does something about it.
+    pub fn stuck(&self) -> Option<&str> {
+        let clash = self.clash.as_ref().map(|_| "an agent changed the same lines");
+        self.failed().or(clash).filter(|_| self.unsaved())
+    }
+
+    /// Whether the file is open anywhere. Agents don't wait for an answer that nobody can give.
+    pub fn seen(&mut self, seen: bool) {
+        self.unseen = !seen;
+    }
+
+    /// The window closes: what rests is written at once.
+    pub fn hurry(&mut self) {
+        self.typed = self.typed.map(|_| Time::MIN / 2);
     }
 
     pub fn text(&self) -> &str {
@@ -74,7 +118,7 @@ impl Shared {
     }
 
     pub fn failed(&self) -> Option<&str> {
-        self.failed.as_deref()
+        self.failed.as_deref().or(self.unread.as_deref())
     }
 
     /// Both changed the same lines, and the user has to choose.
@@ -84,14 +128,19 @@ impl Shared {
 
     /// Whether agents wait at `now`.
     pub fn typing(&self, now: Time) -> bool {
-        self.typed.is_some_and(|typed| self.unsaved() || now < typed + QUIET)
+        self.typed.is_some_and(|typed| self.holds() || now < typed + QUIET)
+    }
+
+    /// Whether agents wait however long it takes: the text isn't saved, and it will be or somebody sees that it isn't.
+    fn holds(&self) -> bool {
+        self.unsaved() && !(self.unseen && self.stuck().is_some())
     }
 
     /// The user changed the text.
     pub fn type_in(&mut self, text: String, now: Time) {
         self.text = text;
         self.typed = Some(now);
-        self.failed = None;
+        (self.failed, self.unread) = (None, None);
     }
 
     /// The file changed on disk, or an event about it may have been missed.
@@ -132,12 +181,12 @@ impl Shared {
         let typed = self.typed?;
         let save = (self.unsaved() && self.writing.is_none() && !self.reading && self.waits() == Waits::ForRest)
             .then_some(typed + REST);
-        let tell = self.told.map(|told| if self.unsaved() { told + AGAIN } else { (told + AGAIN).min(typed + QUIET) });
+        let tell = self.told.map(|told| if self.holds() { told + AGAIN } else { (told + AGAIN).min(typed + QUIET) });
         save.into_iter().chain(tell).min()
     }
 
     fn waits(&self) -> Waits {
-        if self.clash.is_some() || self.failed.is_some() { Waits::ForUser } else { Waits::ForRest }
+        if self.clash.is_some() || self.failed().is_some() { Waits::ForUser } else { Waits::ForRest }
     }
 
     /// The file has what was on its way.
@@ -162,17 +211,23 @@ impl Shared {
 
     /// The file as it is now. Returns whether the text that the user sees changed.
     pub fn arrived(&mut self, text: String, version: String) -> bool {
-        self.reading = false;
+        (self.reading, self.unread) = (false, None);
         self.take(text, Some(version))
     }
 
-    /// There is no such file any more, or it can't be read. What the user typed makes it again. Returns whether that is so.
+    /// It couldn't be read, so nobody knows what is in it. What the user typed stays, and the next key tries again.
+    pub fn unread(&mut self, why: String) {
+        self.reading = false;
+        self.unread = Some(why);
+    }
+
+    /// There is no such file any more. What the user typed makes it again. Returns whether that is so.
     pub fn gone(&mut self) -> bool {
         self.reading = false;
         if !self.unsaved() {
             return false;
         }
-        (self.base, self.version, self.clash) = (String::new(), None, None);
+        (self.base, self.version, self.clash, self.unread) = (String::new(), None, None, None);
         true
     }
 
@@ -280,6 +335,59 @@ mod tests {
         disk.serve(&mut shared, REST);
         assert_eq!(disk.text(), "red door\nlamp\nwindow\nharbor\n");
         assert_eq!(shared.text(), disk.text());
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_not_taken_for_a_deleted_one() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
+        shared.changed();
+        assert!(matches!(shared.next(0), Some(Next::Typing { .. })));
+        assert_eq!(shared.next(0), Some(Next::Read));
+        shared.unread("no connection".into());
+        assert_eq!((shared.next(REST), shared.stuck()), (None, Some("no connection")));
+        // It can be read again, and another line changed meanwhile.
+        disk.change("door\nlamp\nwindow\nharbor\n");
+        shared.changed();
+        disk.serve(&mut shared, REST);
+        assert_eq!(disk.text(), "door\nbig lamp\nwindow\nharbor\n");
+        // Or somebody changed the same line: nothing is there twice afterwards.
+        shared.type_in("door\nmy lamp\nwindow\nharbor\n".into(), REST);
+        shared.unread("no connection".into());
+        disk.change("door\ntheir lamp\nwindow\nharbor\n");
+        shared.changed();
+        disk.serve(&mut shared, REST);
+        shared.choose(Keep::Both, REST);
+        assert_eq!(shared.text(), "door\nmy lamp\ntheir lamp\nwindow\nharbor\n");
+    }
+
+    #[test]
+    fn agents_wait_for_an_answer_only_while_somebody_can_give_it() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
+        disk.change("door\nsmall lamp\nwindow\n");
+        disk.serve(&mut shared, REST);
+        assert!(shared.clash().is_some());
+        let mut now = REST;
+        while now < 4 * QUIET {
+            now = shared.wake().expect("agents are told again");
+            assert_eq!(disk.serve(&mut shared, now), Some(now + QUIET));
+        }
+        shared.seen(false);
+        now += QUIET;
+        assert_eq!(disk.serve(&mut shared, now), Some(0), "the file is free");
+        assert_eq!((shared.wake(), shared.clash().is_some()), (None, true), "and the text is still there");
+    }
+
+    #[test]
+    fn what_an_earlier_window_left_is_brought_together_with_the_file() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
+        let left = shared.to_keep().expect("it isn't saved");
+        disk.change("door\nlamp\nwindow\nharbor\n");
+        let mut next = Shared::left(left, 9_000);
+        disk.serve(&mut next, 9_000 + REST);
+        assert_eq!((disk.text(), next.to_keep()), ("door\nbig lamp\nwindow\nharbor\n", None));
     }
 
     #[test]

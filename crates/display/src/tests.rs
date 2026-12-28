@@ -284,11 +284,71 @@ fn what_the_user_types_is_written_over_the_version_it_came_from() {
 #[test]
 fn the_user_is_asked_about_a_line_that_both_changed() {
     let mut drawn = drawn(clash(Look::dark()), LONE);
-    assert!(words(&mut drawn).contains("An agent changed the same lines as you."));
+    assert!(words(&mut drawn).contains("An agent changed the same lines as you, to this:"));
+    // Not blind: the agent's lines are there. The user's are in the file.
+    assert!(words(&mut drawn).contains("const TURN: Duration = Duration::from_secs(20);"));
     click(&mut drawn, "keep-both");
     let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
     assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
     assert!(drawn.find("file-question").is_none());
+}
+
+fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
+    let file = Attachment { data: Some(kind::base64(content)), ..Attachment::default() };
+    stage.part.files.arrived(&id(path), &file, version, false, std::sync::Arc::new(|| {}));
+}
+
+#[test]
+fn typed_text_stays_when_its_file_stops_being_text() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    arrives(&mut stage, "src/lamp.rs", &[0, 159, 146], "2");
+    stage.now += 10_000;
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))), "nothing is overwritten");
+    let mut drawn = drawn(stage, LONE);
+    let words = words(&mut drawn);
+    assert!(words.contains("my words") && words.contains("isn't text any more"), "{words}");
+}
+
+#[test]
+fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_again() {
+    let mut drawn = drawn(clash(Look::dark()), LONE);
+    drawn.state.done.clear();
+    click(&mut drawn, "close-0");
+    let said = drawn.state.done.iter().find_map(|done| match done {
+        Done::Said(words) => Some(words.clone()),
+        _ => None,
+    });
+    assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
+
+    // The next window reads the file. An agent's line is still another one, so the user has to decide.
+    let kept = unsaved(&drawn.state).expect("it is kept");
+    let offers = |theirs: String| {
+        let mut next = shows(Look::dark(), &[]);
+        next.keep(PART, kept.clone());
+        next.done.clear();
+        hear(&mut next, &Update::Connected, &mut Tx::default());
+        poll(&mut next, &mut Tx::default());
+        let is = |done: &Done| matches!(done, Done::Sent(Command::Read { path, .. }) if path == "src/lamp.rs");
+        let read = next.done.iter().position(is).expect("the file is read") as u64 + 1;
+        let file = Attachment { data: Some(kind::base64(theirs.as_bytes())), ..Attachment::default() };
+        hear(&mut next, &Update::File { ticket: Ticket(read), file, version: "3".into() }, &mut Tx::default());
+        next.now += 1_000;
+        poll(&mut next, &mut Tx::default());
+        next
+    };
+    let next = offers(LAMP.replace("from_secs(12)", "from_secs(20)"));
+    let says =
+        |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
+    assert!(next.done.iter().any(says), "{:?}", next.done);
+    assert_eq!(unsaved(&next).map(|_| ()), Some(()));
+    // Without a change in the same line, it is saved by itself.
+    let next = offers(LAMP.replace("lit: bool", "on: bool"));
+    let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
+    let writes = |done: &Done| matches!(done, Done::Sent(Command::Write { text, .. }) if *text == wanted);
+    assert!(next.done.iter().any(writes), "{:?}", next.done);
 }
 
 #[test]

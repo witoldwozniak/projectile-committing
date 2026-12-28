@@ -164,10 +164,16 @@ impl App {
         }
     }
 
-    /// The window closes. Waits a moment for the tracker, and keeps what isn't saved then for the next window.
+    /// The window closes. Waits a moment for the tracker and for files, and keeps what isn't saved then for the next window.
     pub fn quit(&mut self) {
-        let start = Instant::now();
-        while self.unsaved.waits() && start.elapsed() < LAST_WAIT {
+        let (start, tx) = (Instant::now(), &mut Tx::default());
+        display::quit(self, tx);
+        while (self.unsaved.waits() || display::saving(self)) && start.elapsed() < LAST_WAIT {
+            if display::saving(self) {
+                self.take_in();
+                std::mem::take(&mut self.news).iter().for_each(|update| display::hear(self, update, tx));
+                display::quit(self, tx);
+            }
             for update in self.tracker.poll() {
                 self.unsaved.heard_at_the_end(&update);
             }
@@ -178,6 +184,12 @@ impl App {
         {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
+        }
+        let left = display::unsaved(self);
+        if (left.is_some() || self.kept.part(display::PART).is_some())
+            && let Err(problem) = self.kept.keep(display::PART, left.unwrap_or_default())
+        {
+            eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
         }
     }
 

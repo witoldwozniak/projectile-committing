@@ -69,6 +69,8 @@ pub struct State {
     terminals: term::Terminals,
     /// When to ask again for a display that didn't load.
     again: Option<Instant>,
+    /// What an earlier window left was taken in.
+    restored: bool,
     /// How wide and high things are, by their keys: the displays and the terminals.
     rooms: HashMap<String, [f32; 2]>,
     /// Pixels of the screen for one of the window's units.
@@ -200,8 +202,10 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _
         state.over = Some((session.to_owned(), item));
         return;
     }
-    state.over = None;
-    state.plus.remove(session);
+    // From the dialog to a tab, it isn't closed.
+    state.over.take_if(|(_, over)| *over == item);
+    close_dialog(s);
+    s.display_mut().plus.remove(session);
     s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
     let ticket = ask(s, session, Ask::Show { item, beside: how == Beside::Side });
@@ -269,6 +273,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
+            restore(s);
             read(s);
         }
         Update::PluginsChanged => {
@@ -359,6 +364,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
     }
     files::save(s, tx);
+    left(s);
     files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
 }
 
@@ -389,8 +395,63 @@ pub fn key<H: DisplayHost>(s: &mut H, ev: &KeyEvent, _: &mut Tx) -> bool {
 
 /// Closes the comment or the dialog, whichever is on top. Returns whether there was one.
 fn close_over<H: DisplayHost>(s: &mut H) -> bool {
-    let state = s.display_mut();
-    state.comment.take().is_some() || state.over.take().is_some()
+    if s.display_mut().comment.take().is_some() {
+        return true;
+    }
+    let there = s.display().over.is_some();
+    close_dialog(s);
+    there
+}
+
+fn close_dialog<H: DisplayHost>(s: &mut H) {
+    if let Some((session, item)) = s.display_mut().over.take() {
+        files::closes(s, &session, &item);
+    }
+}
+
+/// The part's name for [`host::Host::keep`].
+pub const PART: &str = "display";
+
+/// The window closes: asks for what rests to be saved at once. Go on calling [`hear`] while [`saving`], but not for long.
+pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    s.display_mut().files.hurry();
+    files::save(s, tx);
+}
+
+/// Whether something that the user typed is on its way to a file.
+pub fn saving<H: DisplayHost>(s: &H) -> bool {
+    s.display().files.saving()
+}
+
+/// What to keep as [`PART`] for the next window: what the user typed and no file has. `None` when there is nothing.
+pub fn unsaved<H: DisplayHost>(s: &H) -> Option<serde_json::Value> {
+    s.display().files.to_keep()
+}
+
+/// Takes in what an earlier window left, once there is a connection to save it with.
+fn restore<H: DisplayHost>(s: &mut H) {
+    if std::mem::replace(&mut s.display_mut().restored, true) {
+        return;
+    }
+    let now = s.now();
+    let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else { return };
+    if let Err(problem) = s.display_mut().files.restore(&kept, now) {
+        s.say(format!("What you typed last time can't be read: {problem}"));
+    }
+}
+
+/// Says when something from an earlier window can't be saved by itself, and lets go of it once all is saved.
+fn left<H: DisplayHost>(s: &mut H) {
+    if !s.display().files.left || s.display().files.saving() {
+        return;
+    }
+    s.display_mut().files.left = false;
+    match s.display().files.stuck_names() {
+        names if names.is_empty() => s.keep(PART, serde_json::Value::Null),
+        names => {
+            s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
+        }
+    }
 }
 
 /// Asks to be drawn again at `at`, for something that changes with time alone.

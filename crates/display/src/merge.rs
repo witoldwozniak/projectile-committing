@@ -49,6 +49,14 @@ impl Clash {
         self.pieces.iter().map(piece).collect()
     }
 
+    /// What the other one wrote in each of those places. Empty where they took the lines away.
+    pub fn theirs(&self) -> impl Iterator<Item = &str> {
+        self.pieces.iter().filter_map(|piece| match piece {
+            Piece::Either { theirs, .. } => Some(&**theirs),
+            Piece::Same(_) => None,
+        })
+    }
+
     /// How many places both changed.
     pub fn places(&self) -> usize {
         self.pieces.iter().filter(|piece| matches!(piece, Piece::Either { .. })).count()

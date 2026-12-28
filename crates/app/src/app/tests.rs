@@ -707,3 +707,20 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
     }
 }
+
+#[test]
+fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    canvas_event(&mut app, 1, "a.md");
+    app.page = Page::Talk;
+    let kept = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
+    app.keep(display::PART, kept);
+    ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
+    asked.take(&app.agents);
+    let start = Instant::now();
+    app.quit();
+    assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+    let left = app.kept.part(display::PART).expect("nobody answered, so it is kept");
+    assert_eq!(left[0]["text"], "mine");
+}

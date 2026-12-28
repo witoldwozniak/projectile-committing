@@ -171,10 +171,11 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
     let name = title(s, session, &tab.item);
     let close = {
-        let (session, id) = (session.to_owned(), tab.id.clone());
+        let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
             look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
         close.size(look.icon, look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+            files::closes(s, &session, &item);
             crate::ask(s, &session, Ask::Close { tab: id.clone() });
         })
     };
@@ -340,7 +341,7 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .fill(look.side)
         .child(rune::text(title(s, session, item)).font(text::HEADING).color(look.text).truncate().grow(1.0).min_w(0.0))
         .child(move_there)
-        .child(close.on_press(|s: &mut H, _: &mut Tx| s.display_mut().over = None));
+        .child(close.on_press(|s: &mut H, _: &mut Tx| crate::close_dialog(s)));
     let dialog = col()
         .key("over")
         .role("dialog")

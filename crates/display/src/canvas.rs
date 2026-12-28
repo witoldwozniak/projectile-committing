@@ -166,6 +166,10 @@ impl Canvases {
         self.known.get(session)
     }
 
+    pub fn all(&self) -> impl Iterator<Item = (&String, &Canvas)> {
+        self.known.iter()
+    }
+
     pub fn missing(&self, session: &str) -> Option<&Missing> {
         self.missing.get(session)
     }
