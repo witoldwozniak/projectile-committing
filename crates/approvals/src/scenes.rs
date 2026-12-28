@@ -206,7 +206,7 @@ fn refuse(stage: &mut Window, files: &[&str]) {
     let request = stage.store.requests()[0].id.clone();
     let files = files.iter().map(|file| (*file).to_owned()).collect();
     let (why, ticket) = ("docs/guide.md was changed since the agent asked.".into(), Ticket(u64::MAX));
-    stage.part.sent.insert(ticket, Sent { request, typed: None });
+    stage.part.sent.insert(ticket, Sent { request, typed: None, failed: true });
     crate::hear(stage, &Update::Refused { ticket, why: Refusal::Outdated { why, files } }, &mut Tx::default());
     poll(stage, &mut Tx::default());
     stage.part.shown_for(TOO_SOON);

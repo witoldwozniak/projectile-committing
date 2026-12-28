@@ -458,7 +458,7 @@ fn a_file_shows_what_would_change() {
     let words = host::words(&mut drawn(file(Look::dark())));
     assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
     assert!(!words.contains("newString"), "the change says it already");
-    assert!(words.contains("+++ docs/guide.md") && !words.contains("Index:") && !words.contains("==="), "{words}");
+    assert!(!words.contains("+++") && !words.contains("Index:") && !words.contains("==="), "{words}");
     assert!(words.contains("Every use of edit, whatever it is given"));
 }
 
@@ -1208,7 +1208,7 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         assert!(!words.contains("in all") && !words.contains("What stands above"), "{words}");
         let request = first(&drawn.state);
         assert!(drawn.find(&format!("always-{request}")).is_none());
-        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5003 lines here"), "{words}");
+        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5001 lines here"), "{words}");
         // The button says it too, all of it in the card.
         let once = format!("once-{request}");
         assert!(words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
@@ -1280,8 +1280,15 @@ fn a_change_that_would_undo_another_can_only_be_allowed_knowingly() {
     let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
     let files = vec!["docs/guide.md".to_owned()];
     let refused = Update::Refused { ticket, why: Refusal::Outdated { why: "It was changed.".into(), files } };
-    assert!(crate::shows_itself(&drawn.state, &refused));
-    drawn.update(|s, tx| crate::hear(s, &refused, tx));
+    // The adapter says first that the answer didn't get through, and then why.
+    drawn.update(|s, tx| {
+        let failed = Update::Answering { request: request.clone(), sent: false };
+        for update in [failed, refused.clone()] {
+            assert_eq!(crate::shows_itself(s, &update), update == refused);
+            s.hear(update.clone());
+            crate::hear(s, &update, tx);
+        }
+    });
     show(&mut drawn);
     let words = host::words(&mut drawn);
     for wanted in [
@@ -1427,7 +1434,7 @@ fn a_file_that_is_there_is_not_called_new() {
     };
     let there = words(vec!["keep.txt".into()]);
     assert_eq!(there[..2], ["keep.txt is there already. Allowing replaces it.", "Replaces: keep.txt (+1 -0)"]);
-    assert_eq!(words(Vec::new())[..2], ["New file: keep.txt (+1 -0)", "--- /w/keep.txt"]);
+    assert_eq!(words(Vec::new())[..2], ["New file: keep.txt (+1 -0)", "@@ -0,0 +1,1 @@"]);
 }
 
 #[test]

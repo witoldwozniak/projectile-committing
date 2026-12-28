@@ -279,6 +279,16 @@ fn without_index(patch: &str) -> &str {
     patch.strip_suffix('\n').unwrap_or(patch)
 }
 
+/// The change without the names of the file on top, unless they say something else than what stands above it already.
+fn without_names<'a>(patch: &'a str, path: &str, moves: &[Moved]) -> &'a str {
+    let line = |text: &'a str, sign: &str| text.strip_prefix(sign)?.split_once('\n');
+    let Some((old, rest)) = line(patch, "--- ") else { return patch };
+    let Some((new, rest)) = line(rest, "+++ ") else { return patch };
+    let is = |name: &str| old == name || old.replace('\\', "/").ends_with(&format!("/{}", name.replace('\\', "/")));
+    let moved = moves.iter().find(|moved| moved.to == path);
+    if old == new && is(moved.map_or(path, |moved| &moved.from)) { rest } else { patch }
+}
+
 /// The lines that `patch` adds or removes, with their sign.
 fn changed(patch: &str) -> impl Iterator<Item = (char, &str)> {
     let body = patch.split('\n').skip_while(|line| !line.starts_with("@@"));
@@ -551,7 +561,9 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
             ChangeKind::Modified => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
-        let patch = patch.as_ref().map_or_else(String::new, |patch| format!("\n{}", with_blanks(without_index(patch))));
+        let patch = patch.as_ref().map_or_else(String::new, |patch| {
+            format!("\n{}", with_blanks(without_names(without_index(patch), path, &approval.moves)))
+        });
         lines.push(Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}")));
         if !all_here {
             let path = card::plain(path);

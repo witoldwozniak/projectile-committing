@@ -102,6 +102,8 @@ const OTHER: &str = "This card changed: it asks for something else now. Read it 
 struct Sent {
     request: String,
     typed: Option<Typed>,
+    /// It didn't get through. Why comes after that, and names only the ticket.
+    failed: bool,
 }
 
 /// What somebody wrote as an answer, and the session where it was asked.
@@ -314,7 +316,7 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
 /// Whether an answer to `request` is on its way, also before the harness has said so.
 fn on_its_way<H: ApprovalsHost>(s: &H, request: &str) -> bool {
     let state = s.approvals();
-    let sent = state.sent.values().any(|sent| sent.request == request);
+    let sent = state.sent.values().any(|sent| sent.request == request && !sent.failed);
     sent || (s.store().answering(request) && !state.refused.contains(request))
 }
 
@@ -392,7 +394,7 @@ pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: A
     let sent = &mut s.approvals_mut().sent;
     // The harness needn't say that it took an answer.
     sent.retain(|_, sent| waits.contains(&sent.request));
-    sent.insert(ticket, Sent { request: request.to_owned(), typed });
+    sent.insert(ticket, Sent { request: request.to_owned(), typed, failed: false });
 }
 
 /// What was typed for the questions of `request`, also when another answer is picked now.
@@ -452,10 +454,11 @@ pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         // It didn't get through, so what was typed is only in the card again.
         Update::Answering { request, sent: false } => {
-            s.approvals_mut().sent.retain(|_, sent| sent.request != *request);
+            let sent = s.approvals_mut().sent.values_mut().filter(|sent| sent.request == *request);
+            sent.for_each(|sent| (sent.failed, sent.typed) = (true, None));
         }
         Update::Answered(request) => {
-            let ours = s.approvals().sent.values().any(|sent| sent.request == *request);
+            let ours = s.approvals().sent.values().any(|sent| sent.request == *request && !sent.failed);
             if let Some(typed) = typed(s, request).filter(|_| !ours) {
                 give_back(s, typed, tx);
             }
