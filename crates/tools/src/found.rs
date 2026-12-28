@@ -31,6 +31,8 @@ struct ToolFound {
 struct InstalledFound {
     version: Option<String>,
     signed_in: Option<bool>,
+    /// It uses a token that it was given, so a sign-in in a terminal changes nothing.
+    token: bool,
     old: bool,
 }
 
@@ -104,6 +106,12 @@ impl Found {
         })
     }
 
+    /// What to do about a tool whose token is refused.
+    pub fn renew(&self, name: &str) -> Option<&'static str> {
+        let given = self.tools.iter().find(|tool| tool.name == name)?.installed.as_ref()?.token;
+        known::of(name)?.token.as_ref().filter(|_| given).map(|token| token.renew.as_str())
+    }
+
     /// What is wrong with a tool. `None` also when nobody looked at it.
     pub fn trouble(&self, name: &str) -> Option<Trouble> {
         let found = self.tools.iter().find(|tool| tool.name == name)?;
@@ -121,6 +129,7 @@ impl Found {
             Some(match self.trouble(name)? {
                 Trouble::Missing => format!("`{name}` isn't installed."),
                 Trouble::Old(oldest) => format!("`{name}` is older than {oldest}, which the app needs."),
+                Trouble::SignedOut if let Some(renew) = self.renew(name) => format!("`{name}` is signed out. {renew}"),
                 Trouble::SignedOut => match known::of(name).and_then(|known| known.sign_in.as_ref()) {
                     Some(command) => format!("`{name}` is signed out. `{command}` signs in."),
                     None => format!("`{name}` is signed out."),

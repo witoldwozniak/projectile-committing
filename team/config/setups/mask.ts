@@ -1,42 +1,49 @@
 // Stands in for the shell of an agent's command. It runs the real shell with the same words and passes on what it writes,
-// with every secret hidden, and with the server's own sign-ins hidden. So a secret that a command prints reaches no message, no log and no file of
-// OpenCode's. OpenCode starts it through the scripts that shims.ts writes, with these variables:
-//
-//   PROJECTILE_COMMITTING_SHELL    the real shell
-//   PROJECTILE_COMMITTING_HIDDEN   the names of the variables with secrets, with commas between them
-//   PROJECTILE_COMMITTING_MORE     what else is hidden, one in each line. The command doesn't get it
+// with every secret hidden, and with the sign-ins of the server hidden too. So a secret that a command prints reaches no message, no log and no file of
+// OpenCode's. OpenCode starts it through the
+// script of shells.ts. It asks the plugin for the real shell, the secrets and what to hide, and gets them into a pipe of its
+// own once the plugin has looked at who it is. So none of it is in the variables that OpenCode hands over.
 //
 // What hides them is a second process of this file. It lives as long as anything writes to it, so a server that a command
 // leaves in the background goes on, and the command itself ends when its shell does.
 
-import { closeSync, constants, createReadStream, mkdtempSync, openSync, rmSync, writeSync } from "node:fs"
+import { closeSync, constants, createReadStream, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN, shapes } from "./run.ts"
+import { type Handed, PIPE } from "./shells.ts"
 
 const FILTER = "--filter"
 
-const { PROJECTILE_COMMITTING_SHELL: shell, PROJECTILE_COMMITTING_HIDDEN: names, PROJECTILE_COMMITTING_MORE: more, PROJECTILE_COMMITTING_END: end, ...rest } = process.env
-if (!shell || names === undefined || more === undefined) throw new Error("mask: this is started by the plugin only")
+const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, PROJECTILE_COMMITTING_CALL: _, ...rest } = process.env
 const env: Record<string, string | undefined> = rest
 delete env.BUN_BE_BUN
-const secrets = [...names.split(",").map((name) => env[name] ?? ""), ...more.split("\n")].flatMap(shapes).map((shape) => Buffer.from(shape)).sort((a, b) => b.length - a.length)
 const instead = Buffer.from(HIDDEN)
 
-if (process.argv[2] === FILTER && end) await filter(Buffer.from(end))
-else await main(shell)
+if (process.argv[2] === FILTER && end) await filter(Buffer.from(end), (await Bun.stdin.json()) as string[])
+else await main()
 
-async function main(shell: string) {
+async function fetched(): Promise<Handed> {
+	if (!socket) throw new Error("mask: this is started by the plugin only")
+	const line = pipe()
+	const response = await fetch(`http://localhost/?pid=${process.pid}&pipe=${line.write}`, { unix: socket })
+	if (!response.ok) throw new Error("mask: only OpenCode can start this shell, once for each command")
+	closeSync(line.write)
+	return JSON.parse(readFileSync(line.read, "utf8")) as Handed
+}
+
+async function main() {
+	const { shell, secrets, hide } = await fetched()
 	const [out, errors] = [pipe(), pipe()]
 	const quiet = Promise.withResolvers<void>()
 	/** Written behind the last word of the shell, so that the filter knows that all before it was passed on. */
 	const end = `projectile-committing-end-${crypto.randomUUID()}`
 	const filter = Bun.spawn([process.execPath, import.meta.path, FILTER], {
 		env: { ...process.env, PROJECTILE_COMMITTING_END: end },
-		stdio: ["ignore", "inherit", "inherit", out.read, errors.read],
+		stdio: [Buffer.from(JSON.stringify([...Object.values(secrets), ...hide])), "inherit", "inherit", out.read, errors.read],
 		ipc: () => quiet.resolve(),
 	})
-	const child = Bun.spawn([shell, ...process.argv.slice(2)], { env, stdio: ["inherit", out.write, errors.write] })
+	const child = Bun.spawn([shell, ...process.argv.slice(2)], { env: { ...env, ...secrets }, stdio: ["inherit", out.write, errors.write] })
 	for (const read of [out.read, errors.read]) closeSync(read)
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.on(signal, () => child.kill(signal))
 	await child.exited
@@ -55,7 +62,7 @@ async function main(shell: string) {
 
 /** Both ends of a pipe that other processes can be given. */
 function pipe() {
-	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-pipe-"))
+	const folder = mkdtempSync(join(tmpdir(), PIPE))
 	try {
 		const path = join(folder, "pipe")
 		if (Bun.spawnSync(["mkfifo", "-m", "600", path]).exitCode !== 0) throw new Error("mask: no pipe can be made for the output")
@@ -69,7 +76,8 @@ function pipe() {
 	}
 }
 
-async function filter(end: Buffer) {
+async function filter(end: Buffer, hide: string[]) {
+	const secrets = hide.flatMap(shapes).map((shape) => Buffer.from(shape))
 	// The shell gets the signals. This ends when nobody writes any more.
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.on(signal, () => {})
 	let writing = 2

@@ -6,8 +6,8 @@ import { type Env, type Ran, run } from "./run.ts"
 
 export interface Tool {
 	name: string
-	/** `null`: it isn't installed. */
-	installed: { version: string | null; signed_in: boolean | null; old: boolean } | null
+	/** `null`: it isn't installed. `token`: it uses one that it was given, so a sign-in of the user changes nothing. */
+	installed: { version: string | null; signed_in: boolean | null; token: boolean; old: boolean } | null
 }
 
 const LIMIT = 15_000
@@ -17,10 +17,10 @@ export async function look(name: string, cwd: string, env: Env, hide: string[]):
 	const program = Bun.which(name, { PATH: env.PATH ?? "" })
 	if (!program) return { name, installed: null }
 	// Nothing is run of a tool that the app doesn't know: it could do anything.
-	if (!known) return { name, installed: { version: null, signed_in: null, old: false } }
+	if (!known) return { name, installed: { version: null, signed_in: null, token: false, old: false } }
 	const ask = (words: string[]) => run([program, ...words], { cwd, env, limit: LIMIT, hide })
 	const [version, signed_in] = await Promise.all([ask(known.version).then(versionIn), known.signed_in ? ask(known.signed_in.run).then((ran) => signedIn(known, ran)) : null])
-	return { name, installed: { version, signed_in, old: old(known, version) } }
+	return { name, installed: { version, signed_in, token: known.token?.variables.some((variable) => env[variable]) ?? false, old: old(known, version) } }
 }
 
 function versionIn(ran: Ran): string | null {

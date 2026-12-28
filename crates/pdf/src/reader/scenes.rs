@@ -24,6 +24,13 @@ pub fn scenes() -> Vec<Scene> {
         scene("pdf/search", "Its search, with the third match marked", |look| window(look, searched())),
         scene("pdf/scan", "A scanned PDF, and what its search says", |look| window(look, scan())),
         scene("pdf/link", "A link whose text names another address, after a click", |look| window(look, link())),
+        Scene::new(
+            "pdf/link-narrow",
+            "The same in a narrow display, with a host that is one long word",
+            NARROW,
+            |look| window(look, link_narrow()),
+            draw,
+        ),
         scene("pdf/strip", "Where a link leads whose host is very long, under the pointer", |look| {
             window(look, strip())
         }),
@@ -44,7 +51,7 @@ pub fn draw(s: &Window, _: &mut Cx<Window>) -> El {
 
 /// `bytes`, opened and drawn. The scenes don't poll, so nothing may be left to do.
 fn opened(bytes: Vec<u8>) -> Pdf {
-    let mut pdf = Pdf::new("ses_first", KEY, std::sync::Arc::new(|| {}));
+    let mut pdf = Pdf::new("ses_first", KEY, Copies::default().keeper(), std::sync::Arc::new(|| {}));
     pdf.read(Ok(bytes));
     pdf.settle(inside(false), SCALE);
     pdf
@@ -106,8 +113,20 @@ fn strip() -> Pdf {
     pdf
 }
 
+fn link_narrow() -> Pdf {
+    let address = format!("https://bank.example.{}.evil.example/", "w".repeat(60));
+    let mut pdf = opened(samples::letters(&[("https://bank.example", &address)]));
+    let link = pdf.viewer_mut().expect("it opens").links_of(0)[0].clone();
+    pdf.settle((NARROW.0, NARROW.1 - size::HEADING - size::LINE - LONG_QUESTION), SCALE);
+    pdf.doubt = doubt_about(&link, KEY);
+    pdf
+}
+
 /// How tall the question about a link is.
-const QUESTION: f32 = 48.0;
+const QUESTION: f32 = 94.0;
+const LONG_QUESTION: f32 = 190.0;
+/// As narrow as a display gets.
+const NARROW: (f32, f32) = (300.0, 560.0);
 
 fn given_up() -> Pdf {
     let mut pdf = opened(samples::long(5));
@@ -144,10 +163,18 @@ mod tests {
     /// The pages are drawn beforehand for the room they get. In another one they would be drawn anew, and be missing.
     #[test]
     fn the_scenes_know_their_room() {
-        for (pdf, finding) in [(long(), false), (searched(), true)] {
-            let drawn = host::draw(window(Look::dark(), pdf), SIZE, draw);
-            let (_, top) = drawn.find(&format!("pdf-pages-{KEY}")).expect("the pages are there");
-            assert!((top - (SIZE.1 - inside(finding).1 / 2.0)).abs() < 0.6, "with the search: {finding}");
+        let height = |finding| inside(finding).1;
+        let long_question = NARROW.1 - size::HEADING - size::LINE - LONG_QUESTION;
+        for (what, pdf, size, pages) in [
+            ("a long one", long(), SIZE, height(false)),
+            ("the search", searched(), SIZE, height(true)),
+            ("a link", link(), SIZE, height(false) - QUESTION),
+            ("a link in a narrow display", link_narrow(), NARROW, long_question),
+        ] {
+            let drawn = host::draw(window(Look::dark(), pdf), size, draw);
+            let (_, middle) = drawn.find(&format!("pdf-pages-{KEY}")).expect("the pages are there");
+            let there = (size.1 - middle) * 2.0;
+            assert!((there - pages).abs() < 1.2, "{what}: the pages have {there} and not {pages}");
         }
     }
 }

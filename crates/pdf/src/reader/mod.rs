@@ -1,5 +1,6 @@
 //! Opens a PDF and draws it with its bar and its search.
 
+pub mod elsewhere;
 mod samples;
 mod scenes;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use look::{Look, motion, size, space, text};
@@ -19,6 +21,8 @@ use crate::process::{End, Heard, Process};
 use crate::viewer::{self, Fit, Spot, Viewer};
 use crate::wire::{Link, Say, To, Why};
 use crate::{PdfHost, address, broken, frame, name, note};
+pub use elsewhere::Copies;
+use elsewhere::Keeper;
 pub use scenes::scenes;
 
 enum Content {
@@ -64,11 +68,17 @@ pub struct Pdf {
     news: bool,
     /// Since when nobody sees it.
     unseen: Option<Instant>,
+    /// Another program is opening it.
+    elsewhere: Option<Receiver<String>>,
+    /// Why that failed.
+    not_opened: Option<String>,
+    /// Who keeps what other programs read.
+    copies: Keeper,
 }
 
 impl Pdf {
     /// The file `path` of the project that `session` works in. [`Self::read`] brings its content.
-    pub fn new(session: &str, path: &str, waker: Waker) -> Pdf {
+    pub fn new(session: &str, path: &str, copies: Keeper, waker: Waker) -> Pdf {
         Pdf {
             session: session.to_owned(),
             path: path.to_owned(),
@@ -83,6 +93,9 @@ impl Pdf {
             doubt: None,
             news: false,
             unseen: None,
+            elsewhere: None,
+            not_opened: None,
+            copies,
         }
     }
 
@@ -139,7 +152,7 @@ impl Pdf {
 
     /// Runs before each frame. Returns whether something changed that is drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let news = self.hear() | std::mem::take(&mut self.news);
+        let news = self.hear() | self.hear_elsewhere() | std::mem::take(&mut self.news);
         let Content::Open(viewer) = &mut self.content else { return news };
         match viewer.poll(tx) {
             Ok(changed) => changed || news,
@@ -148,6 +161,17 @@ impl Pdf {
                 true
             }
         }
+    }
+
+    /// Takes in what became of opening it in another program. Returns whether something changed.
+    fn hear_elsewhere(&mut self) -> bool {
+        let Some(told) = &self.elsewhere else { return false };
+        match told.try_recv() {
+            Ok(problem) => self.not_opened = Some(problem),
+            Err(TryRecvError::Disconnected) => self.elsewhere = None,
+            Err(TryRecvError::Empty) => return false,
+        }
+        true
     }
 
     /// Takes in what the process says that opens the file. Returns whether something changed.
@@ -287,10 +311,11 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
         Content::Unprotected => {
             let mine = key.to_owned();
             let open = look::button(look, &format!("pdf-elsewhere-{key}"), "Open in another program");
-            let open = open.on_press(move |s: &mut H, tx: &mut Tx| open_elsewhere(s, &mine, tx));
+            let open = open.on_press(move |s: &mut H, _: &mut Tx| open_elsewhere(s, &mine));
             let words =
                 "This system can't keep a PDF away from your files (its kernel has no Landlock), so none is read here.";
-            frame.child(broken(look, &pdf.path, words, Some(open)))
+            let words = pdf.not_opened.iter().fold(words.to_owned(), |words, problem| format!("{words} {problem}"));
+            frame.child(broken(look, &pdf.path, &words, Some(open)))
         }
         Content::Ended(end) => {
             let mine = key.to_owned();
@@ -395,7 +420,8 @@ fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, key: &str) -> E
         bar.status_text("Searching …")
     } else if viewer.unsearched() > 0 {
         let (nth, without) = (nth.map_or(0, |nth| nth + 1), viewer.unsearched());
-        bar.status_text(format!("{nth} of {count}. {without} pages couldn't be searched"))
+        let pages = if without == 1 { "page" } else { "pages" };
+        bar.status_text(format!("{nth} of {count}. {without} {pages} couldn't be searched"))
     } else {
         bar.matches(nth, count)
     };
@@ -473,10 +499,14 @@ fn follow<H: PdfHost>(s: &mut H, key: &str, address: &str, other: bool, tx: &mut
     s.follow(&session, address, Some(&path), other, tx);
 }
 
+/// So much of an address is shown under the question about it.
+const ADDRESS: usize = 300;
+
 /// The question about a link that may not lead where it seems to.
 fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
     let doubt = pdf.doubt.as_ref()?;
-    let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color);
+    // All of it has to be read, however narrow the display is, and a host can be one long word.
+    let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color).wrap_anywhere();
     let (open, stay) = (key.to_owned(), key.to_owned());
     let open = look::button(look, &format!("pdf-follow-{key}"), "Open it").fill(look.selected).on_press(
         move |s: &mut H, tx: &mut Tx| {
@@ -489,42 +519,28 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
             s.pdf_mut(&stay).into_iter().for_each(|pdf| pdf.doubt = None);
         },
     );
-    let words = rune::col()
-        .grow(1.0)
-        .min_w(0.0)
+    // The question names the host, so a very long address needn't fill the display.
+    let mut address: String = doubt.address.escape_debug().take(ADDRESS + 1).collect();
+    if address.chars().count() > ADDRESS {
+        address.pop();
+        address.push('…');
+    }
+    let bar = rune::col().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
+    let bar = bar.w_full().shrink_by(0.0).gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    let bar = bar
         .child(words(&doubt.question, look.text))
-        .child(words(&doubt.address.escape_debug().to_string(), look.muted));
-    let bar = row().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
-    let bar = bar.w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
-    Some(bar.child(words).child(open).child(stay).transition(motion::arrive()))
+        .child(words(&address, look.muted))
+        .child(row().w_full().gap(space::S).child(el().grow(1.0)).child(open).child(stay));
+    Some(bar.transition(motion::arrive()))
 }
 
 /// Opens the document in the user's own program: the file itself when it is on this computer, or else a copy.
-fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
+fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str) {
     let Some(pdf) = s.pdf(key) else { return };
-    let Some(bytes) = pdf.bytes.clone() else { return };
     let folder = s.store().session(&pdf.session).map(|session| std::path::PathBuf::from(&session.directory));
-    let file = folder.map(|folder| folder.join(&pdf.path));
-    // The server can be on another computer, where the same path is another file.
-    let here = file.filter(|file| file.metadata().is_ok_and(|about| about.len() == bytes.len() as u64));
-    let opened = here.map_or_else(|| copy(name(&pdf.path), &bytes), Ok);
-    let opened = opened.map_err(|problem| problem.to_string());
-    if let Err(problem) = opened.and_then(|file| tx.open_path(file).map_err(|problem| format!("{problem:?}"))) {
-        s.say(format!("The PDF didn't open in another program: {problem}"));
-    }
-}
-
-/// Writes a copy that only the user can read.
-fn copy(name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let folder = std::env::temp_dir().join(format!("projectile-pdf-{}-{nth}", std::process::id()));
-    let mut make = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    // An error when it is there already, so nobody can have put something in its place.
-    make.create(&folder)?;
-    let file = folder.join(name);
-    std::fs::write(&file, bytes)?;
-    Ok(file)
+    let original = folder.map(|folder| folder.join(&pdf.path));
+    let Some(pdf) = s.pdf_mut(key) else { return };
+    let Some(bytes) = pdf.bytes.clone() else { return };
+    pdf.not_opened = None;
+    pdf.elsewhere = Some(elsewhere::open(original, name(&pdf.path), bytes, pdf.copies.clone(), pdf.waker.clone()));
 }

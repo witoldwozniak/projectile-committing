@@ -456,6 +456,47 @@ fn a_draft_stays_with_a_conversation_that_is_not_listed() {
     assert_eq!(app.writing().edit.text, "half a thought");
 }
 
+/// Its messages show, or it turns out to be deleted. A new one would be gone too, so nobody asks about that.
+#[test]
+fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
+    let looked_up = |app: &App, asked: &Asked| -> Vec<String> {
+        asked.take(&app.agents).into_iter().filter(|asked| asked.starts_with("lookup")).collect()
+    };
+    let window = |conversation, kept| {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        (app, asked)
+    };
+    let (mut app, asked) = window(Conversation::New(ROOT.into()), left_by_a_crash());
+    assert_eq!(looked_up(&app, &asked), [""; 0]);
+    arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
+    looked_up(&app, &asked);
+    let tx = &mut Tx::default();
+    for (open, wanted) in [("ses_b", vec![]), ("ses_a", vec!["lookup ses_a"]), (ROOT, vec![])] {
+        app.open(open, tx);
+        assert_eq!(looked_up(&app, &asked), wanted, "{open}");
+    }
+    let (app, asked) = window(Conversation::Open("ses_a".into()), Kept::read(crate::kept::tests::nowhere()).unwrap());
+    assert_eq!(looked_up(&app, &asked), ["lookup ses_a"]);
+}
+
+/// The list of conversations leaves it out, but not what was written in it.
+#[test]
+fn a_draft_in_an_archived_conversation_can_be_found() {
+    let mut app = after_a_crash();
+    arrive(&mut app, vec![]);
+    let info = opencode::testing::parse_session(&json!({
+        "id": "ses_a", "title": "a", "projectID": "global", "location": {"directory": "/work"},
+        "time": {"created": 1, "updated": 1, "archived": 2},
+    }));
+    knows(&mut app, info);
+    assert!(app.info().is_none() && app.store.session("ses_a").unwrap().archived.is_some());
+    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.session).collect();
+    assert_eq!(drafts, ["ses_a"]);
+}
+
 #[test]
 fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone() {
     for open in [true, false] {
@@ -845,6 +886,24 @@ fn a_canvas_is_read_when_its_conversation_opens_and_after_a_lost_connection() {
     );
 }
 
+/// A card in the chat turns into the tab of its file, so it has to know whether there is one.
+#[test]
+fn the_chat_knows_which_files_have_a_tab() {
+    use ::conversation::ConversationHost as _;
+    let (mut app, _) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    let file = |path: &str, lines| Item::File { path: path.into(), lines };
+    assert!(!app.has_tab(ROOT, &file("a.md", None)));
+    canvas_event(&mut app, 1, "a.md");
+    assert!(app.has_tab(ROOT, &file("a.md", None)));
+    assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
+    assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    canvas_event(&mut app, 2, "b.md");
+    assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
+}
+
 #[test]
 fn a_canvas_goes_with_its_conversation() {
     let mut app = app();
@@ -1065,6 +1124,127 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
     }
 }
 
+/// The window on the page of the project in `/work`, and the folder with its files.
+fn on_setup() -> (App, Asked, std::path::PathBuf) {
+    let (mut app, asked) = asking();
+    let folder = app.kept.folder().to_owned();
+    app.go(Place::Setup(Some("/work".into())), &mut Tx::default());
+    (app, asked, folder)
+}
+
+#[test]
+fn the_page_of_a_setup_asks_the_plugin_and_leads_back() {
+    let (mut app, asked, _) = on_setup();
+    assert_eq!((app.page, app.place()), (Page::Setup, Place::Setup(Some("/work".into()))));
+    app.poll(0.0, &mut Tx::default());
+    assert!(asked.has(&app.agents, "setups /work look"));
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    assert_eq!(app.page, Page::Talk);
+}
+
+#[test]
+fn a_sign_in_opens_a_terminal_beside_a_conversation() {
+    use ::tools::ToolsHost as _;
+    let (mut app, asked, _) = on_setup();
+    let signs_in = ::tools::Run {
+        name: "Sign in to gh".into(),
+        command: "gh auth login".into(),
+        by_hand: "run `gh auth login` in a terminal of your own".into(),
+    };
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    assert!(app.problem.take().unwrap().contains("run `gh auth login` in a terminal of your own"));
+    assert_eq!(app.page, Page::Setup);
+    exists(&mut app);
+    asked.take(&app.agents);
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    // Without a display nobody would see it, so that is said instead.
+    let answers = |app: &mut App, answer| {
+        let ticket = app.tools.waits_for();
+        assert!(ticket.is_some());
+        app.hear(&Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+        assert_eq!(app.tools.waits_for(), None);
+    };
+    let sent = asked.take(&app.agents);
+    assert!(sent.contains(&READ.to_owned()) && !sent.iter().any(|one| one.starts_with("terminal")), "{sent:?}");
+    answers(&mut app, Err(types::agents::DisplayRefusal::NoPlugin));
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("no display") && said.contains("run `gh auth login` in a terminal of your own"), "{said}");
+    assert_eq!(app.page, Page::Setup);
+    assert!(!asked.take(&app.agents).iter().any(|one| one.starts_with("terminal")));
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    answers(&mut app, Ok(json!({})));
+    assert_eq!((app.problem.clone(), app.page), (None, Page::Talk));
+    let asked = asked.take(&app.agents);
+    assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");
+}
+
+#[test]
+fn a_setup_is_stored_and_a_change_from_elsewhere_is_said() {
+    use ::tools::ToolsHost as _;
+    let (mut app, _, folder) = on_setup();
+    let mut setups = app.setups().clone();
+    setups.general.tools.insert("gh".into(), types::Reach::Never);
+    app.change_setups(setups.clone());
+    assert_eq!((app.problem.clone(), app.setups()), (None, &setups));
+    let file = folder.join("setups.json");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("never"));
+    std::fs::write(&file, r#"{"general": {"tools": {"gh": "freely"}}}"#).unwrap();
+    app.tools = crate::parts::tools::Part::new(&folder);
+    // Wherever the user is.
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    let said = app.chat_trouble().join(" ");
+    assert!(said.contains("Something other than this app changed") && said.contains("tools > gh"), "{said}");
+    app.put_back();
+    assert_eq!((app.setups(), app.tools.trouble()), (&setups, None));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_block_goes_into_a_file_that_is_there_and_into_a_new_one() {
+    use ::tools::{Block, ToolsHost as _};
+    let (mut app, _, _) = on_setup();
+    let tx = &mut Tx::default();
+    // Each command gets the next number, so this one tells what the next will have.
+    let next = |app: &mut App, on: u64| Ticket(app.ask(Command::Versions).0 + on);
+    let written = |ticket| Update::Written { ticket, version: "2".into() };
+    let refused = |ticket, why| Update::Refused { ticket, why };
+    let file = |ticket, data: &str| {
+        let file =
+            types::Attachment { name: "AGENTS.md".into(), mime: "text/markdown".into(), data: Some(data.into()) };
+        Update::File { ticket, file, version: "1".into() }
+    };
+    let gone = |app: &App| (app.problem.clone(), app.tools.writes());
+
+    // It is read, and written with the block in it.
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&file(read, "IyBNaW5lCg=="), tx);
+    assert_eq!(gone(&app), (None, true));
+    app.hear(&written(Ticket(read.0 + 1)), tx);
+    assert_eq!(gone(&app), (None, false));
+
+    // There is none, which is nothing to complain about.
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&refused(read, types::Refusal::Failed("There is no file AGENTS.md.".into())), tx);
+    assert_eq!(gone(&app), (None, true));
+    // But there is one, so nothing is overwritten.
+    app.hear(&refused(Ticket(read.0 + 1), types::Refusal::Changed("It was changed.".into())), tx);
+    let (problem, writes) = gone(&app);
+    assert!(problem.unwrap().contains("nothing was written") && !writes);
+
+    // Somebody changed it in between: it is read again.
+    app.problem = None;
+    let read = next(&mut app, 1);
+    app.write("/work", Block::Rules, "## Rules\n".into());
+    app.hear(&file(read, ""), tx);
+    app.hear(&refused(Ticket(read.0 + 1), types::Refusal::Changed("It was changed.".into())), tx);
+    assert_eq!(gone(&app), (None, true));
+    app.hear(&file(Ticket(read.0 + 2), ""), tx);
+    app.hear(&written(Ticket(read.0 + 3)), tx);
+    assert_eq!(gone(&app), (None, false));
+}
+
 #[test]
 fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     let (mut app, asked) = asking();
@@ -1213,4 +1393,31 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     fourth.keep(::display::PART, more).unwrap();
     third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
+}
+
+#[test]
+fn a_pdf_on_the_display_is_opened_by_its_part() {
+    use ::display::{DisplayHost, Drawn, Raw};
+    use pdf::PdfHost;
+
+    let mut app = app();
+    assert!(app.draws("docs/Guide.PDF") && !app.draws("docs/pdf.md"));
+    let file = ("/work".to_owned(), "docs/guide.pdf".to_owned());
+    let bytes: std::sync::Arc<[u8]> = b"%PDF-1.7".as_slice().into();
+    for content in [Raw::Text("%PDF-1.7"), Raw::Bytes(&bytes)] {
+        let version = u64::from(matches!(content, Raw::Bytes(_)));
+        app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &file, content, version, from: "" });
+        crate::parts::display::poll(&mut app, &mut Tx::default());
+        let key = |tab: &str| pdf::key_of(tab, ROOT, "/work", "docs/guide.pdf");
+        assert!(app.pdf(&key("tab-1")).is_some() && app.pdf_mut(&key("tab-2")).is_none());
+    }
+
+    // The first tab of another project has a file with the same path.
+    let two = ("/two".to_owned(), file.1.clone());
+    let key = |folder: &str| pdf::key_of("tab-1", ROOT, folder, "docs/guide.pdf");
+    let content = Raw::Bytes(&bytes);
+    app.draw(Drawn { key: "tab-1".into(), session: ROOT, file: &two, content, version: 1, from: "" });
+    assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
+    crate::parts::display::poll(&mut app, &mut Tx::default());
+    assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
 }

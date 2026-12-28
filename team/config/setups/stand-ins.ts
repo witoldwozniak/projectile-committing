@@ -1,6 +1,7 @@
 // A real OpenCode server with this plugin, a stand-in for the model, for the tracker and for every known tool. Nothing it
 // does leaves its temporary home.
 
+import { createHmac } from "node:crypto"
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,6 +11,8 @@ import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
 export const PASS_TOKEN = "pst_stand-in::KEY"
+/** That of the example, `format/tracker/access.json`. */
+export const PROOF = "proof-of-the-tracker-in-the-example"
 export const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
 
@@ -41,9 +44,11 @@ esac`,
 export class Server {
 	readonly #model
 	readonly #tracker
+	readonly #proved = new Set<number>()
 	#process: Bun.Subprocess | undefined
 	#url = ""
 	#said = 0
+	#service = false
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
@@ -53,11 +58,22 @@ export class Server {
 		readonly answers: Answers[],
 	) {
 		this.#model = standIn({ rules: answers })
-		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => this.#track((await request.json()) as any, request.headers) })
+		this.#tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request, server) => {
+				// It proves itself, and takes a token only on the connection on which it did, once.
+				const from = server.requestIP(request)!.port
+				const { pathname, searchParams } = new URL(request.url)
+				if (pathname === "/v1/health") {
+					this.#proved.add(from)
+					return Response.json({ proof: createHmac("sha256", PROOF).update(`${server.port}:${searchParams.get("challenge")}`).digest("hex") })
+				}
+				if (!this.#proved.delete(from)) return new Response("no proof was asked for", { status: 403 })
+				return this.#track((await request.json()) as any, request.headers)
+			},
+		})
 	}
 
-	/** `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true, agents }: { settings?: object; plugin?: boolean; agents?: string } = {}) {
+	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents, service = false }: { settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -72,9 +88,28 @@ export class Server {
 			writeFileSync(join(home, "config/plugins/setups.ts"), `export { default } from ${JSON.stringify(join(import.meta.dir, "index.ts"))}\n`)
 		}
 		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
-		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" } }))
+		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
+		server.#service = service
+		// A service reads its password here, and the command that finds it does too.
+		if (service) for (const folder of ["config", ".config/opencode"]) {
+			mkdirSync(join(home, folder), { recursive: true })
+			writeFileSync(join(home, folder, "service.json"), JSON.stringify({ password: PASSWORD }))
+		}
 		await server.#serve(plugin)
 		return server
+	}
+
+	get pid() {
+		return this.#process!.pid
+	}
+
+	/** What the server was started with, as every program of the user can see it. */
+	commandLine() {
+		return readFileSync(`/proc/${this.#process!.pid}/cmdline`, "utf8").replaceAll("\0", " ")
+	}
+
+	get url() {
+		return this.#url
 	}
 
 	/** Replaces opencode.json, with `text` when it is no JSON. */
@@ -93,7 +128,7 @@ export class Server {
 	async #serve(ours: boolean) {
 		const port = 20_000 + Math.floor(Math.random() * 20_000)
 		this.#url = `http://127.0.0.1:${port}`
-		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
+		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,
@@ -237,7 +272,15 @@ export class Server {
 	/** The files under the home that hold `text`, with the logs of the server and its database. */
 	holding(text: string) {
 		const all = readdirSync(this.home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(this.home, "bin"))
-		return all.map((entry) => join(entry.parentPath, entry.name)).filter((path) => statSync(path).size < 200_000_000 && readFileSync(path).includes(text))
+		return all.map((entry) => join(entry.parentPath, entry.name)).filter((path) => {
+			try {
+				return statSync(path).size < 200_000_000 && readFileSync(path).includes(text)
+			} catch (problem) {
+				// The server took it away since it was listed.
+				if ((problem as NodeJS.ErrnoException).code === "ENOENT") return false
+				throw problem
+			}
+		})
 	}
 
 	#track(body: any, head: Headers) {
