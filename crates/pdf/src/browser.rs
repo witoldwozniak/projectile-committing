@@ -5,6 +5,10 @@ use rune::{El, Tx, Waker};
 
 use crate::{PdfHost, broken, frame};
 
+/// There are no places in one.
+#[derive(Clone, Copy)]
+pub enum Spot {}
+
 /// A PDF on the display, of which only the name is shown.
 pub struct Pdf {
     path: String,
@@ -16,6 +20,16 @@ impl Pdf {
     }
 
     pub fn read(&mut self, _: Result<Vec<u8>, String>) {}
+
+    pub fn spot(&self) -> Option<Spot> {
+        None
+    }
+
+    pub fn unseen(&self) -> Option<std::time::Duration> {
+        None
+    }
+
+    pub fn begin_at(&mut self, _: Option<Spot>) {}
 
     pub fn poll(&mut self, _: &mut Tx) -> bool {
         false

@@ -23,6 +23,8 @@ pub fn scenes() -> Vec<Scene> {
         scene("pdf/long", "A PDF of 40 pages, between two of them", |look| window(look, long())),
         scene("pdf/search", "Its search, with the third match marked", |look| window(look, searched())),
         scene("pdf/scan", "A scanned PDF, and what its search says", |look| window(look, scan())),
+        scene("pdf/link", "A link whose text names another address, after a click", |look| window(look, link())),
+        scene("pdf/given-up", "A page that ended its process, among others", |look| window(look, given_up())),
         scene("pdf/broken", "A file that isn't a PDF any more", |look| window(look, broken())),
     ]
 }
@@ -69,7 +71,6 @@ fn searched() -> Pdf {
     pdf.find();
     pdf.settle(inside(true), SCALE);
     let viewer = pdf.viewer_mut().expect("it opens");
-    viewer.wait_search();
     (0..2).for_each(|_| viewer.step_match(true));
     pdf.settle(inside(true), SCALE);
     pdf
@@ -80,6 +81,26 @@ fn scan() -> Pdf {
     pdf.words = TextEdit::new("lamp");
     pdf.find();
     pdf.settle(inside(true), SCALE);
+    pdf
+}
+
+fn link() -> Pdf {
+    let mut pdf = opened(samples::letters(&[("https://bank.example", "https://bank.example@evil.example/")]));
+    let link = pdf.viewer_mut().expect("it opens").links_of(0)[0].clone();
+    pdf.settle((SIZE.0, inside(false).1 - QUESTION), SCALE);
+    pdf.doubt = doubt_about(&link, KEY);
+    pdf
+}
+
+/// How tall the question about a link is.
+const QUESTION: f32 = 48.0;
+
+fn given_up() -> Pdf {
+    let mut pdf = opened(samples::long(5));
+    let viewer = pdf.viewer_mut().expect("it opens");
+    viewer.give_up(1, End::Slow);
+    viewer.go_to(1);
+    pdf.settle(inside(false), SCALE);
     pdf
 }
 

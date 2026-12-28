@@ -187,6 +187,44 @@ pub fn locked() -> Vec<u8> {
     open.replace("trailer\n<< ", &format!("trailer\n<< {lock} ")).into_bytes()
 }
 
+/// One page with text in Polish, a word that is broken at a soft hyphen, and links whose text is `words` and that lead to
+/// `address`, one below the other from [`LINKS`] on.
+pub fn letters(links: &[(&str, &str)]) -> Vec<u8> {
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    // Letters by their names, as many programs write those that aren't in the usual tables.
+    let names = "/Encoding << /Type /Encoding /Differences [1 /lslash /aogonek /eogonek /zacute /softhyphen] >>";
+    let font = writer.add(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {names} >>"));
+    let mut content = String::from("BT /F1 14 Tf 72 700 Td (Na jeziorze \\001ab\\003d\\004.) Tj ET\n");
+    content += "BT /F1 14 Tf 72 660 Td (The light\\005) Tj 0 -18 Td (house stands.) Tj ET\n";
+    let mut placed = Vec::new();
+    for (nth, (words, address)) in links.iter().enumerate() {
+        let y = PAGE.1 - LINKS.1 - 30.0 * nth as f32;
+        content += &format!("BT /F1 12 Tf 72 {y} Td ({words}) Tj ET\n");
+        let action = format!("/S /URI /URI ({address})");
+        placed.push(Link { place: [70.0, y - 6.0, 400.0, y + 14.0], action });
+    }
+    let page = page(&mut writer, parent, &format!("/Font << /F1 {font} 0 R >>"), content.as_bytes(), &placed);
+    writer.finish(parent, &[page])
+}
+
+/// Where the first link of [`letters`] is, from the top left. The next ones are 30 points lower each.
+pub const LINKS: (f32, f32) = (90.0, 260.0);
+
+/// Good pages, and the third with 60,000 curves, as a map has them.
+#[cfg(test)]
+pub fn map() -> Vec<u8> {
+    let mut curves = String::from("0.2 w\n");
+    for at in 0..60_000_u64 {
+        let (x, y) = (at * 7919 % 560, at * 104_729 % 800);
+        curves += &format!("{x} {y} m {} {} {} {} {} {} c S\n", x + 9, y + 31, x + 27, y, x + 35, y + 40);
+    }
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let pages = [&b""[..], b"", curves.as_bytes(), b""].map(|content| page(&mut writer, parent, "", content, &[]));
+    writer.finish(parent, &pages)
+}
+
 /// How a file that is made to do harm ends.
 #[cfg(test)]
 #[derive(Debug, PartialEq)]
@@ -195,6 +233,10 @@ pub enum Ends {
     Shown,
     /// Its last page says that something is missing.
     Noted,
+    /// Its last page ends the process, and says so. The others are shown.
+    Without,
+    /// One of these two, depending on how fast the computer is.
+    Either,
     /// It isn't opened.
     Refused,
 }
@@ -253,31 +295,73 @@ pub fn hostile() -> Vec<(&'static str, Vec<u8>, Ends)> {
             (format!("/XObject << /P {picture} 0 R >>"), writer.stream("", b"q 595 0 0 842 0 0 cm /P Do Q"))
         })
     };
-    // Each form draws the next one ten times, and the last one itself.
-    let forms = one(|writer| {
-        let first = writer.objects.len() + 1;
-        for at in 0..12 {
-            let next = first + (at + 1).min(11);
-            let about = format!(
-                "/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /XObject << /F {next} 0 R >> >>"
-            );
-            writer.stream(&about, "/F Do 0 0 9 9 re f ".repeat(10).as_bytes());
+    // Each form draws the next one `times` times, and the last one itself.
+    let forms = |deep: usize, times: usize, draws: &'static str| {
+        one(move |writer| {
+            let first = writer.objects.len() + 1;
+            for at in 0..deep {
+                let next = first + (at + 1).min(deep - 1);
+                let about = format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /XObject << /F {next} 0 R >> >>"
+                );
+                writer.stream(&about, format!("/F Do {draws}").repeat(times).as_bytes());
+            }
+            (format!("/XObject << /F {first} 0 R >>"), writer.stream("", b"/F Do"))
+        })
+    };
+    // A string of 400 million letters.
+    let letters = {
+        let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        packer.write_all(b"BT /F1 9 Tf (").expect("into memory");
+        let piece = vec![b'a'; 1 << 20];
+        (0..400).for_each(|_| packer.write_all(&piece).expect("into memory"));
+        packer.write_all(b") Tj ET").expect("into memory");
+        let letters = packed(&packer.finish().expect("into memory"));
+        one(move |writer| {
+            let font = writer.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+            (format!("/Font << /F1 {font} 0 R >>"), writer.stream(TWICE, &letters))
+        })
+    };
+    // Each action names the next one 30 times.
+    let actions = {
+        let mut chain = String::new();
+        for at in 0..14 {
+            let next = format!("{} 0 R ", 900 + at + 1).repeat(30);
+            chain += &format!("{} 0 obj\n<< /S /GoTo /D [0 /Fit] /Next [{next}] >>\nendobj\n", 900 + at);
         }
-        (format!("/XObject << /F {first} 0 R >>"), writer.stream("", b"/F Do"))
-    });
+        chain += "914 0 obj\n<< /S /GoTo /D [0 /Fit] >>\nendobj\n";
+        // Without its table the file is read from the beginning to the end, which finds these too.
+        let whole = String::from_utf8(long(3)).expect("it is plain text");
+        let whole = whole.replace("/Type /Catalog", "/Type /Catalog /OpenAction 900 0 R");
+        let (objects, end) = whole.split_once("xref\n").expect("it has a table");
+        let trailer = end.split_once("trailer").expect("and a trailer").1;
+        let trailer = trailer.split_once("startxref").expect("and its place").0;
+        format!("{objects}{chain}trailer{trailer}\n%%EOF").into_bytes()
+    };
     vec![
         (
             "a page that unpacks to more than a GiB",
             one(|writer| (String::new(), writer.stream(TWICE, &spaces))),
-            Ends::Noted,
+            Ends::Without,
         ),
-        ("a page of endless commands", one(|writer| (String::new(), writer.stream(TWICE, &commands))), Ends::Noted),
-        ("a picture of 60000 by 60000", picture(commands.clone(), 60_000), Ends::Noted),
-        ("forms that draw each other", forms, Ends::Noted),
+        ("a page of endless commands", one(|writer| (String::new(), writer.stream(TWICE, &commands))), Ends::Without),
+        ("a picture of 60000 by 60000", picture(commands.clone(), 60_000), Ends::Without),
+        ("forms that draw each other", forms(12, 10, "0 0 9 9 re f "), Ends::Either),
+        ("a picture that says it is large", picture(packed(&packed(b"small")), 60_000), Ends::Noted),
+        ("empty forms that never end", forms(14, 30, " "), Ends::Without),
+        ("a string of 400 million letters", letters, Ends::Without),
+        ("actions that never end", actions, Ends::Refused),
         ("a page tree that is its own child", changed("/Kids [", "/Kids [1 0 R "), Ends::Shown),
         ("a page tree of nothing but itself", changed("/Kids [", "/Kids [1 0 R] /Old ["), Ends::Refused),
         ("two billion pages", changed("/Count 3", "/Count 2000000000"), Ends::Shown),
         ("pages as wide as a country", changed("[0 0 595 842]", "[0 0 99999999999 99999999999]"), Ends::Refused),
         ("pages without a size", changed("[0 0 595 842]", "[0 0 0 0]"), Ends::Shown),
     ]
+}
+
+/// A file that is locked with a key that can't be.
+#[cfg(test)]
+pub fn locked_oddly() -> Vec<u8> {
+    let locked = String::from_utf8(locked()).expect("it is plain text");
+    locked.replace("/V 1 /R 2", "/V 5 /R 99").into_bytes()
 }

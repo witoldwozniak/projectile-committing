@@ -1,12 +1,15 @@
 //! Draws a page: its paper, its tiles, what the search found and what is selected.
 
-use look::{Look, corner, motion, space, text};
-use reader_core::{Document, Rect, TileKey, TileKind};
-use rune::{El, Spring, el};
+use look::{Look, corner, motion, size, space, text};
+use reader_core::Rect;
+use rune::{El, Spring, Tx, col, el};
 
 use super::Viewer;
 use super::camera::{BAR_W, BAR_W_HOT, Camera};
-use super::tiles::{Shown, preview_key};
+use super::tiles::{self, Colors, Shown, preview};
+use crate::address;
+use crate::process::End;
+use crate::wire::Tile;
 
 fn place(e: El, r: Rect) -> El {
     e.absolute(r.x0, r.y0).size(r.width(), r.height())
@@ -18,23 +21,28 @@ fn scaled(rect: &Rect, zoom: f32) -> Rect {
 }
 
 fn show(e: El, shown: &Shown) -> El {
-    match &shown.px {
-        Some(pixels) => e.pixels(pixels),
-        None => e.fill(shown.solid),
+    match &shown.colors {
+        Colors::All(pixels) => e.pixels(pixels),
+        Colors::One(color) => e.fill(*color),
     }
 }
 
-fn tile(key: &TileKey, shown: &Shown, zoom: f32) -> El {
-    let TileKind::Tile { col, row } = key.kind else { unreachable!("previews are drawn by `page`") };
-    let k = zoom / key.scale();
-    let e = el()
-        .key(format!("t{}-{col}-{row}", key.scale_q))
-        .absolute(shown.x as f32 * k, shown.y as f32 * k)
-        .size(shown.w as f32 * k, shown.h as f32 * k);
-    show(e, shown)
+/// What is said about a page that ended its process.
+fn why(end: End) -> &'static str {
+    match end {
+        End::Slow => "This page takes too long.",
+        End::Memory => "This page needs too much memory.",
+        End::Failed | End::NotStarted => "This page can't be drawn.",
+    }
 }
 
-pub fn page(look: &Look, viewer: &Viewer, doc: &Document, at: usize) -> El {
+pub fn page<S: 'static>(
+    look: &Look,
+    viewer: &Viewer,
+    key: &str,
+    at: usize,
+    again: &(impl Fn(&mut S, usize) + Clone + 'static),
+) -> El {
     let (view, zoom) = (&viewer.view, viewer.view.zoom());
     let rect = view.layout.page_rect(at);
     let whole = || el().absolute(0.0, 0.0).size(rect.width(), rect.height());
@@ -48,41 +56,53 @@ pub fn page(look: &Look, viewer: &Viewer, doc: &Document, at: usize) -> El {
         .fill(look.on_fill)
         .motion(Spring::NONE);
     // The preview is there first, and the sharp tiles come over it.
-    let preview = preview_key(&view.layout, doc.id(), at, doc.layer_generation());
-    if let Some(shown) = viewer.tiles.get(&preview) {
+    if let Some(shown) = viewer.tiles.get(&preview(&view.layout, at)) {
         e = e.child(show(whole(), shown));
-    } else if viewer.renderer.failed(&preview) {
-        let words = rune::text("This page can't be drawn.").font(text::BODY).color(look.sunken);
-        e = e.child(whole().key("failed").center().child(words));
     }
-    let now = TileKey::quantize(zoom * viewer.scale);
-    let of_page = |key: &TileKey| key.page as usize == at && matches!(key.kind, TileKind::Tile { .. });
-    let mut tiles: Vec<_> = viewer.tiles.iter().filter(|(key, _)| of_page(key)).collect();
+    let now = Tile::quantize(zoom * viewer.scale);
+    let of_page = |tile: &Tile| tile.page == at && tile.part.is_some();
+    let mut parts: Vec<_> = viewer.tiles.iter().filter(|(tile, _)| of_page(tile)).collect();
     // Those of the zoom before stay under the new ones until all of them are there.
-    tiles.sort_by_key(|(key, _)| match key.kind {
-        TileKind::Tile { col, row } => (key.scale_q == now, row, col),
-        TileKind::Preview => unreachable!("left out above"),
-    });
-    e = e.children(tiles.into_iter().map(|(key, shown)| tile(key, shown, zoom)));
+    parts.sort_by_key(|(tile, _)| (tile.scale == now, tile.part));
+    e = e.children(parts.into_iter().map(|(tile, shown)| {
+        let key = format!("t{}-{:?}", tile.scale, tile.part);
+        show(place(el().key(key), tiles::place(*tile, shown.size, zoom)), shown)
+    }));
     for (n, hit) in viewer.search.hits_on(at).iter().enumerate() {
         let current = viewer.search.current == Some((at, n));
         let color = if current { look.news.alpha(0.45) } else { look.waits.alpha(0.4) };
         let mark = |rect: &Rect| place(el(), scaled(rect, zoom).inflate(1.0, 1.0)).fill(color).radius(2.0);
-        e = e.children(hit.rects.iter().map(mark));
+        e = e.children(hit.iter().map(mark));
     }
-    if let Some(selection) = &view.selection
-        && let Some(words) = viewer.read.get(&at).and_then(|read| read.words.as_ref())
-        && let Some(range) = selection.page_range(at, words.chars.len())
+    if let Some(places) = viewer.selection.get(&at) {
+        let mark = |rect: &Rect| place(el(), scaled(rect, zoom)).fill(look.accent.alpha(0.35));
+        e = e.children(places.iter().map(mark));
+    }
+    let read = viewer.read.get(&at);
+    // For a screen reader. The pages themselves take the clicks.
+    e = e.children(read.into_iter().flat_map(|read| &read.links).enumerate().map(|(n, link)| {
+        let [x0, y0, x1, y1] = link.place;
+        let place = place(el(), scaled(&Rect::new(x0, y0, x1, y1), zoom));
+        place.key(format!("link-{n}")).role("link").label(address::says(link))
+    }));
+    let note = |words: &str| {
+        let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text);
+        col()
+            .absolute(space::S, space::S)
+            .padding(space::S)
+            .gap(space::S)
+            .radius(corner::ROW)
+            .fill(look.raised)
+            .child(words)
+    };
+    if let Some(end) = viewer.trouble.get(&at) {
+        let again = again.clone();
+        let button = look::button(look, &format!("pdf-again-{at}-{key}"), "Try again").h(size::ROW);
+        let button = button.on_press(move |s: &mut S, _: &mut Tx| again(s, at));
+        e = e.child(note(why(*end)).key("trouble").child(button));
+    } else if read.is_some_and(|read| read.cut) || viewer.tiles.iter().any(|(tile, shown)| tile.page == at && shown.cut)
     {
-        let mark = |rect: Rect| place(el(), scaled(&rect, zoom)).fill(look.accent.alpha(0.35));
-        e = e.children(words.range_rects(range).into_iter().map(mark));
-    }
-    let stopped = viewer.tiles.iter().any(|(key, shown)| key.page as usize == at && shown.cut);
-    if stopped || viewer.read.get(&at).is_some_and(|read| read.too_large) {
-        let words = rune::text("This page is too much to draw, so something is missing here.").font(text::SMALL);
-        let words =
-            el().key("cut").absolute(space::S, space::S).px(space::S).py(space::XS).child(words.color(look.text));
-        e = e.child(words.radius(corner::ROW).fill(look.raised));
+        e = e.child(note("This page is too much to draw, so something is missing here.").key("cut"));
     }
     e
 }

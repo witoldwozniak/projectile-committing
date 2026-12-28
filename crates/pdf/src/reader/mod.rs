@@ -5,45 +5,38 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
-use std::sync::mpsc::{Receiver, channel};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use look::{Look, motion, size, space, text};
-use reader_core::{Document, Error, ErrorKind, LinkTarget, PageKind, Size};
+use reader_core::Size;
 use rune::{El, KeyEvent, TextEdit, Tx, Waker, el, row};
 use rune_kit::{FindBar, FindBarAppearance};
 use rune_theme_opencode::icons;
 
+use crate::process::{End, Heard, Process};
 use crate::viewer::{self, Fit, Spot, Viewer};
-use crate::{PdfHost, broken, frame, name, note};
+use crate::wire::{Link, Say, To, Why};
+use crate::{PdfHost, address, broken, frame, name, note};
 pub use scenes::scenes;
 
-/// So many pages from the first on tell whether a document is a scan.
-const SAMPLE: usize = 5;
-
-/// No page is this wide or tall, in points: a kilometer. Larger numbers can't be laid out.
-const LARGEST: f32 = 2_834_646.0;
-
-/// What was read of a file before its pages are shown.
-struct File {
-    doc: Document,
-    sizes: Vec<Size>,
-    /// Its pages are pictures without text.
-    scan: bool,
+enum Content {
+    /// Its content isn't here yet.
+    Waiting,
+    /// The process is reading it.
+    Opening(Process),
+    Open(Box<Viewer>),
+    /// Why it can't be shown. With its content it can be tried again.
+    Broken(String),
 }
 
-/// The file, or why it can't be shown.
-type Opened = Result<File, String>;
-
-enum Content {
-    /// Nothing came yet, or it is being read.
-    Opening,
-    Open {
-        viewer: Box<Viewer>,
-        /// Its pages are pictures without text.
-        scan: bool,
-    },
-    /// Why it can't be shown.
-    Broken(String),
+/// A link that the person was asked about.
+struct Doubt {
+    address: String,
+    question: String,
+    /// It was clicked with Ctrl.
+    other: bool,
 }
 
 /// A PDF on the display.
@@ -52,91 +45,186 @@ pub struct Pdf {
     path: String,
     waker: Waker,
     content: Content,
-    opened: Option<Receiver<Opened>>,
+    /// The newest version of the file, for the process that reads it.
+    bytes: Option<Arc<[u8]>>,
+    /// A newer version, while the one before is still on screen.
+    newer: Option<Process>,
     /// Where the view was, for the next version of the file.
     spot: Option<Spot>,
+    /// The size and scale it was drawn in.
+    room: Option<([f32; 2], f32)>,
     finding: bool,
     words: TextEdit,
+    doubt: Option<Doubt>,
+    /// Something changed outside of [`Self::poll`].
+    news: bool,
+    /// Since when nobody sees it.
+    unseen: Option<Instant>,
 }
 
 impl Pdf {
     /// The file `path` of the project that `session` works in. [`Self::read`] brings its content.
     pub fn new(session: &str, path: &str, waker: Waker) -> Pdf {
-        let content = Content::Opening;
-        let (session, path, words) = (session.to_owned(), path.to_owned(), TextEdit::default());
-        Pdf { session, path, waker, content, opened: None, spot: None, finding: false, words }
+        Pdf {
+            session: session.to_owned(),
+            path: path.to_owned(),
+            waker,
+            content: Content::Waiting,
+            bytes: None,
+            newer: None,
+            spot: None,
+            room: None,
+            finding: false,
+            words: TextEdit::default(),
+            doubt: None,
+            news: false,
+            unseen: None,
+        }
     }
 
     /// The content of the file, or why it isn't there. A newer version takes the place of the one on screen as soon as
     /// it is open, at the same page.
     pub fn read(&mut self, content: Result<Vec<u8>, String>) {
-        let (send, opened) = channel();
-        self.opened = Some(opened);
-        let waker = self.waker.clone();
-        viewer::spawn("pdf-open", move || {
-            let opened = content.and_then(|bytes| open(bytes).map_err(|problem| why(&problem)));
-            // The tab may be closed by now.
-            send.send(opened).ok();
-            waker();
-        });
+        self.newer = None;
+        match content {
+            Ok(bytes) => {
+                self.bytes = Some(bytes.into());
+                self.open();
+            }
+            Err(problem) => {
+                self.bytes = None;
+                self.put(Content::Broken(problem));
+            }
+        }
+        self.news = true;
+        (self.waker)();
     }
 
-    fn show(&mut self, content: Content) {
-        if let Content::Open { viewer, .. } = &self.content {
-            self.spot = viewer.spot();
+    /// Starts a process for the newest version.
+    fn open(&mut self) {
+        let Some(bytes) = self.bytes.clone() else { return };
+        let process = Process::start(bytes, BTreeSet::new(), false, self.waker.clone());
+        if matches!(self.content, Content::Open(_)) {
+            self.newer = Some(process);
+        } else {
+            self.put(Content::Opening(process));
         }
+    }
+
+    /// Where the view is, and where it was before the file was broken.
+    pub fn spot(&self) -> Option<Spot> {
+        match &self.content {
+            Content::Open(viewer) => viewer.spot(),
+            _ => self.spot,
+        }
+    }
+
+    /// Opens at this place, like one that was closed there.
+    pub fn begin_at(&mut self, spot: Option<Spot>) {
+        self.spot = spot;
+    }
+
+    fn put(&mut self, content: Content) {
+        self.spot = self.spot();
+        if let Content::Open(viewer) = &self.content {
+            self.room = viewer.room();
+        }
+        self.doubt = None;
         self.content = content;
     }
 
     /// Runs before each frame. Returns whether something changed that is drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let opened = self.opened.as_ref().and_then(|opened| opened.try_recv().ok());
-        let news = opened.is_some();
-        if let Some(opened) = opened {
-            self.take(opened);
-        }
-        match &mut self.content {
-            Content::Open { viewer, .. } => viewer.poll(tx) || news,
-            _ => news,
-        }
-    }
-
-    fn take(&mut self, opened: Opened) {
-        self.opened = None;
-        let room = self.viewer_mut().and_then(|viewer| viewer.room());
-        self.show(Content::Opening);
-        self.content = match opened {
-            Err(problem) => Content::Broken(problem),
-            Ok(File { doc, sizes, scan }) => {
-                let mut viewer = Box::new(Viewer::new(doc, sizes, self.spot, self.waker.clone()));
-                // Rune says how much room there is only when that changes.
-                if let Some((size, scale)) = room {
-                    viewer.resize(size, scale);
-                }
-                if self.finding {
-                    viewer.search(&self.words.text);
-                }
-                Content::Open { viewer, scan }
+        let news = self.hear() | std::mem::take(&mut self.news);
+        let Content::Open(viewer) = &mut self.content else { return news };
+        match viewer.poll(tx) {
+            Ok(changed) => changed || news,
+            Err(end) => {
+                self.put(Content::Broken(ended(end).to_owned()));
+                true
             }
-        };
+        }
     }
 
-    /// Waits until the file is open and the pages for a view of this size are drawn, for pictures and tests.
-    fn settle(&mut self, size: (f32, f32), scale: f32) {
-        const LONGEST: std::time::Duration = std::time::Duration::from_secs(60);
-        if let Some(opened) = &self.opened {
-            let opened = opened.recv_timeout(LONGEST).expect("a file opens in time");
-            self.take(opened);
+    /// Takes in what the process says that opens the file. Returns whether something changed.
+    fn hear(&mut self) -> bool {
+        let opening = match (&mut self.newer, &mut self.content) {
+            (Some(process), _) | (None, Content::Opening(process)) => process,
+            _ => return false,
+        };
+        let Some(heard) = opening.hear() else { return false };
+        let content = match heard {
+            Heard::Say(Say::Opened(sizes), _) if is_document(&sizes) => {
+                let newer = self.newer.take();
+                let process = match newer {
+                    Some(process) => process,
+                    None => match std::mem::replace(&mut self.content, Content::Waiting) {
+                        Content::Opening(process) => process,
+                        _ => unreachable!("one of the two is opening"),
+                    },
+                };
+                self.show(process, sizes);
+                return true;
+            }
+            Heard::Say(Say::Refused(why), _) => Content::Broken(refused(why).to_owned()),
+            // It is over after that.
+            Heard::Say(Say::Failed(_), _) => Content::Broken(ended(End::Failed).to_owned()),
+            Heard::Say(..) => Content::Broken(ended(End::Failed).to_owned()),
+            Heard::Ended(end, _) => Content::Broken(ended(end).to_owned()),
+        };
+        self.newer = None;
+        self.put(content);
+        true
+    }
+
+    fn show(&mut self, process: Process, sizes: Vec<[f32; 2]>) {
+        self.put(Content::Waiting);
+        let sizes = sizes.into_iter().map(|[w, h]| Size::new(w, h)).collect();
+        let bytes = self.bytes.clone().expect("it was opened from them");
+        let mut viewer = Box::new(Viewer::new(process, bytes, sizes, self.spot, self.waker.clone()));
+        if self.unseen.is_some() {
+            viewer.show(false);
         }
-        if let Content::Open { viewer, .. } = &mut self.content {
+        // Rune says how much room there is only when that changes.
+        if let Some((size, scale)) = self.room {
+            viewer.resize(size, scale);
+        }
+        if self.finding {
+            viewer.search(&self.words.text);
+        }
+        self.content = Content::Open(viewer);
+    }
+
+    /// How long nobody has seen it, if nobody does.
+    pub fn unseen(&self) -> Option<Duration> {
+        self.unseen.map(|since| since.elapsed())
+    }
+
+    /// Whether somebody sees it. Nothing is done for one that nobody sees.
+    fn is_seen(&mut self, seen: bool) {
+        self.unseen = (!seen).then(Instant::now);
+        self.viewer_mut().into_iter().for_each(|viewer| viewer.show(seen));
+    }
+
+    /// Waits until the file is open and all that a view of this size needs is there, for pictures and tests.
+    fn settle(&mut self, size: (f32, f32), scale: f32) {
+        const LONGEST: Duration = Duration::from_secs(60);
+        let started = Instant::now();
+        while self.newer.is_some() || matches!(self.content, Content::Opening(_)) {
+            assert!(started.elapsed() < LONGEST, "the file opens in time");
+            if !self.hear() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        if let Content::Open(viewer) = &mut self.content {
             viewer.resize([size.0, size.1], scale);
-            assert!(viewer.wait(LONGEST), "the pages are drawn in time");
+            assert!(viewer.wait(LONGEST), "everything is there in time");
         }
     }
 
     fn viewer_mut(&mut self) -> Option<&mut Viewer> {
         match &mut self.content {
-            Content::Open { viewer, .. } => Some(viewer),
+            Content::Open(viewer) => Some(viewer),
             _ => None,
         }
     }
@@ -154,46 +242,46 @@ impl Pdf {
     }
 }
 
-/// Reads a file. It is somebody else's, so nothing in it may stop the app.
-fn open(bytes: Vec<u8>) -> Result<File, Error> {
-    let doc = Document::from_bytes(bytes, None)?;
-    let sizes = doc.page_sizes();
-    if sizes.is_empty() {
-        return Err(Error::new(ErrorKind::Truncated, "no pages"));
-    }
-    if !sizes.iter().all(|size| (0.0..LARGEST).contains(&size.w) && (0.0..LARGEST).contains(&size.h)) {
-        return Err(Error::new(ErrorKind::Limit, "one of its pages is larger than a kilometer"));
-    }
-    let kinds: Vec<PageKind> =
-        (0..sizes.len().min(SAMPLE)).filter_map(|page| Some(doc.analyze(page).ok()?.kind)).collect();
-    let pictures = kinds.iter().filter(|kind| **kind == PageKind::ImageOnly).count();
-    let scan = pictures > 0 && !kinds.contains(&PageKind::Text);
-    Ok(File { doc, sizes, scan })
+/// Whether pages of these sizes can be laid out. The process checks that too, but it may lie.
+fn is_document(sizes: &[[f32; 2]]) -> bool {
+    !sizes.is_empty() && sizes.iter().flatten().all(|side| side.is_finite() && (0.0..1e7).contains(side))
 }
 
-/// What the person is told about a file that doesn't open.
-fn why(problem: &Error) -> String {
-    match problem.kind {
-        ErrorKind::Encrypted => {
-            "It is locked, and there is no way to enter a password here yet. Another program may open it.".into()
-        }
-        ErrorKind::Truncated => "There is no whole page in it. It may be cut short.".into(),
-        ErrorKind::InvalidPdf => "It isn't a PDF, or it is damaged.".into(),
-        _ => format!("It can't be read: {}.", problem.message),
+/// What the person is told about a file that isn't opened.
+fn refused(why: Why) -> &'static str {
+    match why {
+        Why::NoPdf => "It isn't a PDF, or it is damaged.",
+        Why::Cut => "There is no whole page in it. It may be cut short.",
+        Why::Locked => "It is locked, and there is no way to enter a password here yet. Another program may open it.",
+        Why::Key => "Its encryption is damaged, or of a kind that can't be read here.",
+        Why::TooWide => "One of its pages is wider or taller than a kilometer.",
+    }
+}
+
+/// What the person is told when the process ended.
+fn ended(end: End) -> &'static str {
+    match end {
+        End::Slow => "Opening it takes too long.",
+        End::Memory => "Opening it needs too much memory.",
+        End::Failed => "An error stopped the part of the app that reads PDFs.",
+        End::NotStarted => "The part of the app that reads PDFs didn't start.",
     }
 }
 
 /// Draws the document under `key`: a bar with its pages and its size, the search, and the pages.
 pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
     let look = s.look();
-    let frame = frame(look, key);
+    let (comes, goes) = (key.to_owned(), key.to_owned());
+    let frame = frame(look, key)
+        .on_mount(move |s: &mut H, _: &mut Tx| s.pdf_mut(&comes).into_iter().for_each(|pdf| pdf.is_seen(true)))
+        .on_unmount(move |s: &mut H, _: &mut Tx| s.pdf_mut(&goes).into_iter().for_each(|pdf| pdf.is_seen(false)));
     let Some(pdf) = s.pdf(key) else { return frame };
     match &pdf.content {
-        Content::Opening => frame.child(note(look, "Opening the PDF …", &pdf.path)),
+        Content::Waiting | Content::Opening(_) => frame.child(note(look, "Opening the PDF …", &pdf.path)),
         Content::Broken(problem) => frame.child(broken(look, &pdf.path, problem)),
-        Content::Open { viewer, scan } => {
+        Content::Open(viewer) => {
             let bar = bar::<H>(look, viewer, key, pdf.finding);
-            let find = pdf.finding.then(|| find_bar::<H>(look, pdf, viewer, *scan, key));
+            let find = pdf.finding.then(|| find_bar::<H>(look, pdf, viewer, key));
             let pages = {
                 let (mine, asks) = (key.to_owned(), key.to_owned());
                 viewer::view(
@@ -201,12 +289,24 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
                     viewer,
                     &format!("pdf-pages-{key}"),
                     move |s: &mut H| s.pdf_mut(&mine).and_then(Pdf::viewer_mut),
-                    move |s: &mut H, target, tx| leave(s, &asks, target, tx),
+                    move |s: &mut H, link, tx| leave(s, &asks, &link, tx),
                 )
             };
             let mine = key.to_owned();
             let frame = frame.on_key(move |s: &mut H, pressed: &KeyEvent, tx| self::key(s, &mine, pressed, tx));
-            frame.child(bar).child(look::line_across(look)).children(find).child(pages)
+            frame
+                .child(bar)
+                .child(look::line_across(look))
+                .children(find)
+                .children(question::<H>(look, pdf, key))
+                .child(pages)
+                .children(viewer.over_link().map(|link| {
+                    let words = rune::text(address::target(&link.to)).font(text::SMALL).color(look.text).truncate();
+                    // Over the pages, so that they don't move.
+                    let strip =
+                        row().key("link").px(space::S).py(space::XS).max_w(640.0).fill(look.raised).child(words);
+                    strip.pin(None, None, Some(0.0), Some(0.0))
+                }))
         }
     }
 }
@@ -247,7 +347,7 @@ fn bar<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str, finding: bool) -> El
         .child(if finding { find.fill(look.selected) } else { find })
 }
 
-fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, scan: bool, key: &str) -> El {
+fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, key: &str) -> El {
     let (nth, count) = viewer.matches();
     let bar = FindBar::new(&pdf.words)
         .appearance(FindBarAppearance::Inline)
@@ -259,12 +359,13 @@ fn find_bar<H: PdfHost>(look: &Look, pdf: &Pdf, viewer: &Viewer, scan: bool, key
         .previous_key(format!("pdf-match-before-{key}"))
         .close_key(format!("pdf-end-find-{key}"))
         .autofocus();
-    let bar = if scan {
+    let bar = if viewer.is_scan() {
         bar.status_text("This is a scan: its pages are pictures without text")
-    } else if let Some(problem) = viewer.search_problem() {
-        bar.status_text(format!("The search stopped: {problem}"))
     } else if viewer.searching() && count == 0 {
         bar.status_text("Searching …")
+    } else if viewer.unsearched() > 0 {
+        let (nth, without) = (nth.map_or(0, |nth| nth + 1), viewer.unsearched());
+        bar.status_text(format!("{nth} of {count}. {without} pages couldn't be searched"))
     } else {
         bar.matches(nth, count)
     };
@@ -304,22 +405,62 @@ fn key<H: PdfHost>(s: &mut H, key: &str, pressed: &KeyEvent, tx: &mut Tx) -> boo
     true
 }
 
+/// The question about `link` in the file `path`, if one has to be asked.
+fn doubt_about(link: &Link, path: &str) -> Option<Doubt> {
+    let To::Address(address) = &link.to else { return None };
+    let question = address::doubt(&link.words, &address::leads(address, path)?)?;
+    Some(Doubt { address: address.clone(), question, other: false })
+}
+
 /// Follows a link that leads out of the document. The file can come from anywhere, so all it gets is a web page, a mail
-/// or a file of the project, as the window allows them. Everything else is refused.
-fn leave<H: PdfHost>(s: &mut H, key: &str, target: LinkTarget, tx: &mut Tx) {
+/// or a file of the project, as the window allows them, and the person is asked when it isn't plain where it leads.
+/// Everything else is refused.
+fn leave<H: PdfHost>(s: &mut H, key: &str, link: &Link, tx: &mut Tx) {
+    let other = tx.mods().cmd;
+    let Some(pdf) = s.pdf_mut(key) else { return };
+    let wants = match &link.to {
+        To::Address(address) => {
+            if address::leads(address, &pdf.path).is_none() {
+                let words = format!("A link in {} isn't followed: {}", name(&pdf.path), address.escape_debug());
+                return s.say(words);
+            }
+            match doubt_about(link, &pdf.path) {
+                Some(doubt) => pdf.doubt = Some(Doubt { other, ..doubt }),
+                None => follow(s, key, address, other, tx),
+            }
+            return;
+        }
+        To::Other(what) => address::wants(*what),
+        inside => unreachable!("the viewer goes to {inside:?}"),
+    };
+    let words = format!("This link in {} wants to {wants}. That isn't done here.", name(&pdf.path));
+    s.say(words);
+}
+
+fn follow<H: PdfHost>(s: &mut H, key: &str, address: &str, other: bool, tx: &mut Tx) {
     let Some(pdf) = s.pdf(key) else { return };
     let (session, path) = (pdf.session.clone(), pdf.path.clone());
-    let wants = match target {
-        LinkTarget::Uri(link) => return s.follow(&session, &link, Some(&path), tx.mods().cmd, tx),
-        LinkTarget::Page { .. } => unreachable!("the viewer goes there"),
-        LinkTarget::GoToR { .. } => "open another file",
-        LinkTarget::Named(_) => "use a command of a PDF program",
-        LinkTarget::Media(_) => "play something",
-        LinkTarget::SetOcgState(_) => "show or hide a layer",
-        LinkTarget::JavaScript(_) => "run a script",
-        LinkTarget::SubmitForm { .. } => "send a form",
-        LinkTarget::Launch { .. } => "start a program",
-        LinkTarget::View3D { .. } => "turn a 3D model",
-    };
-    s.say(format!("This link in {} wants to {wants}. That isn't done here.", name(&path)));
+    s.follow(&session, address, Some(&path), other, tx);
+}
+
+/// The question about a link that may not lead where it seems to.
+fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
+    let doubt = pdf.doubt.as_ref()?;
+    let words = |words: &str, color| rune::text(words.to_owned()).font(text::SMALL).color(color);
+    let (open, stay) = (key.to_owned(), key.to_owned());
+    let open = look::button(look, &format!("pdf-follow-{key}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
+        let Some(doubt) = s.pdf_mut(&open).and_then(|pdf| pdf.doubt.take()) else { return };
+        follow(s, &open, &doubt.address, doubt.other, tx);
+    });
+    let stay = look::button(look, &format!("pdf-stay-{key}"), "Cancel").on_press(move |s: &mut H, _: &mut Tx| {
+        s.pdf_mut(&stay).into_iter().for_each(|pdf| pdf.doubt = None);
+    });
+    let words = rune::col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(words(&doubt.question, look.text))
+        .child(words(&doubt.address.escape_debug().to_string(), look.muted));
+    let bar = row().key(format!("pdf-doubt-{key}")).role("alert").label(doubt.question.clone());
+    let bar = bar.w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    Some(bar.child(words).child(open).child(stay).transition(motion::arrive()))
 }

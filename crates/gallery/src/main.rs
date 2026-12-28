@@ -40,6 +40,10 @@ fn scenes() -> Vec<Scene> {
 }
 
 fn main() -> ExitCode {
+    // This program is also the process that reads a PDF, and then it does nothing else.
+    if pdf::is_reader() {
+        return pdf::read_for_the_window();
+    }
     let args = rune::extra_args();
     let lighter = args.iter().any(|arg| arg == LIGHTER);
     let words: Vec<&str> = args.iter().map(String::as_str).filter(|arg| *arg != LIGHTER).collect();

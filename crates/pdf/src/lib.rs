@@ -3,25 +3,41 @@
 //! The window keeps [`Pdfs`] and hands them out through [`PdfHost`]. Wherever the display has a PDF to show, it calls
 //! [`draw`] with the content, and [`Pdfs::poll`] before each frame.
 //!
+//! The engine that reads a PDF runs in a process of its own (`engine`), because a file from anywhere can make it take
+//! forever or fill the memory. It is the same program: `main` begins with [`is_reader`] and [`read_for_the_window`].
+//!
 //! In a browser there is only a message in the place of the pages (`browser`).
 
+#[cfg(not(target_arch = "wasm32"))]
+mod address;
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
+mod limits;
 mod open;
+#[cfg(not(target_arch = "wasm32"))]
+mod process;
 #[cfg(not(target_arch = "wasm32"))]
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod viewer;
+#[cfg(not(target_arch = "wasm32"))]
+mod wire;
 
 use host::Host;
 use look::{Look, space, text};
 use rune::{El, col};
 
 #[cfg(target_arch = "wasm32")]
-pub use browser::{Pdf, view};
+pub use browser::{Pdf, Spot, view};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::{is_reader, read_for_the_window};
 pub use open::{File, Pdfs, draw, is};
 #[cfg(not(target_arch = "wasm32"))]
 pub use reader::{Pdf, scenes, view};
+#[cfg(not(target_arch = "wasm32"))]
+pub use viewer::Spot;
 
 /// The window, as this part sees it.
 pub trait PdfHost: Host {

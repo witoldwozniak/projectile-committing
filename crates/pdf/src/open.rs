@@ -1,13 +1,17 @@
 //! The PDFs that are on screen.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use rune::{El, Tx, Waker};
 
-use crate::{Pdf, PdfHost, view};
+use crate::limits::UNSEEN;
+use crate::{Pdf, PdfHost, Spot, view};
 
-/// So many stay open. One that is drawn again after more others begins at its first page.
-const KEPT: usize = 8;
+/// So many stay open besides those on screen.
+const KEPT: usize = 4;
+/// The places of so many closed ones are remembered.
+const SPOTS: usize = 200;
 
 /// A file to draw.
 pub struct File<'a> {
@@ -35,12 +39,12 @@ struct Wanted {
     version: u64,
 }
 
-/// Keeps the PDFs that are on screen, and some that were.
+/// Keeps the PDFs that are on screen, and for a while some that were.
 #[derive(Default)]
 pub struct Pdfs {
-    /// Those drawn last are at the end.
     open: Vec<Open>,
-    drawn: RefCell<Vec<String>>,
+    /// Where those stood that were closed, because nobody saw them for long.
+    spots: HashMap<String, Spot>,
     // What `draw` found. It can only look at the window, so `poll` does the rest.
     wanted: RefCell<Vec<Wanted>>,
 }
@@ -55,6 +59,11 @@ impl Pdfs {
     }
 
     #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    #[cfg(test)]
     pub fn wanted_nothing(&self) -> bool {
         self.wanted.borrow().is_empty()
     }
@@ -64,22 +73,35 @@ impl Pdfs {
         let mut changed = false;
         for Wanted { key, session, path, bytes, version } in self.wanted.take() {
             let before = self.open.iter().position(|open| open.key == key).map(|at| self.open.remove(at).pdf);
-            let mut pdf = before.unwrap_or_else(|| Pdf::new(&session, &path, waker.clone()));
+            let mut pdf = before.unwrap_or_else(|| {
+                let mut pdf = Pdf::new(&session, &path, waker.clone());
+                pdf.begin_at(self.spots.remove(&key));
+                pdf
+            });
             pdf.read(Ok(bytes));
             self.open.push(Open { key, version, pdf });
             changed = true;
         }
-        for key in self.drawn.take() {
-            if let Some(at) = self.open.iter().position(|open| open.key == key) {
-                let open = self.open.remove(at);
-                self.open.push(open);
-            }
-        }
-        self.open.drain(..self.open.len().saturating_sub(KEPT));
+        self.close(tx);
         for open in &mut self.open {
             changed |= open.pdf.poll(tx);
         }
         changed
+    }
+
+    /// Closes those that nobody saw for long, and the oldest when there are many.
+    fn close(&mut self, tx: &mut Tx) {
+        let mut unseen: Vec<_> = self.open.iter().filter_map(|open| open.pdf.unseen()).collect();
+        unseen.sort();
+        let longest = unseen.get(KEPT).copied().unwrap_or(UNSEEN).min(UNSEEN);
+        if self.spots.len() > SPOTS {
+            self.spots.clear();
+        }
+        for closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+            self.spots.extend(closed.pdf.spot().map(|spot| (closed.key, spot)));
+        }
+        let next = self.open.iter().filter_map(|open| open.pdf.unseen()).max();
+        next.into_iter().for_each(|unseen| tx.wake_after(UNSEEN.saturating_sub(unseen)));
     }
 }
 
@@ -95,7 +117,7 @@ pub fn draw<H: PdfHost>(s: &H, pdfs: &Pdfs, file: File, waker: &Waker) -> El {
         wanted.push(Wanted { key, session, path, bytes: bytes.to_owned(), version });
         waker();
     }
-    pdfs.drawn.borrow_mut().push(key.to_owned());
+    drop(wanted);
     view(s, key)
 }
 

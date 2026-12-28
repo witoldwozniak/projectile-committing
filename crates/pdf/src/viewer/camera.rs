@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use look::motion;
-use reader_core::{Point, Selection, Size};
+use reader_core::{Point, Size};
 use rune::time::Instant;
 use rune::{GesturePhase, Live, Spring, WheelEvent};
 
@@ -121,7 +121,7 @@ impl BarTrack {
     }
 }
 
-/// What of the document the view shows: zoom, scroll, pinch and rubber band, scroll bars and selection.
+/// What of the document the view shows: zoom, scroll, pinch and rubber band and scroll bars.
 pub struct Camera {
     pub layout: Layout,
     pub fit: Fit,
@@ -150,7 +150,6 @@ pub struct Camera {
     pub bar_near: bool,
     pub bar_hover: Option<usize>,
     pub bar_press: Option<(usize, f32)>,
-    pub selection: Option<Selection>,
     pub vis: VisKey,
 }
 
@@ -178,7 +177,6 @@ impl Camera {
             bar_near: false,
             bar_hover: None,
             bar_press: None,
-            selection: None,
             vis: VisKey::default(),
         }
     }

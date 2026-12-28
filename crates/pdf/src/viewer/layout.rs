@@ -27,8 +27,8 @@ impl Layout {
     /// pages don't fit: the margins around them give way first.
     pub fn new(sizes: Arc<Vec<Size>>, zoom: f32, viewport: [f32; 2], scale: f32) -> Self {
         let snap = |v: f32| (v * scale).round() / scale;
-        // Tiles are drawn at steps of 1/256 (`TileKey::quantize`). A zoom on the same steps draws them pixel for pixel.
-        let zoom = reader_core::TileKey::quantize(zoom * scale) as f32 / 256.0 / scale;
+        // Tiles are drawn at steps of 1/256 (`Tile::quantize`). A zoom on the same steps draws them pixel for pixel.
+        let zoom = crate::wire::Tile::quantize(zoom * scale) as f32 / 256.0 / scale;
         let widest = sizes.iter().map(|s| s.w).fold(0.0, f32::max) * zoom;
         let gaps = GAP * sizes.len().saturating_sub(1) as f32;
         let pages = sizes.iter().map(|s| s.h * zoom).sum::<f32>() + gaps;
