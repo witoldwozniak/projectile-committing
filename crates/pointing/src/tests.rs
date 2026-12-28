@@ -173,6 +173,9 @@ fn a_mark_beside_or_across_things_has_no_place() {
     assert_eq!(place_of([0.3, 0.3, 0.7, 0.4], "circle", &record), Err(Why::Between));
     assert_eq!(place_of([0.2, 0.0, 0.3, 0.3], "circle", &record), Err(Why::Between), "most of it is elsewhere");
     assert_eq!(place_of([0.2, 0.8, 0.3, 0.9], "circle", &record), Err(Why::Beside), "there is no line");
+    // Its middle is on the code, and more than a quarter of it isn't.
+    assert_eq!(place_of([0.0, 0.27, 0.35, 0.33], "circle", &record), Err(Why::Between));
+    assert_eq!(line_of(place_of([0.08, 0.27, 0.35, 0.33], "circle", &record)), (3, 3));
 }
 
 #[test]
@@ -617,6 +620,18 @@ fn it_belongs_to_the_conversation_it_was_made_in() {
     later(&mut drawn, 1.0);
     host::click(&mut drawn, "capture-add");
     assert!(matches!(&drawn.state.done[1], Done::Inserted(to, _) if to == ROOT));
+}
+
+#[test]
+fn a_click_that_comes_after_a_switch_adds_it_nowhere() {
+    let mut stage = window(At::Session(ROOT.into()));
+    take_in(&mut stage, one());
+    settle(&mut stage, &mut Tx::default());
+    stage.clock += 1.0;
+    add(&mut stage, NAME, "ses_other", &mut Tx::default());
+    assert_eq!((&stage.done[..], stage.part.state.offers.len()), (&[][..], 1));
+    add(&mut stage, NAME, ROOT, &mut Tx::default());
+    assert_eq!(stage.done.len(), 2);
 }
 
 #[test]
