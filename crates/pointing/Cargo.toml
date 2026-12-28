@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Runs the test against a real OpenCode server (tests/live.rs), which needs `bun` and `bun install` in team/.
+live = ["opencode/live"]
+
 [dependencies]
 host.workspace = true
 look.workspace = true
@@ -13,3 +17,10 @@ rune-theme-opencode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 types.workspace = true
+
+[dev-dependencies]
+opencode.workspace = true
+
+[[test]]
+name = "live"
+required-features = ["live"]

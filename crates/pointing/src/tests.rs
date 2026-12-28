@@ -585,6 +585,24 @@ fn a_change_under_the_pointer_starts_the_wait_again() {
 }
 
 #[test]
+fn in_a_low_window_the_buttons_and_the_text_box_stay_on_screen() {
+    fn low(s: &Window, _: &mut Cx<Window>) -> El {
+        let chat = rune::col().w_full().grow(1.0).min_h(0.0);
+        let text_box = rune::col().key("text-box").w_full().h(60.0).shrink_by(0.0);
+        rune::col().w_full().h_full().child(chat).children(view(s, ROOT)).child(text_box)
+    }
+    let mut stage = window(At::Session(ROOT.into()));
+    take_in(&mut stage, crate::scenes::here::captured(crate::scenes::here::WINDOW));
+    settle(&mut stage, &mut Tx::default());
+    stage.part.state.large = Some(0);
+    let mut drawn = host::draw(stage, (700.0, 360.0), low);
+    let (_, add) = drawn.find("capture-add").unwrap();
+    let (_, text_box) = drawn.find("text-box").unwrap();
+    assert!(add < 300.0, "{add}");
+    assert!((text_box - 330.0).abs() < 1.0, "{text_box}");
+}
+
+#[test]
 fn it_belongs_to_the_conversation_it_was_made_in() {
     let mut stage = window(At::Session(ROOT.into()));
     // Somebody looks at another one before Hex has written it down.

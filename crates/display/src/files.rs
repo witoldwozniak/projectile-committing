@@ -695,8 +695,8 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
             }
             true
         });
-    // The editor has no height of its own to scroll in. `File::layout` looks for this key.
-    let scrolled =
-        col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
-    record::placed::<H>(scrolled.child(editor.build(&look.kit()).w_full()), record::inner_key(key))
+    // The editor itself scrolls only when it is told how high it is.
+    let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
+    let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    record::placed::<H>(room, record::inner_key(key))
 }

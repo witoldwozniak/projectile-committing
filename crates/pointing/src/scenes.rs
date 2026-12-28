@@ -53,7 +53,7 @@ pub(crate) mod here {
     }
 
     /// The captures, by the names of their folders.
-    const WINDOW: &str = "1790000000000-5e1f0c7ab2d94c3e8a6b0d1f2c3e4a5b.hexannotation";
+    pub const WINDOW: &str = "1790000000000-5e1f0c7ab2d94c3e8a6b0d1f2c3e4a5b.hexannotation";
     const SCREEN: &str = "1790000060000-0b9d8c7e6f5a4b3c2d1e0f9a8b7c6d5e.hexannotation";
     const START: Time = 1_790_000_000_000;
 

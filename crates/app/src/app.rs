@@ -137,6 +137,7 @@ impl App {
         self.tracker.connect(waker.clone());
         self.save_what_was_left();
         self.attach(waker);
+        pointing::connect(self);
     }
 
     /// Takes over what the last window couldn't save. It is sent when the tracker is there, and stays in the file until

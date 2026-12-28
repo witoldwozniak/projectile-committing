@@ -17,6 +17,8 @@ mod place;
 mod pointed;
 mod scenes;
 pub mod shown;
+#[cfg(all(feature = "live", not(target_arch = "wasm32")))]
+pub mod testing;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,10 +108,18 @@ fn plain(words: &str, most: usize) -> (String, bool) {
     }
 }
 
-/// Runs before each frame. Returns whether something changed that is drawn. `app` is what this app calls itself.
-pub fn poll<H: PointingHost>(s: &mut H, app: &'static str, tx: &mut Tx) -> bool {
+/// Starts to look for captures that Hex finishes from now on. `app` is what this app calls itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connect<H: PointingHost>(s: &mut H, app: &'static str) {
+    let ((tell, told), wanted) = (std::sync::mpsc::channel(), std::sync::Arc::new(()));
+    folder::watch(app, tell, std::sync::Arc::downgrade(&wanted), s.waker());
+    s.pointing_mut().hears = Some(Hears { told, _wanted: wanted });
+}
+
+/// Runs before each frame. Returns whether something changed that is drawn.
+pub fn poll<H: PointingHost>(s: &mut H, tx: &mut Tx) -> bool {
     remember(s);
-    let changed = hear(s, app);
+    let changed = hear(s);
     settle(s, tx);
     changed
 }
@@ -129,12 +139,7 @@ fn remember<H: PointingHost>(s: &mut H) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn hear<H: PointingHost>(s: &mut H, app: &'static str) -> bool {
-    if s.pointing().hears.is_none() {
-        let ((tell, told), wanted) = (std::sync::mpsc::channel(), std::sync::Arc::new(()));
-        folder::watch(app, tell, std::sync::Arc::downgrade(&wanted), s.waker());
-        s.pointing_mut().hears = Some(Hears { told, _wanted: wanted });
-    }
+fn hear<H: PointingHost>(s: &mut H) -> bool {
     let told: Vec<_> = s.pointing().hears.iter().flat_map(|hears| hears.told.try_iter()).collect();
     let any = !told.is_empty();
     for told in told {
@@ -148,7 +153,7 @@ fn hear<H: PointingHost>(s: &mut H, app: &'static str) -> bool {
 
 /// A browser can't look into a folder of the computer.
 #[cfg(target_arch = "wasm32")]
-fn hear<H: PointingHost>(_: &mut H, _: &'static str) -> bool {
+fn hear<H: PointingHost>(_: &mut H) -> bool {
     false
 }
 

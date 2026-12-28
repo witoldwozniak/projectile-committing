@@ -28,9 +28,14 @@ impl PointingHost for App {
     }
 }
 
+/// Looks for captures from now on.
+pub fn connect(s: &mut App) {
+    pointing::connect(s, NAME);
+}
+
 /// After the display's, which writes down what the last frame showed.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    pointing::poll(s, NAME, tx)
+    pointing::poll(s, tx)
 }
 
 /// The card above the text box, when a recording waits.

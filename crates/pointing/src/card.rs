@@ -6,10 +6,10 @@ use rune_theme_opencode::icons;
 
 use crate::{Offer, PointingHost, add, dismiss, message, words};
 
-/// How high a picture is, small and large, and the list of all there is to read.
+/// How high a picture is, small and large, and all of what goes out together. The rest scrolls.
 const SMALL: f32 = 120.0;
 const LARGE: f32 = 420.0;
-const MOST: f32 = 180.0;
+const MOST: f32 = 460.0;
 
 /// The recording that waits, above the text box of `session` or of the thread it is. `None` when there is none.
 pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
@@ -31,6 +31,7 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
     };
     let heading = row()
         .w_full()
+        .shrink_by(0.0)
         .items_center()
         .gap(space::S)
         .child(rune::text(title.clone()).font(text::NAME).color(look.text).truncate().grow(1.0).min_w(0.0))
@@ -57,6 +58,7 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
     };
     let foot = row()
         .w_full()
+        .shrink_by(0.0)
         .items_center()
         .gap(space::M)
         .child(go)
@@ -66,6 +68,8 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
         .role("group")
         .label(title)
         .w_full()
+        .shrink_by(1.0)
+        .min_h(0.0)
         .gap(space::S)
         .padding(space::M)
         .radius(corner::ROW)
@@ -76,7 +80,7 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
         .children(notes)
         .children(body)
         .child(foot);
-    Some(col().w_full().shrink_by(0.0).px(space::L).pb(space::S).child(card))
+    Some(col().w_full().shrink_by(1.0).min_h(0.0).px(space::L).pb(space::S).child(card))
 }
 
 /// The pictures and the words, as they go out.
@@ -93,9 +97,10 @@ fn body<H: PointingHost>(s: &H, look: &Look, offer: &Offer, session: &str) -> El
             .help(says)
             .focusable(true)
             .focus_ring(2.0, 0.0, look.accent)
-            .h(high)
-            .w(high * width / height)
-            .min_w(0.0)
+            // It gets smaller with the card and keeps its shape.
+            .w_full()
+            .max_w(high * width / height)
+            .aspect_fit(width / height)
             .radius(corner::ROW)
             .pixels_fit(&picture.pixels, SurfaceFit::Fit)
             .on_press(move |s: &mut H, _: &mut Tx| {
@@ -110,10 +115,19 @@ fn body<H: PointingHost>(s: &H, look: &Look, offer: &Offer, session: &str) -> El
         Some(why) => format!("There are no words: {why}"),
         None => "Nothing was said.".to_owned(),
     });
-    let goes = rune::text(message(s, offer, session)).font(text::BODY).color(look.text).wrap().w_full();
     let goes =
-        col().key("capture-words").w_full().max_h(MOST).scroll(rune::ScrollSpec { stick_bottom: false }).child(goes);
-    col().w_full().gap(space::S).children(silent.map(|silent| say(silent, look.muted))).child(goes).children(pictures)
+        rune::text(message(s, offer, session)).key("capture-words").font(text::BODY).color(look.text).wrap().w_full();
+    let silent = silent.map(|silent| say(silent, look.muted));
+    let all = col().w_full().shrink_by(0.0).gap(space::S).children(silent).child(goes).children(pictures);
+    // The text box and the buttons stay on screen, also in a low window.
+    col()
+        .key("capture-scroll")
+        .w_full()
+        .shrink_by(1.0)
+        .min_h(0.0)
+        .max_h(MOST)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(all)
 }
 
 fn say(words: String, color: rune::Color) -> El {
