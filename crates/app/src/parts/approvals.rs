@@ -1,6 +1,6 @@
 //! The "Approvals and questions" part, connected to the window.
 
-use approvals::{ApprovalsHost, State};
+use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use opencode_kit::model::{AutomationTrigger, Pending};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup;
@@ -26,36 +26,22 @@ impl ApprovalsHost for App {
     }
 }
 
-/// What stands in the text box's place in the open session.
-fn face(s: &App) -> Option<String> {
-    (s.page == Page::Talk).then(|| approvals::face(s, s.here(), &s.writing().directory)).flatten()
-}
-
 /// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let focused = s.focused;
-    s.approvals.state.focus(focused);
-    let changed = ::approvals::poll(s, tx) | dock::permission::sync(s);
-    let face = face(s);
-    let waits = face.is_some();
-    if s.page == Page::Start || !s.approvals.state.shows(face) {
+    let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
+    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused: s.focused };
+    let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
+    let changed = changed | dock::permission::sync(s);
+    if swapped.is_empty() {
         return changed;
     }
     popup::dismiss(s, tx);
-    if waits {
-        focus(s, tx);
-    } else {
+    if !focus(s, tx) {
         // The text box takes the keyboard back, and a thread has none.
         let writes = s.writes();
         s.writing_mut().edit.focused = writes;
     }
     true
-}
-
-/// The window shows something else now.
-pub fn moved(s: &mut App) {
-    let face = face(s);
-    s.approvals.state.moved(face);
 }
 
 /// Gives the keyboard to what waits here, if something does. It goes to the card and not to a button, so that a key that

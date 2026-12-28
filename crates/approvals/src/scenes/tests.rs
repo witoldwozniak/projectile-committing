@@ -42,10 +42,8 @@ fn first(stage: &Window) -> String {
 
 #[test]
 fn a_click_right_after_an_approval_appeared_is_ignored() {
-    let mut stage = approval(Look::dark());
+    let stage = approval(Look::dark());
     let request = stage.store.requests()[0].id.clone();
-    assert!(stage.part.shows(Some(request.clone())));
-    assert!(!stage.part.shows(Some(request.clone())), "it stood there already");
     let mut drawn = in_front(stage, (760.0, 280.0), draw);
     host::click(&mut drawn, &format!("once-{request}"));
     assert_eq!(drawn.state.done, []);
@@ -424,12 +422,48 @@ fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
 #[test]
 fn a_thread_and_its_conversation_change_by_themselves() {
     let mut stage = two(Look::dark());
+    // The thread is on the display, beside its conversation in the chat.
+    let both = |stage: &mut Window| {
+        let sessions = [LIGHTHOUSE_COORDINATOR, THREAD].map(|session| (session.to_owned(), FOLDER.to_owned())).into();
+        crate::poll(stage, OnScreen { sessions, focused: false }, &mut Tx::default()).swapped
+    };
+    both(&mut stage);
     stage.part.grow_old();
     let request = first(&stage);
     stage.hear(Update::Answered(request));
-    poll(&mut stage, &mut Tx::default());
+    assert_eq!(both(&mut stage), [LIGHTHOUSE_COORDINATOR]);
     assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR), "the thread's request just came to the front here");
     assert!(stage.part.settled_in(THREAD), "and stood there in the thread all the time");
+}
+
+#[test]
+fn nothing_can_be_pressed_that_the_window_did_not_name() {
+    for stage in [approval(Look::dark()), question(Look::dark()), used_up(Look::dark())] {
+        let mut drawn = drawn(stage);
+        let (key, _) = main_button(&drawn.state);
+        // Whoever draws the card forgot to say so before the frame.
+        drawn.update(|s, tx| {
+            crate::poll(s, OnScreen { focused: true, ..OnScreen::default() }, tx);
+        });
+        drawn.frame(FRAME);
+        host::click(&mut drawn, &key);
+        assert_eq!(drawn.state.done, [], "{key}");
+    }
+}
+
+#[test]
+fn coming_back_to_a_session_starts_the_time_again() {
+    let mut stage = approval(Look::dark());
+    stage.part.grow_old();
+    let session = std::mem::replace(&mut stage.place, Place::Home);
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    stage.place = session;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
+    stage.part.grow_old();
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.part.settled_in(LIGHTHOUSE_COORDINATOR));
 }
 
 #[test]

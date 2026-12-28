@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use types::{Answer, Approval, Automation, Change, ChangeKind, Request, Runs};
 
 use crate::card::{self, Card};
-use crate::{ApprovalsHost, asks, give, on_its_way};
+use crate::{ApprovalsHost, asks, give, usable};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 220.0;
@@ -91,7 +91,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
     card.long(s, "covers", COVERS, "", col().w_full().shrink_by(0.0).gap(space::S).children(facts));
 
-    let live = !on_its_way(s, id);
+    let live = usable(s, session, id);
     // Nobody allows something for good while what it covers is still below the edge.
     let covers_read = s.approvals().covers_read(session, id);
     let answer = |key: &str, says: &str, answer: Answer| {

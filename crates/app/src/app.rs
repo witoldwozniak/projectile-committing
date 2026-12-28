@@ -497,7 +497,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        approvals::moved(self);
         opencode_ui::popup::dismiss(self, tx);
         if self.page == Page::Start || !self.writes() {
             tx.blur();

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use types::{Answer, Question, QuestionKind, Questions, Request};
 
 use crate::card::{self, Card, Pick};
-use crate::{ApprovalsHost, asks, give, on_its_way};
+use crate::{ApprovalsHost, asks, give, usable};
 
 /// How tall the questions get before they scroll.
 const QUESTIONS: f32 = 400.0;
@@ -143,7 +143,7 @@ fn answers(questions: &Questions, given: Option<&Given>) -> Result<Map<String, V
 pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions: &Questions) -> El {
     let look = s.look();
     let id = &*request.id;
-    let live = !on_its_way(s, id);
+    let live = usable(s, session, id);
     let given = s.approvals().given.get(id);
     let answers = answers(questions, given);
     let count = questions.questions.len();

@@ -118,7 +118,8 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let plan = s.approvals().plans.get(&id).unwrap_or(&none);
     let renews = used_up.renews.map(|at| time::moment(at, s.now()));
     let count = by.sessions.len();
-    let live = !by.sessions.iter().any(|session| s.approvals().goes_on(&session.id));
+    let sent = by.sessions.iter().any(|session| s.approvals().goes_on(&session.id));
+    let live = s.approvals().places.contains_key(place) && !sent;
     let known = s.store().plans.iter().flatten().find(|known| known.provider == used_up.provider);
     let of = known.map_or(&used_up.provider, |known| &known.name);
 

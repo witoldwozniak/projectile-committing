@@ -131,9 +131,9 @@ host::click(&mut drawn, "channel-ses_first_room");
 assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into()))]);
 ```
 
-Whatever draws approvals and questions calls `approvals::State::focus` before each frame with whether the window has the
-focus, and `State::moved` when another session comes on screen, as `crates/app/src/parts/approvals.rs` does. A click counts
-only when the card could be read before. Without the first call, the first click of a mouse is always ignored.
+Whatever shows approvals and questions calls `approvals::poll` before each frame, with the sessions that are on screen and
+whether the window has the focus, as `crates/app/src/parts/approvals.rs` does. A click counts only when the card could be
+read before, and without this call its buttons don't work.
 
 What other parts fill or connect later:
 

@@ -50,6 +50,16 @@ pub fn scenes() -> Vec<Scene> {
     ]
 }
 
+/// What the window does before each frame.
+fn poll(stage: &mut Window, tx: &mut Tx) -> bool {
+    let sessions = match &stage.place {
+        Place::Session(session) => vec![(session.clone(), FOLDER.to_owned())],
+        _ => Vec::new(),
+    };
+    let focused = stage.part.front.is_some();
+    crate::poll(stage, OnScreen { sessions, focused }, tx).changed
+}
+
 /// As the window has it when it draws.
 fn ready(mut stage: Window) -> Window {
     poll(&mut stage, &mut Tx::default());
