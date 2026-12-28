@@ -367,33 +367,34 @@ pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -
     };
     let button = |what: &str, words: &str, act: fn(&mut File)| {
         let (directory, path) = (file.directory.clone(), file.path.clone());
-        look::button(look, &key(what), words).on_press(move |s: &mut H, tx: &mut Tx| {
+        look::button(look, &key(what), words).fill(look.selected).on_press(move |s: &mut H, tx: &mut Tx| {
             s.editors_mut().file_mut(&directory, &path).into_iter().for_each(act);
             crate::poll(s, tx);
         })
     };
-    let bar = |words: String, buttons: Vec<El>| {
+    let bar = |what: &str, words: String, buttons: Vec<El>| {
         let words = col().grow(1.0).min_w(0.0).child(rune::text(words).font(text::BODY).color(look.text));
         let bar = row().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
         let bar = bar.role("alert").child(words).children(buttons);
-        col().w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
+        col().key(key(what)).w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
     };
     let above = match file.stands() {
         Stands::Reads => return all.child(instead(format!("Reading {}…", file.path))),
         Stands::Shut(why) => return all.child(instead(format!("{} can't be opened here: {why}", file.path))),
         Stands::Open => None,
-        Stands::Unsaved(why) => Some(bar(format!("Not saved: {why}"), vec![button("again", "Try again", File::save)])),
+        Stands::Unsaved(why) => {
+            Some(bar("unsaved", format!("Not saved: {why}"), vec![button("again", "Try again", File::save)]))
+        }
         Stands::Torn { why, .. } => {
             let mine = button("mine", "Keep mine", |file| file.keep(Keep::Mine));
             let theirs = button("theirs", "Take theirs", |file| file.keep(Keep::Theirs));
-            Some(bar(why.clone(), vec![mine, theirs]))
+            Some(bar("torn", why.clone(), vec![mine, theirs]))
         }
     };
-    let blind = file
-        .blind
-        .as_ref()
-        .map(|why| bar(format!("What others change in this file shows only after the next save: {why}"), Vec::new()));
-    let editor = col().w_full().grow(1.0).min_h(0.0).child(editor(s));
+    let blind = file.blind.as_ref().map(|why| {
+        bar("blind", format!("What others change in this file shows only after the next save: {why}"), Vec::new())
+    });
+    let editor = col().key(key("content")).w_full().grow(1.0).min_h(0.0).child(editor(s));
     all.children(blind).children(above).child(editor)
 }
 
