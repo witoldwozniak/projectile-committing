@@ -9,7 +9,7 @@ use std::time::Duration;
 use host::{Beside, Host, Insert, Place};
 use look::Look;
 use rune::{KeyEvent, Tx, Waker};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use text_box::Draft;
 use types::tracker::{self, Tracker};
 use types::{Agents, Colors, Command, Item, Refusal, Settings, State, Store, Ticket, Time, Update, Waits};
@@ -514,7 +514,6 @@ impl App {
         self.send(Command::Viewed { session: open, until });
     }
 
-    /// Refuses `command` without asking anybody.
     /// Takes in what another tab of the same browser kept since.
     fn read_parts(&mut self) {
         if let Some(parts) = self.keeper.read(PARTS).and_then(|text| serde_json::from_str(&text).ok()) {
@@ -522,6 +521,12 @@ impl App {
         }
     }
 
+    fn write_parts(&mut self) -> Result<(), String> {
+        let text = serde_json::to_string(&self.parts).expect("all keys are text");
+        self.keeper.write(PARTS, &text)
+    }
+
+    /// Refuses `command` without asking anybody.
     fn refuse(&mut self, command: Command, why: Refusal) -> Ticket {
         self.refused -= 1;
         let ticket = Ticket(self.refused);
@@ -611,8 +616,7 @@ impl Host for App {
     fn keep(&mut self, part: &str, what: Value) {
         self.read_parts();
         self.parts.insert(part.to_owned(), what);
-        let text = serde_json::to_string(&self.parts).expect("all keys are text");
-        if let Err(problem) = self.keeper.write(PARTS, &text) {
+        if let Err(problem) = self.write_parts() {
             self.say(problem);
         }
     }
@@ -682,6 +686,30 @@ impl text_box::TextBoxHost for App {
     }
     fn waker(&self) -> Waker {
         self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}))
+    }
+    fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
+        // No other tab runs between the two, because the browser's storage is read and written at once.
+        self.read_parts();
+        let before = self.parts.get(part).cloned();
+        let mut entries = match before.clone() {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(entries)) => entries,
+            Some(_) => return Err(format!("What the phone kept for \"{part}\" can't be read.")),
+        };
+        let taken = change(&mut entries);
+        let after = Value::Object(entries);
+        if before.as_ref() == Some(&after) {
+            return Ok(taken);
+        }
+        self.parts.insert(part.to_owned(), after);
+        if let Err(problem) = self.write_parts() {
+            match before {
+                Some(before) => self.parts.insert(part.to_owned(), before),
+                None => self.parts.remove(part),
+            };
+            return Err(problem);
+        }
+        Ok(taken)
     }
     fn sent(&mut self, _: &str, _: &str, _: &mut Tx) {
         self.problem = None;

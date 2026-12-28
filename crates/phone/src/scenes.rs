@@ -137,6 +137,7 @@ mod tests {
 
     #[test]
     fn what_waits_leads_to_where_it_is_answered() {
+        use approvals::ApprovalsHost as _;
         let recorded = recorded();
         let asked = recorded.asked.clone();
         let mut app = App::new(
@@ -158,19 +159,23 @@ mod tests {
         host::click(&mut drawn, "once-per_waits");
         let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
         assert!(!asked.borrow().contains(&answer), "it was answered before it could be read");
-        std::thread::sleep(std::time::Duration::from_millis(450));
-        drawn.state.poll(1.0, &mut Tx::default());
+        drawn.state.approvals_mut().shown_for(READ);
         // Away and back: what stands there has to be read again.
-        host::click(&mut drawn, "tab-home");
-        host::click(&mut drawn, "tab-chat");
+        for (tab, now) in [("tab-home", 1.0), ("tab-chat", 1.1)] {
+            host::click(&mut drawn, tab);
+            // As the app does before each frame.
+            drawn.state.poll(now, &mut Tx::default());
+        }
         host::click(&mut drawn, "once-per_waits");
         assert!(!asked.borrow().contains(&answer), "a touch meant for something else answered it");
-        std::thread::sleep(std::time::Duration::from_millis(450));
+        drawn.state.approvals_mut().shown_for(READ);
         host::click(&mut drawn, "once-per_waits");
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }
 
     const FRAME: f64 = 1.0 / 60.0;
+    /// Long enough to read a card.
+    const READ: std::time::Duration = std::time::Duration::from_secs(1);
 
     fn run(drawn: &mut rune::Runtime<App>, frames: usize) {
         for _ in 0..frames {
@@ -261,6 +266,19 @@ mod tests {
         let (next, _) = hears(Vec::new(), keeper);
         assert_eq!(next.kept("text-box"), Some(&"a draft".into()));
         assert_eq!(next.kept(projects::PART), Some(&"an order".into()));
+    }
+
+    #[test]
+    fn a_draft_is_taken_over_by_one_tab_only() {
+        use text_box::TextBoxHost as _;
+        let keeper = Memory::default();
+        let (mut one, _) = hears(Vec::new(), keeper.clone());
+        let (mut other, _) = hears(Vec::new(), keeper);
+        one.keep("text-box", serde_json::json!({ "draft": "Light the lamp" }));
+        assert_eq!(other.take("text-box", |entries| entries.remove("draft")), Ok(Some("Light the lamp".into())));
+        assert_eq!(one.take("text-box", |entries| entries.remove("draft")), Ok(None));
+        one.keep("text-box", "broken".into());
+        assert!(other.take("text-box", |_| ()).is_err());
     }
 
     #[test]
