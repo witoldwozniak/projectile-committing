@@ -1,7 +1,7 @@
 //! A tool that asks before it runs. What is allowed, where and for how long stands above the buttons.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use host::Beside;
@@ -270,9 +270,9 @@ impl Line {
     }
 }
 
-/// The change without the two lines on top that only name the file once more.
-fn without_index<'a>(patch: &'a str, path: &str) -> &'a str {
-    let rest = patch.strip_prefix("Index: ").and_then(|rest| rest.strip_prefix(path)?.strip_prefix('\n'));
+/// The change without the two lines on top that only name the file once more, some by its full path.
+fn without_index(patch: &str) -> &str {
+    let rest = patch.strip_prefix("Index: ").and_then(|rest| rest.split_once('\n')).map(|(_, rest)| rest);
     let rest = rest.and_then(|rest| rest.split_once('\n')).filter(|(line, _)| line.chars().all(|c| c == '='));
     let patch = rest.map_or(patch, |(_, rest)| rest);
     patch.strip_suffix('\n').unwrap_or(patch)
@@ -284,23 +284,55 @@ fn changed(patch: &str) -> impl Iterator<Item = (char, &str)> {
     body.filter_map(|line| Some((line.chars().next().filter(|sign| "+-".contains(*sign))?, &line[1..])))
 }
 
-/// `patch` with the spaces and tabs counted that stand at the end of a line it adds or removes, where nobody sees them.
-fn with_ends(patch: &str) -> String {
+/// `patch` with the blanks counted that nobody sees: those at the end of a line that it adds or removes, and all in two
+/// lines that differ only in them.
+fn with_blanks(patch: &str) -> String {
+    let bare = |line: &str| -> String { line.chars().filter(|letter| !letter.is_whitespace()).collect() };
+    let lines = |wanted: char| -> HashSet<(String, &str)> {
+        changed(patch).filter(|(sign, _)| *sign == wanted).map(|(_, line)| (bare(line), line)).collect()
+    };
+    let (removed, added) = (lines('-'), lines('+'));
+    let words =
+        |lines: &HashSet<(String, &str)>| -> HashSet<String> { lines.iter().map(|(bare, _)| bare.clone()).collect() };
+    let both: HashSet<String> = &words(&removed) & &words(&added);
     let mut body = false;
     let line = |line: &str| {
         body |= line.starts_with("@@");
-        let blanks = line.len() - line.trim_end_matches([' ', '\t', '\r']).len();
-        if !body || blanks == 0 || !line.starts_with(['+', '-']) {
-            return line.to_owned();
-        }
-        let (seen, end) = line.split_at(line.len() - blanks);
-        let named = |(letter, name)| (end.matches(letter).count(), name);
-        let named = [(' ', "space"), ('\t', "tab"), ('\r', "CR")].map(named);
-        let named = named.iter().filter(|(count, _)| *count > 0);
-        let named = named.map(|(count, name)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }));
-        format!("{seen}⟨{}⟩", named.collect::<Vec<_>>().join(", "))
+        let Some(text) = line.strip_prefix(['+', '-']).filter(|_| body) else { return line.to_owned() };
+        let (sign, bare) = (&line[..1], bare(text));
+        // The same line on both sides was only moved.
+        let other = if sign == "+" { &removed } else { &added };
+        let differs = !bare.is_empty() && both.contains(&bare) && !other.contains(&(bare, text));
+        let end = text.trim_end_matches([' ', '\t', '\r']);
+        let start = if differs { named_blanks(end) } else { end.to_owned() };
+        format!("{sign}{start}{}", if end.len() < text.len() { named(&text[end.len()..]) } else { String::new() })
     };
     patch.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// `text` with a name for all blanks but a single space.
+fn named_blanks(text: &str) -> String {
+    let mut told = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find([' ', '\t', '\r']) {
+        let blanks = rest.len() - at - rest[at..].trim_start_matches([' ', '\t', '\r']).len();
+        let some = &rest[at..at + blanks];
+        told.push_str(&rest[..at]);
+        told.push_str(&if some == " " { some.to_owned() } else { named(some) });
+        rest = &rest[at + blanks..];
+    }
+    told + rest
+}
+
+/// Counts blanks, such as `⟨1 tab, 2 spaces⟩`.
+fn named(blanks: &str) -> String {
+    let count = |(letter, name): (char, &str)| match blanks.matches(letter).count() {
+        0 => None,
+        1 => Some(format!("1 {name}")),
+        count => Some(format!("{count} {name}s")),
+    };
+    let named: Vec<String> = [(' ', "space"), ('\t', "tab"), ('\r', "CR")].into_iter().filter_map(count).collect();
+    format!("⟨{}⟩", named.join(", "))
 }
 
 /// Whether only spaces, tabs and the ends of lines differ. Then what is removed and what is added can look the same.
@@ -324,35 +356,102 @@ fn unseen(approval: &Approval, outdated: &[String]) -> Vec<Line> {
     let moves = approval.moves.iter();
     let moves = moves.map(|Moved { from, to }| format!("{} is moved to {}.", card::plain(from), card::plain(to)));
     let replaces = approval.replaces.iter().map(plain);
-    let replaces = replaces.map(|path| format!("Something is at {path} already. Allowing replaces it."));
+    let replaces = replaces.map(|path| format!("{path} is there already. Allowing replaces it."));
     outdated.chain(uncompared).chain(moves).chain(replaces).map(|says| Line::Says(says.into())).collect()
 }
 
 /// The names in [`Approval::cut`] of which something really isn't here. The harness also names a file when it shortened only
 /// what the agent wrote, while the change itself is whole.
 fn missing(approval: &Approval) -> Vec<&str> {
-    let whole = |change: &&Change| {
-        let count = |wanted: char| {
-            let lines = change.patch.iter().flat_map(|patch| changed(patch));
-            lines.filter(|(sign, _)| *sign == wanted).count()
-        };
-        count('+') == change.added as usize && count('-') == change.removed as usize
+    let has_all = |name: &str| {
+        let mut parts = changes(approval).iter().filter(|change| change.path == name).peekable();
+        parts.peek().is_some() && parts.all(is_whole)
     };
-    let is_whole =
-        |name: &str| changes(approval).iter().find(|change| change.path == name).is_some_and(|one| whole(&one));
-    approval.cut.iter().map(String::as_str).filter(|name| !is_whole(name)).collect()
+    approval.cut.iter().map(String::as_str).filter(|name| !has_all(name)).collect()
+}
+
+/// Whether all lines that `change` adds and removes are there.
+fn is_whole(change: &Change) -> bool {
+    let lines = |wanted: char| {
+        let lines = change.patch.iter().flat_map(|patch| changed(patch));
+        lines.filter(|(sign, _)| *sign == wanted).count()
+    };
+    lines('+') == change.added as usize && lines('-') == change.removed as usize
 }
 
 fn changes(approval: &Approval) -> &[Change] {
     approval.step.as_ref().map(|step| &*step.changes).unwrap_or_default()
 }
 
-/// Whether `written`, a patch as the agent wrote it, has lines that `changes` show in another way. OpenCode leaves out the
-/// indentation that all lines of a change share.
-fn differs(written: &str, changes: &[Change]) -> bool {
-    let written: HashSet<&str> = written.split('\n').map(|line| line.trim_end_matches('\r')).collect();
-    let mut shown = changes.iter().filter_map(|change| change.patch.as_deref()).flat_map(changed);
-    shown.any(|(sign, line)| sign == '+' && !written.contains(&*format!("+{}", line.trim_end_matches('\r'))))
+/// Whether a change stands here with all of its indentation. OpenCode leaves out what all lines of a file's part share.
+#[derive(Clone, Copy, PartialEq)]
+enum Indentation {
+    Whole,
+    LeftOut,
+    Unknown,
+}
+
+/// Compares `changes` with `written`, the patch as the agent wrote it.
+fn indentation(written: &str, changes: &[Change]) -> Indentation {
+    let mut parts: Vec<Vec<&str>> = Vec::new();
+    for line in written.lines() {
+        if ["*** Add File:", "*** Update File:", "*** Delete File:"].iter().any(|head| line.starts_with(head)) {
+            parts.push(Vec::new());
+        } else if let (Some(part), Some(added)) = (parts.last_mut(), line.strip_prefix('+')) {
+            part.push(added);
+        }
+    }
+    // A very long one comes here without its end, and then its last part isn't whole.
+    if !is_whole_patch(written) {
+        parts.pop();
+    }
+    // OpenCode makes one change of each part, in the same order.
+    let all = changes.iter().enumerate().map(|(at, change)| {
+        let shown = change.patch.iter().flat_map(|patch| changed(patch)).filter(|(sign, _)| *sign == '+');
+        let shown: Vec<&str> = shown.map(|(_, line)| line.trim_end_matches('\r')).collect();
+        match parts.get(at) {
+            _ if shown.is_empty() => Indentation::Whole,
+            Some(part) => compare(part, &shown),
+            None => Indentation::Unknown,
+        }
+    });
+    let all: Vec<Indentation> = all.collect();
+    let is = |wanted| all.contains(&wanted);
+    match (is(Indentation::LeftOut), is(Indentation::Unknown)) {
+        (true, _) => Indentation::LeftOut,
+        (false, true) => Indentation::Unknown,
+        (false, false) => Indentation::Whole,
+    }
+}
+
+fn is_whole_patch(written: &str) -> bool {
+    written.trim_end().ends_with("*** End Patch")
+}
+
+/// Compares the lines that a part of a patch adds with those that are `shown` of it.
+fn compare(part: &[&str], shown: &[&str]) -> Indentation {
+    // The lines by what is in them. One can stand there several times, more or less indented.
+    let mut same: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for line in part {
+        same.entry(line.trim_start()).or_default().insert(line);
+    }
+    // How much can have been left out of every line so far.
+    let mut left_out: Option<HashSet<usize>> = None;
+    let mut found = true;
+    for line in shown.iter().filter(|line| !line.trim().is_empty()) {
+        let same = same.get(line.trim_start());
+        let blanks = same.into_iter().flatten().filter_map(|one| one.strip_suffix(line));
+        let depths: HashSet<usize> = blanks.map(|blanks| blanks.chars().count()).collect();
+        found &= !depths.is_empty();
+        let deeper: HashSet<usize> = depths.into_iter().filter(|depth| *depth > 0).collect();
+        left_out = Some(left_out.map_or_else(|| deeper.clone(), |before| &before & &deeper));
+    }
+    match left_out {
+        _ if !found => Indentation::Unknown,
+        // The same lines can stand there without it too. Then nobody can tell, and it's said.
+        Some(depths) if !depths.is_empty() => Indentation::LeftOut,
+        _ => Indentation::Whole,
+    }
 }
 
 /// How a value that a tool was given reads.
@@ -413,14 +512,21 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
     lines.extend(command.map(|command| Line::Code(command.to_owned())));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
     let whole = !changes.is_empty() && changes.iter().all(|change| change.patch.is_some());
-    let written = given.get("patchText").and_then(Value::as_str).filter(|written| whole && differs(written, changes));
-    if written.is_some() {
-        lines.push(Line::Says(
-            "OpenCode leaves out some of the indentation here. The patch itself stands below.".into(),
-        ));
-    }
+    let written = given.get("patchText").and_then(Value::as_str).filter(|_| whole);
+    let written = written.map(|written| (written, indentation(written, changes)));
+    let written = written.filter(|(_, indentation)| *indentation != Indentation::Whole);
+    lines.extend(written.map(|(_, indentation)| {
+        Line::Says(match indentation {
+            Indentation::Unknown => {
+                "OpenCode may leave out some of the indentation here. The patch stands below.".into()
+            }
+            _ => "OpenCode leaves out some of the indentation here. The patch itself stands below.".into(),
+        })
+    }));
+    let missing = missing(approval);
     lines.extend(changes.iter().flat_map(|change| {
-        let blanks = !approval.cut.contains(&change.path) && change.patch.as_deref().is_some_and(blanks_only);
+        let all_here = is_whole(change) || !missing.contains(&&*change.path);
+        let blanks = all_here && change.patch.as_deref().is_some_and(blanks_only);
         let blanks = blanks.then(|| {
             let path = card::plain(&change.path);
             Line::Says(format!("In {path} only spaces, tabs or the ends of lines change.").into())
@@ -428,13 +534,18 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
         let mut lines: Vec<Line> = blanks.into_iter().collect();
         let Change { path, added, removed, patch, change } = change;
         let what = match change {
+            // The harness calls it new all the same.
+            ChangeKind::Added if approval.replaces.contains(path) => "Replaces",
             ChangeKind::Added => "New file",
             ChangeKind::Modified => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
-        let patch =
-            patch.as_ref().map_or_else(String::new, |patch| format!("\n{}", with_ends(without_index(patch, path))));
+        let patch = patch.as_ref().map_or_else(String::new, |patch| format!("\n{}", with_blanks(without_index(patch))));
         lines.push(Line::Code(format!("{what}: {path} (+{added} -{removed}){patch}")));
+        if !all_here {
+            let path = card::plain(path);
+            lines.push(Line::Says(format!("Here the change to {path} breaks off. The rest of it isn't shown.").into()));
+        }
         lines
     }));
 
@@ -453,8 +564,11 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
     let named = |given: &Value| approval.automation.as_ref().is_some_and(|own| given.as_str() == Some(&own.name));
     let rest = given.iter().filter(|(name, given)| *name != "command" && !whole && !named(given));
     lines.extend(rest.map(|(name, given)| code(name, &value(given))));
-    if let Some(written) = written {
-        lines.push(Line::Note("The patch as the agent wrote it:"));
+    if let Some((written, _)) = written {
+        lines.push(Line::Note(match is_whole_patch(written) {
+            true => "The patch as the agent wrote it:",
+            false => "The beginning of the patch as the agent wrote it:",
+        }));
         lines.push(Line::Code(written.to_owned()));
     }
     let more = approval.input.iter().filter(|(name, _)| !given.contains_key(name));
@@ -469,19 +583,19 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
 
 /// Says that of `name`, a file, only the beginning is shown, and how much there is.
 fn cut(approval: &Approval, name: &str) -> String {
-    let change = changes(approval).iter().find(|change| change.path == name);
+    // A patch can change one file in several parts.
+    let parts: Vec<&Change> = changes(approval).iter().filter(|change| change.path == name).collect();
     let name = card::plain(name);
-    match change {
-        Some(Change { added, removed, patch, .. }) => {
-            let shown = patch.as_ref().map_or(0, |patch| patch.len().div_ceil(1000));
-            format!(
-                "Only the first {shown} KB of the change to {name} stand here. In all it adds {added} {} and removes \
-                 {removed}.",
-                if *added == 1 { "line" } else { "lines" }
-            )
-        }
-        None => format!("Only the beginning of what is written to {name} stands here."),
+    if parts.is_empty() {
+        return format!("Only the beginning of what is written to {name} stands here.");
     }
+    let shown: usize = parts.iter().filter_map(|part| part.patch.as_ref()).map(String::len).sum();
+    let (added, removed) =
+        parts.iter().fold((0, 0), |(added, removed), part| (added + part.added, removed + part.removed));
+    let (shown, lines) = (shown.div_ceil(1000), if added == 1 { "line" } else { "lines" });
+    format!(
+        "Only the first {shown} KB of the change to {name} stand here. In all it adds {added} {lines} and removes {removed}."
+    )
 }
 
 /// What "Always allow" would allow, for whom and for how long.

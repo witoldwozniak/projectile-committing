@@ -1261,7 +1261,7 @@ fn what_happens_to_other_files_is_told_above_the_change() {
         |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
     for says in [
         "docs/guide.py is moved to docs/rooms/guide.py.",
-        "Something is at docs/rooms/guide.py already. Allowing replaces it.",
+        "docs/rooms/guide.py is there already. Allowing replaces it.",
         "It isn't known whether /etc/lamps was changed after the agent asked.",
     ] {
         assert!(at(says) < at("Changes: docs/rooms/guide.py (+1 -1)"), "{words}");
@@ -1357,16 +1357,111 @@ fn a_change_that_nobody_can_see_is_told() {
     assert!(!words.contains("only spaces") && !words.contains("is moved") && !words.contains("indentation"), "{words}");
 }
 
+/// What a card about an approval has to judge by, line by line.
+fn judged_by(stage: &Window) -> Vec<String> {
+    use crate::approval::{Evidence, Line};
+    let Ask::Approval(approval) = &stage.store.requests()[0].ask else { panic!("an approval") };
+    let words = |line: &Line| match line {
+        Line::Says(says) => says.to_string(),
+        Line::Note(says) => (*says).to_owned(),
+        Line::Message(words) | Line::Code(words) | Line::Small(words) | Line::Open(words) => words.clone(),
+    };
+    let evidence = Evidence::new(approval, approval.fits(), &[]);
+    evidence.lines().flat_map(|line| words(line).lines().map(str::to_owned).collect::<Vec<_>>()).collect()
+}
+
+/// An approval of a patch, as OpenCode asks for it. Each part has the path, the change that is shown and the agent's lines.
+fn patched(parts: &[(&str, &str, &str)], end: &str) -> Window {
+    approval_as(Look::dark(), |approval| {
+        let changes = parts.iter().map(|(path, lines, _)| {
+            let count = |sign: char| lines.lines().filter(|line| line.starts_with(sign)).count() as u32;
+            let patch =
+                Some(format!("Index: /w/{path}\n=====\n--- /w/{path}\n+++ /w/{path}\n@@ -1,9 +1,9 @@\n{lines}"));
+            Change { path: (*path).into(), change: ChangeKind::Modified, added: count('+'), removed: count('-'), patch }
+        });
+        let written: String =
+            parts.iter().map(|(path, _, lines)| format!("*** Update File: {path}\n@@\n{lines}")).collect();
+        let input = json!({"patchText": format!("*** Begin Patch\n{written}{end}")});
+        approval.action = "edit".into();
+        let changes = changes.collect();
+        approval.step = Some(Box::new(Step { tool: "patch".into(), input, changes, ..Step::default() }));
+    })
+}
+
 #[test]
 fn indentation_that_the_harness_leaves_out_stands_there() {
-    let patch = "--- a.py\n+++ a.py\n@@ -1,2 +1,2 @@\n if lamp:\n-    off()\n+    on()\n";
-    let words = |written: &str| host::words(&mut drawn(changed_by_patch(change("a.py", patch), written)));
-    let indented = words("*** Update File: a.py\n     if lamp:\n-        off()\n+        on()\n");
-    let at = |wanted: &str| indented.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{indented}"));
+    const END: &str = "*** End Patch";
+    let shown = " if lamp:\n-    off()\n+    on()\n";
+    let deep = "     if lamp:\n-        off()\n+        on()\n";
+    let words = |parts: &[(&str, &str, &str)], end: &str| judged_by(&patched(parts, end)).join("\n");
+    let left_out = words(&[("a.py", shown, deep)], END);
+    let at = |wanted: &str| left_out.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{left_out}"));
     let says = at("OpenCode leaves out some of the indentation here. The patch itself stands below.");
-    assert!(says < at("+    on()") && at("+    on()") < at("+        on()"), "{indented}");
-    let same = words("*** Update File: a.py\n if lamp:\n-    off()\n+    on()\n");
-    assert!(!same.contains("indentation"), "{same}");
+    assert!(says < at("+    on()") && at("+    on()") < at("+        on()"), "{left_out}");
+    // The same line without it, in another file or in this one, hides nothing.
+    let other = ("b.py", "+    on()\n", "+    on()\n");
+    let twice = format!("{deep}@@\n-    on()\n+    on()\n");
+    for parts in [[("a.py", shown, deep), other], [other, ("a.py", shown, &twice)]] {
+        assert!(words(&parts, END).contains("leaves out some of the indentation"), "{parts:?}");
+    }
+    let whole = words(&[("a.py", shown, shown), other], END);
+    assert!(!whole.contains("indentation"), "{whole}");
+    // Of a very long patch only the beginning comes here. What is there can be compared, and the last part can't.
+    let begun = words(&[("a.py", shown, shown), ("b.py", "+    on()\n+    off()\n", "+    on()\n")], "");
+    assert!(
+        begun.contains("may leave out some of the indentation") && begun.contains("The beginning of the patch"),
+        "{begun}"
+    );
+}
+
+/// OpenCode calls a file new also when it is there, and names one that a patch changes by its full path.
+#[test]
+fn a_file_that_is_there_is_not_called_new() {
+    let words = |replaces: Vec<String>| {
+        judged_by(&approval_as(Look::dark(), |approval| {
+            let patch = "Index: /w/keep.txt\n===\n--- /w/keep.txt\n+++ /w/keep.txt\n@@ -0,0 +1,1 @@\n+new\n";
+            let change = Change { change: ChangeKind::Added, removed: 0, ..change("keep.txt", patch) };
+            approval.replaces = replaces.clone();
+            approval.step = Some(Box::new(Step { tool: "patch".into(), changes: vec![change], ..Step::default() }));
+        }))
+    };
+    let there = words(vec!["keep.txt".into()]);
+    assert_eq!(there[..2], ["keep.txt is there already. Allowing replaces it.", "Replaces: keep.txt (+1 -0)"]);
+    assert_eq!(words(Vec::new())[..2], ["New file: keep.txt (+1 -0)", "--- /w/keep.txt"]);
+}
+
+#[test]
+fn blanks_that_change_are_counted() {
+    let shown = |lines: &str| {
+        let patch = format!("--- a\n+++ a\n@@ -1,1 +1,1 @@\n{lines}");
+        let words = judged_by(&changed_by_patch(change("a", &patch), ""));
+        words.into_iter().filter(|line| line.starts_with(['+', '-']) && !line.contains(" a")).collect::<Vec<_>>()
+    };
+    // Beside another change, too.
+    assert_eq!(shown("-\tx = 1\n-y\n+    x = 1\n+z\n"), ["-⟨1 tab⟩x = 1", "-y", "+⟨4 spaces⟩x = 1", "+z"]);
+    assert_eq!(shown("-x  =1\n+x =1\n"), ["-x⟨2 spaces⟩=1", "+x =1"]);
+    // Nothing is odd about indentation that goes on, or about a line that only moves.
+    assert_eq!(shown("-    x\n+    y\n"), ["-    x", "+    y"]);
+    assert_eq!(shown("-    x\n+y\n+    x\n"), ["-    x", "+y", "+    x"]);
+}
+
+/// Two files are there only in part, and one is whole.
+#[test]
+fn where_a_change_breaks_off_is_said_at_that_place() {
+    let mut stage = patched(&[("a.md", "+1\n+2\n", ""), ("b.md", "+3\n", ""), ("c.md", "+4\n", "")], "");
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.cut = vec!["a.md".into(), "c.md".into(), "b.md".into()];
+    let step = approval.step.as_mut().unwrap();
+    (step.changes[0].added, step.changes[2].added) = (9000, 9000);
+    step.input = json!({});
+    stage.hear(Update::Asked(request));
+    let words = judged_by(&stage).join("\n");
+    let at =
+        |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
+    let breaks = |path: &str| at(&format!("Here the change to {path} breaks off. The rest of it isn't shown."));
+    assert!(at("+2") < breaks("a.md") && breaks("a.md") < at("Changes: b.md (+1 -0)"), "{words}");
+    assert!(at("+4") < breaks("c.md") && !words.contains("the change to b.md"), "{words}");
 }
 
 /// Rune shortens long lines in some places, and what doesn't wrap goes out of sight on the right.

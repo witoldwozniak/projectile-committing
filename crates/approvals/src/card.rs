@@ -186,6 +186,8 @@ pub fn amount(text: &str) -> String {
     match (text.lines().count(), text.chars().count()) {
         (0 | 1, 1) => "1 character".into(),
         (0 | 1, characters) => format!("{characters} characters"),
+        // Long lines say more than their number.
+        (lines, characters) if characters > lines * 200 => format!("{lines} lines, {characters} characters"),
         (lines, _) => format!("{lines} lines"),
     }
 }
@@ -270,5 +272,6 @@ mod tests {
     #[test]
     fn an_amount_is_in_lines_or_in_characters() {
         assert_eq!([amount("ls"), amount("a\nb\nc")], ["2 characters", "3 lines"]);
+        assert_eq!(amount(&format!("a\n{}", "b".repeat(7000))), "2 lines, 7002 characters");
     }
 }
