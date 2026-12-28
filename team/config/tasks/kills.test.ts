@@ -1,0 +1,134 @@
+// The server is killed at the moments that matter, and the tracker goes away: everything is done once, and nothing is lost.
+// They need the stand-in for the tracker, because the kill has to come at an exact change.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { until, World } from "./stand-ins.ts"
+
+const LIMIT = 60_000
+let world: World
+beforeAll(async () => {
+	world = await World.start()
+	world.quiet()
+}, 90_000)
+afterAll(() => world?.stop())
+
+const done = { tools: [{ name: "task_end", input: { state: "done", summary: "It is there.", check: "I checked." } }] }
+const heard = async (session: string) => (await world.messages(session)).flatMap(({ type, text }) => (type !== "assistant" && text ? [String(text)] : []))
+const found = async (goal: string) => (await world.records("task")).filter(({ fields }) => fields.goal === goal)
+
+/** Everything that a task leaves behind is there once. */
+async function once(folder: string, coordinator: string, goal: string) {
+	await until("the task to be done", async () => (await found(goal))[0]?.fields.state === "done", 30_000)
+	await until("its result", async () => (await heard(coordinator)).some((text) => text.includes("> It is there.")))
+	await Bun.sleep(1000)
+	const [task, ...others] = await found(goal)
+	expect(others).toEqual([])
+	expect((await world.events(task!.id)).map(({ what }) => what)).toEqual(["started", "finished"])
+	expect((await heard(coordinator)).filter((text) => text.includes("> It is there."))).toHaveLength(1)
+	const { projectID } = await world.info(coordinator)
+	const workers = (await world.sessions()).filter((one) => one.projectID === projectID && one.agent === "builder")
+	expect(workers.map(({ id }) => id)).toEqual([task!.fields.session])
+	expect((await heard(task!.fields.session)).filter((text) => text.includes("You have a task"))).toHaveLength(1)
+	const trees = world.git(folder, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "))
+	expect(trees).toHaveLength(2)
+}
+
+describe("a kill while a task starts", () => {
+	test.each([
+		["before its record arrives", false, (id: string) => id.startsWith("task_")],
+		["right after its record is saved", true, (id: string) => id.startsWith("task_")],
+		["before its first message", true, (id: string, fields: any) => id.startsWith("event_") && fields.what === "started"],
+	] as const)("%s", async (name, saved, when) => {
+		const goal = `Start ${name}`
+		const { folder } = await world.project(name.replaceAll(" ", "-"))
+		const coordinator = await world.session(folder)
+		world.answer(`> ${goal}`, done)
+		const again = await world.killAt(saved, when)
+		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+		await again()
+		await once(folder, coordinator, goal)
+	}, LIMIT)
+
+	test("while its worktree is prepared", async () => {
+		const goal = "Start in a worktree"
+		const { folder } = await world.project("prepared")
+		const [begun, go] = [join(world.home, "begun"), join(world.home, "go")]
+		writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done; touch ready`] } } }))
+		const coordinator = await world.session(folder)
+		world.answer(`> ${goal}`, done)
+		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+		await until("the commands to run", () => existsSync(begun))
+		await world.kill()
+		writeFileSync(go, "")
+		await world.serve()
+		await once(folder, coordinator, goal)
+		const [task] = await found(goal)
+		expect(existsSync(join((await world.info(task!.fields.session)).location.directory, "ready"))).toBe(true)
+		rmSync(join(world.home, ".config/projectile-committing/setups.json"))
+	}, LIMIT)
+})
+
+describe("a kill while a task ends", () => {
+	test.each([
+		["before that is written down", false, (id: string, fields: any) => id.startsWith("task_") && fields.state === "done"],
+		["between that and the timeline", false, (id: string, fields: any) => id.startsWith("event_") && fields.what === "finished"],
+		["before the Coordinator is told", false, (id: string) => id.startsWith("post_")],
+		["after the last step", true, (id: string) => id.startsWith("post_")],
+	] as const)("%s", async (name, saved, when) => {
+		const goal = `End ${name}`
+		const { folder } = await world.project(name.replaceAll(" ", "-"))
+		const coordinator = await world.session(folder)
+		world.answer(`> ${goal}`, done)
+		const again = await world.killAt(saved, when)
+		await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+		await again()
+		await once(folder, coordinator, goal)
+	}, LIMIT)
+})
+
+test("a change that waited while the tracker was away undoes nothing that the user did meanwhile", async () => {
+	const goal = "End too late"
+	const { folder } = await world.project("late")
+	const coordinator = await world.session(folder)
+	world.answer(`> ${goal}`, done)
+	const again = await world.killAt(false, (id, fields) => id.startsWith("task_") && fields.state === "done")
+	await world.say(coordinator, { tools: [{ name: "task_start", input: { goal, why: "x" } }] })
+	const [task] = await (async () => {
+		await until("the task", async () => (await found(goal)).length === 1)
+		return found(goal)
+	})()
+	const back = again()
+	await until("the kill", () => world.tracker!.before === undefined)
+	const { revision } = await world.task(task!.id)
+	await world.save(task!.id, { ...task!.fields, state: "failed" }, revision)
+	await back
+	await Bun.sleep(5000)
+	expect((await world.task(task!.id)).fields.state).toBe("failed")
+	expect((await world.events(task!.id)).map(({ what }) => what)).toEqual(["started"])
+	expect((await heard(coordinator)).some((text) => text.includes("> It is there."))).toBe(false)
+}, LIMIT)
+
+test("while the tracker is away nothing is lost, and the agent reads what to do", async () => {
+	const goal = "Wait for the tracker"
+	const { folder } = await world.project("away")
+	const coordinator = await world.session(folder)
+	world.tracker!.away = true
+	expect(await world.use(coordinator, "task_start", { goal, why: "x" })).toContain("The tracker can't be reached")
+	world.tracker!.away = false
+	expect(await found(goal)).toEqual([])
+	// It goes away in the middle: what was begun is done later by itself, and not twice.
+	world.answer(`> ${goal}`, done)
+	world.tracker!.before = (id) => {
+		if (!id.startsWith("event_")) return
+		world.tracker!.away = true
+		world.tracker!.before = undefined
+		return false
+	}
+	const said = world.use(coordinator, "task_start", { goal, why: "x" })
+	await until("the tracker to be away", () => world.tracker!.away)
+	expect(await said).toContain("Don't call this again")
+	world.tracker!.away = false
+	await once(folder, coordinator, goal)
+}, LIMIT)

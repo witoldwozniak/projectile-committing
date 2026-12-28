@@ -1,0 +1,134 @@
+// From a task to its merged commit, and back again, with the team's own roles, a real Git repository and a stand-in for
+// GitHub. The rules against a bad merge are tested one by one in ../pull-requests/rules.test.ts.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { until, World } from "./stand-ins.ts"
+
+const LIMIT = 90_000
+let world: World
+let folder: string
+let coordinator: string
+let number = 0
+beforeAll(async () => {
+	world = await World.start()
+	world.quiet()
+	folder = (await world.project("lamps", { "a.txt": "one\n", "b.txt": "one\n" }, true)).folder
+	coordinator = await world.session(folder)
+}, 90_000)
+afterAll(() => world?.stop())
+
+const state = async (id: string) => (await world.task(id)).fields.state
+const task = async (goal: string, more: object = {}) => /task_[0-9a-f]+/.exec(await world.use(coordinator, "task_start", { goal, why: "To try it", ...more }))![0]
+const done = (pull?: number) => ({ tools: [{ name: "task_end", input: { state: "done", summary: "It is there.", check: "I checked.", ...(pull && { pull_requests: [`https://github.com/own/lamps/pull/${pull}`] }) } }] })
+
+/** A builder's task that changes files and has a pull request, with the head of it. */
+async function built(goal: string, change: string) {
+	const pull = ++number
+	const command = `git fetch -q origin && git switch -q -c change-${pull} origin/main && ${change} && git add -A && git commit -q -m "${goal}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin change-${pull}`
+	world.answer(`> ${goal}`, { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(pull))
+	const id = await task(goal)
+	await until(`the task “${goal}”`, async () => (await state(id)) === "done")
+	const head = world.git(join(world.home, "lamps.git"), "rev-parse", `change-${pull}`)
+	open(pull, goal, `change-${pull}`)
+	return { id, pull, head }
+}
+
+function open(pull: number, title: string, branch: string) {
+	const git = (...words: string[]) => world.git(join(world.home, "lamps.git"), ...words)
+	world.github.open(pull, title, git("rev-list", "--reverse", `main..${branch}`).split("\n").map((sha) => ({ sha, message: git("show", "-s", "--format=%B", sha) })))
+}
+
+async function reviewed(pull: number, commit: string, verdict = "approved") {
+	world.answer(`Review pull request ${pull}`, { tools: [{ name: "review_pull", input: { pull, commit, verdict, summary: "It does what it says." } }] }, done())
+	const id = await task(`Review pull request ${pull}`, { agent: "reviewer" })
+	await until("the review", async () => (await state(id)) === "done")
+	return id
+}
+
+const file = (name: string) => world.git(join(world.home, "lamps.git"), "show", `main:${name}`)
+
+test("a reviewed and tested pull request is merged, and its task knows the commit", async () => {
+	const { id, pull, head } = await built("Light a", "echo two > a.txt")
+	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("hasn't approved")
+	await reviewed(pull, head, "changes")
+	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("hasn't approved")
+	await reviewed(pull, head)
+	world.github.check.conclusion = "failure"
+	expect(await world.use(coordinator, "merge_pull", { pull })).toContain('ended with \\"failure\\"'.replaceAll("\\", ""))
+	world.github.check.conclusion = "success"
+	expect(world.github.merges).toEqual([])
+	expect(file("a.txt")).toBe("one")
+	// Only the Coordinator merges, whoever else tries.
+	expect(await world.use(await world.session(folder, "builder"), "merge_pull", { pull })).toStartWith("Error")
+	expect(await world.use(coordinator, "merge_pull", { pull, why: "The first room was dark." })).toContain("Merged as")
+	const main = world.git(join(world.home, "lamps.git"), "rev-parse", "main")
+	expect((await world.task(id)).fields).toMatchObject({ commits: [main], pull_requests: [`https://github.com/own/lamps/pull/${pull}`], state: "done" })
+	const events = await world.events()
+	expect(events.filter(({ what }) => what === "merged")).toEqual([expect.objectContaining({ task: id, who: { agent: coordinator }, text: "Light a", why: `The first room was dark. The reviewer approved ${head.slice(0, 7)}, and check.yml passed on it.`, leads_to: { pull_request: `https://github.com/own/lamps/pull/${pull}` } })])
+	expect(events.filter(({ what }) => what === "decided").map(({ text, why }) => [text, why])).toEqual([[`Asked for changes in pull request ${pull}: Light a`, "It does what it says."], [`Approved pull request ${pull}: Light a`, "It does what it says."]])
+}, LIMIT)
+
+test("a merge without an answer from GitHub is found out and written down once", async () => {
+	const { id, pull, head } = await built("Light b", "echo two > b.txt")
+	await reviewed(pull, head)
+	world.github.silent = true
+	await world.say(coordinator, { tools: [{ name: "merge_pull", input: { pull } }] })
+	await until("the merge", () => world.github.merges.some((merge) => merge.number === pull))
+	await world.kill()
+	world.github.silent = false
+	await world.serve()
+	await world.sessions(folder)
+	await until("the commit at the task", async () => ((await world.task(id)).fields.commits ?? []).length === 1, 40_000)
+	expect((await world.events(id)).filter(({ what }) => what === "merged")).toHaveLength(1)
+	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
+}, LIMIT)
+
+test("undoing a task takes back exactly its commits, in a change that is reviewed like any other", async () => {
+	const { id, pull, head } = await built("Light both", "echo three > a.txt && echo new > c.txt")
+	await reviewed(pull, head)
+	await world.use(coordinator, "merge_pull", { pull })
+	const [commit] = (await world.task(id)).fields.commits!
+	// Later work, on another file and on the same one.
+	const later = await built("Light more", "echo later > d.txt && echo more >> c.txt && git checkout -q origin/main -- c.txt")
+	await reviewed(later.pull, later.head)
+	await world.use(coordinator, "merge_pull", { pull: later.pull })
+
+	const undo = ++number
+	world.answer("Take back the task", { tools: [{ name: "shell", input: { command: "git push -q origin HEAD", description: "Push it" } }] }, done(undo))
+	const said = await world.use(coordinator, "task_undo", { task: id, why: "The user wants the old lamps." })
+	expect(said).toContain(commit!)
+	const taken = /Started (task_[0-9a-f]+)/.exec(said)![1]!
+	await until("the change", async () => (await state(taken)) === "done")
+	const worker = (await world.task(taken)).fields.session!
+	const { directory } = (await world.info(worker)).location
+	const branch = world.git(directory, "branch", "--show-current")
+	// The difference is the task's, the other way around.
+	expect(world.git(directory, "diff", "origin/main", "HEAD")).toBe(world.git(directory, "diff", commit!, `${commit}^`))
+	expect(world.git(directory, "show", "-s", "--format=%B")).toContain(`Takes back ${commit}.\n\nRole: builder\nSession: ${worker}`)
+	open(undo, "Take back the lamps", branch)
+	await reviewed(undo, world.git(directory, "rev-parse", "HEAD"))
+	expect(await world.use(coordinator, "merge_pull", { pull: undo })).toContain("Merged as")
+	expect([file("a.txt"), file("d.txt")]).toEqual(["two", "later"])
+	expect(() => file("c.txt")).toThrow()
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "undone", who: { agent: coordinator } })
+	expect(await world.use(coordinator, "task_undo", { task: taken.replace(/.$/, "x"), why: "x" })).toContain("has no task")
+}, LIMIT)
+
+test("what doesn't go back by itself is left to the Worker, and later work is named", async () => {
+	const first = await built("Name it", "echo lamp > name.txt")
+	await reviewed(first.pull, first.head)
+	await world.use(coordinator, "merge_pull", { pull: first.pull })
+	const second = await built("Name it better", "echo better lamp > name.txt")
+	await reviewed(second.pull, second.head)
+	await world.use(coordinator, "merge_pull", { pull: second.pull })
+	const [commit] = (await world.task(first.id)).fields.commits!
+	world.answer("Take back the task", { tools: [{ name: "task_end", input: { state: "failed", summary: "I leave it." } }] })
+	const said = await world.use(coordinator, "task_undo", { task: first.id, why: "To see" })
+	expect(said).toContain("Name it better")
+	const worker = (await world.task(/Started (task_[0-9a-f]+)/.exec(said)![1]!)).fields.session!
+	const { directory } = (await world.info(worker)).location
+	await until("its first message", async () => JSON.stringify(await world.messages(worker)).includes(`These didn't go by themselves, because later work changed the same lines: ${commit}`))
+	expect([world.git(directory, "status", "--porcelain"), readFileSync(join(directory, "name.txt"), "utf8")]).toEqual(["", "better lamp\n"])
+}, LIMIT)

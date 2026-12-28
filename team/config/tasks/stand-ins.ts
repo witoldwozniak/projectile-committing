@@ -27,8 +27,8 @@ class Tracker {
 	revision = 0
 	/** Answers nothing, as while it is started again. */
 	away = false
-	/** Called before a change is saved, to do something in between. */
-	before: ((id: string, by: Author) => void) | undefined
+	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
+	before: ((id: string, fields: any) => boolean | void) | undefined
 	readonly #server: Bun.Server<undefined>
 
 	constructor() {
@@ -44,7 +44,7 @@ class Tracker {
 	}
 
 	save(by: Author, id: string, revision: number, fields: any): { record: Kept } | { conflict: Kept | null; why: string } | { refused: string } {
-		this.before?.(id, by)
+		if (this.before?.(id, fields) === false) return { refused: "It never arrived." }
 		const kind = id.split("_")[0]!
 		const there = this.records.get(id)
 		const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -84,6 +84,7 @@ class Tracker {
 				return say({ history: "history_1", revision: this.revision, ...(found.length > limit && { total: found.length, ...(end < found.length && { next: { skip: end } }) }), records: found.slice(skip, end) })
 			}
 			const saved = this.save({ agent: session }, record, revision, fields)
+			if (this.away) return new Response("away", { status: 503 })
 			if ("record" in saved) return say(saved.record)
 			// As `call_tool` in tracker/src/tools.blood says it.
 			if ("conflict" in saved) return say(`${saved.why} Nothing was changed.${saved.conflict ? ` This is how it is now: ${JSON.stringify(saved.conflict)}` : ""}`, true)
@@ -260,10 +261,25 @@ export class World {
 		}, 40_000)
 	}
 
-	/** Ends the server as a crash does. */
+	/** Ends the server as a crash does, at once. */
 	async kill() {
 		this.#server?.kill("SIGKILL")
 		await this.#server?.exited
+	}
+
+	/** Kills the server when `when` holds for a change that the tracker gets, before or after it is saved, and starts it again. */
+	async killAt(saved: boolean, when: (id: string, fields: any) => boolean) {
+		const killed = Promise.withResolvers<void>()
+		this.tracker!.before = (id, fields) => {
+			if (!when(id, fields)) return
+			this.tracker!.before = undefined
+			this.kill().then(killed.resolve, killed.reject)
+			return saved
+		}
+		return async () => {
+			await killed.promise
+			await this.serve()
+		}
 	}
 
 	async deliver() {
