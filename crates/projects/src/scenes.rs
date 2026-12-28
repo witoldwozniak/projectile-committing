@@ -199,7 +199,7 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let beside = match s.place() {
         Place::Session(session) => {
-            let text_box = bits::pressable(look, "text-box", "The text box").w_full().h(44.0);
+            let text_box = bits::pressable(look, "text-box", "The text box").landmark_entry().w_full().h(44.0);
             let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(text_box);
             columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
         }

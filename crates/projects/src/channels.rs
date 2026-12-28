@@ -237,7 +237,7 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     } else {
         row.child(ends)
     };
-    let row = if here { row.fill(look.selected) } else { row };
+    let row = if here { row.fill(look.selected).landmark_entry() } else { row };
     let session = id.to_owned();
     menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom)
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))

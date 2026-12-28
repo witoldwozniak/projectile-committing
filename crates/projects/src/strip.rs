@@ -126,7 +126,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
         };
         let mark = el().w(4.0).h(mark).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text).motion(motion::TOUCH);
         let mark = col().absolute(0.0, 0.0).h(SLOT).justify_center().child(mark);
-        row()
+        let slot = row()
             .key(key.to_owned())
             .role("button")
             .label(says.to_owned())
@@ -141,7 +141,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .focus_ring(2.0, -2.0, look.accent)
             .press_scale(motion::PRESSED)
             .child(icon)
-            .child(mark)
+            .child(mark);
+        if here { slot.landmark_entry() } else { slot }
     }
 
     fn project(&self, home: &str) -> El {

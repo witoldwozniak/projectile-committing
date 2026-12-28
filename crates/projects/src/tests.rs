@@ -150,21 +150,29 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
 
 #[test]
 fn chat_and_display_swap_and_a_click_in_the_middle_turns_them_around() {
-    let mut drawn = drawn(project(Look::dark()));
-    let place = |drawn: &mut Runtime<Window>, key: &str| drawn.find(key).unwrap().0;
-    let (chat, display) = (place(&mut drawn, "chat-column"), place(&mut drawn, "display-column"));
-    assert!(chat < display);
-    click(&mut drawn, "swap");
-    assert!(drawn.state.part.kept.swapped);
-    // Before it has come to rest.
-    drawn.frame(0.1);
-    click(&mut drawn, "swap");
-    assert!(!drawn.state.part.kept.swapped);
-    settle(&mut drawn);
-    assert_eq!((place(&mut drawn, "chat-column"), place(&mut drawn, "display-column")), (chat, display));
-    ctrl(&mut drawn, '\\');
-    settle(&mut drawn);
-    assert!(place(&mut drawn, "chat-column") > place(&mut drawn, "display-column"));
+    for less in [false, true] {
+        let mut drawn = drawn(project(Look::dark()));
+        drawn.set_system_reduced_motion(less);
+        settle(&mut drawn);
+        let place = |drawn: &mut Runtime<Window>| {
+            (drawn.find("chat-column").unwrap().0, drawn.find("display-column").unwrap().0)
+        };
+        let before = place(&mut drawn);
+        assert!(before.0 < before.1);
+        click(&mut drawn, "swap");
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let middle = place(&mut drawn).0;
+        // Less motion puts both there at once.
+        assert!(middle > before.0 + 5.0 && (less || middle < before.1), "{middle}, with less motion: {less}");
+        click(&mut drawn, "swap");
+        assert!(!drawn.state.part.kept.swapped, "the button works while both glide");
+        settle(&mut drawn);
+        assert_eq!(place(&mut drawn), before);
+        ctrl(&mut drawn, '\\');
+        settle(&mut drawn);
+        let after = place(&mut drawn);
+        assert!(after.0 > after.1);
+    }
 }
 
 #[test]
@@ -199,7 +207,7 @@ fn f6_goes_from_area_to_area_and_arrows_move_within() {
     assert!(at(&mut drawn).ends_with("text-box"), "{}", at(&mut drawn));
     f6(&mut drawn, true);
     f6(&mut drawn, true);
-    assert!(at(&mut drawn).ends_with("project-/work/lighthouse"), "{}", at(&mut drawn));
+    assert_eq!(at(&mut drawn), "folder-1", "the keyboard comes back to where it was");
     press(&mut drawn, Key::Down, Mods { alt: true, ..Mods::NONE });
     let next = channels::channels(&drawn.state, &folder("Lighthouse")).workers[0].clone();
     assert_eq!(drawn.state.done, [Done::Went(Place::Session(next))]);

@@ -21,13 +21,13 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
     let look = s.look();
     let kept = s.projects().kept();
     let center = (share(s, room) * room).round();
-    let place = |content: El, key: &str, in_center: bool| {
-        let column = col().key(key.to_owned()).h_full().min_w(0.0).fill(look.chat);
+    let place = |content: El, key: &str, role: &'static str, says: &str, in_center: bool| {
+        let column = col().key(key.to_owned()).role(role).label(says.to_owned()).h_full().min_w(0.0).fill(look.chat);
         let column = if in_center { column.w(center).shrink_by(0.0) } else { column.grow(1.0).flex_basis(0.0) };
         column.child(content.w_full().grow(1.0).min_h(0.0)).motion(motion::GLIDE)
     };
-    let chat = place(chat, "chat-column", !kept.swapped);
-    let display = place(display, "display-column", kept.swapped);
+    let chat = place(chat, "chat-column", "main", "Chat", !kept.swapped);
+    let display = place(display, "display-column", "complementary", "Display", kept.swapped);
     let (first, second) = if kept.swapped { (display, chat) } else { (chat, display) };
     let grip = el()
         .key("divider")

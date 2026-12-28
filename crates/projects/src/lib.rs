@@ -307,7 +307,9 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
     true
 }
 
-/// A key that nothing with the focus took. Returns whether it did something.
+/// A key that nothing with the focus took. Returns whether it did something. F6 isn't here: Rune goes with it through
+/// everything whose role is `navigation`, `main` or `complementary`, and comes back to what had the keyboard there. At
+/// first it goes to what has `El::landmark_entry`.
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
     if ev.is_command('k') {
@@ -318,54 +320,12 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.go(Place::Settings, tx);
     } else if ev.is_command('\\') && talks {
         columns::swap(s);
-    } else if ev.key == Key::Function(6) {
-        next_area(s, ev.mods.shift, tx);
     } else if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) && talks {
         next_channel(s, ev.key == Key::Up, tx);
     } else {
         return false;
     }
     true
-}
-
-/// Gives the keyboard to the next area of the window, or with `back` to the one before.
-fn next_area<H: ProjectsHost>(s: &mut H, back: bool, tx: &mut Tx) {
-    let place = s.place();
-    let areas: &[&str] = match &place {
-        Place::Session(_) if s.projects().kept.swapped => &["strip", "channels", "display-column", "chat-column"],
-        Place::Session(_) => &["strip", "channels", "chat-column", "display-column"],
-        Place::Usage => &["strip", "usage"],
-        Place::Settings => &["strip", "settings"],
-        _ => &["strip", "home"],
-    };
-    let count = areas.len();
-    let here = areas.iter().position(|area| tx.focus_within(area));
-    let next = match here {
-        Some(at) => (at + if back { count - 1 } else { 1 }) % count,
-        // Without a focus the keyboard starts at the left, or at the right.
-        None => {
-            if back {
-                count - 1
-            } else {
-                0
-            }
-        }
-    };
-    match (areas[next], &place) {
-        ("strip", _) => {
-            let open = open(s).filter(|home| {
-                let shown = s.projects().kept().shown(s.store().projects.order());
-                shown.iter().any(|spot| match spot {
-                    kept::Spot::Project(project) => project == home,
-                    kept::Spot::Folder(folder) => folder.open && folder.projects.contains(home),
-                })
-            });
-            tx.focus(open.map_or("to-home".to_owned(), |home| format!("project-{home}")), true);
-        }
-        ("channels", Place::Session(open)) => tx.focus(format!("channel-{open}"), true),
-        ("chat-column", _) => s.write_here(tx),
-        (area, _) => tx.focus_next_in(area, true),
-    }
 }
 
 /// Opens the channel below the open one, or above it.
