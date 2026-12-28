@@ -17,6 +17,11 @@ beforeAll(() => {
 		".config/other/a.json": "{}",
 		".local/share/projectile-committing/tracker.json": "{}",
 		".local/share/direnv/allow/x": "",
+		".local/share/projectile-committing/project/README.md": "",
+		".local/share/projectile-committing/data/opencode/worktree/a1/one/README.md": "",
+		".local/share/projectile-committing/data/opencode/opencode.db": "",
+		".local/share/projectile-committing/gh/hosts.yml": "",
+		".local/state/projectile-committing/browser/Cookies": "",
 		"work/lamp/setups.json": "{}",
 		"work/lamp/opencode.json": "{}",
 		"work/lamp/src/a.ts": "",
@@ -68,6 +73,18 @@ test("a command that touches the setup is refused, however the path is written",
 		"grep -az TOKEN /proc/$PPID/environ",
 		"ps axeww",
 		"ps e -o command",
+		"cat ~/.local/state/projectile-committing/browser/Cookies",
+		"cp -r ~/.local/state /tmp/x",
+		"sqlite3 ~/.local/state/*/browser/Cookies .dump",
+		'strings "$HOME/.local/state/projectile-committing/browser/Cookies"',
+		"grep -ra session ~/.local/state",
+		"echo x > ~/.local/state/projectile-committing/browser/new",
+		"cat ~/.local/share/projectile-committing/gh/hosts.yml",
+		"cat ~/.local/share/projectile-committing/*/hosts.yml",
+		"sqlite3 ~/.local/share/projectile-committing/data/opencode/opencode.db .dump",
+		"ls ~/.local/share/projectile-committing/project/../gh",
+		"grep -r x ~/.local/share/projectile-committing/data",
+		"cat ~/.config/projectile-committing/new.json",
 		"python3 -c 'open(\"/home/x/.config/projectile-committing/setups.json\", \"w\")'",
 	])
 		expect([command, named(command)]).toEqual([command, "deny"])
@@ -75,6 +92,11 @@ test("a command that touches the setup is refused, however the path is written",
 
 test("a command that may touch it is asked for", () => {
 	for (const command of ["echo '{}' > $F/setups.json", "cat $D/tracker.json", 'cd "$D" && rm setups.json', "rm ~/.config/$X/setups.json", "cat ~/.config/$X", "rm -rf $X/.config"]) expect([command, named(command)]).toEqual([command, "ask"])
+})
+
+test("other places for the folders count too", () => {
+	const elsewhere = new Kept({ HOME: home, XDG_STATE_HOME: "/state", XDG_CONFIG_HOME: "/config" })
+	for (const path of ["/state/projectile-committing/browser/Cookies", "/config/projectile-committing/setups.json", "~/.local/state/projectile-committing/x"]) expect([path, isKept(path, project(), false, elsewhere), names(`cat ${path}`, project(), elsewhere)]).toEqual([path, true, "deny"])
 })
 
 test("everything else is left alone", () => {
@@ -104,6 +126,13 @@ test("everything else is left alone", () => {
 		"echo '**'",
 		"cp -r src /tmp/x",
 		"ls ~/.local/share/projectile-committing/project",
+		"cat ~/.local/share/projectile-committing/project/*.md",
+		"grep -rn x ~/.local/share/projectile-committing/project",
+		"cd ~/.local/share/projectile-committing/data/opencode/worktree/a1/one && cargo test && cat *.md && find . -name '*.md' -exec cat {} +",
+		"tail -n 50 ~/.local/share/projectile-committing/data/opencode/shell/p1/sh_1.out",
+		"cat ~/.local/share/projectile-committing/data/opencode/tool-output/*",
+		"python3 -c 'open(\"/home/x/.local/share/projectile-committing/project/README.md\")'",
+		"cat $DIR/README.md $DIR/Cookies",
 		"cd ~/.local/share/projectile-committing/project && touch built && rm -rf target",
 		"tar czf x.tgz .",
 	])

@@ -107,7 +107,7 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
-		const hiding = () => [...secrets.values, ...SERVER_ONLY.map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
+		const hiding = () => [...secrets.values, ...[...SERVER_ONLY, "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async () => {
 			await settings.remember()

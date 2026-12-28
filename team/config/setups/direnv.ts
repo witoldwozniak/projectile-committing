@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { type Env, json, PLENTY, run } from "./run.ts"
-import { Problem } from "./setup.ts"
+import { dataFolder, Problem } from "./setup.ts"
 
 export type Envrc =
 	/** There is none. */
@@ -29,7 +29,7 @@ export class Direnv {
 		const last = this.#loaded.get(file)
 		const before = last?.content === content ? last.variables : {}
 		const over = Object.fromEntries(Object.entries(before).map(([name, value]) => [name, value ?? undefined]))
-		const said = await run(["direnv", "export", "json"], { cwd: dirname(file), env: { ...env, ...over }, limit: LIMIT, most: PLENTY })
+		const said = await run(["direnv", "export", "json"], { cwd: dirname(file), env: { ...env, ...over, ...allowed(env) }, limit: LIMIT, most: PLENTY })
 		if (/\.envrc is blocked/.test(said.errors)) {
 			this.#loaded.delete(file)
 			return { state: "blocked", file }
@@ -45,6 +45,12 @@ export class Direnv {
 		this.#loaded.set(file, { content, variables })
 		return { state: "loaded", file, variables }
 	}
+}
+
+/** The server of the team keeps its data in a folder of its own (`XDG_DATA_HOME` in team/start.ts). What the user allows
+ * in a terminal is in the usual one, so that is where `direnv` has to look. */
+function allowed({ XDG_DATA_HOME: set }: Env): Env {
+	return set?.startsWith(`${dataFolder()}/`) ? { XDG_DATA_HOME: undefined } : {}
 }
 
 function find(folder: string): string | undefined {

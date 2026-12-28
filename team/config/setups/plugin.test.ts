@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Direnv } from "./direnv.ts"
 import * as judging from "./judge.ts"
+import { dataFolder } from "./setup.ts"
 import { Settings } from "./settings.ts"
 
 const { judge } = judging
@@ -98,6 +99,21 @@ test("a changed .envrc keeps nothing of the one before", async () => {
 	expect(await read("LAMP=on\nOIL=full\n")).toEqual({ LAMP: "on", OIL: "full" })
 	expect(await read("LAMP=on\nOIL=full\n")).toEqual({ LAMP: "on", OIL: "full" })
 	expect(await read("LAMP=off\n")).toEqual({ LAMP: "off" })
+})
+
+test("an .envrc counts as allowed where the user allows it, also in the team's server", async () => {
+	const project = join(home, "allowed")
+	const programs = join(home, "asked")
+	for (const folder of [project, programs]) mkdirSync(folder)
+	writeFileSync(join(project, ".envrc"), "")
+	writeFileSync(join(programs, "direnv"), `#!/bin/bash\necho "{\\"PLACE\\":\\"\${XDG_DATA_HOME:-the usual one}\\"}"\n`)
+	chmodSync(join(programs, "direnv"), 0o755)
+	const place = async (data: string) => {
+		const found = await new Direnv().read(project, { PATH: `${programs}:${process.env.PATH}`, XDG_DATA_HOME: data })
+		return found.state === "loaded" && found.variables.PLACE
+	}
+	expect(await place(join(dataFolder(), "data"))).toBe("the usual one")
+	expect(await place("/elsewhere")).toBe("/elsewhere")
 })
 
 test("what a file of the settings said isn't forgotten while it can't be read", async () => {

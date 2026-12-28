@@ -14,12 +14,23 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Knows common tools | `known.json`: how each starts, what only looks, what always asks, how it says whether it is signed in, and where that is documented. `crates/tools` reads the same file |
 | Gives commands variables | The general ones, then those of an allowed `.envrc`, then the project's own. The later one wins |
 | Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. Only commands of the shell tool get them: OpenCode lets this plugin replace their shell, and not that of an automation. In others, the variable holds a sentence that says so |
-| Hides them | `mask.ts` stands in for the shell of the shell tool's commands, also where no secret is set, and hides the secrets, the server's password, and the sign-ins of the tracker and of Proton Pass, as they are and as Base64. The results of other tools are gone through too |
-| Protects the setup | `guard.ts` refuses files, searches and commands that touch it, the sign-ins of the tracker and of Proton Pass, what `direnv` trusts, and what a program was started with (`/proc/…/environ`, `ps e`). It asks when a variable in a path could lead there |
+| Hides them | `mask.ts` stands in for the shell of the shell tool's commands, also where no secret is set, and hides the secrets, the server's password, the GitHub token, and the sign-ins of the tracker and of Proton Pass, as they are and as Base64. The results of other tools are gone through too |
+| Protects the setup | `guard.ts` refuses files, searches and commands that touch it, the sign-ins of the tracker and of Proton Pass, what `direnv` trusts, and what a program was started with (`/proc/…/environ`, `ps e`). It asks when a variable in a path could lead there. The folders are below |
 | Runs commands for new worktrees | `worktree.ts` takes the place of OpenCode's `git` strategy. A worktree whose commands fail is taken away again |
 | Offers the project's commands | `commands.ts`: the recipes of the `justfile` and those of the setup, as slash commands |
 | Tells agents what they have | `brief.ts`, as an instruction of the session. It is told again when something changed |
 | Tells agents the user's rules, and lets them suggest one | `tracker.ts` and the tool `suggest_rule` |
+
+No agent may read or change anything in these folders, with any tool:
+
+- `~/.config/projectile-committing`: the setup, and all else that the window keeps.
+- `~/.local/state/projectile-committing`: the display's browser keeps the user's own sign-ins there.
+- `~/.local/share/projectile-committing`: the sign-ins of the tracker, of Proton Pass and of `gh`, and OpenCode's database with
+  every conversation. Free in it is what agents need (`NEEDED` in `guard.ts`): `project`, on which the team works, and in
+  `data/opencode` the folders `worktree`, `scratch` for threads without a project, and `shell` and `tool-output` with long outputs.
+- `~/.config/direnv` and `~/.local/share/direnv/allow`: what `direnv` trusts.
+
+Where `XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_DATA_HOME` name another place, the folder there is kept too.
 
 OpenCode loads it from `../plugins/setups.ts` and not from a line in `opencode.json`, because it would go with that file
 when the file can't be read. To add it to another server, put a file into the `plugins` folder beside that server's

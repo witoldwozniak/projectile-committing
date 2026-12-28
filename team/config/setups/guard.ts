@@ -20,6 +20,10 @@ const PROCESSES = ["/proc/self/environ", "/proc/1/environ", "/proc/1/task/1/envi
 /** As many files of a folder are looked at. One with more counts as having every name. */
 const MOST = 2000
 
+/** What agents need of the program's own data (`~/.local/share/projectile-committing`): the team works on its project
+ * there, and OpenCode puts worktrees, folders for threads without a project, and long outputs there and names them. */
+export const NEEDED = ["project", ...["worktree", "scratch", "shell", "tool-output"].map((name) => `data/opencode/${name}`)]
+
 /** Paths that are watched over: files, and folders with all that is in them. */
 export class Paths {
 	readonly #real = new Map<string, string>()
@@ -27,13 +31,19 @@ export class Paths {
 	readonly given: string[]
 	/** Without links. */
 	readonly paths: string[]
+	/** Folders in them that are free. */
+	readonly free: string[]
 
 	constructor(
 		given: string[],
 		readonly home: string,
+		free: string[] = [],
+		/** Files in them that a name behind a variable stands for: `$F/setups.json`. */
+		readonly telling: string[] = [],
 	) {
 		this.given = given
 		this.paths = [...new Set(given.map(real))]
+		this.free = [...new Set(free.map(real))]
 	}
 
 	/** Whether a path is one of them or in one, or holds one when `whole` is set. */
@@ -43,22 +53,35 @@ export class Paths {
 		const at = this.#real.get(folder) ?? real(folder)
 		this.#real.set(folder, at)
 		const asked = existsSync(path) ? real(path) : join(at, basename(path))
+		if (this.isFree(asked)) return false
 		return this.paths.some((one) => asked === one || asked.startsWith(`${one}/`) || (whole && within(one, asked)))
 	}
 
 	/** The files that are in them now, or `undefined` when they are too many. */
 	get files(): string[] | undefined {
-		this.#files ??= this.paths.filter((path) => existsSync(path)).flatMap((path) => [path, ...inside(path)])
+		this.#files ??= this.paths.filter((path) => existsSync(path)).flatMap((path) => [path, ...inside(path, this.free)])
 		return this.#files.length > MOST ? undefined : this.#files
 	}
 
-	/** Whether a pattern with wildcards or holes fits one of them, by what is there now. */
+	isFree(path: string) {
+		return this.free.some((one) => path === one || path.startsWith(`${one}/`))
+	}
+
+	/** Whether a pattern with wildcards or holes fits one of them, or something in one. */
 	fits(pattern: string, whole: boolean): boolean {
-		const fitting = expression(pattern)
 		const open = pattern.includes(HOLE)
-		// What a variable stands for may not be there yet.
-		const there = open ? [...this.paths, ...(this.files ?? [])] : (this.files ?? this.paths)
-		return there.some((path) => fitting.test(path) || (whole && above(path).some((folder) => fitting.test(folder))))
+		// Its beginnings, down to the one that is all of it: what is in a folder doesn't have to be there yet.
+		const parts = pattern.split("/")
+		const beginnings = parts.map((_, at) => parts.slice(0, at + 1).join("/")).slice(1)
+		// Without this, `$X/a` would begin with everything.
+		const plain = beginnings.filter((one) => one === pattern || !open || !/[*?[{\0]/.test(basename(one)))
+		const fitting = plain.map((one) => expression(one))
+		const all = open ? [...this.paths, ...this.telling] : this.paths.filter((path) => existsSync(path))
+		const free = this.free.some((one) => beginnings.some((beginning) => basename(beginning) === basename(one) && expression(beginning).test(one)))
+		if (!free && all.some((path) => fitting.some((one) => one.test(path)))) return true
+		// Two stars stand for any number of folders, so only the files themselves tell.
+		if (pattern.includes("**") && (!this.files || this.files.some((file) => fitting.at(-1)!.test(file)))) return true
+		return whole && all.some((path) => above(path).some((folder) => fitting.at(-1)!.test(folder)))
 	}
 
 	tilde(path: string) {
@@ -72,9 +95,18 @@ export class Kept extends Paths {
 		const home = env.HOME ?? homedir()
 		const folders = (set: string | undefined, usual: string) => [...new Set([...(set && isAbsolute(set) ? [set] : []), join(home, usual)])]
 		const config = folders(env.XDG_CONFIG_HOME, ".config")
-		// The team's own project is in the data folder too, so only the sign-ins there are kept.
-		// `direnv` loads what its settings trust, and what stands in its own folder, without asking.
-		super([...config.flatMap((folder) => [join(folder, "projectile-committing"), join(folder, "direnv")]), ...["tracker.json", "proton-pass"].map((name) => join(home, ".local/share/projectile-committing", name)), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))], home)
+		const own = (folders: string[]) => folders.map((folder) => join(folder, "projectile-committing"))
+		const data = join(home, ".local/share/projectile-committing")
+		// The display's browser keeps the user's sign-ins in the state folder. `direnv` loads what its settings trust, and
+		// what stands in its own folder, without asking.
+		const state = own(folders(env.XDG_STATE_HOME, ".local/state"))
+		const direnv = [...config.map((folder) => join(folder, "direnv")), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))]
+		super(
+			[...own(config), data, ...state, ...direnv],
+			home,
+			NEEDED.map((name) => join(data, name)),
+			[...own(config).map((folder) => join(folder, "setups.json")), join(data, "tracker.json"), ...config.map((folder) => join(folder, "direnv/direnv.toml"))],
+		)
 	}
 }
 
@@ -127,7 +159,7 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 		const found: (Touch | undefined)[] = [...targets, ...values].map((word) => hit(word, false))
 		// What another shell is given to run: `sh -c '…'`, `bash <<< '…'`.
 		if (words.some(({ text }) => SHELL.test(basename(text)))) for (const text of [...rest.map(({ text }) => text).filter((text) => /\s/.test(text)), ...input]) if (text !== command) found.push(touches(text, at, paths, changing))
-		if (!changing && CODE.test(name)) for (const text of [...rest.map(({ text }) => text), ...input]) if (paths.given.some((path) => text.includes(path.split("/").slice(-2).join("/")))) found.push("deny")
+		if (!changing && CODE.test(name)) for (const text of [...rest.map(({ text }) => text), ...input]) if (paths.given.some((path) => mentions(text, path, paths.free))) found.push("deny")
 		if (/^(cd|pushd)$/.test(name)) {
 			const to = rest.find(({ text }) => text === "-" || !text.startsWith("-")) ?? plain("~")
 			open ||= !to.fixed || to.text === "-"
@@ -210,13 +242,21 @@ function above(path: string): string[] {
 	return dirname(path) === path ? [] : [dirname(path), ...above(dirname(path))]
 }
 
-function inside(folder: string): string[] {
+/** Whether code names a folder by its last two parts, and nothing in it that is free. */
+function mentions(text: string, path: string, free: string[]) {
+	const name = path.split("/").slice(-2).join("/")
+	const others = free.map(real).filter((one) => one.startsWith(`${real(path)}/`)).map((one) => one.slice(real(path).length))
+	return text.split(name).slice(1).some((rest) => !others.some((one) => rest.startsWith(one) && !/^[\w-]/.test(rest.slice(one.length))))
+}
+
+function inside(folder: string, without: string[]): string[] {
 	const found: string[] = []
 	const folders = [folder]
 	while (folders.length > 0 && found.length <= MOST) {
 		const at = folders.pop()!
 		try {
 			for (const entry of readdirSync(at, { withFileTypes: true })) {
+				if (without.includes(join(at, entry.name))) continue
 				found.push(join(at, entry.name))
 				if (entry.isDirectory()) folders.push(join(at, entry.name))
 			}
