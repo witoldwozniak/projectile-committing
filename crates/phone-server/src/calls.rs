@@ -12,6 +12,7 @@ pub enum Care {
     Settings,
     Providers,
     Integrations,
+    Plugins,
     /// It has to name a folder. Without one OpenCode takes the folder that it was started in.
     InFolder,
     /// It makes a session, in a folder that its body names.
@@ -35,12 +36,17 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/integration", Care::Integrations),
     ("GET", "/api/command", Care::None),
     ("GET", "/api/skill", Care::None),
+    ("GET", "/api/plugin", Care::Plugins),
+    // Whether the plugin runs that holds what is forbidden while no window is open.
+    ("POST", "/api/rpc/projectile-committing.setups/version", Care::None),
     // Conversations and threads.
     ("GET", "/api/session", Care::None),
     ("POST", "/api/session", Care::MakesSession),
     ("GET", "/api/session/active", Care::None),
     ("GET", "/api/session/{ses}", Care::None),
     ("GET", "/api/session/{ses}/message", Care::None),
+    ("GET", "/api/session/{ses}/message/{msg}", Care::None),
+    ("GET", "/api/session/{ses}/diff", Care::None),
     ("POST", "/api/session/{ses}/prompt", Care::None),
     ("POST", "/api/session/{ses}/agent", Care::None),
     ("POST", "/api/session/{ses}/model", Care::None),
@@ -144,6 +150,63 @@ pub fn tracker(method: &str, path: &str) -> bool {
     TRACKER.iter().any(|(known, pattern)| *known == method && fits(pattern, path))
 }
 
+/// What the settings can hold a secret in, or the way to one. All else of them goes to the phone: the adapter there works
+/// out what a session may do, so a rule that is missing would give it more rights, and nobody would notice.
+const SECRET: &[&str] = &[
+    "providers",
+    "provider",
+    "identities",
+    "mcp",
+    "plugins",
+    "lsp",
+    "formatter",
+    "enterprise",
+    "websearch",
+    "references",
+];
+/// The same for parts of a name, anywhere in them.
+const SECRET_NAMES: &[&str] = &["key", "token", "secret", "password", "auth", "credential", "header", "env", "options"];
+
+fn without_secrets(value: &Value) -> Value {
+    match value {
+        Value::Object(all) => {
+            let open = |name: &&String| {
+                let name = name.to_ascii_lowercase();
+                !SECRET.contains(&&*name) && !SECRET_NAMES.iter().any(|part| name.contains(part))
+            };
+            let kept = all.iter().filter(|(name, _)| open(name));
+            kept.map(|(name, value)| (name.clone(), without_secrets(value))).collect::<serde_json::Map<_, _>>().into()
+        }
+        Value::Array(all) => all.iter().map(without_secrets).collect(),
+        other => other.clone(),
+    }
+}
+
+/// The folders that the settings were read from, in the answer about them.
+pub fn settings_folders(answer: &[u8]) -> Vec<String> {
+    let answer: Value = serde_json::from_slice(answer).unwrap_or_default();
+    let rows = answer.as_array().into_iter().flatten().filter(|row| row["type"] == "directory");
+    rows.filter_map(|row| row["path"].as_str().map(str::to_owned)).collect()
+}
+
+/// The folder with a full path whose entries `query` asks for. The adapter looks above a project for settings that
+/// OpenCode couldn't read.
+pub fn listed(query: &str) -> Option<String> {
+    let path = query.split('&').find_map(|pair| pair.strip_prefix("path="))?;
+    decoded(path).filter(|path| path.starts_with('/') && is_full(path))
+}
+
+/// Whether `path` is one from the root, without a step back.
+fn is_full(path: &str) -> bool {
+    path == "/" || path[1..].trim_end_matches('/').split('/').all(is_plain_name)
+}
+
+/// Whether `folder` is `inside` or one that it lies in.
+pub fn is_above(folder: &str, inside: &str) -> bool {
+    let rest = inside.strip_prefix(folder.trim_end_matches('/'));
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The folders that `query` names. `None`: it can't be read, so it isn't passed on.
 pub fn folders(query: &str) -> Option<Vec<String>> {
     let mut found = Vec::new();
@@ -212,13 +275,10 @@ pub fn reduced(care: Care, answer: &[u8]) -> Option<Vec<u8>> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
     let rows = answer.get("data").unwrap_or(&answer).as_array()?;
     let kept: Vec<Value> = match care {
-        // The adapter gives a session what the settings deny. Without those rules it would allow more than the settings do.
-        Care::Settings => {
-            let of = |info: &Value| match info.get("permissions") {
-                Some(rules) => json!({ "model": info["model"], "permissions": rules }),
-                None => json!({ "model": info["model"] }),
-            };
-            rows.iter().map(|row| json!({ "info": of(&row["info"]) })).collect()
+        Care::Settings => rows.iter().map(without_secrets).collect(),
+        Care::Plugins => {
+            let of = |row: &Value| json!({ "id": row["id"], "state": { "status": row["state"]["status"] } });
+            rows.iter().map(of).collect()
         }
         Care::Providers => rows.iter().map(|row| json!({ "id": row["id"], "name": row["name"] })).collect(),
         Care::Integrations => {
@@ -357,10 +417,26 @@ mod tests {
     }
 
     #[test]
+    fn a_full_path_is_only_for_folders_above() {
+        assert_eq!(listed("location=x&path=%2Fhome%2Fme"), Some("/home/me".into()));
+        for other in ["path=docs", "path=%2Fhome%2F..%2Fetc", "path=", "x=1"] {
+            assert_eq!(listed(other), None, "{other}");
+        }
+        assert!(is_above("/", "/work/app") && is_above("/work", "/work/app") && is_above("/work/app/", "/work/app"));
+        assert!(!is_above("/work/ap", "/work/app") && !is_above("/work/app/src", "/work/app"));
+    }
+
+    #[test]
     fn no_key_leaves_with_the_settings() {
-        let config = br#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}],"providers":{"p":{"settings":{"apiKey":"hidden"}}}}}]"#;
+        let config = br#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}],"agents":{"b":{"permissions":[{"effect":"ask"}],"request":{"headers":{"x":"hidden"}}}},"new":{"apiKey":"hidden","rule":1},"providers":{"p":{"settings":{"apiKey":"hidden"}}}}}]"#;
         let sent = String::from_utf8(reduced(Care::Settings, config).unwrap()).unwrap();
-        assert_eq!(sent, r#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}]}}]"#);
+        assert_eq!(
+            sent,
+            concat!(
+                r#"[{"info":{"model":"p/m","permissions":[{"effect":"deny"}],"#,
+                r#""agents":{"b":{"permissions":[{"effect":"ask"}],"request":{}}},"new":{"rule":1}}}]"#
+            )
+        );
         let providers = br#"{"data":[{"id":"p","name":"P","headers":{"authorization":"hidden"}}]}"#;
         let sent = String::from_utf8(reduced(Care::Providers, providers).unwrap()).unwrap();
         assert_eq!(sent, r#"{"data":[{"id":"p","name":"P"}]}"#);

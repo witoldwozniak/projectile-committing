@@ -185,3 +185,37 @@ test("a removed phone is asked to pair again, and keeps nothing", async () => {
 	expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
 	await context.close()
 })
+
+test("code is drawn in colors", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	const refused: string[] = []
+	page.on("console", (said) => said.text().includes("Content Security Policy") && refused.push(said.text()))
+	const program = page.waitForResponse((answer) => answer.url().endsWith("/highlights.wasm"))
+	await open(page, session)
+	expect((await program).status()).toBe(200)
+	// The words of the language are purple, and nothing else in the message is.
+	const code = page.locator("[data-rune-a11y]").getByRole("button", { name: /fn main/ }).first()
+	await code.waitFor({ state: "attached" })
+	const colors = async () => {
+		const picture = (await page.screenshot({ clip: (await code.boundingBox())! })).toString("base64")
+		return page.evaluate(async (picture) => {
+			const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
+			const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!
+			canvas.drawImage(image, 0, 0)
+			const { data } = canvas.getImageData(0, 0, image.width, image.height)
+			let purple = 0
+			for (let at = 0; at < data.length; at += 4) if (data[at + 2]! > 180 && data[at]! > 150 && data[at + 1]! < 170) purple++
+			return purple
+		}, picture)
+	}
+	await until("colors", async () => (await colors()) > 10)
+	expect(refused).toEqual([])
+	await context.close()
+})
+
+// Last, because it is about all of the above. The adapter goes on without the answer to some calls, and then a session can
+// get more rights than the settings give it.
+test("the app never asked for anything that is refused", () => {
+	expect(world.log("phone").split("\n").filter((line) => line.startsWith("Refused"))).toEqual([])
+})

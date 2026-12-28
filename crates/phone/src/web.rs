@@ -77,10 +77,15 @@ extern "C" {
     fn waits(ids: &str);
     fn address() -> String;
     fn base() -> String;
-    fn listen(tell: &Closure<dyn FnMut(String, u16, String)>);
+    fn listen(tell: &Closure<Happened>);
     fn limits(tell: JsValue);
-    fn change(ticket: f64, method: &str, id: &str, body: &str, tell: &Closure<dyn FnMut(f64, u16, String)>);
+    fn change(ticket: f64, method: &str, id: &str, body: &str, tell: &Closure<Answered>);
 }
+
+/// What JavaScript calls with a ticket, a status and a text.
+type Answered = dyn FnMut(f64, u16, String);
+/// What it calls with the kind of the news, a status and a text.
+type Happened = dyn FnMut(String, u16, String);
 
 struct Browser;
 
@@ -148,9 +153,9 @@ impl Agents for Harness {
 /// The browser's `fetch`, for the tracker.
 #[derive(Default)]
 struct Fetch {
-    answers: Option<Closure<dyn FnMut(f64, u16, String)>>,
+    answers: Option<Closure<Answered>>,
     /// They live as long as the page.
-    changes: Option<Closure<dyn FnMut(String, u16, String)>>,
+    changes: Option<Closure<Happened>>,
 }
 
 impl Fetcher for Fetch {
@@ -219,6 +224,9 @@ pub fn start(settings: &str, scale: f32) -> Result<(), String> {
     let spec = spec.with_state(app).cpu_first(CpuFirst::Only).on_visibility(|s, visible, _| s.see(visible));
     let app = spec.on_quit(|s, _| s.see(false));
     RUNNING.set(Some(app.handle()));
+    // The colors of code load later, and then it is drawn again.
+    let colors = app.handle();
+    rune_kit::syntax::set_web_waker(move || colors.update(|_, tx| tx.wake_after(std::time::Duration::ZERO)));
     app.try_run()
 }
 

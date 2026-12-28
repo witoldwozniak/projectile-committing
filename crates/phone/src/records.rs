@@ -312,7 +312,7 @@ mod tests {
             let found = match why {
                 Refusal::Unsure(_) => "unsure",
                 Refusal::Changed(_) => "changed",
-                Refusal::Failed(_) | Refusal::NotSupported(_) => "failed",
+                _ => "failed",
             };
             assert_eq!(found, name);
         }

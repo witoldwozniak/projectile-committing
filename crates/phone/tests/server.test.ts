@@ -157,13 +157,15 @@ test("only what the phone needs is passed on", async () => {
 	expect((await ask("POST", "/api/session", {})).status).toBe(403)
 
 	const config = await ask("GET", `/api/config?location%5Bdirectory%5D=${inside}`)
-	expect(JSON.parse(config.text)[0]).toEqual({
-		info: {
-			model: { providerID: "standin", model: "standin" },
-			// Without them the adapter would give a session more rights than the settings do.
-			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
-		},
-	})
+	// The adapter works out from these what a session may do. One that is missing would give it more rights.
+	const rules = (all: any[]) => all.map(({ type, path, info }) => ({ type, path, model: info?.model, all: info?.permissions, agents: Object.entries(info?.agents ?? {}).map(([id, agent]: any) => [id, agent.disabled, agent.permissions]) }))
+	const whole = (await (await world.opencode("GET", `/api/config?location%5Bdirectory%5D=${inside}`)).json()) as any[]
+	expect(rules(whole).some(({ agents }) => agents.length > 0)).toBe(true)
+	expect(rules(JSON.parse(config.text))).toEqual(rules(whole))
+	const list = (path: string) => ask("GET", `/api/fs/list?location%5Bdirectory%5D=${inside}&path=${encodeURIComponent(path)}`)
+	const settings = whole.filter(({ type }) => type === "directory").map(({ path }) => path as string)
+	for (const above of [world.home, "/", ...settings]) expect([above, (await list(above)).status]).toEqual([above, 200])
+	for (const other of ["/etc", "/root/.ssh", `${world.home}/.local`, `${world.project}/../../etc`]) expect([other, (await list(other)).status]).toEqual([other, 403])
 	expect(config.text).not.toContain("a-key-that-stays-here")
 	const provider = await ask("GET", `/api/provider?location%5Bdirectory%5D=${inside}`)
 	expect(provider.text).toContain("Stand-in")

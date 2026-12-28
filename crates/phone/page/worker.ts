@@ -67,8 +67,8 @@ self.addEventListener("fetch", (event) => {
 	const { request } = event
 	if (request.method !== "GET" || !request.url.startsWith(scope.href)) return
 	if (request.mode === "navigate") return event.respondWith(page(request))
-	// Files of a version are never changed, so one that is kept is the right one. All else is the app's own business.
-	if (request.url.startsWith(new URL(`${BUILD}/`, scope).href)) {
+	// Those that are kept belong to this version. All else is the app's own business.
+	if (FILES.some((file) => request.url === new URL(file, scope).href)) {
 		event.respondWith(caches.match(request.url).then((found) => found ?? fetch(request)))
 	}
 })

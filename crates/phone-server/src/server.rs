@@ -51,7 +51,7 @@ const LARGE: usize = 20 << 20;
 /// The page is on its own: nothing from elsewhere runs in it, and no other page can hold it in a frame.
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' data: blob:; font-src 'self' data: blob:; media-src blob:; connect-src 'self' data: blob:; \
-    manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+    manifest-src 'self'; worker-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 /// An answer is data, also when it is a file with a web page in it.
 const DATA_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
 
@@ -333,8 +333,12 @@ impl Server {
 
     /// Sends the call to OpenCode or the tracker, and the answer back.
     async fn pass_on(&self, request: Request<Incoming>, path: &str, phone: Phone) -> Result<Answer, No> {
-        let refused = || no(StatusCode::FORBIDDEN, "The phone can't do this. Do it on the computer.");
         let method = request.method().clone();
+        // The app asks only for what it needs, so either somebody tries something, or the list is behind the app.
+        let refused = || {
+            eprintln!("Refused: {} asked for {method} {path}.", phone.name);
+            no(StatusCode::FORBIDDEN, "The phone can't do this. Do it on the computer.")
+        };
         let care = calls::opencode(method.as_str(), path);
         let to_tracker = calls::tracker(method.as_str(), path);
         if care.is_none() && !to_tracker {
@@ -348,7 +352,22 @@ impl Server {
             let (host, auth) = self.tracker()?;
             ("The tracker", host, Some(auth))
         } else {
-            let mut folders = calls::folders(&query).ok_or_else(refused)?;
+            // Above a project only names are shown, and only on the way up or where the settings are.
+            let above = (path == "/api/fs/list").then(|| calls::listed(&query)).flatten();
+            let named = match &above {
+                Some(_) => {
+                    let rest = query.split('&').filter(|pair| !pair.starts_with("path="));
+                    calls::folders(&rest.collect::<Vec<_>>().join("&"))
+                }
+                None => calls::folders(&query),
+            };
+            let mut folders = named.ok_or_else(refused)?;
+            if let Some(above) = above
+                && !folders.iter().any(|folder| calls::is_above(&above, folder))
+                && !self.harness.has_settings(&above)
+            {
+                return Err(refused());
+            }
             match care {
                 Some(Care::MakesSession) => folders.push(calls::folder_of_new(&body).ok_or_else(refused)?),
                 Some(Care::MakesWorktree) => folders.push(calls::folder_of_worktree(&body).ok_or_else(refused)?),
@@ -356,6 +375,8 @@ impl Server {
                 _ => {}
             }
             if !folders.iter().all(|folder| self.harness.knows(folder)) {
+                let folder = folders.iter().find(|folder| !self.harness.knows(folder)).expect("one is unknown");
+                eprintln!("Refused: {} asked for {method} {path} in {folder:?}.", phone.name);
                 return Err(no(StatusCode::FORBIDDEN, "OpenCode has no project in this folder."));
             }
             let upstream = self.harness.upstream();
@@ -392,7 +413,9 @@ impl Server {
         if status.is_redirection() || status.is_informational() {
             return Err(gone(format!("it answered {status}")));
         }
-        if let Some(care @ (Care::Settings | Care::Providers | Care::Integrations | Care::MakesWorktree)) = care
+        if let Some(
+            care @ (Care::Settings | Care::Providers | Care::Integrations | Care::Plugins | Care::MakesWorktree),
+        ) = care
             && status.is_success()
         {
             let list = Limited::new(answered.into_body(), LARGE).collect().await;
@@ -402,6 +425,9 @@ impl Server {
                 let made = calls::made_worktree(&list).ok_or_else(|| gone("its answer names no folder".into()))?;
                 self.harness.learn(made);
                 return Ok(data(status, "application/json", Content::Whole(Full::new(list))));
+            }
+            if care == Care::Settings {
+                self.harness.learn_settings(calls::settings_folders(&list));
             }
             let reduced = calls::reduced(care, &list).ok_or_else(|| gone("its answer isn't a list".into()))?;
             return Ok(data(status, "application/json", Content::Whole(Full::new(reduced.into()))));

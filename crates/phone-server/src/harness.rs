@@ -34,6 +34,8 @@ pub struct Upstream {
 pub struct Harness {
     upstream: RwLock<Upstream>,
     folders: RwLock<HashSet<String>>,
+    /// Where OpenCode reads settings from.
+    settings: RwLock<HashSet<String>>,
     limits: Mutex<Read>,
     /// Rings when the limits were read.
     read: Condvar,
@@ -125,6 +127,15 @@ impl Harness {
         self.folders.write().expect("nobody panics while holding it").insert(folder);
     }
 
+    /// OpenCode reads settings from `folders`.
+    pub fn learn_settings(&self, folders: Vec<String>) {
+        self.settings.write().expect("nobody panics while holding it").extend(folders);
+    }
+
+    pub fn has_settings(&self, folder: &str) -> bool {
+        self.settings.read().expect("nobody panics while holding it").contains(folder)
+    }
+
     /// The limits, read anew when they are old. Waits for them.
     pub fn limits(&self) -> Limits {
         let old = |read: &mut Read| read.at.is_none_or(|at| at.elapsed() > FRESH);
@@ -153,6 +164,7 @@ impl Harness {
         let harness = Arc::new(Harness {
             upstream: RwLock::new(upstream),
             folders: RwLock::default(),
+            settings: RwLock::default(),
             limits: Mutex::default(),
             read: Condvar::new(),
         });

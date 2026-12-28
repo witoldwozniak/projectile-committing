@@ -55,14 +55,24 @@ for (const name of names) hash.update(name).update(readFileSync(join(files, name
 const build = `v-${hash.digest("hex").slice(0, 16)}`
 renameSync(files, join(fresh, build))
 
-const kept = names.map((name) => `${build}/${name}`)
+// Rune colors code with a program of its own, which it looks for beside the page.
+const metadata = await $`cargo metadata --locked --format-version 1`.cwd(root).quiet().json()
+const highlights = metadata.packages.find((one: { name: string }) => one.name === "rune-highlights")
+const vendor = join(highlights.manifest_path, "../vendor")
+for (const name of new Glob("*").scanSync({ cwd: vendor })) {
+	// With its license, for whoever passes the page on.
+	const to = name.endsWith(".wasm") ? name : `highlights-${name}`
+	copyFileSync(join(vendor, name), join(fresh, to))
+}
+
+const kept = [...names.map((name) => `${build}/${name}`), "highlights.wasm"]
 writeFileSync(join(fresh, "worker.js"), await script("worker.ts", { BUILD: JSON.stringify(build), FILES: JSON.stringify(kept) }))
 writeFileSync(join(fresh, "index.html"), readFileSync(join(page, "index.html"), "utf8").replace("BUILD/start.js", `${build}/start.js`))
 for (const name of ["app.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"]) copyFileSync(join(page, name), join(fresh, name))
 
 let first = 0
 for (const name of new Glob("**/*").scanSync({ cwd: fresh })) {
-	if (name.endsWith(".png")) continue
+	if (!/\.(html|js|wasm|webmanifest)$/.test(name)) continue
 	const plain = readFileSync(join(fresh, name))
 	const quality = quick ? 4 : 11
 	const params = { [constants.BROTLI_PARAM_QUALITY]: quality, [constants.BROTLI_PARAM_LGWIN]: 24, [constants.BROTLI_PARAM_SIZE_HINT]: plain.length }
@@ -70,7 +80,7 @@ for (const name of new Glob("**/*").scanSync({ cwd: fresh })) {
 	writeFileSync(join(fresh, `${name}.br`), packed)
 	writeFileSync(join(fresh, `${name}.gz`), gzipSync(plain, { level: quick ? 4 : 9 }))
 	first += packed.length
-	if (name.endsWith(".wasm")) console.log(`The program is ${mb(plain.length)}, and ${mb(packed.length)} on its way to the phone.`)
+	if (name.endsWith("app_bg.wasm")) console.log(`The program is ${mb(plain.length)}, and ${mb(packed.length)} on its way to the phone.`)
 }
 rmSync(out, { recursive: true, force: true })
 renameSync(fresh, out)

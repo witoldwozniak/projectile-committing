@@ -195,6 +195,7 @@ export class World {
 				},
 			},
 			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
+			agents: { build: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } },
 			plugins: [{ package: join(root, "team/config/canvas"), options: { panes: 6 } }],
 		}
 	}

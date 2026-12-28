@@ -840,6 +840,7 @@ dependencies = [
  "projects",
  "rune",
  "rune-core",
+ "rune-kit-core",
  "rune-theme-opencode",
  "serde",
  "serde_json",
