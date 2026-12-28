@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use host::{Host, Place, Scene, Stage};
 use look::Look;
-use rune::{Cx, El, col, spacer};
+use rune::{Cx, El, Tx, col, spacer};
 use types::recordings;
 use voice_wire::{Ask, Choices, Files, Heard, License, Measured, State as Now, Tell, Voice};
 
@@ -44,6 +44,10 @@ pub fn scenes() -> Vec<Scene> {
             page,
         ),
     ]
+}
+
+fn tell(s: &mut Window, told: Tell) {
+    hear_voice(s, told, &mut Tx::default());
 }
 
 fn session(s: &Window) -> String {
@@ -108,10 +112,10 @@ fn setup(listening: bool) -> Tell {
 /// Voice is on and ready.
 fn on(look: Look) -> Window {
     let mut s = window(look);
-    hear_voice(&mut s, setup(true));
+    tell(&mut s, setup(true));
     let session = session(&s);
     switch(&mut s, &session);
-    hear_voice(&mut s, Tell::State { state: Now::Listening });
+    tell(&mut s, Tell::State { state: Now::Listening });
     s
 }
 
@@ -125,8 +129,8 @@ fn interrupted(look: Look) -> Window {
     let mut s = on(look);
     let heard =
         Heard { answer: "a".into(), text: "All of the tests pass now. The first one was too slow, because".into() };
-    hear_voice(&mut s, Tell::Interrupted { heard });
-    hear_voice(&mut s, Tell::State { state: Now::Hearing });
+    tell(&mut s, Tell::Interrupted { heard });
+    tell(&mut s, Tell::State { state: Now::Hearing });
     s
 }
 
@@ -138,7 +142,7 @@ fn holding(look: Look) -> Window {
 
 fn first(look: Look) -> Window {
     let mut s = window(look);
-    hear_voice(&mut s, setup(false));
+    tell(&mut s, setup(false));
     let session = session(&s);
     switch(&mut s, &session);
     s.part.state.agreeing = Some(voice_wire::LISTENING.into());
@@ -147,9 +151,9 @@ fn first(look: Look) -> Window {
 
 fn set(look: Look) -> Window {
     let mut s = window(look);
-    hear_voice(&mut s, setup(true));
+    tell(&mut s, setup(true));
     s.part.state.agreeing = Some("kokoro".into());
-    hear_voice(&mut s, Tell::Installing { what: "zonos".into(), done: 900_000_000, total: 2_026_000_000 });
+    tell(&mut s, Tell::Installing { what: "zonos".into(), done: 900_000_000, total: 2_026_000_000 });
     s
 }
 
@@ -166,7 +170,7 @@ fn four(s: &Window, _: &mut Cx<Window>) -> El {
     let bars = [Now::Listening, Now::Hearing, Now::Thinking, Now::Speaking].map(|now| {
         let mut one = on(*s.look());
         one.part.state.said.clone_from(&s.part.state.said);
-        hear_voice(&mut one, Tell::State { state: now });
+        tell(&mut one, Tell::State { state: now });
         let session = format!("{now:?}");
         one.part.state.session = Some(session.clone());
         view(&one, &session).expect("voice is on")
@@ -176,10 +180,12 @@ fn four(s: &Window, _: &mut Cx<Window>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use host::{Done, click, words};
-    use rune::{KeyEvent, Runtime, Tx};
+    use host::{Done, Insert, click, words};
+    use rune::{KeyEvent, Runtime};
     use types::agents::Command;
-    use types::{Approval, Ask as Asked, Message, Part as Piece, Reply, Request, Step, StepState, Update};
+    use types::{
+        Approval, Ask as Asked, Draft, Message, Part as Piece, Reply, Request, Session, Step, StepState, Update,
+    };
     use voice_wire::{Doing, Patience, Reading};
 
     use super::*;
@@ -187,6 +193,31 @@ mod tests {
 
     fn drawn(s: Window) -> Runtime<Window> {
         host::draw(s, (760.0, 1000.0), draw)
+    }
+
+    /// What the program gives back for the thread that is listened for now.
+    fn listening(s: &Window) -> String {
+        s.part.state.listening.clone().unwrap()
+    }
+
+    fn listens(count: u64) -> Ask {
+        Ask::Listen { to: format!("{count} {}", session(&window(Look::dark()))) }
+    }
+
+    fn sent(s: &Window) -> Vec<(&str, &str)> {
+        let sent = |done| match done {
+            &Done::Sent(Command::Send { ref session, ref prompt, .. }) => Some((&**session, &*prompt.text)),
+            _ => None,
+        };
+        s.done.iter().filter_map(sent).collect()
+    }
+
+    fn kept(s: &Window) -> Vec<(&str, &str)> {
+        let kept = |done| match done {
+            &Done::Inserted(ref session, Insert::Text(ref text)) => Some((&**session, &**text)),
+            _ => None,
+        };
+        s.done.iter().filter_map(kept).collect()
     }
 
     fn asked(s: &mut Window) -> Vec<Ask> {
@@ -212,9 +243,11 @@ mod tests {
     fn what_was_said_goes_to_the_agent_and_stands_in_the_chat() {
         let mut s = on(Look::dark());
         let to = session(&s);
-        hear_voice(&mut s, Tell::Turn { text: "Run the tests.".into(), heard: None });
+        let turn = Tell::Turn { to: listening(&s), text: "Run the tests.".into(), heard: None };
+        tell(&mut s, turn);
         let heard = Heard { answer: "x".into(), text: "They pass".into() };
-        hear_voice(&mut s, Tell::Turn { text: "Stop.".into(), heard: Some(heard) });
+        let turn = Tell::Turn { to: listening(&s), text: "Stop.".into(), heard: Some(heard) };
+        tell(&mut s, turn);
         let sent: Vec<(String, bool)> = s
             .done
             .iter()
@@ -234,22 +267,19 @@ mod tests {
     #[test]
     fn new_text_is_handed_over_as_it_comes_and_old_text_is_not() {
         let mut s = on(Look::dark());
-        assert_eq!(asked(&mut s), [Ask::Listen]);
+        assert_eq!(asked(&mut s), [listens(1)]);
         assert_eq!(poll(&mut s), [], "the thread already had answers");
         reply(&mut s, vec![text("The tests")], false);
-        let answer = |id: &str, text: &str| Ask::Answer { id: id.into(), text: text.into() };
-        assert_eq!(poll(&mut s), [answer("msg_zzz:0", "The tests")]);
+        let answer = |part, text: &str| Ask::Answer { answer: "msg_zzz".into(), part, text: text.into() };
+        assert_eq!(poll(&mut s), [answer(0, "The tests")]);
         assert_eq!(poll(&mut s), []);
         let step =
             |state| Piece::Step(Box::new(Step { id: "s".into(), tool: "shell".into(), state, ..Step::default() }));
         reply(&mut s, vec![text("The tests pass."), step(StepState::Running)], false);
-        let done = |id: &str| Ask::AnswerDone { id: id.into() };
-        assert_eq!(
-            poll(&mut s),
-            [answer("msg_zzz:0", " pass."), done("msg_zzz:0"), Ask::Doing { what: Doing::Running }]
-        );
+        let done = |part| Ask::AnswerDone { answer: "msg_zzz".into(), part };
+        assert_eq!(poll(&mut s), [answer(0, " pass."), done(0), Ask::Doing { what: Doing::Running }]);
         reply(&mut s, vec![text("The tests pass."), step(StepState::Done), text("Żółw")], true);
-        assert_eq!(poll(&mut s), [answer("msg_zzz:2", "Żółw"), done("msg_zzz:2")]);
+        assert_eq!(poll(&mut s), [answer(2, "Żółw"), done(2)]);
     }
 
     #[test]
@@ -260,17 +290,18 @@ mod tests {
             Approval { action: "shell".into(), resources: vec!["cargo publish".into()], ..Approval::default() };
         let ask = Asked::Approval(approval);
         s.hear(Update::Asked(Request { id: "r".into(), session: Some(session(&s)), directory: None, ask }));
-        let read = Ask::Read { what: Reading::Approval { of: "cargo publish".into() } };
+        let read = Ask::Read { what: Reading::Approval { of: "cargo publish".into(), cut: false } };
         assert_eq!(poll(&mut s), [read]);
         assert_eq!(poll(&mut s), []);
-        hear_voice(&mut s, Tell::Turn { text: "Yes, allow it.".into(), heard: None });
+        let turn = Tell::Turn { to: listening(&s), text: "Yes, allow it.".into(), heard: None };
+        tell(&mut s, turn);
         assert!(!s.done.iter().any(|done| matches!(done, Done::Sent(Command::Answer { .. }))));
     }
 
     #[test]
     fn nothing_is_downloaded_before_its_licenses_were_shown() {
         let mut s = window(Look::dark());
-        hear_voice(&mut s, setup(false));
+        tell(&mut s, setup(false));
         let id = session(&s);
         switch(&mut s, &id);
         let mut drawn = drawn(s);
@@ -284,8 +315,8 @@ mod tests {
         assert_eq!(drawn.state.part.asked, [Ask::Install { what: "listening".into(), licenses }]);
         // Once it is there, it begins by itself.
         asked(&mut drawn.state);
-        hear_voice(&mut drawn.state, setup(true));
-        assert_eq!(drawn.state.part.asked, [Ask::Listen]);
+        tell(&mut drawn.state, setup(true));
+        assert_eq!(drawn.state.part.asked, [listens(1)]);
     }
 
     #[test]
@@ -315,11 +346,12 @@ mod tests {
     #[test]
     fn writing_again_closes_the_microphone_and_the_agent_knows() {
         let mut s = on(Look::dark());
-        hear_voice(&mut s, Tell::Turn { text: "Hello.".into(), heard: None });
+        let turn = Tell::Turn { to: listening(&s), text: "Hello.".into(), heard: None };
+        tell(&mut s, turn);
         let id = session(&s);
         let mut drawn = drawn(s);
         click(&mut drawn, &format!("voice-off-{id}"));
-        assert_eq!(drawn.state.part.asked, [Ask::Listen, Ask::Stop]);
+        assert_eq!(drawn.state.part.asked, [listens(1), Ask::Stop]);
         let Some(Done::Sent(Command::Tell { text, .. })) = drawn.state.done.last() else { panic!("nothing was told") };
         assert_eq!(text, voice_wire::READ_AGAIN);
         assert!(view(&drawn.state, &id).is_none(), "the text box is back");
@@ -339,7 +371,7 @@ mod tests {
                 drawn.frame(FRAME);
             }
             click(&mut drawn, "voice-sample-phonon");
-            assert_eq!(drawn.state.part.asked, [Ask::Listen, Ask::Sample { voice: "phonon".into() }], "less: {less}");
+            assert_eq!(drawn.state.part.asked, [listens(1), Ask::Sample { voice: "phonon".into() }], "less: {less}");
             click(&mut drawn, &format!("voice-settings-{id}"));
             assert!(!drawn.state.part.state.open);
         }
@@ -356,7 +388,7 @@ mod tests {
             (Now::Speaking, true, false),
         ] {
             let mut s = on(Look::dark());
-            hear_voice(&mut s, Tell::State { state: now });
+            tell(&mut s, Tell::State { state: now });
             let mut drawn = drawn(s);
             drawn.set_system_reduced_motion(less);
             (0..120).for_each(|_| {
@@ -364,6 +396,117 @@ mod tests {
             });
             let busy = (0..60).filter(|_| drawn.frame(FRAME)).count();
             assert_eq!(busy > 0, moves, "{now:?}, less motion: {less}: {busy} frames");
+        }
+    }
+
+    #[test]
+    fn words_that_come_too_late_are_kept_where_they_were_said() {
+        let mut s = on(Look::dark());
+        let (first, before) = (session(&s), listening(&s));
+        let turn = |to: &str, text: &str| Tell::Turn { to: to.into(), text: text.into(), heard: None };
+        switch(&mut s, "ses_first_room");
+        tell(&mut s, turn(&before, "For the first."));
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*first, "For the first.")]));
+        assert!(matches!(s.done.last(), Some(Done::Said(_))), "it isn't silent");
+        // Back in the first one, it is still not what is listened for now.
+        switch(&mut s, &first.clone());
+        tell(&mut s, turn(&before, "Late."));
+        let now = listening(&s);
+        switch(&mut s, &first.clone());
+        tell(&mut s, turn(&now, "After it was switched off."));
+        assert_eq!(sent(&s), []);
+        assert_eq!(kept(&s).len(), 3);
+    }
+
+    #[test]
+    fn a_locked_screen_ends_it_and_nothing_is_sent() {
+        let mut s = on(Look::dark());
+        let (id, before) = (session(&s), listening(&s));
+        tell(&mut s, Tell::Locked);
+        tell(&mut s, Tell::State { state: Now::Off });
+        tell(&mut s, Tell::Turn { to: before, text: "Half a sentence".into(), heard: None });
+        poll(&mut s);
+        assert!(s.part.state.session().is_none() && view(&s, &id).is_none());
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*id, "Half a sentence")]));
+        tell(&mut s, setup(true));
+        assert!(!asked(&mut s).iter().any(|ask| matches!(ask, Ask::Listen { .. })), "it doesn't begin again");
+    }
+
+    #[test]
+    fn a_new_conversation_starts_once() {
+        let new = "ses_new";
+        let made = |look| {
+            let mut s = window(look);
+            s.drafts = vec![Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false }];
+            tell(&mut s, setup(true));
+            switch(&mut s, new);
+            for text in ["First.", "Second.", "Third."] {
+                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None };
+                tell(&mut s, turn);
+            }
+            poll(&mut s);
+            s
+        };
+        let starts = |s: &Window| {
+            s.done
+                .iter()
+                .filter(|done| matches!(done, Done::Sent(Command::Start(start)) if start.session == new))
+                .count()
+        };
+        let mut s = made(Look::dark());
+        assert_eq!((starts(&s), sent(&s)), (1, vec![]));
+        s.hear(Update::Session(Box::new(Session { id: new.into(), ..Session::default() })));
+        poll(&mut s);
+        assert_eq!(sent(&s), [(new, "Second."), (new, "Third.")]);
+        // When it couldn't start, the window gives the first back, and the others go there too.
+        let mut s = made(Look::dark());
+        let failed = Update::NotSent {
+            session: new.into(),
+            message: "m".into(),
+            text: "First.".into(),
+            why: types::agents::Refusal::Failed("no".into()),
+        };
+        crate::hear(&mut s, &failed, &mut Tx::default());
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(new, "Second."), (new, "Third.")]));
+    }
+
+    #[test]
+    fn losing_the_focus_counts_as_letting_go() {
+        let mut s = holding(Look::dark());
+        asked(&mut s);
+        crate::key(&mut s, &KeyEvent::from(HOLD), &mut Tx::default());
+        crate::focus(&mut s, false);
+        crate::focus(&mut s, true);
+        assert_eq!(asked(&mut s), [Ask::Hold { down: true }, Ask::Hold { down: false }]);
+    }
+
+    #[test]
+    fn after_a_very_long_turn_the_user_is_asked_before_it_listens_again() {
+        let mut s = on(Look::dark());
+        let (id, before) = (session(&s), listening(&s));
+        tell(&mut s, Tell::TooLong);
+        assert!(matches!(s.done.last(), Some(Done::Said(_))));
+        tell(&mut s, Tell::State { state: Now::Paused });
+        asked(&mut s);
+        let mut drawn = drawn(s);
+        click(&mut drawn, &format!("voice-again-{id}"));
+        assert_eq!(drawn.state.part.asked, [Ask::Listen { to: before }]);
+    }
+
+    #[test]
+    fn a_long_approval_says_that_there_is_more() {
+        let mut s = on(Look::dark());
+        poll(&mut s);
+        let long = format!("rm -rf {}", "folder ".repeat(40));
+        for (id, resources, whole) in
+            [("a", vec![long], false), ("b", vec!["ls".into(), "rm x".into()], false), ("c", vec!["ls".into()], true)]
+        {
+            let ask = Asked::Approval(Approval { action: "shell".into(), resources, ..Approval::default() });
+            s.hear(Update::Asked(Request { id: id.into(), session: Some(session(&s)), directory: None, ask }));
+            let [Ask::Read { what: Reading::Approval { cut, .. } }] = &poll(&mut s)[..] else {
+                panic!("nothing is read")
+            };
+            assert_eq!(*cut, !whole, "{id}");
         }
     }
 }

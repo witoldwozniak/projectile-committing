@@ -8,9 +8,9 @@ use voice_wire::{Ask, Doing, Reading};
 /// How far the thread was handed over.
 #[derive(Default)]
 pub struct Followed {
-    /// The bytes of each piece of text.
-    given: HashMap<String, usize>,
-    done: HashSet<String>,
+    /// The bytes of each part of an answer.
+    given: HashMap<(String, usize), usize>,
+    done: HashSet<(String, usize)>,
     read: HashSet<String>,
     /// The step that was told last.
     step: Option<String>,
@@ -36,7 +36,7 @@ impl Followed {
                     Part::Text { text } => {
                         let complete =
                             reply.completed.is_some() || reply.failure.is_some() || at + 1 < reply.parts.len();
-                        self.text(format!("{}:{at}", reply.id), text, complete, &mut asks);
+                        self.text(&reply.id, at, text, complete, &mut asks);
                     }
                     Part::Step(step) if step.state == StepState::Running && reply.completed.is_none() => {
                         if self.step.as_ref() != Some(&step.id) {
@@ -62,7 +62,8 @@ impl Followed {
         asks
     }
 
-    fn text(&mut self, id: String, text: &str, complete: bool, asks: &mut Vec<Ask>) {
+    fn text(&mut self, answer: &str, part: usize, text: &str, complete: bool, asks: &mut Vec<Ask>) {
+        let id = (answer.to_owned(), part);
         if self.done.contains(&id) {
             return;
         }
@@ -70,12 +71,12 @@ impl Followed {
         // Text that became shorter was replaced, and what was said can't be taken back.
         if let Some(new) = text.get(*given..).filter(|new| !new.is_empty()) {
             *given = text.len();
-            asks.push(Ask::Answer { id: id.clone(), text: new.to_owned() });
+            asks.push(Ask::Answer { answer: answer.to_owned(), part, text: new.to_owned() });
         }
         if complete {
-            self.done.insert(id.clone());
             self.given.remove(&id);
-            asks.push(Ask::AnswerDone { id });
+            self.done.insert(id);
+            asks.push(Ask::AnswerDone { answer: answer.to_owned(), part });
         }
     }
 }
@@ -100,20 +101,25 @@ fn reading(request: &Request) -> Reading {
         Asked::Approval(approval) => {
             let of = approval.resources.first().or(Some(&approval.message)).filter(|of| !of.is_empty());
             let of = of.unwrap_or(&approval.action);
-            Reading::Approval { of: shorter(of) }
+            // With several, only the first is said.
+            let more = approval.resources.len() > 1;
+            let (of, cut) = shorter(of);
+            Reading::Approval { of, cut: cut || more }
         }
         Asked::Questions(questions) => {
             let texts = questions.questions.iter().flat_map(|question| [&question.text, &question.title]);
             let text = texts.chain([&questions.title]).find(|text| !text.is_empty());
-            Reading::Question { text: text.map_or(String::new(), |text| shorter(text)) }
+            let (text, cut) = text.map_or_else(Default::default, |text| shorter(text));
+            Reading::Question { text, cut }
         }
     }
 }
 
-fn shorter(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default();
+/// The first line, or its beginning, and whether that isn't all.
+fn shorter(text: &str) -> (String, bool) {
+    let line = text.trim().lines().next().unwrap_or_default();
     match line.char_indices().nth(LONG) {
-        Some((at, _)) => line[..at].rsplit_once(' ').map_or(&line[..at], |(before, _)| before).to_owned(),
-        None => line.to_owned(),
+        Some((at, _)) => (line[..at].rsplit_once(' ').map_or(&line[..at], |(before, _)| before).to_owned(), true),
+        None => (line.to_owned(), line.len() < text.trim().len()),
     }
 }

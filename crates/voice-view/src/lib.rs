@@ -3,9 +3,9 @@
 //! is described in `crates/voice/README.md`. This crate belongs to the "Voice" part of docs/plan.md.
 //!
 //! The window starts the program with [`voice_wire::Program`], gives what it tells to [`hear_voice`], and carries what
-//! this part asks to it ([`VoiceHost::ask_voice`]).
+//! this part asks to it ([`VoiceHost::ask_voice`]). It also tells [`focus`] whenever the window gets or loses the focus.
 
-use host::Host;
+use host::{Host, Insert};
 use rune::{Key, KeyEvent, Tx};
 use types::agents::{Command, Prompt, Start, When};
 use types::{Update, tracker};
@@ -28,6 +28,14 @@ pub const HOLD: Key = Key::Function(9);
 pub struct State {
     /// The thread that is switched to voice. Only one at a time, because there is one microphone.
     session: Option<String>,
+    /// What the program was asked to listen for: the thread, with a number that is new each time. What was said before
+    /// voice was switched off, or before another thread, comes with another one.
+    listening: Option<String>,
+    count: u64,
+    /// What was said in a new conversation after its first message, until the harness knows it.
+    later: Vec<(String, Option<Heard>)>,
+    /// The new conversation that was started with the user's first words.
+    starting: Option<String>,
     now: voice_wire::State,
     /// Whether the agent knows that it is listened to.
     agent_knows: bool,
@@ -63,6 +71,10 @@ impl State {
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
     }
+
+    fn started(&self, session: &str) -> bool {
+        self.starting.as_deref() == Some(session)
+    }
 }
 
 /// The window, as this part sees it.
@@ -90,7 +102,24 @@ pub fn switch<H: VoiceHost>(s: &mut H, session: &str) {
     let ready = voice.setup.as_ref().is_none_or(Setup::is_ready);
     voice.open = !ready;
     if ready {
-        s.ask_voice(Ask::Listen);
+        listen(s);
+    }
+}
+
+/// Listens for the thread that is switched to voice, from now on.
+fn listen<H: VoiceHost>(s: &mut H) {
+    let voice = s.voice_mut();
+    let session = voice.session.clone().expect("a thread is switched to voice");
+    voice.count += 1;
+    let to = format!("{} {session}", voice.count);
+    voice.listening = Some(to.clone());
+    s.ask_voice(Ask::Listen { to });
+}
+
+/// Goes on after the microphone was closed because the user had talked for very long.
+fn listen_again<H: VoiceHost>(s: &mut H) {
+    if let Some(to) = s.voice().listening.clone() {
+        s.ask_voice(Ask::Listen { to });
     }
 }
 
@@ -101,6 +130,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str) {
     }
     let voice = s.voice_mut();
     voice.session = None;
+    voice.listening = None;
     voice.heard = None;
     voice.said.clear();
     (voice.held, voice.open) = (false, false);
@@ -122,7 +152,7 @@ fn tell_agent<H: VoiceHost>(s: &mut H, session: &str, text: &str, label: &str) {
 }
 
 /// Takes in what the program `voice` tells.
-pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell) {
+pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
     match tell {
         Tell::Setup { choices, listening, voices } => {
             let was_ready = s.voice().setup.as_ref().is_some_and(Setup::is_ready);
@@ -132,16 +162,27 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell) {
             if s.voice().session.is_some() && s.voice().now == voice_wire::State::Off {
                 if ready && !was_ready {
                     s.voice_mut().open = false;
-                    s.ask_voice(Ask::Listen);
+                    listen(s);
                 } else if !ready {
                     s.voice_mut().open = true;
                 }
             }
         }
         Tell::State { state } => s.voice_mut().now = state,
-        Tell::Turn { text, heard } => turn(s, text, heard),
+        Tell::Turn { to, text, heard } => turn(s, &to, text, heard, tx),
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
+        Tell::TooLong => {
+            // The key has to be pressed again.
+            s.voice_mut().held = false;
+            s.say("You talked for as long as one message can be. It was sent, and the microphone is closed.".into());
+        }
+        Tell::Locked => {
+            if let Some(session) = s.voice().session.clone() {
+                stop(s, &session);
+                s.say("The screen was locked, so voice was switched off.".into());
+            }
+        }
         Tell::Installing { what, done, total } => s.voice_mut().installing = Some((what, done, total)),
         Tell::Problem { text } => s.say(text),
     }
@@ -155,30 +196,57 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell) {
 }
 
 /// The user has said something: it goes to the agent like a message that was typed, also into its running work.
-fn turn<H: VoiceHost>(s: &mut H, text: String, heard: Option<Heard>) {
-    let Some(session) = s.voice().session.clone() else { return };
-    let new = s.store().session(&session).is_none();
-    if !std::mem::replace(&mut s.voice_mut().agent_knows, true) {
-        tell_agent(s, &session, LISTENED_TO, "Voice is on");
-    }
-    if let Some(heard) = &heard {
-        tell_agent(s, &session, &heard.note(), "Talked over the answer");
+fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, tx: &mut Tx) {
+    let (_, session) = to.split_once(' ').expect("the program gives back what it was given");
+    if s.voice().listening.as_deref() != Some(to) {
+        // Voice was switched off meanwhile, or the thread was left. The user decides whether it is still meant.
+        return keep(s, session, text, tx);
     }
     let voice = s.voice_mut();
     voice.said.clone_from(&text);
-    voice.heard = heard;
-    let mut prompt = Prompt { id: s.message_id(), text, ..Prompt::default() };
-    if !new {
-        s.send(Command::Send { session, prompt, when: When::Now });
-        return;
+    voice.heard.clone_from(&heard);
+    if s.store().session(session).is_some() {
+        send(s, session, text, heard);
+    } else if s.voice().started(session) {
+        s.voice_mut().later.push((text, heard));
+    } else {
+        start(s, session, text);
     }
-    let Some(draft) = s.draft(&session) else {
-        return s.say(format!("This conversation is gone, so what you said wasn't sent: {}", prompt.text));
+}
+
+/// Puts words that weren't sent into the text box of the thread that they were said in.
+fn keep<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
+    if s.store().is_gone(session) {
+        return s.say(format!("This conversation is gone, so what you said wasn't sent: {text}"));
+    }
+    let name = s.name(session);
+    s.insert(session, Insert::Text(text), tx);
+    s.say(format!("What you said last in \u{201c}{name}\u{201d} wasn't sent. It stands in the text box there."));
+}
+
+fn send<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
+    if !std::mem::replace(&mut s.voice_mut().agent_knows, true) {
+        tell_agent(s, session, LISTENED_TO, "Voice is on");
+    }
+    if let Some(heard) = &heard {
+        tell_agent(s, session, &heard.note(), "Talked over the answer");
+    }
+    let prompt = Prompt { id: s.message_id(), text, ..Prompt::default() };
+    s.send(Command::Send { session: session.to_owned(), prompt, when: When::Now });
+}
+
+/// The first words of a new conversation. There is none yet that the agent could be told anything in, so it stands in
+/// front of them.
+fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
+    let Some(draft) = s.draft(session) else {
+        return s.say(format!("This conversation is gone, so what you said wasn't sent: {text}"));
     };
-    // There is no conversation yet that could be told apart from the message.
-    prompt.text = format!("{LISTENED_TO}\n\n{}", prompt.text);
+    let voice = s.voice_mut();
+    voice.agent_knows = true;
+    voice.starting = Some(session.to_owned());
+    let prompt = Prompt { id: s.message_id(), text: format!("{LISTENED_TO}\n\n{text}"), ..Prompt::default() };
     s.send(Command::Start(Box::new(Start {
-        session,
+        session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
         parent: None,
         permissions: None,
@@ -187,12 +255,20 @@ fn turn<H: VoiceHost>(s: &mut H, text: String, heard: Option<Heard>) {
 }
 
 /// Takes in what the store doesn't keep.
-pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, _: &mut Tx) {
-    if let Update::NotSent { session, .. } = update
-        && s.voice().session.as_ref() == Some(session)
-    {
+pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    let Update::NotSent { session, .. } = update else { return };
+    if s.voice().session.as_ref() == Some(session) {
         // The window says why, and the agent has nothing to answer.
         s.ask_voice(Ask::Idle);
+    }
+    if s.voice().started(session) {
+        // It didn't begin, so the next words can try again. What came after the first goes where that went.
+        let voice = s.voice_mut();
+        voice.starting = None;
+        voice.agent_knows = false;
+        for (text, _) in std::mem::take(&mut voice.later) {
+            keep(s, session, text, tx);
+        }
     }
 }
 
@@ -201,6 +277,14 @@ pub fn hear_tracker<H: VoiceHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: VoiceHost>(s: &mut H, _: &mut Tx) -> bool {
+    if let Some(started) = s.voice().starting.clone()
+        && s.store().session(&started).is_some()
+    {
+        s.voice_mut().starting = None;
+        for (text, heard) in std::mem::take(&mut s.voice_mut().later) {
+            send(s, &started, text, heard);
+        }
+    }
     let Some(session) = s.voice().session.clone() else { return false };
     if s.store().is_gone(&session) {
         s.voice_mut().agent_knows = false;
@@ -232,6 +316,13 @@ pub fn key_up<H: VoiceHost>(s: &mut H, key: &KeyEvent, _: &mut Tx) -> bool {
         hold(s, false);
     }
     held
+}
+
+/// The window got or lost the focus. A key that is let go elsewhere is never told, so that counts as letting go.
+pub fn focus<H: VoiceHost>(s: &mut H, focused: bool) {
+    if !focused {
+        hold(s, false);
+    }
 }
 
 fn can_hold<H: VoiceHost>(s: &H) -> bool {

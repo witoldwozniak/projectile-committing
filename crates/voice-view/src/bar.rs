@@ -5,7 +5,7 @@ use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, State as Now};
 
-use crate::{VoiceHost, hold, settings, switch};
+use crate::{VoiceHost, hold, listen_again, settings, switch};
 
 /// How tall the settings above the bar get before they scroll.
 const PANEL: f32 = 420.0;
@@ -31,11 +31,16 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         col().key(format!("voice-words-{session}")).role("status").grow(1.0).min_w(0.0).child(title).child(more);
 
     let mut buttons = Vec::new();
-    if voice.setup.as_ref().is_some_and(|setup| setup.choices.hold) && voice.now != Now::Off {
-        let holds = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
+    let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
+    if holds && voice.now != Now::Off {
+        let button = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
             .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| hold(s, down))
             .on_press(|_: &mut H, _: &mut Tx| {});
-        buttons.push(holds.fill(if voice.held { look.accent } else { look.selected }));
+        buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
+    }
+    if voice.now == Now::Paused {
+        let again = look::button(look, &format!("voice-again-{session}"), "Listen again").fill(look.selected);
+        buttons.push(again.on_press(|s: &mut H, _: &mut Tx| listen_again(s)));
     }
     if voice.now == Now::Speaking {
         let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
@@ -62,7 +67,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         .radius(corner::ROW)
         .border(size::LINE, if voice.now == Now::Hearing { look.done } else { look.line })
         .fill(look.raised)
-        .child(face(look, voice.now, session))
+        .child(face(look, voice.now, holds, session))
         .child(words)
         .children(buttons);
     let panel = voice.open.then(|| {
@@ -85,7 +90,10 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         }
         Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
         Now::Starting => ("Getting ready", String::new()),
-        Now::Listening if holds => ("Ready", "Hold the button or F9 while you talk.".into()),
+        Now::Listening if holds => {
+            ("The microphone is closed", "It is open while you hold the button or F9, and talk.".into())
+        }
+        Now::Paused => ("The microphone is closed", "You talked for as long as one message can be.".into()),
         Now::Listening => ("Listening", "Just talk. A pause to think is fine.".into()),
         Now::Hearing => {
             let more = match &voice.heard {
@@ -103,12 +111,13 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
     (says.to_owned(), more)
 }
 
-/// Moves in a way of its own for each thing that goes on. While nobody talks it is still.
-fn face(look: &Look, now: Now, session: &str) -> El {
+/// Moves in a way of its own for each thing that goes on. While nobody talks it is still. Green says that the microphone
+/// is open.
+fn face(look: &Look, now: Now, holds: bool, session: &str) -> El {
     let dot = |color| el().shrink_by(0.0).fill(color);
     let inside = match now {
-        Now::Off | Now::Starting => vec![dot(look.muted).size(10.0, 10.0).radius(5.0)],
-        Now::Listening => vec![dot(look.done).size(10.0, 10.0).radius(5.0)],
+        Now::Off | Now::Starting | Now::Paused => vec![dot(look.muted).size(10.0, 10.0).radius(5.0)],
+        Now::Listening => vec![dot(if holds { look.muted } else { look.done }).size(10.0, 10.0).radius(5.0)],
         Now::Hearing => vec![dot(look.done).size(20.0, 20.0).radius(10.0).looping(motion::THINKS)],
         Now::Thinking => (0..3).map(|at| dot(look.text).size(5.0, 5.0).radius(2.5).looping(motion::runs(at))).collect(),
         Now::Speaking => [10.0, 20.0, 14.0]

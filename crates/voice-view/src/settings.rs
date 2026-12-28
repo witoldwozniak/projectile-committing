@@ -169,7 +169,7 @@ fn listening<H: VoiceHost>(s: &H, setup: &Setup) -> Vec<El> {
         line(
             look,
             "When you talk",
-            "Holding a key helps where it is loud",
+            "With a key, the microphone is open only while you hold it",
             vec![
                 pick("voice-free", "Just talk", !choices.hold, |choices| choices.hold = false),
                 pick("voice-hold", "Hold F9", choices.hold, |choices| choices.hold = true),
