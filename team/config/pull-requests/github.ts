@@ -8,6 +8,9 @@ export interface Pull {
 	commits: number
 	/** GitHub works it out after a push. Until then it is null. */
 	mergeable: boolean | null
+	merged: boolean
+	/** The commit on the branch that it went into, once it is merged. */
+	merge_commit_sha: string | null
 	html_url: string
 	head: { sha: string }
 	base: { ref: string }
@@ -29,6 +32,9 @@ export interface LineComment {
 	line: number
 	body: string
 }
+
+/** GitHub said no, so nothing was changed. */
+export class GitHubRefused extends Error {}
 
 export class GitHub {
 	readonly repository: string
@@ -87,7 +93,11 @@ export class GitHub {
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		})
-		if (!response.ok) throw new Error(`GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`)
+		if (!response.ok) {
+			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`
+			// What went wrong on its side may be done all the same.
+			throw response.status < 500 ? new GitHubRefused(why) : new Error(why)
+		}
 		return (await response.json()) as T
 	}
 }
