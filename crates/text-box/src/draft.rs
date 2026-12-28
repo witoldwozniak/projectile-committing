@@ -616,19 +616,30 @@ impl Draft {
 
     /// Keeps `written`, which nobody else holds any more, behind the others. It goes out with all of `pick`, whatever those
     /// before it change about the conversation, and `shown` is what the text box goes on with for the same reason.
-    pub(crate) fn send_later(&mut self, written: Written, mut pick: Picked, mut shown: Picked) {
+    pub(crate) fn send_later(&mut self, written: Written, pick: Picked, mut shown: Picked) {
         let id = format!("later-{}", self.next);
         self.next += 1;
-        let given = pick.permissions.is_some() || self.later.iter().any(|later| later.pick.permissions.is_some());
-        if given {
-            // "As set up" can't be asked for again once it was changed. This never allows more than that.
-            for pick in [&mut pick, &mut shown] {
-                pick.permissions.get_or_insert(PermissionMode::AskFirst);
-            }
+        self.later.push(Later { id, written: written.trimmed(), pick });
+        if self.name_rights(false) {
+            shown.permissions.get_or_insert(PermissionMode::AskFirst);
         }
         self.pick = std::mem::take(&mut self.pick).or(shown);
-        self.later.push(Later { id, written: written.trimmed(), pick });
         (self.rows, self.touched) = (Rows::Moved, true);
+    }
+
+    /// A conversation can't be told to follow the settings of the harness again once a mode was picked for it, and a
+    /// message that names none runs with whatever holds by then. So one that was kept "as set up" asks first as soon as
+    /// something before it names a mode, which never allows more. `named`: whether the conversation has one, or gets one
+    /// with a message on its way. Returns whether it has one after all that are kept.
+    fn name_rights(&mut self, mut named: bool) -> bool {
+        for later in &mut self.later {
+            if named && later.pick.permissions.is_none() {
+                later.pick.permissions = Some(PermissionMode::AskFirst);
+                self.touched = true;
+            }
+            named |= later.pick.permissions.is_some();
+        }
+        named
     }
 
     /// Takes one of them out, as it is in the text box when it is being changed there.
@@ -651,9 +662,15 @@ impl Draft {
     }
 
     /// The person takes one back: it is a message like any other that wasn't sent.
-    pub(crate) fn take_back_later(&mut self, id: &str) {
-        let Some(later) = self.take_later(id) else { return };
-        self.keep_with(later.written, "You took it back.".into(), later.pick);
+    /// Not while somebody speaks into it: what is still heard comes with all the words before it.
+    pub(crate) fn take_back_later(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.listens && self.changing() == Some(id) {
+            return Err(LISTENS);
+        }
+        if let Some(later) = self.take_later(id) {
+            self.keep_with(later.written, "You took it back.".into(), later.pick);
+        }
+        Ok(())
     }
 
     /// Takes over what was made of one of them. Its files and its choices stay.
@@ -674,6 +691,7 @@ impl Draft {
         let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|to| *to < self.later.len()) };
         if let Some(to) = to {
             self.later.swap(at, to);
+            self.name_rights(false);
             (self.rows, self.touched) = (Rows::Moved, true);
         }
     }
@@ -811,10 +829,12 @@ impl Draft {
         note(&mut expected.agent, &with.agent, runs.map(|runs| &runs.agent));
         note(&mut expected.model, &with.model, runs.map(|runs| &runs.model));
         note(&mut expected.permissions, &with.permissions, runs.map(|runs| &runs.permissions));
+        self.name_rights(with.permissions.is_some());
     }
 
     /// The session runs with this. What was picked and holds now is let go of, so that a later change made elsewhere shows.
     pub(crate) fn settle(&mut self, runs: &Session) {
+        self.name_rights(runs.permissions.is_some());
         let before = self.pick.clone();
         let (pick, expected) = (&mut self.pick, &mut self.unconfirmed);
         // Those that are kept will change it, so what holds now isn't what comes next.

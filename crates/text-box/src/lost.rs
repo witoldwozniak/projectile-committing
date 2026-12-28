@@ -111,6 +111,11 @@ impl World {
             s.part.insert(Draft::new(session.into(), "/work/lighthouse".into()));
         }
         s.part.draft_mut(HARBOR).unwrap().edit.focused = true;
+        // Half of them follow the settings of the harness at first.
+        if seed % 2 == 0 {
+            let known = s.store.session(HARBOR).unwrap().clone();
+            s.hear(Update::Session(Box::new(types::Session { permissions: None, ..known })));
+        }
         World {
             s,
             voice,
@@ -172,7 +177,7 @@ impl World {
         let session = self.here();
         let tx = &mut Tx::default();
         let aside: Vec<String> = keep::aside(&self.s).unwrap().values().flat_map(all_of).collect();
-        let choice = self.dice.upto(39);
+        let choice = self.dice.upto(40);
         let shown = crate::choice(&self.s, &session);
         let ids: BTreeSet<String> = self.draft().later().iter().map(|later| later.id.clone()).collect();
         let draft = self.s.part.draft(&session).unwrap();
@@ -323,12 +328,20 @@ impl World {
                 // Another model, so that the next one can't go into the work that goes on.
                 let model = ["wide", "large"][self.dice.upto(2)];
                 let model = types::ModelChoice { provider: "garden".into(), id: model.into(), effort: None };
-                let mode = [PermissionMode::AskFirst, PermissionMode::FullAccess][self.dice.upto(2)];
+                // Not everybody says what it may do.
+                let mode = [None, Some(PermissionMode::AskFirst), Some(PermissionMode::FullAccess)][self.dice.upto(3)];
                 crate::choice::pick(&mut self.s, &session, |pick| {
-                    (pick.model, pick.permissions) = (Some(model), Some(mode));
+                    pick.model = Some(model);
+                    pick.permissions = mode.or(pick.permissions);
                 });
             }
             35 => self.turn(),
+            39 => {
+                // Another window picks what the agent may do.
+                let mode = [PermissionMode::AskFirst, PermissionMode::FullAccess][self.dice.upto(2)];
+                let known = self.s.store.session(HARBOR).unwrap().clone();
+                self.hear(Update::Session(Box::new(types::Session { permissions: Some(mode), ..known })));
+            }
             38 => submit::go_on(&mut self.s, &session, tx),
             36 => {
                 let later: Vec<String> = self.draft().later().iter().map(|later| later.id.clone()).collect();
@@ -337,7 +350,7 @@ impl World {
                     match self.dice.upto(3) {
                         0 => submit::start_change(&mut self.s, &session, &id, tx),
                         1 => self.draft().move_later(&id, true),
-                        _ => self.draft().take_back_later(&id),
+                        _ => _ = self.draft().take_back_later(&id),
                     }
                 }
             }

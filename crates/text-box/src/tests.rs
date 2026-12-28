@@ -832,6 +832,99 @@ fn a_message_as_set_up_asks_first_behind_one_with_more_rights() {
     assert_eq!(draft(&drawn).pick.permissions, Some(PermissionMode::AskFirst));
 }
 
+/// The harbor follows the settings of the harness, and its agent works.
+fn on_harbor_as_set_up() -> Drawn {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { permissions: None, ..known })));
+    // The rows of these messages would be out of sight below others.
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    works(&mut drawn);
+    change(&mut drawn, |draft| draft.pick.model = Some(model("garden", "wide")));
+    drawn
+}
+
+/// It would run with the rights of the one that goes out before it now.
+#[test]
+fn a_message_as_set_up_asks_first_when_another_is_moved_before_it() {
+    // Moving either of the two does it.
+    for up in [true, false] {
+        let mut drawn = on_harbor_as_set_up();
+        queues(&mut drawn, "as set up");
+        change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
+        queues(&mut drawn, "full");
+        assert_eq!(draft(&drawn).later()[0].pick.permissions, None, "nothing before it names a mode");
+        assert!(!words(&mut drawn).contains("asks first"));
+        let id = kept_here(&drawn)[usize::from(up)].0.clone();
+        let button = if up { "up" } else { "down" };
+        settle(&mut drawn);
+        drawn.frame(1.0);
+        click(&mut drawn, &format!("{button}-ses_harbor-{id}"));
+        assert_eq!(texts(&drawn), ["full", "as set up"]);
+        assert!(words(&mut drawn).contains("asks first"), "its row says so before it goes out");
+        for (text, mode) in [("full", PermissionMode::FullAccess), ("as set up", PermissionMode::AskFirst)] {
+            turn_ends(&mut drawn, Outcome::Succeeded, true);
+            let prompt = sent(&drawn).0;
+            assert_eq!((&*prompt.text, prompt.permissions), (text, Some(mode)));
+            takes_on(&mut drawn, &prompt);
+        }
+    }
+}
+
+/// The conversation gets more rights from a message that was sent meanwhile, here or in another window.
+#[test]
+fn a_message_as_set_up_asks_first_when_the_conversation_gets_more_rights() {
+    for here in [true, false] {
+        let mut drawn = on_harbor_as_set_up();
+        queues(&mut drawn, "as set up");
+        turn_ends(&mut drawn, Outcome::Stopped, true);
+        if here {
+            change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
+            type_in(&mut drawn, "full");
+            press(&mut drawn, Key::Enter);
+            let prompt = sent(&drawn).0;
+            assert_eq!((&*prompt.text, prompt.permissions), ("full", Some(PermissionMode::FullAccess)));
+            assert!(words(&mut drawn).contains("asks first"), "its row says so at once");
+            takes_on(&mut drawn, &prompt);
+        } else {
+            let known = drawn.state.store.session(HARBOR).unwrap().clone();
+            let permissions = Some(PermissionMode::FullAccess);
+            hear(&mut drawn, Update::Session(Box::new(Session { permissions, ..known })));
+            works(&mut drawn);
+            assert!(words(&mut drawn).contains("asks first"), "its row says so");
+        }
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        let prompt = sent(&drawn).0;
+        assert_eq!((&*prompt.text, prompt.permissions), ("as set up", Some(PermissionMode::AskFirst)));
+    }
+}
+
+#[test]
+fn a_message_as_set_up_stays_so_while_nothing_names_a_mode() {
+    let mut drawn = on_harbor_as_set_up();
+    queues(&mut drawn, "one");
+    turn_ends(&mut drawn, Outcome::Succeeded, true);
+    let prompt = sent(&drawn).0;
+    assert_eq!((&*prompt.text, prompt.permissions), ("one", None));
+}
+
+/// The words that still come would go into the text box, with all that were said before.
+#[test]
+fn a_kept_message_stays_while_somebody_speaks_into_it() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+    queues(&mut drawn, "one");
+    let id = kept_here(&drawn)[0].0.clone();
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, &format!("change-ses_harbor-{id}"));
+    click(&mut drawn, "dictate-ses_harbor");
+    settle(&mut drawn);
+    click(&mut drawn, &format!("back-ses_harbor-{id}"));
+    assert_eq!((texts(&drawn), text(&drawn).as_str()), (vec!["one".to_owned()], "one"));
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("dictation")), "{:?}", last(&drawn));
+}
+
 #[test]
 fn go_on_leaves_a_message_alone_that_is_being_changed() {
     let mut drawn = on_harbor_with(model("garden", "wide"));

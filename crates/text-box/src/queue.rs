@@ -49,7 +49,9 @@ fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, b
     let id = &later.id;
     let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| draft(s, session).move_later(id, up);
     let buttons = tools::<H>(look, session, id, can, up_or_down, |s, session, id| {
-        draft(s, session).take_back_later(id);
+        if let Err(why) = draft(s, session).take_back_later(id) {
+            s.say(why.into());
+        }
     });
     let with = choice::words(s, session, &later.pick);
     let when = if s.store().works(session) { "this is done" } else { "you go on" };
