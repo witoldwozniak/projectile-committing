@@ -51,6 +51,11 @@ pub struct Shared {
     told: Option<Time>,
     /// Nobody sees the file, so nobody can answer what it waits for.
     unseen: bool,
+    /// What other windows left of the same file. Each comes in once all before it is in the file, against its own base:
+    /// they can have been made from different versions.
+    more: Vec<Unsaved>,
+    /// What isn't saved came from one of them.
+    another: bool,
 }
 
 /// What the user typed and no file has, for the next window.
@@ -77,6 +82,8 @@ impl Shared {
             typed: None,
             told: None,
             unseen: false,
+            more: Vec::new(),
+            another: false,
         }
     }
 
@@ -86,10 +93,40 @@ impl Shared {
         Shared { text: left.text, version: left.version, old: true, typed: Some(now), ..shared }
     }
 
-    /// What isn't in the file yet, if anything.
-    pub fn to_keep(&self) -> Option<Unsaved> {
+    /// What another window left of the same file.
+    pub fn left_too(&mut self, left: Unsaved) {
+        self.more.push(left);
+    }
+
+    /// Takes in what another window left, once nothing before it waits. Returns whether the text that the user sees changed.
+    pub fn another(&mut self, now: Time) -> bool {
+        let rests = !self.unsaved() && !self.old && !self.reading && self.writing.is_none() && self.failed().is_none();
+        if !rests || self.more.is_empty() {
+            return false;
+        }
+        let Unsaved { text, base, .. } = self.more.remove(0);
+        let theirs = std::mem::replace(&mut self.base, base);
+        let before = std::mem::replace(&mut self.text, text);
+        (self.typed, self.another) = (Some(now), true);
+        let version = self.version.clone();
+        self.take(theirs, version);
+        self.text != before
+    }
+
+    /// Whether what the user is asked about came from another window of theirs.
+    pub fn from_another(&self) -> bool {
+        self.another
+    }
+
+    /// What isn't in the file yet, by this window and by others.
+    pub fn to_keep(&self) -> Vec<Unsaved> {
         let (text, base, version) = (self.text.clone(), self.base.clone(), self.version.clone());
-        self.unsaved().then_some(Unsaved { text, base, version })
+        self.unsaved().then_some(Unsaved { text, base, version }).into_iter().chain(self.more.iter().cloned()).collect()
+    }
+
+    /// Whether there is anything of it.
+    pub fn keeps(&self) -> bool {
+        self.unsaved() || !self.more.is_empty()
     }
 
     /// Why nothing saves the text before the user does something about it.
@@ -195,6 +232,7 @@ impl Shared {
         let Some(text) = self.writing.take() else { return };
         self.base = text;
         self.version = Some(version);
+        self.another &= self.unsaved();
     }
 
     /// Somebody else had changed the file, so nothing was written.
@@ -243,7 +281,7 @@ impl Shared {
             Merged::Clash(clash) => (before.clone(), Some((theirs, version, clash))),
         };
         if !self.unsaved() {
-            self.failed = None;
+            (self.failed, self.another) = (None, false);
         }
         self.text != before
     }
@@ -394,15 +432,70 @@ mod tests {
         assert_eq!((shared.wake(), shared.clash().is_some()), (None, true), "and the text is still there");
     }
 
+    /// Lets a window take in what others left of a file, in this order, until nothing moves any more.
+    fn takes_in(disk: &mut Disk, left: &[(&str, &str)]) -> Shared {
+        let left = left.iter().map(|(base, text)| Unsaved {
+            text: (*text).to_owned(),
+            base: (*base).to_owned(),
+            version: Some("0".to_owned()),
+        });
+        let mut left = left.collect::<Vec<_>>().into_iter();
+        let mut next = Shared::left(left.next().unwrap(), 0);
+        left.for_each(|left| next.left_too(left));
+        settles(disk, &mut next, 0);
+        next
+    }
+
+    fn settles(disk: &mut Disk, shared: &mut Shared, from: Time) {
+        for at in 1..10 {
+            disk.serve(shared, from + at * 2_000);
+            shared.another(from + at * 2_000);
+        }
+    }
+
+    #[test]
+    fn what_two_windows_left_overwrites_nothing_that_came_between() {
+        // One was made before an agent changed the lamp, and the other after that.
+        let old = (TEXT, "door\nmy lamp\nwindow\n");
+        let new = ("door\nagent's lamp\nwindow\n", "door\nagent's lamp\nmy window\n");
+        for left in [[old, new], [new, old]] {
+            let mut disk = Disk { text: Some("door\nagent's lamp\nwindow\n".into()), version: 2 };
+            let mut next = takes_in(&mut disk, &left);
+            assert!(next.clash().is_some(), "{left:?}: the lamp is asked about, and the file has {:?}", disk.text());
+            assert!(disk.text().contains("agent's lamp") && !disk.text().contains("my lamp"), "{:?}", disk.text());
+            // What waits goes to a window after this one, too.
+            assert!(next.to_keep().iter().any(|kept| kept.text.contains("my lamp")));
+            next.choose(Keep::Theirs, 30_000);
+            settles(&mut disk, &mut next, 30_000);
+            assert_eq!(disk.text(), "door\nagent's lamp\nmy window\n");
+            assert!(!next.keeps());
+        }
+    }
+
+    #[test]
+    fn the_user_decides_when_two_windows_left_the_same_lines_changed() {
+        let (one, two) = ((TEXT, "door\nsmall lamp\nwindow\n"), (TEXT, "door\nbig lamp\nwindow\n"));
+        let (mut disk, _) = opened();
+        let mut next = takes_in(&mut disk, &[one, two, (TEXT, "door\nlamp\nwindow\nharbor\n")]);
+        assert!(next.clash().is_some() && next.from_another() && next.text().contains("big lamp"));
+        assert_eq!((disk.text(), next.to_keep().len()), ("door\nsmall lamp\nwindow\n", 2));
+        next.choose(Keep::Mine, 30_000);
+        settles(&mut disk, &mut next, 30_000);
+        assert_eq!(
+            (disk.text(), next.keeps(), next.from_another()),
+            ("door\nbig lamp\nwindow\nharbor\n", false, false)
+        );
+    }
+
     #[test]
     fn what_an_earlier_window_left_is_brought_together_with_the_file() {
         let (mut disk, mut shared) = opened();
         shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
-        let left = shared.to_keep().expect("it isn't saved");
+        let left = shared.to_keep().pop().expect("it isn't saved");
         disk.change("door\nlamp\nwindow\nharbor\n");
         let mut next = Shared::left(left, 9_000);
         disk.serve(&mut next, 9_000 + REST);
-        assert_eq!((disk.text(), next.to_keep()), ("door\nbig lamp\nwindow\nharbor\n", None));
+        assert_eq!((disk.text(), next.to_keep()), ("door\nbig lamp\nwindow\nharbor\n", Vec::new()));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use types::agents::{Place, Start, When};
 use types::{Command as Ask, Prompt};
 
 use crate::commands::{self, Own, What};
-use crate::draft::Stands;
+use crate::draft::{Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
 use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
@@ -113,20 +113,26 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
         Stands::Waits if unsent.maybe.is_some() => return draft.stand(id, Stands::Asks),
         Stands::Waits | Stands::Asks => {}
     }
-    let written = unsent.written.clone();
+    let (written, pick) = (unsent.written.clone(), unsent.pick.clone());
     let Means::Message(message) = means(s, session, &written) else {
         // A command is carried out from the text box, where the user sees what comes of it.
         return bring_unsent(s, session, id, tx);
     };
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     draft.take_unsent(id).expect("found above");
-    send_written(s, session, message, when(s, session, false), tx);
+    // It may have been listed when the agent was allowed more.
+    let pick = pick.within(choice::now(s, session).permissions).or(choice::to_send(s, session));
+    send_with(s, session, message, pick, when(s, session, false), tx);
 }
 
 /// Sends `message`, which nobody else holds any more.
 fn send_written<H: TextBoxHost>(s: &mut H, session: &str, message: Written, when: When, tx: &mut Tx) {
-    let id = s.message_id();
     let pick = choice::to_send(s, session);
+    send_with(s, session, message, pick, when, tx);
+}
+
+fn send_with<H: TextBoxHost>(s: &mut H, session: &str, message: Written, pick: Picked, when: When, tx: &mut Tx) {
+    let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
     let prompt = draft.send(id, message, pick, runs.as_ref());
@@ -136,8 +142,9 @@ fn send_written<H: TextBoxHost>(s: &mut H, session: &str, message: Written, when
 /// Puts it into the text box.
 pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: &mut Tx) {
     if ready(s, session) {
+        let now = choice::now(s, session).permissions;
         let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
-        draft.bring_unsent(id).expect("it is ready");
+        draft.bring_unsent(id, now).expect("it is ready");
         focus(session, tx);
     }
 }
@@ -146,6 +153,8 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: 
     let (id, session) = (prompt.id.clone(), session.to_owned());
     // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
     keep::save(s);
+    // Its answer would be about the conversation as it was before this message.
+    s.text_box_mut().question.take_if(|question| question.session == session);
     let ticket = s.send(if !has_begun(s, &session) {
         let permissions = prompt.permissions;
         let place = Place::Folder(commands::directory(s, &session));

@@ -47,7 +47,14 @@ impl DisplayHost for Window {
         path.ends_with(".tide")
     }
     #[cfg(test)]
+    fn own_pages(&self) -> Vec<OwnPage> {
+        self.part.own.clone()
+    }
+    #[cfg(test)]
     fn draw(&self, file: Drawn) -> El {
+        if let Some(own) = self.part.own.iter().find(|own| own.file == *file.file) {
+            return own_page(self, &own.address, "The tide");
+        }
         let (id, says) = match file.content {
             Raw::Text(text) => (file.file.clone(), format!("The tide says {text}")),
             Raw::Bytes(bytes) => (file.file.clone(), format!("The tide has {} bytes", bytes.len())),
