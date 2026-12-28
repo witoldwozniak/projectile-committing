@@ -1,18 +1,28 @@
 //! OpenCode's words in ours.
 
-use opencode_kit::client;
+use std::path::Path;
+
+use opencode_kit::client::{self, FileInput, SkillInput};
 use opencode_kit::model::{
-    self as theirs, CompactionStatus, FieldKind, NoticeKind, Pending, SessionOutcome, ToolStatus,
+    self as theirs, CompactionStatus, Delivery, FieldKind, NoticeKind, Pending, SessionOutcome, ToolStatus,
 };
+use opencode_kit::path::encode_path;
 use serde_json::{Value, json};
+use types::agents::{Prompt, Waiting, When};
 use types::{
     Agent, Answer, Approval, Ask, Attachment, Catalog, Change, ChangeKind, Choice, Compaction, Failure, Message, Model,
-    ModelChoice, Notice, Outcome, Part, Project, Question, QuestionKind, Questions, Reply, Request, Retry, Session,
-    Step, StepState, Tokens, UserMessage,
+    ModelChoice, Notice, Outcome, Part, Project, Provider, Question, QuestionKind, Questions, Reply, Request, Retry,
+    Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
 };
 
 use crate::catalog::Answers;
+use crate::halts;
 use crate::requests::GLOBAL;
+use crate::usage;
+
+/// What the id of a shortcut begins with, before a colon and its name on the server.
+const COMMAND: &str = "command";
+const SKILL: &str = "skill";
 
 fn some(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
@@ -26,6 +36,58 @@ pub fn choice(model: &theirs::ModelRef) -> Option<ModelChoice> {
 pub fn their_model(choice: &ModelChoice) -> theirs::ModelRef {
     let variant = choice.effort.clone().unwrap_or_default();
     theirs::ModelRef { id: choice.id.clone(), provider: choice.provider.clone(), variant }
+}
+
+/// The model as the server takes it.
+pub fn model_body(model: &theirs::ModelRef) -> Value {
+    let mut body = json!({"id": model.id, "providerID": model.provider});
+    if !model.variant.is_empty() && !theirs::is_default_effort(&model.variant) {
+        body["variant"] = model.variant.as_str().into();
+    }
+    body
+}
+
+/// A message of the server's inbox. `None` for those that no person wrote.
+pub fn waiting(row: &Value) -> Option<Waiting> {
+    let item = theirs::parse_inbox_item(row)?;
+    let when = if item.delivery == Delivery::Queue { When::Queued } else { When::Now };
+    let (created, files) = (row["time"]["created"].as_i64(), item.files.iter().map(attachment).collect());
+    Some(Waiting { message: UserMessage { id: item.id, created, text: item.text, files }, when })
+}
+
+/// What a person sends, for a session that works in `directory`.
+pub fn prompt(prompt: Prompt, when: When, directory: &str) -> Result<client::Prompt, String> {
+    let Prompt { id, text, files, shortcut, agent, model, permissions: _ } = prompt;
+    let file = |file: Attachment| {
+        let uri = match file.data {
+            Some(data) => format!("data:{};base64,{data}", file.mime),
+            // A file of the project, which the server reads itself.
+            None if file.name.starts_with('/') => format!("file://{}", encode_path(&file.name)),
+            None => format!("file://{}", encode_path(&format!("{}/{}", directory.trim_end_matches('/'), file.name))),
+        };
+        FileInput { uri, name: file.name, mime: Some(file.mime), ..FileInput::default() }
+    };
+    let (mut command, mut skills) = (None, Vec::new());
+    match shortcut.as_deref().map(|id| id.split_once(':').unwrap_or((id, ""))) {
+        None => {}
+        Some((COMMAND, name)) => command = Some(name.to_owned()),
+        Some((SKILL, id)) => skills.push(SkillInput { id: id.to_owned(), name: id.to_owned(), mention: None }),
+        Some((other, _)) => return Err(format!("There is no shortcut {other}.")),
+    }
+    let model = model.as_ref().map(their_model);
+    let delivery = Some(if when == When::Queued { Delivery::Queue } else { Delivery::Steer });
+    let files = files.into_iter().map(file).collect();
+    Ok(client::Prompt {
+        id: Some(id),
+        text,
+        files,
+        command,
+        skills,
+        agent,
+        model,
+        delivery,
+        ..client::Prompt::default()
+    })
 }
 
 /// `viewed` is up to when the server was told that a person read it.
@@ -50,7 +112,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
             SessionOutcome::Interrupted => Some(Outcome::Stopped),
             SessionOutcome::None | SessionOutcome::Custom => None,
         },
-        // Not read yet: README.md.
+        // OpenCode's client doesn't hand these on (halts.rs).
         permissions: None,
         halted: None,
         rewound_to: info.revert().map(str::to_owned),
@@ -158,11 +220,8 @@ pub fn message(message: &theirs::Message) -> Message {
 }
 
 fn reply(assistant: &theirs::Assistant) -> Reply {
-    let failure = |failure: &theirs::StepError| Failure {
-        kind: failure.kind.clone(),
-        message: failure.message.clone(),
-        used_up: None,
-    };
+    let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
+    let ended = assistant.completed.get().unwrap_or(assistant.created);
     let said =
         assistant.error().map(|message| Failure { kind: String::new(), message: message.to_owned(), used_up: None });
     Reply {
@@ -172,7 +231,7 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         created: assistant.created,
         completed: assistant.completed.get(),
         parts: assistant.parts.iter().map(part).collect(),
-        failure: assistant.failure().map(failure).or(said),
+        failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said),
         retry: assistant.retry().map(|retry| Retry {
             attempt: retry.attempt,
             at: retry.at,
@@ -188,6 +247,11 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         }),
         cost: assistant.cost,
     }
+}
+
+fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
+    let used_up = halts::used_up(error, provider, at);
+    Failure { kind: error.kind.clone(), message: error.message.clone(), used_up }
 }
 
 fn part(part: &theirs::Part) -> Part {
@@ -261,9 +325,8 @@ fn notice(notice: &theirs::Notice) -> Notice {
         NoticeKind::Text(text) => text.clone(),
         NoticeKind::Idle(_) => String::new(),
     };
-    let failure = notice.idle_error();
-    let failure =
-        failure.map(|failure| Failure { kind: failure.kind.clone(), message: failure.message.clone(), used_up: None });
+    // The reply before it names the provider.
+    let failure = notice.idle_error().map(|error| failure(error, "", notice.kind.idle_created_ms()));
     Notice { id: notice.id.clone(), text, ends_turn: notice.is_idle(), failure }
 }
 
@@ -275,8 +338,7 @@ fn ended(outcome: theirs::Outcome) -> &'static str {
     }
 }
 
-/// What can be picked. The commands, the skills and who is signed in aren't read yet, so `shortcuts` and `providers` are
-/// empty.
+/// What can be picked.
 pub fn catalog(answers: &Answers) -> Catalog {
     let rows = |list: &Value| list.as_array().cloned().expect("the reader takes nothing but lists");
     let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
@@ -304,7 +366,63 @@ pub fn catalog(answers: &Answers) -> Catalog {
     });
     // The last document that names one decides.
     let configured = rows(&answers.config).iter().rev().find_map(|document| model_in(&document["info"]["model"]));
-    Catalog { agents: agents.collect(), models: models.collect(), default_model: configured, ..Catalog::default() }
+    let models: Vec<Model> = models.collect();
+    Catalog {
+        agents: agents.collect(),
+        providers: self::providers(&providers, &answers.integrations),
+        models,
+        default_model: configured,
+        shortcuts: shortcuts(answers),
+    }
+}
+
+/// Those that can be used, and those that somebody could sign in to. `usable` are the first, by id and name.
+fn providers(usable: &[(String, String)], integrations: &Value) -> Vec<Provider> {
+    let provider = |id: &str, name: &str, signed_in| Provider {
+        id: id.to_owned(),
+        name: some(name).unwrap_or_else(|| id.to_owned()),
+        signed_in,
+        subscription: usage::is_subscription(id, integrations),
+    };
+    let known = usable.iter().map(|(id, name)| provider(id, name, true));
+    let rows = integrations.as_array().into_iter().flatten();
+    let others = rows.filter_map(|row| Some((row["id"].as_str()?, row["name"].as_str().unwrap_or_default())));
+    let others = others.filter(|(id, _)| !usable.iter().any(|(known, _)| known == id));
+    let connected = |id: &str| usage::connections(id, integrations).next().is_some();
+    known.chain(others.map(|(id, name)| provider(id, name, connected(id)))).collect()
+}
+
+/// The commands that come with OpenCode. Its list doesn't say where one is from.
+const OWN_COMMANDS: [&str; 4] = ["init", "review", "goal", "automation"];
+
+fn shortcuts(answers: &Answers) -> Vec<Shortcut> {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let rows = |list: &Value| list.as_array().cloned().unwrap_or_default();
+    let commands = rows(&answers.commands).into_iter().map(|row| {
+        let name = text(&row, "name");
+        let from = if answers.own_commands.contains(&name) {
+            ShortcutFrom::Project
+        } else if OWN_COMMANDS.contains(&name.as_str()) {
+            ShortcutFrom::Harness
+        } else {
+            ShortcutFrom::User
+        };
+        let (id, description) = (format!("{COMMAND}:{name}"), text(&row, "description"));
+        Shortcut { id, name, description, kind: ShortcutKind::Command, from }
+    });
+    let skills = rows(&answers.skills).into_iter().map(|row| {
+        let path = text(&row, "path");
+        let from = if path.starts_with("skill://") {
+            ShortcutFrom::Harness
+        } else if Path::new(&path).starts_with(&answers.directory) {
+            ShortcutFrom::Project
+        } else {
+            ShortcutFrom::User
+        };
+        let (id, description) = (format!("{SKILL}:{}", text(&row, "id")), text(&row, "description"));
+        Shortcut { id, name: text(&row, "name"), description, kind: ShortcutKind::Skill, from }
+    });
+    commands.chain(skills).collect()
 }
 
 /// A model in the settings: `provider/model`, or an object with both.
@@ -359,16 +477,32 @@ mod tests {
     }
 
     #[test]
-    fn the_last_settings_that_name_a_model_decide() {
+    fn what_can_be_picked_is_read_from_the_servers_lists() {
         let answers = Answers {
             providers: json!([{"id": "p", "name": "Provider"}]),
             config: json!([{"info": {"model": "p/old"}}, {"info": {"model": "p/family/new"}}, {"info": {}}]),
             models: json!([{"id": "m", "providerID": "p", "name": "M", "variants": [{"id": "low"}, {"id": "high"}]}]),
             agents: json!([{"id": "build", "mode": "primary"}, {"id": "helper", "mode": "subagent"}]),
+            integrations: json!([{"id": "q", "name": "Other", "connections": []}, {"id": "p", "name": "Provider"}]),
+            commands: json!([{"name": "review"}, {"name": "ship"}, {"name": "mine"}]),
+            skills: json!([
+                {"id": "report", "name": "ship", "path": "skill://report/SKILL.md"},
+                {"id": "own", "name": "Own", "path": "/work/.opencode/skills/own/SKILL.md"},
+                {"id": "home", "name": "Home", "path": "/workshop/skills/home/SKILL.md"},
+            ]),
+            own_commands: vec!["ship".into()],
+            directory: "/work".into(),
         };
         let catalog = catalog(&answers);
         assert_eq!(catalog.default_model.unwrap().id, "family/new");
         assert_eq!((&*catalog.models[0].provider_name, catalog.models[0].efforts.len()), ("Provider", 2));
         assert_eq!(catalog.agents.iter().map(|agent| agent.for_people).collect::<Vec<_>>(), [true, false]);
+        let signed_in: Vec<_> = catalog.providers.iter().map(|one| (one.id.as_str(), one.signed_in)).collect();
+        assert_eq!(signed_in, [("p", true), ("q", false)]);
+        use ShortcutFrom::{Harness, Project, User};
+        let from: Vec<_> = catalog.shortcuts.iter().map(|one| (one.id.as_str(), one.from)).collect();
+        let commands = [("command:review", Harness), ("command:ship", Project), ("command:mine", User)];
+        assert_eq!(from[..3], commands);
+        assert_eq!(from[3..], [("skill:report", Harness), ("skill:own", Project), ("skill:home", User)]);
     }
 }

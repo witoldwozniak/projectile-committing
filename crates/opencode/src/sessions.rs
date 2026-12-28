@@ -43,8 +43,7 @@ impl Sessions {
         assert!(asked <= self.arrivals, "a list from the future");
         let named: HashSet<String> = list.iter().map(|info| info.id.to_string()).collect();
         for info in list {
-            let newer = self.known.get(&*info.id).map(|known| known.arrived).or(self.gone.get(&*info.id).copied());
-            if newer.is_none_or(|at| at <= asked) {
+            if self.is_news(&info.id, asked) {
                 self.arrived(info);
             }
         }
@@ -52,6 +51,12 @@ impl Sessions {
             !named.contains(*id) && known.arrived <= asked && known.info.parent.is_none() && !known.info.is_archived()
         });
         unnamed.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Whether an answer about `id` that was asked for when [`Self::now`] was `asked` is newer than what is known.
+    pub fn is_news(&self, id: &str, asked: u64) -> bool {
+        let newer = self.known.get(id).map(|known| known.arrived).or(self.gone.get(id).copied());
+        newer.is_none_or(|at| at <= asked)
     }
 
     pub fn get(&self, id: &str) -> Option<&SessionInfo> {

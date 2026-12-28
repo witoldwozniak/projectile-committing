@@ -1,0 +1,286 @@
+//! Files, changes and terminals of a session's folder.
+
+use opencode_kit::client::{Server, data_url};
+use opencode_kit::integration::location_query;
+use opencode_kit::persistent_pty::TerminalCreate;
+use opencode_kit::pty::PtyStatus;
+use opencode_kit::wire_error::{WireError, WireKind};
+use serde_json::{Value, json};
+use types::agents::{Entry, Refusal, Since, Terminal, Update};
+use types::{Attachment, Change, ChangeKind, Ticket};
+
+use crate::calls::{Heard, refusal, refused};
+use crate::server::encode;
+
+/// How many files a search brings.
+const FOUND: usize = 50;
+/// How many unchanged lines stand around a change.
+const AROUND: usize = 3;
+
+pub(crate) enum What {
+    Find {
+        directory: String,
+        words: String,
+    },
+    List {
+        directory: String,
+        path: String,
+    },
+    Read {
+        directory: String,
+        path: String,
+    },
+    Write {
+        directory: String,
+        path: String,
+        text: String,
+        from: Option<String>,
+    },
+    Watch {
+        directory: String,
+        path: String,
+    },
+    Changes {
+        directory: String,
+        since: Since,
+    },
+    Terminals {
+        session: String,
+    },
+    StartTerminal {
+        session: String,
+        name: String,
+    },
+    /// `session` is where it runs, when that is known.
+    EndTerminal {
+        terminal: String,
+        session: Option<String>,
+    },
+}
+
+pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
+    let result = match what {
+        What::Terminals { session } => return terminals(server, ticket, session).await,
+        What::StartTerminal { session, name } => {
+            let started = server.terminal_create(&session, &TerminalCreate::new(name)).await;
+            return changed_terminals(server, ticket, started.map(|_| ()), Some(session)).await;
+        }
+        What::EndTerminal { terminal, session } => {
+            let ended = server.terminal_remove(&terminal).await;
+            return changed_terminals(server, ticket, ended, session).await;
+        }
+        What::Watch { directory, path } => {
+            let watched = format!("/api/experimental/fs/watch{}", location_query(Some(&directory)));
+            let watched = server.write("POST", &watched, Some(json!({"path": path}))).await;
+            // Nobody asked for it when it's only renewed.
+            watched.map(|_| ticket.map(Update::Done)).map_err(|e| refusal(&e))
+        }
+        what => {
+            let ticket = ticket.expect("only a command asks for this");
+            read(server, ticket, what).await.map(Some)
+        }
+    };
+    match result {
+        Ok(update) => update.map(Heard::Update).into_iter().collect(),
+        Err(why) => vec![refused(ticket, why)],
+    }
+}
+
+async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Refusal> {
+    let get = async |path: String| server.get(&path).await.map(|mut answer| answer["data"].take());
+    let failed = |error: WireError| refusal(&error);
+    Ok(match what {
+        What::Find { directory, words } => {
+            let query = format!("&query={}&type=file&limit={FOUND}", encode(&words));
+            let found =
+                get(format!("/api/fs/find{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
+            let paths = entries(&found)?.into_iter().map(|entry| entry.path).collect();
+            Update::Found { ticket, paths }
+        }
+        What::List { directory, path } => {
+            let query = if path.is_empty() { String::new() } else { format!("&path={}", encode(&path)) };
+            let listed =
+                get(format!("/api/fs/list{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
+            Update::Listed { ticket, entries: entries(&listed)? }
+        }
+        What::Read { directory, path } => {
+            let bytes = content(server, &directory, &path).await.map_err(failed)?;
+            let bytes = bytes.ok_or_else(|| Refusal::Failed(format!("There is no file {path}.")))?;
+            let mime = mime(&path, &bytes);
+            let data = data_url(mime, &bytes);
+            let data = data.split_once("base64,").map(|(_, data)| data.to_owned());
+            // A data address of nothing may leave the comma out.
+            let file = Attachment { name: path, mime: mime.into(), data: Some(data.unwrap_or_default()) };
+            Update::File { ticket, file, version: version(&bytes) }
+        }
+        What::Write { directory, path, text, from } => {
+            let now = content(server, &directory, &path).await.map_err(failed)?.as_deref().map(version);
+            if now != from {
+                let why = if now.is_none() { "was deleted" } else { "was changed" };
+                return Err(Refusal::Changed(format!("{path} {why} since you opened it.")));
+            }
+            write(server, &directory, &path, text.as_bytes()).await?;
+            Update::Written { ticket, version: version(text.as_bytes()) }
+        }
+        What::Changes { directory, since } => {
+            let mode = match since {
+                Since::LastCommit => "working",
+                Since::MainBranch => "branch",
+            };
+            let query = format!("&mode={mode}&context={AROUND}");
+            let rows =
+                get(format!("/api/vcs/diff{}{query}", location_query(Some(&directory)))).await.map_err(failed)?;
+            let rows =
+                rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
+            Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
+        }
+        _ => unreachable!("answered before"),
+    })
+}
+
+fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
+    let rows = rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of files isn't one.".into()))?;
+    let entry = |row: &Value| {
+        let path = row["path"].as_str()?.trim_end_matches('/').to_owned();
+        Some(Entry { path, folder: row["type"] == "directory" })
+    };
+    Ok(rows.iter().filter_map(entry).collect())
+}
+
+fn change(row: &Value) -> Option<Change> {
+    let count = |key: &str| row[key].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    Some(Change {
+        path: row["file"].as_str()?.to_owned(),
+        change: match row["status"].as_str() {
+            Some("added") => ChangeKind::Added,
+            Some("deleted") => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        },
+        added: count("additions"),
+        removed: count("deletions"),
+        patch: row["patch"].as_str().filter(|patch| !patch.is_empty()).map(str::to_owned),
+    })
+}
+
+/// `None`: there is no such file.
+async fn content(server: &Server, directory: &str, path: &str) -> Result<Option<Vec<u8>>, WireError> {
+    let parts: Vec<String> = path.split('/').map(encode).collect();
+    match server.get_bytes(&format!("/api/fs/read/{}{}", parts.join("/"), location_query(Some(directory)))).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.status() == Some(404) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Two contents that differ have different ones.
+fn version(bytes: &[u8]) -> String {
+    let hash = rune_core::blake3::hash(bytes);
+    hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// OpenCode's client sends the bytes of a file only as an upload, to a name in the server's folder for those. The name may
+/// lead out of it, which the server allows: it writes to any path.
+async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Result<(), Refusal> {
+    if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
+        return Err(Refusal::NotSupported(format!("{path} can't be written: it isn't in the project's folder.")));
+    }
+    let info = server.get("/api/info").await.map_err(|e| refusal(&e))?;
+    let folder = info["paths"]["tmp"].as_str().unwrap_or_default();
+    // The client puts it into `uploads` there, in a new folder.
+    let deep = folder.split('/').filter(|part| !part.is_empty()).count() + 2;
+    let name = format!("{}{}/{path}", "../".repeat(deep), directory.trim_matches('/'));
+    let mut body = bytes;
+    let sent = server.upload(directory, &name, &mut body, bytes.len() as u64, &mut |_| true).await;
+    let sent = sent.map_err(|_| Refusal::Unsure(format!("The server didn't say that it wrote {path}.")))?;
+    let meant = format!("{}/{path}", directory.trim_end_matches('/'));
+    if sent != meant {
+        return Err(Refusal::Failed(format!("{path} was written to {sent} instead of {meant}.")));
+    }
+    Ok(())
+}
+
+/// The kinds that a view tells apart. Everything else is text, or bytes that nobody can show.
+const KINDS: [(&str, &str); 14] = [
+    ("md", "text/markdown"),
+    ("html", "text/html"),
+    ("htm", "text/html"),
+    ("csv", "text/csv"),
+    ("json", "application/json"),
+    ("svg", "image/svg+xml"),
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("pdf", "application/pdf"),
+    ("mp4", "video/mp4"),
+    ("mp3", "audio/mpeg"),
+];
+
+fn mime(path: &str, bytes: &[u8]) -> &'static str {
+    let end = path.rsplit_once('.').map(|(_, end)| end.to_ascii_lowercase()).unwrap_or_default();
+    let known = KINDS.iter().find(|(known, _)| *known == end).map(|(_, mime)| *mime);
+    let text = || std::str::from_utf8(bytes).is_ok_and(|text| !text.contains('\0'));
+    known.unwrap_or_else(|| if text() { "text/plain" } else { "application/octet-stream" })
+}
+
+// Terminals
+
+async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
+    match server.terminal_list(&session).await {
+        Ok(list) => {
+            let terminals = list.into_iter().map(|info| Terminal {
+                id: info.id,
+                name: info.user_title.unwrap_or(info.title),
+                runs: matches!(info.status, PtyStatus::Running),
+            });
+            vec![Heard::Update(Update::Terminals { session, terminals: terminals.collect() })]
+        }
+        Err(error) => vec![refused(ticket, terminal_refusal(&error))],
+    }
+}
+
+async fn changed_terminals(
+    server: &Server,
+    ticket: Option<Ticket>,
+    result: Result<(), WireError>,
+    session: Option<String>,
+) -> Vec<Heard> {
+    if let Err(error) = result {
+        return vec![refused(ticket, terminal_refusal(&error))];
+    }
+    let mut heard: Vec<Heard> = ticket.map(|ticket| Heard::Update(Update::Done(ticket))).into_iter().collect();
+    if let Some(session) = session {
+        heard.extend(terminals(server, None, session).await);
+    }
+    heard
+}
+
+fn terminal_refusal(error: &WireError) -> Refusal {
+    match error.kind {
+        // A server without them doesn't know the address.
+        WireKind::Status { status: 501, .. } => Refusal::NotSupported("This OpenCode server has no terminals.".into()),
+        _ => refusal(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn different_contents_have_different_versions() {
+        assert_eq!(version(b"a"), version(b"a"));
+        assert_ne!(version(b"a"), version(b"b"));
+        assert_ne!(version(b""), version(b"\0"));
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_name_or_its_content() {
+        assert_eq!(mime("docs/A.MD", b"x"), "text/markdown");
+        assert_eq!(
+            (mime("Makefile", b"all:"), mime("data.bin", b"\0\x01")),
+            ("text/plain", "application/octet-stream")
+        );
+    }
+}

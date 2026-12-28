@@ -13,8 +13,10 @@ pub use opencode_kit::model::{OptTimestamp, SessionInfo, SessionOutcome, parse_p
 pub use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::Ticket;
+use types::agents::Place;
 
 use crate::Opencode;
+use crate::calls::{Call, What};
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
 pub use crate::requests::GLOBAL;
@@ -29,7 +31,7 @@ pub struct Asked(Receiver<String>);
 pub fn opencode() -> (Opencode, Asked) {
     let mut opencode = Opencode::new(Server::new("http://127.0.0.1:9"));
     let (sender, asked) = channel();
-    let (written, drawn) = (sender.clone(), sender.clone());
+    let (written, drawn, called) = (sender.clone(), sender.clone(), sender.clone());
     // A test that doesn't care what is asked for has let go of the other end.
     let reads = async_queue("reads", move |request: Read| {
         sender.send(read_words(request)).ok();
@@ -48,7 +50,11 @@ pub fn opencode() -> (Opencode, Asked) {
         std::future::ready(ControlFlow::Continue(()))
     });
     let (inbox, display_inbox) = (channel().1, channel().1);
-    opencode.attach(Link { reads, writes, inbox, display, display_inbox, waker: std::sync::Arc::new(|| {}) });
+    let calls = Box::new(move |call: Call| {
+        called.send(call_words(&call.what)).ok();
+    });
+    let (calls_inbox, waker) = (channel().1, std::sync::Arc::new(|| {}));
+    opencode.attach(Link { reads, writes, inbox, display, display_inbox, calls, calls_inbox, waker });
     (opencode, Asked(asked))
 }
 
@@ -59,7 +65,6 @@ fn without_session(mut input: Value) -> Value {
 
 fn read_words(request: Read) -> String {
     match request {
-        Read::Session(id) => format!("page {id}"),
         Read::Pending { session, directory, .. } if session == GLOBAL => format!("requests in {}", directory.unwrap()),
         Read::Pending { session, .. } => format!("requests {session}"),
         Read::Active { .. } => "running".to_owned(),
@@ -74,13 +79,35 @@ fn read_words(request: Read) -> String {
 
 fn write_words(write: &Write) -> String {
     match write {
-        Write::StartAs { session, directory, .. } => format!("start {session} in {directory}"),
-        Write::Send { session, .. } => format!("send {session}"),
         Write::View { session, .. } => format!("view {session}"),
-        Write::Interrupt(session) => format!("stop {session}"),
         Write::Permission { session, .. } => format!("answer {session}"),
         Write::Cancel { .. } => END.to_owned(),
         _ => "other write".to_owned(),
+    }
+}
+
+fn call_words(what: &What) -> String {
+    match what {
+        What::Page { session, .. } => format!("page {session}"),
+        What::Older { session, cursor } => format!("older {session} {cursor}"),
+        What::Queue { session, .. } => format!("queue {session}"),
+        What::Context { session } => format!("context {session}"),
+        What::Details { session } => format!("details {session}"),
+        What::AllDetails { .. } => "details".to_owned(),
+        What::Failure { session } => format!("failure {session}"),
+        What::Resumed { session } => format!("resumed {session}"),
+        What::Start(new) => match &new.place {
+            Place::Folder(directory) => format!("start {} in {directory}", new.session),
+            Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
+        },
+        What::Send { session, .. } => format!("send {session}"),
+        What::Stop { session } => format!("stop {session}"),
+        What::GoOn(go_on) => {
+            let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
+            format!("go on {}{model}", go_on.session)
+        }
+        What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
+        _ => "other call".to_owned(),
     }
 }
 
@@ -139,6 +166,7 @@ impl Opencode {
     /// The questions about sessions and threads were asked so long ago that no answer will come.
     pub fn questions_grow_old(&mut self) {
         let long_ago = Instant::now().checked_sub(LOOKUP).expect("a computer that has run for 20 seconds");
+        self.halts_grow_old(long_ago);
         self.looked_up.values_mut().chain(self.threads_asked.values_mut()).for_each(|asked| *asked = long_ago);
     }
 

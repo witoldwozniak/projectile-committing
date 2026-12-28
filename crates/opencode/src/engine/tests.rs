@@ -159,6 +159,7 @@ fn a_new_connection_reads_everything_that_may_have_changed() {
     code.hear(Incoming::Reconnected);
     let all = [
         "conversations",
+        "details",
         "page ses_root",
         "page ses_thread",
         "projects",
@@ -456,8 +457,10 @@ fn the_window_ends_with_the_messages_of_the_server() {
                 }
             }
         }
-        let whole: Vec<Message> = code.talks[ROOT].talk.messages.iter().map(translate::message).collect();
-        assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().messages, whole);
+        let talk = window.hear(&mut code).talk(ROOT).unwrap();
+        let waits = |message: &Message| talk.waiting.iter().any(|waiting| waiting.message.id == message.id());
+        let whole = code.talks[ROOT].talk.messages.iter().map(translate::message).filter(|message| !waits(message));
+        assert_eq!(talk.messages, whole.collect::<Vec<_>>());
     }
 }
 
@@ -504,15 +507,199 @@ fn an_answer_goes_out_once_and_can_be_given_again_when_it_got_lost() {
     assert!(store.requests().is_empty() && !store.answering("per_ses_root"));
 }
 
+fn send(code: &mut Opencode, prompt: Prompt, when: When) -> Vec<Update> {
+    code.send(Command::Send { session: ROOT.into(), prompt, when });
+    code.poll()
+}
+
 #[test]
-fn what_can_not_be_done_is_refused_and_not_dropped() {
-    let mut code = new();
-    let ticket = code.send(Command::Archive { session: ROOT.into(), archived: true });
-    let news = code.poll();
-    let refused = news.iter().any(
-        |news| matches!(news, Update::Refused { ticket: about, why: Refusal::NotSupported(_) } if *about == ticket),
-    );
-    assert!(refused, "{news:?}");
+fn a_message_that_waits_can_not_bring_another_model_and_comes_back() {
+    let (mut code, asked) = asking();
+    exists(&mut code);
+    event(&mut code, "session.execution.started", json!({}));
+    asked.take(&code);
+    let model = Some(types::ModelChoice { provider: "p".into(), id: "m".into(), effort: None });
+    let prompt = || Prompt { id: "msg_a".into(), text: "later".into(), model: model.clone(), ..Prompt::default() };
+    let news = send(&mut code, prompt(), When::Queued);
+    let back =
+        |news: &Update| matches!(news, Update::NotSent { text, why: Refusal::NotSupported(_), .. } if text == "later");
+    assert!(news.iter().any(back), "{news:?}");
+    assert_eq!(asked.take(&code), [""; 0]);
+    send(&mut code, prompt(), When::Now);
+    assert_eq!(asked.take(&code), ["send ses_root"]);
+}
+
+// Older messages
+
+fn page(ids: std::ops::Range<u32>) -> Vec<theirs::Message> {
+    ids.map(|n| theirs::Message::User { id: format!("msg_{n:03}"), text: "x".to_owned().into() }).collect()
+}
+
+#[test]
+fn older_messages_come_before_the_others_and_stay() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    exists(&mut code);
+    let newest = |code: &mut Opencode, ids, cursor: &str| {
+        let (messages, cursor) = (page(ids), Some(cursor.to_owned()));
+        code.hear_call(Heard::Page { session: ROOT.into(), messages, cursor });
+    };
+    newest(&mut code, 100..180, "c1");
+    assert!(window.hear(&mut code).talk(ROOT).unwrap().older);
+    asked.take(&code);
+    let ticket = code.send(Command::Older { session: ROOT.into() });
+    assert_eq!(asked.take(&code), ["older ses_root c1"]);
+    // Something new comes in before the answer, and is told only with it.
+    step(&mut code, "msg_200");
+    let answer = Ok((page(60..100), None));
+    code.hear_call(Heard::Older { ticket, session: ROOT.into(), answer });
+    newest(&mut code, 110..190, "c2");
+    let talk = window.hear(&mut code).talk(ROOT).unwrap().clone();
+    let ids: Vec<&str> = talk.messages.iter().map(Message::id).collect();
+    assert_eq!((ids.len(), ids[0], ids[130 - 1], talk.older), (131, "msg_060", "msg_189", false));
+    code.send(Command::Older { session: ROOT.into() });
+    assert_eq!(asked.take(&code), [""; 0], "there are no more");
+    let ticket = code.send(Command::Older { session: "ses_closed".into() });
+    assert!(code.poll().iter().any(|news| matches!(news, Update::Refused { ticket: about, .. } if *about == ticket)));
+}
+
+// Sessions that stand still
+
+/// A session as the server describes it whose last run began at `busy` and ended at `idle`.
+fn ran(id: &str, busy: Time, idle: Option<Time>, more: Value) -> Value {
+    let mut info = json!({
+        "id": id, "title": id, "projectID": "global", "location": {"directory": "/work"},
+        "time": {"created": 1, "updated": busy, "busy": busy, "idle": idle},
+    });
+    info.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    info
+}
+
+/// The server is back and has `rows`. Nothing runs, also not after a while.
+fn comes_back(code: &mut Opencode, rows: Vec<Value>) {
+    code.hear(Incoming::Reconnected);
+    code.hear_call(Heard::AllDetails { asked: code.sessions.now(), sessions: Ok(rows) });
+    code.hear_running(&[]);
+}
+
+fn a_while_later(code: &mut Opencode, running: &[&str]) {
+    code.questions_grow_old();
+    code.ask_again();
+    code.hear_running(running);
+}
+
+fn halt(store: &Store, session: &str) -> Option<types::Halt> {
+    store.session(session).unwrap().halted.clone().map(|halted| halted.why)
+}
+
+#[test]
+fn only_a_run_that_nobody_goes_on_with_was_cut_off() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let at = now();
+    let rows = || {
+        let none = || json!({});
+        vec![
+            ran("ses_cut", at, Some(at - 5), none()),
+            ran("ses_resumed", at, None, none()),
+            ran("ses_done", at - 5, Some(at), none()),
+        ]
+    };
+    code.send(Command::GoOnAfterRestart(true));
+    comes_back(&mut code, rows());
+    assert_eq!(halt(window.hear(&mut code), "ses_cut"), None, "the server may be about to go on with it");
+    asked.take(&code);
+    a_while_later(&mut code, &["ses_resumed"]);
+    let store = window.hear(&mut code);
+    assert_eq!(halt(store, "ses_cut"), Some(types::Halt::Restart));
+    assert_eq!((halt(store, "ses_resumed"), halt(store, "ses_done")), (None, None));
+    let told = asked.take(&code);
+    assert!(told.contains(&"go on ses_cut".into()), "{told:?}");
+    assert_eq!(told.iter().filter(|asked| asked.starts_with("go on")).count(), 1);
+    event(&mut code, "session.execution.started", json!({"sessionID": "ses_cut"}));
+    assert_eq!(halt(window.hear(&mut code), "ses_cut"), None);
+}
+
+#[test]
+fn what_was_cut_off_waits_when_the_person_wants_that_or_when_it_is_old_or_fails_again_and_again() {
+    let at = now();
+    let note = |restarts: u32| json!({"metadata": {"projectile-committing": {"session": "ses_a", "made": at - 1, "restarts": restarts}}});
+    let day = 24 * 60 * 60 * 1000;
+    for (go_on, busy, more, goes) in [
+        (None, at, json!({}), false),
+        (Some(false), at, json!({}), false),
+        (Some(true), at, json!({}), true),
+        (Some(true), at - 2 * day, json!({}), false),
+        (Some(true), at, note(9), true),
+        (Some(true), at, note(10), false),
+    ] {
+        let (mut code, asked) = asking();
+        let mut window = Window::default();
+        go_on.into_iter().for_each(|go_on| {
+            code.send(Command::GoOnAfterRestart(go_on));
+        });
+        comes_back(&mut code, vec![ran("ses_a", busy, None, more.clone())]);
+        a_while_later(&mut code, &[]);
+        assert_eq!(asked.has(&code, "go on ses_a"), goes, "{go_on:?} {more}");
+        assert_eq!(halt(window.hear(&mut code), "ses_a"), Some(types::Halt::Restart));
+    }
+}
+
+#[test]
+fn a_server_that_goes_on_by_itself_is_stopped_when_the_person_does_not_want_that() {
+    for go_on in [true, false] {
+        let (mut code, asked) = asking();
+        exists(&mut code);
+        code.send(Command::GoOnAfterRestart(go_on));
+        event(&mut code, "session.synthetic", json!({"metadata": {"notice": "restart"}}));
+        event(&mut code, "session.execution.started", json!({}));
+        assert_eq!(asked.has(&code, "stop and keep ses_root"), !go_on);
+    }
+}
+
+#[test]
+fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let limit = json!({"error": {"type": "provider.quota", "message": "Usage limit reached", "status": 429}});
+    let at = now();
+    let model = json!({"model": {"providerID": "p", "id": "m"}});
+    comes_back(&mut code, vec![ran(ROOT, at - 9, Some(at - 5), model.clone())]);
+    event(&mut code, "session.execution.failed", json!({"error": {"type": "provider.auth", "message": "no"}}));
+    assert_eq!(halt(window.hear(&mut code), ROOT), None);
+    event(&mut code, "session.execution.failed", limit);
+    let Some(types::Halt::UsedUp(limit)) = halt(window.hear(&mut code), ROOT) else { panic!("it isn't said") };
+    assert_eq!(limit.provider, "p");
+    asked.take(&code);
+
+    let go_on = |code: &mut Opencode, id: &str, at| {
+        let model = Some(types::ModelChoice { provider: "q".into(), id: id.into(), effort: None });
+        code.send(Command::GoOn { session: ROOT.into(), model, at });
+    };
+    go_on(&mut code, "other", Some(at + 60_000));
+    assert_eq!(asked.take(&code), ["keep ses_root"]);
+    let later = |at: Time| {
+        let model = json!({"provider": "q", "id": "other"});
+        let later = json!({"at": at, "id": "msg_later", "model": model});
+        let mut info = ran(ROOT, 1, Some(2), json!({}));
+        info["metadata"][crate::halts::NOTE] = json!({"session": ROOT, "made": 5, "limit": limit, "later": later});
+        crate::halts::Details::of(&info)
+    };
+    let details = |code: &mut Opencode, at| {
+        code.hear_info(theirs::parse_session(&ran(ROOT, 1, Some(2), json!({}))));
+        code.hear_call(Heard::Details { session: ROOT.into(), details: later(at) });
+    };
+    details(&mut code, at + 60_000);
+    assert_eq!(window.hear(&mut code).session(ROOT).unwrap().halted.as_ref().unwrap().until, Some(at + 60_000));
+    assert!(!asked.has(&code, "go on ses_root with other"), "its time hasn't come");
+    // The clock would ring only then.
+    code.halts.forget_clock();
+    details(&mut code, at - 1);
+    window.hear(&mut code);
+    assert!(asked.has(&code, "go on ses_root with other"));
+    code.halts.forget_clock();
+    window.hear(&mut code);
+    assert!(!asked.has(&code, "go on ses_root with other"), "it was told already");
 }
 
 #[test]

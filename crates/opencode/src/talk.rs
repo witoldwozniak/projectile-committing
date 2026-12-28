@@ -5,8 +5,17 @@ use std::collections::{HashMap, HashSet};
 use opencode_kit::client::Incoming;
 use opencode_kit::model::{Message, Transcript, UNSEEN};
 use serde_json::Value;
+use types::UserMessage;
+use types::agents::{Waiting, When};
 
 use crate::runs::Runs;
+
+/// A message for a running agent that the server's list of those that wait may not have yet.
+struct Posted {
+    waiting: Waiting,
+    /// The number of the last list that was asked for when the server took it. A later one knows of it.
+    taken: Option<u64>,
+}
 
 pub struct Talk {
     pub id: String,
@@ -14,6 +23,18 @@ pub struct Talk {
     pub talk: Transcript,
     /// The messages arrived. Until then `talk` may be missing some.
     pub loaded: bool,
+    /// Where the messages before the oldest one here begin, when there are any.
+    pub older: Option<String>,
+    /// Its details have to be read with its messages the next time.
+    pub whole: bool,
+    /// Those that the server says wait for the agent.
+    waiting: Vec<Waiting>,
+    posted: Vec<Posted>,
+    /// Messages that a resting agent got. It reads them at once, so they never wait.
+    direct: HashSet<String>,
+    /// How many lists of those that wait were asked for, and the number of the last that arrived.
+    asked: u64,
+    answered: u64,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -32,6 +53,13 @@ impl Talk {
             id,
             directory,
             loaded: !exists,
+            older: None,
+            whole: true,
+            waiting: Vec::new(),
+            posted: Vec::new(),
+            direct: HashSet::new(),
+            asked: 0,
+            answered: 0,
             load_problem: None,
             expected: None,
             outbox: HashMap::new(),
@@ -74,10 +102,62 @@ impl Talk {
         self.gapped = if exists { self.talk.open_steps() } else { HashSet::new() };
     }
 
-    pub fn messages(&mut self, messages: Vec<Message>) {
+    /// The newest messages arrived. `older` is where those before them begin.
+    pub fn messages(&mut self, messages: Vec<Message>, older: Option<String>) {
+        let known = |message: &Message| self.talk.contains_id(message.id());
+        let sent = |message: &Message| self.outbox.contains_key(message.id());
+        let had_some = self.talk.messages.iter().any(|message| !sent(message));
+        if older.is_some() && had_some && !messages.iter().any(known) {
+            // So many are new that some between them and the known ones are missing. They can be asked for again.
+            let kept = self.talk.messages.iter().filter(|message| sent(message)).cloned().collect();
+            self.talk = Transcript::new(self.id.clone(), kept);
+        }
+        let first = messages.first().map(|message| message.id().to_owned());
         self.talk.merge_caught(messages, &mut self.gapped);
+        // Pages that were read before stay, and with them the place before the oldest of them.
+        if first.is_none() || self.talk.messages.first().map(Message::id) == first.as_deref() {
+            self.older = older;
+        }
         self.loaded = true;
         self.load_problem = None;
+    }
+
+    /// The messages before the oldest one here arrived. Returns those that are new.
+    pub fn earlier(&mut self, mut messages: Vec<Message>, older: Option<String>) -> Vec<Message> {
+        messages.retain(|message| !self.talk.contains_id(message.id()));
+        self.talk.prepend_hot_messages(messages.clone());
+        self.older = older;
+        messages
+    }
+
+    /// The number to ask the server for its list of the messages that wait with.
+    pub fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    /// The server's list of the messages that wait arrived, asked for with the number `asked`.
+    pub fn waits(&mut self, waiting: Vec<Waiting>, asked: u64) {
+        if asked < self.answered {
+            return;
+        }
+        self.answered = asked;
+        let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
+        self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
+        self.waiting = waiting;
+    }
+
+    /// The messages that the agent hasn't read yet, the next one first.
+    pub fn queue(&self, runs: &Runs) -> Vec<Waiting> {
+        let busy = self.busy(runs);
+        let known = self.waiting.iter().filter(|waiting| !busy || !self.direct.contains(&waiting.message.id));
+        let known: Vec<&Waiting> = known.collect();
+        let new = self.posted.iter().map(|posted| &posted.waiting);
+        let new: Vec<&Waiting> =
+            new.filter(|new| !known.iter().any(|known| known.message.id == new.message.id)).collect();
+        let all = known.into_iter().chain(new);
+        let (now, queued) = all.cloned().partition::<Vec<_>, _>(|waiting| waiting.when == When::Now);
+        now.into_iter().chain(queued).collect()
     }
 
     /// Takes in a part of a reply that's being written. Returns whether the messages have to be read again.
@@ -137,17 +217,44 @@ impl Talk {
     }
 
     /// The person's message `id` goes to the server. Returns whether it waits behind other messages.
-    pub fn post(&mut self, id: String, text: String, runs: &mut Runs) -> bool {
+    pub fn post(&mut self, message: UserMessage, when: When, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
+        let (id, text) = (message.id.clone(), message.text.clone());
         self.outbox.insert(id.clone(), text.clone());
-        self.expected = Some(runs.mark());
-        self.talk.merge(vec![Message::User { id, text: text.into() }]);
+        if self.busy(runs) {
+            self.posted.push(Posted { waiting: Waiting { message, when }, taken: None });
+        } else {
+            self.direct.insert(id.clone());
+        }
+        if when == When::Now || self.direct.contains(&id) {
+            self.talk.merge(vec![Message::User { id, text: text.into() }]);
+        }
+        self.expect(runs);
         waits
+    }
+
+    /// A shortcut goes to the server. What it says to the agent is only known when the agent reads it.
+    pub fn post_shortcut(&mut self, id: String, text: String, runs: &mut Runs) -> bool {
+        let waits = !self.outbox.is_empty();
+        self.outbox.insert(id, text);
+        self.expect(runs);
+        waits
+    }
+
+    fn expect(&mut self, runs: &mut Runs) {
+        self.expected = Some(runs.mark());
+    }
+
+    /// A run ended. What waits now waits for the person.
+    pub fn rests(&mut self) {
+        self.direct.clear();
     }
 
     /// The server took message `id`.
     pub fn sent(&mut self, id: &str, runs: &mut Runs) -> bool {
         let sent = self.outbox.remove(id).is_some();
+        let asked = self.asked;
+        self.posted.iter_mut().filter(|p| p.waiting.message.id == id).for_each(|p| p.taken = Some(asked));
         if sent && self.awaits(runs) {
             // A list of what runs that was asked for before this can't know of it.
             self.expected = Some(runs.mark());
@@ -161,6 +268,8 @@ impl Talk {
         if self.outbox.is_empty() {
             self.expected = None;
         }
+        self.posted.retain(|posted| posted.waiting.message.id != id);
+        self.direct.remove(id);
         self.talk.messages.retain(|m| m.id() != id);
         Some(text)
     }
@@ -175,7 +284,7 @@ mod tests {
     }
 
     fn say((talk, runs): &mut (Talk, Runs), id: &str) -> String {
-        talk.post(id.into(), id.into(), runs);
+        talk.post(UserMessage { id: id.into(), text: id.into(), ..UserMessage::default() }, When::Now, runs);
         id.into()
     }
 
@@ -216,5 +325,51 @@ mod tests {
         runs.changed("ses_root", false);
         talk.sent(&id, &mut runs);
         assert!(!talk.busy(&runs));
+    }
+
+    fn waiting(id: &str, when: When) -> Waiting {
+        Waiting { message: UserMessage { id: id.into(), ..UserMessage::default() }, when }
+    }
+
+    fn queue(talk: &Talk, runs: &Runs) -> Vec<String> {
+        talk.queue(runs).into_iter().map(|waiting| waiting.message.id).collect()
+    }
+
+    #[test]
+    fn a_message_waits_until_a_list_that_can_know_of_it_does_not_name_it() {
+        let mut both = talk();
+        say(&mut both, "first");
+        let (mut talk, mut runs) = both;
+        assert_eq!(queue(&talk, &runs), [""; 0], "a resting agent reads it at once");
+        let early = talk.ask();
+        let message = |id: &str| UserMessage { id: id.into(), ..UserMessage::default() };
+        talk.post(message("queued"), When::Queued, &mut runs);
+        talk.post(message("steered"), When::Now, &mut runs);
+        assert_eq!(queue(&talk, &runs), ["steered", "queued"], "one for the running turn is read first");
+        talk.sent("queued", &mut runs);
+        talk.waits(Vec::new(), early);
+        assert_eq!(queue(&talk, &runs), ["steered", "queued"], "that list was asked for before they were sent");
+        let later = talk.ask();
+        talk.waits(vec![waiting("steered", When::Now)], later);
+        assert_eq!(queue(&talk, &runs), ["steered"], "the agent has read the other one");
+        talk.waits(vec![waiting("queued", When::Queued)], early);
+        assert_eq!(queue(&talk, &runs), ["steered"], "an old list changes nothing");
+    }
+
+    fn page(ids: std::ops::Range<u32>) -> Vec<Message> {
+        ids.map(|n| Message::User { id: format!("msg_{n:03}"), text: "x".to_owned().into() }).collect()
+    }
+
+    #[test]
+    fn pages_that_were_read_stay_and_a_gap_drops_them() {
+        let mut talk = talk().0;
+        let ids = |talk: &Talk| (talk.talk.messages.first().unwrap().id().to_owned(), talk.talk.messages.len());
+        talk.messages(page(80..160), Some("before 80".into()));
+        assert_eq!(talk.earlier(page(40..81), Some("before 40".into())).len(), 40, "one was here already");
+        assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_040".into(), 120), Some("before 40")));
+        talk.messages(page(100..180), Some("before 100".into()));
+        assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_040".into(), 140), Some("before 40")));
+        talk.messages(page(300..380), Some("before 300".into()));
+        assert_eq!((ids(&talk), talk.older.as_deref()), (("msg_300".into(), 80), Some("before 300")));
     }
 }
