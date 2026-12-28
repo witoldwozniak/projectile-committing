@@ -523,7 +523,7 @@ fn a_question_about_files_is_not_said_twice() {
     let mut app = app();
     exists(&mut app);
     let session = app.open.clone();
-    let said = types::UserMessage { id: "msg_1".into(), created: Some(1), text: "Go.".into(), files: Vec::new() };
+    let said = types::UserMessage { id: "msg_1".into(), created: Some(1), text: "Go.".into(), ..Default::default() };
     let messages = vec![types::Message::User(said)];
     app.store.apply(Update::Messages { session: session.clone(), messages, older: false });
     let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
