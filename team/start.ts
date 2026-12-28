@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
@@ -14,9 +14,9 @@ import { REPOSITORY } from "./repository.ts"
 const TOKEN = "pass://Agents/command-center-github/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
-/** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
- * have the program's old one. */
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups"]
+/** They hold `review_pull` and `merge_pull`, the canvas, the projects' setups, and what agents do with messages and the tracker.
+ * OpenCode keeps what the first two store under these names, so they have the program's old one. */
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.messages"]
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
 const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]
@@ -27,6 +27,9 @@ bun start connect   connects a model provider, such as OpenCode Console or Claud
 
 const project = join(home, "project")
 const log = join(home, "server.log")
+const deliveryLog = join(home, "delivery.log")
+/** The window says more. */
+const NO_TRACKER = `The work tracker isn't running yet. The team works without it, but keeps no reactions, tasks or reminders. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
 const control = join(home, "control.sock")
 const url = `http://127.0.0.1:${PORT}`
 const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -40,6 +43,10 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
+/** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
+const END_MS = 8000
+/** How long the server waits for the tracker. The tests don't wait as long. */
+const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
 /** How much of a program's error output a message holds. */
 const ERRORS = 2000
 
@@ -66,13 +73,13 @@ async function connect() {
 		await ready(server, password)
 		await run([opencode, "auth", "login", "--server", url], { cwd: project, env: { ...env, OPENCODE_PASSWORD: password } })
 	} finally {
-		server.kill()
-		await server.exited
+		await end(server)
 	}
 }
 
-/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing. */
-async function start(signal?: AbortSignal) {
+/** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
+ * right before the server starts. */
+async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
 	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
@@ -87,13 +94,16 @@ async function start(signal?: AbortSignal) {
 		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
 		renameSync(partial, project)
 	}
-	// Only the server gets it, and none of the other programs that are started with `env`.
-	return { server: await serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }, signal), env, password }
+	await free(signal)
+	await before?.(password)
+	// Only the server gets it, and none of the other programs.
+	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
 async function team(first: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
+	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
 	const claimed = await claim(control, first, (request) => running.take(request))
@@ -118,8 +128,10 @@ class Team {
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
+	#delivery: Bun.Subprocess | undefined
 	/** Set when the server is ready. */
 	#password: string | undefined
+	#ending = false
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
 
@@ -149,19 +161,51 @@ class Team {
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
-			this.#server?.kill()
-			await this.#server?.exited
+			// Its end is the tracker's end too, so it comes after the last window's.
+			this.#ending = true
+			await Promise.all([end(this.#server), end(this.#delivery)])
 		}
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password } = await start(signal)
+		const { server, password } = await start(signal, async (password) => {
+			void this.#deliver(password).catch(this.#end.reject)
+			if (!(await tracked(signal))) console.error(NO_TRACKER)
+		})
 		this.#server = server
 		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
 		await ready(server, password, signal)
 		this.#password = password
 		for (const request of this.#early.splice(0)) this.take(request)
 		if (!desktop) this.#typed().catch(this.#end.reject)
+	}
+
+	/** Runs the program beside the window (crates/delivery), and starts it again when it ends by itself. It starts the
+	 * tracker, tells agents what is done with their messages, and tells the user what waits for them. */
+	async #deliver(password: string) {
+		const output = openSync(deliveryLog, "w", 0o600)
+		let wait = 1000
+		while (!this.#ending) {
+			const started = Date.now()
+			this.#delivery = Bun.spawn(["projectile-committing-delivery"], {
+				env: {
+					...process.env,
+					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
+					OPENCODE_SERVER_URL: url,
+					OPENCODE_SERVER_PASSWORD: password,
+					PROJECTILE_COMMITTING_CONTROL: control,
+					// It ends when this process does, however that ends.
+					PROJECTILE_COMMITTING_TEAM: String(process.pid),
+				},
+				stdio: ["ignore", output, output],
+			})
+			await this.#delivery.exited
+			// One that ends at once each time would fill the log. After a good while it was a single crash.
+			if (Date.now() - started >= 60_000) wait = 1000
+			if (!this.#ending) await Bun.sleep(wait)
+			wait = Math.min(wait * 2, 30_000)
+		}
 	}
 
 	/** Enter in the terminal opens the window again, and Ctrl+D there stops the team once the window is closed. */
@@ -291,15 +335,51 @@ async function environment(token: string, password: string): Promise<Env> {
 	}
 }
 
-async function serve(env: Env, signal?: AbortSignal) {
+/** Makes sure that no other server is at the address. */
+async function free(signal?: AbortSignal) {
 	const taken = await fetch(url, { signal }).then(
 		() => true,
 		() => false,
 	)
 	if (taken) throw new Problem(`Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`)
 	signal?.throwIfAborted()
+}
+
+/** Waits a moment for the tracker, so that agents have its tools from their first message on. Whether it came. Without it the
+ * team works too: the window says what doesn't, and the agents get the tools when it comes. */
+async function tracked(signal: AbortSignal) {
+	if (!Bun.which("projectile-committing-tracker")) return false
+	const end = Date.now() + TRACKER_MS
+	while (Date.now() < end) {
+		signal.throwIfAborted()
+		try {
+			const access = JSON.parse(readFileSync(join(home, "tracker.json"), "utf8")) as { url: string }
+			const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal])
+			const health = (await (await fetch(`${access.url}/v1/health`, { signal: patience })).json()) as { program?: string }
+			if (health.program === "projectile-committing-tracker") return true
+		} catch {
+			// It isn't there yet. Whatever else is wrong is in the log.
+		}
+		await Bun.sleep(50)
+	}
+	return false
+}
+
+/** Asks a program to end, and makes it end when it doesn't, such as a server on a full disk. */
+async function end(program: Bun.Subprocess | undefined) {
+	if (!program) return
+	program.kill()
+	const late = setTimeout(() => program.kill("SIGKILL"), END_MS)
+	await program.exited
+	clearTimeout(late)
+}
+
+function serve(env: Env) {
 	const output = openSync(log, "w", 0o600)
-	return Bun.spawn([opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
+	// When this process is killed, the system ends the server too. Nobody else knows its password, and it would be in the
+	// way of the next team. `setpriv` comes with util-linux, so with every Linux that has a desktop.
+	need("setpriv", "Install it with `sudo dnf install util-linux`.")
+	return Bun.spawn(["setpriv", "--pdeathsig", "TERM", opencode, "serve", "--print-logs", "--hostname", "127.0.0.1", "--port", String(PORT)], {
 		cwd: project,
 		env,
 		stdin: "ignore",
@@ -418,6 +498,7 @@ try {
 	process.exit(0)
 } catch (problem) {
 	if (problem instanceof Problem) await tell(problem.message)
+	else if ((problem as NodeJS.ErrnoException).code === "ENOSPC") await tell(`The disk is full, so the team can't start or go on. Its data is in ${home}. Make room there, then open the app again.`)
 	else if (desktop) await tell(`Something went wrong that this app didn't expect.\n\n${(problem as Error).stack ?? problem}`)
 	else throw problem
 	process.exit(1)
