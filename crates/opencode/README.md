@@ -171,6 +171,13 @@ What to know about the rest:
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
   window has to be open at that time. Several send the same message id, so it arrives once.
 
+### A text without a session
+
+`Compose` uses `POST /api/experimental/generate/text`. OpenCode offers the model no tools there, drops a call of one that it
+makes anyway, and stores no session, so its cost isn't among what was used. A server without that address answers with
+`Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for three
+seconds.
+
 ### Usage
 
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have

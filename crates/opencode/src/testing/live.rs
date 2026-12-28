@@ -258,6 +258,7 @@ impl Live {
             Update::Done(about) => *about == ticket,
             Update::Refused { ticket: about, .. }
             | Update::Forked { ticket: about, .. }
+            | Update::Composed { ticket: about, .. }
             | Update::Usage { ticket: about, .. }
             | Update::Found { ticket: about, .. }
             | Update::Listed { ticket: about, .. }
