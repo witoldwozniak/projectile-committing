@@ -91,8 +91,9 @@ After a crash somebody else can sit at that address. So every connection of this
 tracker can answer, and the call with the token follows on the same one (`tracker::http`, which the window uses too). A `tracker.json` from before that gets the secret it
 needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
 
-`team/start.ts` starts this program before the server, and the server when the tracker answers. The plugin then tells
-OpenCode where the tracker is, so agents have its tools `tracker_list`, `tracker_save` and `tracker_remove`. The token isn't in
+`team/start.ts` starts this program before the server, and waits up to five seconds for the tracker. Without it the team
+starts too, and the window says what doesn't work until it comes. The plugin looks for it every two seconds and tells
+OpenCode where it is, so agents have its tools `tracker_list`, `tracker_save` and `tracker_remove`. The token isn't in
 the server's variables, because every command of an agent would inherit those.
 
 ## What an agent reads

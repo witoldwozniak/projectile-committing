@@ -182,7 +182,9 @@ class Team {
 	 * tracker, tells agents what is done with their messages, and tells the user what waits for them. */
 	async #deliver(password: string) {
 		const output = openSync(deliveryLog, "w", 0o600)
+		let wait = 1000
 		while (!this.#ending) {
+			const started = Date.now()
 			this.#delivery = Bun.spawn(["projectile-committing-delivery"], {
 				env: {
 					...process.env,
@@ -195,7 +197,10 @@ class Team {
 				stdio: ["ignore", output, output],
 			})
 			await this.#delivery.exited
-			if (!this.#ending) await Bun.sleep(1000)
+			// One that ends at once each time would fill the log. After a good while it was a single crash.
+			if (Date.now() - started >= 60_000) wait = 1000
+			if (!this.#ending) await Bun.sleep(wait)
+			wait = Math.min(wait * 2, 30_000)
 		}
 	}
 

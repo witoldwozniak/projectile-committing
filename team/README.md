@@ -110,6 +110,7 @@ change the tests' workflow file.
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have |
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
+| `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
 | `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
