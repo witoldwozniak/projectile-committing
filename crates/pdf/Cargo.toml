@@ -1,0 +1,36 @@
+[package]
+name = "pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+host.workspace = true
+look.workspace = true
+rune.workspace = true
+
+# In a browser there are no PDFs: src/browser.rs says why.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Darkline reads and draws them. The libraries in its `vendor/` are named in the workspace's Cargo.toml.
+reader-core = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6", default-features = false, features = ["threads", "system-fonts"] }
+# Says what of a page can't be unpacked. It is one of those libraries.
+hayro-syntax = "0.9"
+# With the bar of the search.
+rune-kit = { workspace = true, features = ["extra-widgets"] }
+rune-theme-opencode.workspace = true
+# The messages between the window and the process with the engine.
+serde.workspace = true
+serde_json.workspace = true
+
+# What that process may do.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+seccompiler = "0.5"
+
+[dev-dependencies]
+# Packs the files that are made to do harm.
+flate2 = "1"

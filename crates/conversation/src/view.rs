@@ -12,10 +12,11 @@ use types::tracker::{Author, MessageRef};
 use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
 
 use crate::actions::{self, On};
+use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
-use crate::state::{Kind, Older, Room, Writing};
+use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
-use crate::{ConversationHost, dense, icons, links, offset, state};
+use crate::{ConversationHost, dense, icons, offset, state};
 
 /// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
 const NEAR_TOP: f32 = 1500.0;
@@ -110,9 +111,10 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .w_full()
         .fill(look.chat)
         .child(scrolls)
-        .children(hidden::<H>(s, session, &d.page))
+        .children(room.asks.as_ref().map(|asks| overwrites::<H>(s, asks)))
+        .children(hidden::<H>(s, session, &d.page).filter(|_| room.asks.is_none()))
         .children(room.behind.then(|| to_the_end::<H>(s, session)))
-        .children(room.leads_to.as_ref().map(|address| leads_to::<H>(s, session, address)))
+        .children(room.leads_to.as_ref().map(|to| leads_to::<H>(s, session, to)))
         .children(actions::menu(s, session, &kit))
 }
 
@@ -170,6 +172,108 @@ fn hidden<H: ConversationHost>(s: &H, session: &str, page: &Page) -> Option<El> 
     Some(bar.child(words.grow(1.0)).child(button))
 }
 
+/// How high the list of files can be before it scrolls, and how many of a kind are named.
+const FILES: f32 = 200.0;
+const NAMED: usize = 100;
+
+/// Asks what to do when a step back or forth would overwrite files. It has the words and the order of the text box's list
+/// for `/rewind`, and stands in the chat until it is answered. It doesn't take the keyboard by itself.
+fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
+    let look = s.look();
+    let session = asks.step.session.as_str();
+    let head = |words: &str| {
+        let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted).wrap().shrink().min_w(0.0);
+        row().w_full().px(space::S).pt(space::S).pb(space::XS).child(words)
+    };
+    let list = |title: &str, files: &[String]| {
+        let line = |words: String, color| {
+            let words = rune::text(words).font(text::BODY).color(color).selectable(true).wrap_anywhere();
+            row().w_full().px(space::S).child(words.shrink().min_w(0.0))
+        };
+        let more = files.len().saturating_sub(NAMED);
+        let more = (more > 0).then(|| line(format!("and {more} more"), look.muted));
+        let named = files.iter().take(NAMED).map(|file| line(file.clone(), look.text));
+        col().w_full().shrink_by(0.0).gap(space::XS).child(head(title)).children(named).children(more)
+    };
+    let yours = (!asks.files.is_empty()).then(|| list("You changed these since", &asks.files));
+    let unclear = (!asks.unclear.is_empty()).then(|| list("You or the agent changed these since", &asks.unclear));
+    let choice = |name: &str, title: &str, says: &str, color| {
+        let label = [title, says].join(" ").trim().to_owned();
+        let says = (!says.is_empty()).then(|| rune::text(says.to_owned()).font(text::SMALL).color(color));
+        row()
+            .key(format!("{name}-{session}"))
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_on_return()
+            .w_full()
+            .min_h(look.row)
+            .px(space::S)
+            .gap(space::S)
+            .items_center()
+            .radius(corner::ROW)
+            .hover(look.hover)
+            .focus_ring(2.0, 0.0, look.accent)
+            .child(rune::text(title.to_owned()).font(text::BODY).color(look.text).nowrap())
+            .children(says.map(|says| says.truncate().shrink().min_w(0.0)))
+    };
+    let stays = session.to_owned();
+    let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).asks = None;
+    let stays = session.to_owned();
+    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press({
+        let close = close.clone();
+        move |s: &mut H, tx: &mut Tx| {
+            if state::can_answer(s, &stays) {
+                close(s, tx);
+            }
+        }
+    });
+    let step = |step: Step| {
+        move |s: &mut H, _: &mut Tx| {
+            if state::can_answer(s, &step.session) {
+                actions::go(s, step.clone());
+            }
+        }
+    };
+    let keeps = if let Way::Back { to, words, .. } = &asks.step.way {
+        let way = Way::Back { to: to.clone(), files: false, words: words.clone() };
+        let row = choice("keep-files", "Only the messages", "The files stay as they are now", look.muted);
+        Some(row.on_press(step(Step { way, ..asks.step.clone() })))
+    } else {
+        None
+    };
+    let anyway = choice("overwrite", "Overwrite the files", "What is in them now is lost", look.waits)
+        .on_press(step(Step { overwrite: true, ..asks.step.clone() }));
+    let files = col()
+        .key(format!("files-{session}"))
+        .w_full()
+        .max_h(FILES)
+        .pb(space::S)
+        .scroll(ScrollSpec::default())
+        .children(yours)
+        .children(unclear);
+    let title = "Files would be overwritten";
+    let choices = col().w_full().focus_group().child(leave).children(keeps).child(anyway);
+    let panel = col()
+        .key(format!("overwrites-{session}"))
+        .role("alertdialog")
+        .label(title)
+        .padding(space::XS)
+        .radius(corner::MENU)
+        .fill(look.raised)
+        .border(size::LINE, look.selected)
+        .transition(motion::arrive())
+        // Only when the keyboard is in it. The person may be writing in the text box, and Escape is for that then.
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            let leaves = ev.key == rune::Key::Escape && ev.mods == rune::Mods::NONE;
+            if leaves {
+                close(s, tx);
+            }
+            leaves
+        });
+    el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
+}
+
 fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
     let list = list_key(session);
     let button = look::button(s.look(), &format!("to-the-end-{session}"), "Jump to the newest");
@@ -183,19 +287,15 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
 const ADDRESS: f32 = 96.0;
 
 /// Where a link leads, before it opens: for a finger, which can't rest on it, and for one that names another address.
-fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
+fn leads_to<H: ConversationHost>(s: &H, session: &str, to: &Leads) -> El {
     let look = s.look();
-    let (stays, opens, stay) = (session.to_owned(), session.to_owned(), address.to_owned());
+    let (stays, opens, stay) = (session.to_owned(), session.to_owned(), to.address.clone());
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).leads_to = None;
     let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
     // The host decides whose page it is, so it stands alone and can't be pushed out of sight.
-    let host = links::host(address)
-        .map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
-    let seems = links::seems(address).map(|seems| {
-        let words = format!("Careful: it looks like {}, but other letters are in it.", links::end(&seems));
-        line(words).font(text::BODY).color(look.waits)
-    });
-    let whole = line(address.to_owned()).font(text::SMALL).color(look.muted);
+    let host = to.host.clone().map(|host| line(host).key(format!("host-{session}")).font(text::NAME).color(look.text));
+    let careful = to.careful.clone().map(|words| line(words).font(text::BODY).color(look.waits));
+    let whole = line(to.address.clone()).font(text::SMALL).color(look.muted);
     let open =
         look::button(look, &format!("open-link-{session}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
             s.conversation_mut().room_mut(&opens).leads_to = None;
@@ -217,7 +317,7 @@ fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
         .on_escape(close)
         .child(line("This link leads to".to_owned()).font(text::BODY).color(look.text))
         .children(host)
-        .children(seems)
+        .children(careful)
         .child(
             col()
                 .key(format!("address-{session}"))
@@ -518,8 +618,9 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
-            if tx.touch_tap() || links::seems(link).is_some() || careful.iter().any(|leads| leads == link) {
-                s.conversation_mut().room_mut(&session).leads_to = Some(link.to_owned());
+            let to = Leads::new(link);
+            if tx.touch_tap() || to.careful.is_some() || careful.iter().any(|leads| leads == link) {
+                s.conversation_mut().room_mut(&session).leads_to = Some(to);
                 return;
             }
             let other = tx.mods().cmd;
@@ -667,12 +768,14 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
         }
     };
     let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
+    let project = actions::project_of(s.store(), &d.session, id);
+    let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
     let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
     let buttons = row()
         .w_full()
         .flex_wrap()
         .gap(space::XS)
-        .child(button("rule-here", "For this project", |s, session, id| actions::accept_rule(s, session, id, false)))
+        .child(button("rule-here", &here, |s, session, id| actions::accept_rule(s, session, id, false)))
         .child(button("rule-all", "For all projects", |s, session, id| actions::accept_rule(s, session, id, true)))
         .children(edit.is_none().then(|| button("rule-edit", "Change the wording", actions::begin_wording)))
         .child(button("rule-away", "No", actions::wave_away));

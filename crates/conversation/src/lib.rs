@@ -27,7 +27,7 @@ mod view;
 mod when;
 
 pub use scenes::scenes;
-pub use state::{State, hear, hear_tracker, poll, seek};
+pub use state::{State, hear, hear_tracker, poll, seek, shows_itself};
 pub use view::view;
 
 /// The window, as this part sees it.

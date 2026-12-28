@@ -153,15 +153,14 @@ impl Files {
     fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
         let words =
             self.known.iter().filter_map(|(id, known)| Some((id, &known.content.as_ref()?.text.as_ref()?.shared)));
-        words.filter(|(_, shared)| shared.unsaved())
+        words.filter(|(_, shared)| shared.keeps())
     }
 
     /// The same for the next window.
     pub fn to_keep(&self) -> Vec<Left> {
-        let left = self.unsaved().map(|((directory, path), shared)| Left {
-            directory: directory.clone(),
-            path: path.clone(),
-            unsaved: shared.to_keep().expect("it is unsaved"),
+        let left = self.unsaved().flat_map(|((directory, path), shared)| {
+            let left = |unsaved| Left { directory: directory.clone(), path: path.clone(), unsaved };
+            shared.to_keep().into_iter().map(left)
         });
         left.collect()
     }
@@ -170,7 +169,10 @@ impl Files {
     pub fn restore(&mut self, left: Vec<Left>, now: Time) {
         for Left { directory, path, unsaved } in left {
             let known = self.known.entry((directory, path.clone())).or_default();
-            if known.content.is_some() {
+            self.left = true;
+            // Two windows may have left something of the same file.
+            if let Some(words) = known.words_mut().filter(|words| words.shared.keeps()) {
+                words.shared.left_too(unsaved);
                 continue;
             }
             let (kind, shared) = (kind::of(&path, Some(&unsaved.text)), Shared::left(unsaved, now));
@@ -178,7 +180,6 @@ impl Files {
             words.show(kind);
             let (raw, from) = (Arc::default(), String::new());
             known.content = Some(Content { kind, text: Some(words), raw, picture: None, version: 0, from });
-            self.left = true;
         }
     }
 
@@ -192,14 +193,24 @@ impl Files {
         self.known.values_mut().filter_map(File::words_mut).for_each(|words| words.shared.hurry());
     }
 
-    /// Whether something is on its way to a file, or will be.
-    pub fn saving(&self) -> bool {
-        self.unsaved().any(|(_, shared)| shared.stuck().is_none())
+    /// The files that something is on its way to, or will be.
+    pub fn saving(&self) -> Vec<String> {
+        self.unsaved().filter(|(_, shared)| shared.stuck().is_none()).map(|((_, path), _)| path.clone()).collect()
     }
 
     /// Why what the user typed in `id` isn't saved, when nothing goes on without them.
     pub fn stuck(&self, id: &Id) -> Option<&str> {
         self.known.get(id)?.content.as_ref()?.text.as_ref()?.shared.stuck()
+    }
+
+    /// Takes in what another window left of `id`, one after the other.
+    fn another(&mut self, id: &Id, now: Time) {
+        let Some(content) = self.known.get_mut(id).and_then(|known| known.content.as_mut()) else { return };
+        if let Some(words) = content.text.as_mut().filter(|words| words.shared.keeps())
+            && words.shared.another(now)
+        {
+            words.show(content.kind);
+        }
     }
 
     pub fn changed(&mut self, id: &Id) {
@@ -356,6 +367,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     for id in ids {
         let seen = shown(s, &id);
         s.display_mut().files.words_mut(&id).into_iter().for_each(|words| words.shared.seen(seen));
+        s.display_mut().files.another(&id, now);
         while let Some(next) = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.next(now)) {
             let (directory, path) = id.clone();
             match next {
@@ -516,11 +528,12 @@ fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
 fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     let clash = words.shared.clash()?;
     let places = clash.places();
-    let words = if places == 1 {
-        "An agent changed the same lines as you, to this:".to_owned()
+    let (who, theirs_is) = if words.shared.from_another() {
+        ("You left this in another window. The file has the same lines changed", "Take the file's")
     } else {
-        format!("An agent changed the same lines as you in {places} places, to this:")
+        ("An agent changed the same lines as you", "Take the agent's")
     };
+    let words = if places == 1 { format!("{who}, to this:") } else { format!("{who} in {places} places, to this:") };
     let choice = |key: &str, words: &str, keep: Keep| {
         let id = id.clone();
         look::button(look, key, words).h(look.icon).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
@@ -550,7 +563,7 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     let bar = bar
         .child(choice("keep-both", "Keep both", Keep::Both))
         .child(choice("keep-mine", "Keep mine", Keep::Mine))
-        .child(choice("keep-theirs", "Take the agent's", Keep::Theirs));
+        .child(choice("keep-theirs", theirs_is, Keep::Theirs));
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
 }
 
