@@ -302,7 +302,7 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	expect((await world.info(worker)).location.directory).not.toBe(folder)
 	await world.save("task_users1", { ...task.fields, state: "failed" }, task.revision)
 	await until("the Worker to stop", async () => !(await world.active()).includes(worker))
-	expect(await world.use(worker, "task_end", { state: "done", summary: "Swept.", check: "Yes." })).toContain("The user has ended this task already")
+	expect(await world.use(worker, "task_end", { state: "done", summary: "Swept.", check: "Yes." })).toContain("This task was ended in the tracker already")
 	expect(await state("task_users1")).toBe("failed")
 	expect((await events("task_users1", 2)).at(-1)).toMatchObject({ what: "failed", text: expect.stringContaining("was stopped by the user") })
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes("task_users1") && text.includes("was stopped by the user")))
@@ -310,7 +310,7 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	const stopped = await world.task("task_users1")
 	const moved = await mcp("save", { kind: "task", id: "task_users1", revision: stopped.revision, fields: { ...stopped.fields, position: 7 } }, coordinator)
 	expect(await world.use(coordinator, "task_go_on", { task: "task_users1", text: "Go on" })).toContain("Only the user can take it up again")
-	expect(await world.use(worker, "task_end", { state: "done", summary: "Swept.", check: "Yes." })).toContain("The user has ended this task already")
+	expect(await world.use(worker, "task_end", { state: "done", summary: "Swept.", check: "Yes." })).toContain("This task was ended in the tracker already")
 	expect(await state("task_users1")).toBe("failed")
 	// Until the user starts it again: the same Worker goes on, because the task says the same.
 	world.answer("The user has you go on", done("Swept."))
@@ -327,6 +327,24 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	await world.save("task_users2", { ...made, state: "working" }, agents.revision)
 	await until("it to be shown", async () => (await state("task_users2")) === "needs_user")
 	expect((await events("task_users2", 1)).at(-1)).toMatchObject({ what: "asked", why: expect.stringContaining("The permission mode is now “full_access”, and was none of its own. The rest is as you left it.") })
+}, LIMIT)
+
+test("an agent that ends a task in the tracker isn't taken for the user", async () => {
+	const { folder } = await world.project("ended")
+	const coordinator = await world.session(folder)
+	world.work("Dust the shelves", { tools: [{ name: "shell", input: { command: "sleep 30", description: "Dust" } }] })
+	const id = await started(coordinator, { goal: "Dust the shelves" })
+	const worker = await sessionOf(id)
+	await until("the Worker", async () => (await world.active()).includes(worker))
+	const other = await world.session(folder, "builder")
+	const { revision, fields } = await world.task(id)
+	await mcp("save", { kind: "task", id, revision, fields: { ...fields, state: "failed" } }, other)
+	await until("the Worker to stop", async () => !(await world.active()).includes(worker))
+	const { what, text, why } = (await events(id, 2)).at(-1)
+	expect([what, text]).toEqual(["failed", "Dust the shelves: was stopped, and not by the user"])
+	expect(why).toContain(`from the agent ${other}`)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("not by the user")))
+	expect((await heard(coordinator)).some((text) => text.includes(id) && text.includes("by the user") && !text.includes("not by the user"))).toBe(false)
 }, LIMIT)
 
 test("what an agent wrote into a task gives no rights and no role when the user starts it", async () => {

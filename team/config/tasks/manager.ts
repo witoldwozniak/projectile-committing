@@ -627,7 +627,7 @@ export class Manager {
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
 		const parent = await this.#parentOf(record)
 		for (const pull of pulls) await this.#storage.set(`opened:${session}:${pull}`, true)
-		const ended = "The user has ended this task already, and that stays. Stop working on it."
+		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
 		const answer = await this.#change(record.id, async (now) => {
 			if (await this.#ended(now)) return { steps: [], answer: ended }
 			if (now.fields.state === "done") return { steps: [], answer: "Your task is done already, and nothing was changed. The Coordinator can have you go on with it." }
@@ -652,7 +652,7 @@ export class Manager {
 	/** Refuses when a Worker may not go on with this task. */
 	async mayGoOn(id: string) {
 		const record = await this.tracker.task(id)
-		if (record && (await this.#ended(record))) throw new Refused("The user ended this task, so it doesn't go on. Only the user can take it up again.")
+		if (record && (await this.#ended(record))) throw new Refused("This task was ended in the tracker, so it doesn't go on. Only the user can take it up again.")
 	}
 
 	/** The Coordinator has a Worker go on with its task. */
@@ -665,7 +665,7 @@ export class Manager {
 		if ((await this.outranks(session, worker)) && allowed !== worker) throw new Refused("That Worker may do more than you, and the user hasn't approved this message.")
 		await this.#countStarts(session, 1, worker)
 		const answer = await this.#change(id, async (now) => {
-			if (await this.#ended(now)) return { steps: [], answer: "The user ended this task, so it doesn't go on. Only the user can take it up again." }
+			if (await this.#ended(now)) return { steps: [], answer: "This task was ended in the tracker, so it doesn't go on. Only the user can take it up again." }
 			return {
 				steps: [
 					{ keep: { key: `nudged:${id}`, value: "0" } },
@@ -677,7 +677,7 @@ export class Manager {
 				answer: `The Worker ${worker} goes on with the task ${id}. End your turn: you are woken when it is through.`,
 			}
 		})
-		return answer ?? "The user ended this task meanwhile, so it doesn't go on."
+		return answer ?? "This task was ended in the tracker meanwhile, so it doesn't go on."
 	}
 
 	/** A run of `session` is over, and it went well. Asks a Worker that didn't end its task about it, and gives it up after
@@ -1111,8 +1111,11 @@ export class Manager {
 			const worker = await this.harness.session(session)
 			if (worker && works(worker)) await this.harness.stop(session)
 			const parent = worker && (await this.#parentOf(record))
-			const what = fields.state === "done" ? "was marked as done by the user" : "was stopped by the user"
-			const why = "The user did it in the tracker. It stays like that until the user starts it again."
+			// An agent can do it too, with the tracker's own tools, and that must not read as the user's.
+			const { by } = record.changed
+			const who = isUser(by) ? "" : "agent" in by ? `the agent ${line(by.agent)}` : `the program ${line(by.program)}`
+			const what = `${fields.state === "done" ? "was marked as done" : "was stopped"}${isUser(by) ? " by the user" : ", and not by the user"}`
+			const why = `${isUser(by) ? "The user did it in the tracker." : `The last change in the tracker is from ${who}.`} It stays like that until the user starts it again.`
 			await this.#one(`task:${id}`, () =>
 				this.#do(id, [
 					event(session, { project: fields.project, task: id, who: session, what: fields.state === "done" ? "finished" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped"),
