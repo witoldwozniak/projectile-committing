@@ -154,6 +154,9 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "serde_json",
  "types",
 ]
 
