@@ -163,8 +163,12 @@ mod tests {
         press(&mut drawn, Key::Text("lo".into()));
         assert_eq!(drawn.state.writing().edit.text, "Hello");
         // From the card, Tab goes to its first button.
-        event(&mut drawn, "permission.asked", serde_json::json!({"id": "per_next", "sessionID": ROOT,
-            "action": "shell", "resources": ["ls"]}));
+        event(
+            &mut drawn,
+            "permission.asked",
+            serde_json::json!({"id": "per_next", "sessionID": ROOT,
+            "action": "shell", "resources": ["ls"]}),
+        );
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         press(&mut drawn, Key::Tab);
         press(&mut drawn, Key::Text(" ".into()));
