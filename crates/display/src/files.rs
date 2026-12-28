@@ -257,6 +257,12 @@ impl Files {
         known.content.as_ref().map(|content| content.kind).filter(|kind| kind.formats())
     }
 
+    /// Where the text of `id` begins on screen.
+    #[cfg(test)]
+    pub fn top(&self, id: &Id) -> f32 {
+        self.known[id].layout.text_rect().expect("it is drawn")[1]
+    }
+
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
     pub fn wait(&self) {
         let pictures = self.known.values().filter_map(|known| known.content.as_ref()?.picture.as_ref());
@@ -301,7 +307,7 @@ fn missing(path: &str) -> String {
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table, hidden: Vec::new() }
+        Words { edit: TextEdit::new(shared.text()), shared, rows: Vec::new(), table, hidden: Vec::new() }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
@@ -667,5 +673,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
             }
             true
         });
-    editor.build(&look.kit()).w_full().h_full()
+    // The editor itself scrolls only when it is told how high it is.
+    let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
+    room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0))
 }

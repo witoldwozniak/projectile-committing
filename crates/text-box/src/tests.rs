@@ -7,7 +7,7 @@ use look::Look;
 use rune::{ClipboardContent, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use types::agents::{PermissionMode, Place as Folder, Waiting, When};
 use types::recordings::LIGHTHOUSE_COORDINATOR as SESSION;
-use types::tracker::{self, Author, Change, Content, Mark, Project, ProjectState, Record};
+use types::tracker::{self, Author, Change, Content, Project, ProjectState};
 use types::{
     Command as Ask, Context, Item, Message, ModelChoice, Profile, Prompt, Refusal, Session, Settings, Ticket, Update,
     UserMessage,
@@ -953,13 +953,12 @@ fn a_task_says_what_its_chips_stand_for_and_takes_no_files() {
 }
 
 fn knows_project(stage: &mut Window) {
-    let made = Mark { by: Author::User, at: 1 };
     let content = Content::Project(Project {
         name: "Lighthouse".into(),
         directory: "/work/lighthouse".into(),
         state: ProjectState::Active,
     });
-    let record = Record { id: "project_1".into(), revision: 1, made: made.clone(), changed: made, content };
+    let record = tracker::sample("project_1", Author::User, 1, content);
     stage.hear_tracker(tracker::Update::All(vec![record]));
 }
 

@@ -11,11 +11,12 @@
     "status": 200,
     "body": {
       "history": "history_1",
-      "revision": 14,
+      "revision": 16,
       "records": [
         {
           "id": "issue_1",
           "revision": 2,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468546000
@@ -38,6 +39,7 @@
         {
           "id": "task_1",
           "revision": 3,
+          "changed_from": 0,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
@@ -83,6 +85,7 @@
         {
           "id": "event_1",
           "revision": 4,
+          "changed_from": 0,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
@@ -113,7 +116,8 @@
         },
         {
           "id": "duel_1",
-          "revision": 5,
+          "revision": 6,
+          "changed_from": 5,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
@@ -140,7 +144,8 @@
         },
         {
           "id": "report_1",
-          "revision": 6,
+          "revision": 7,
+          "changed_from": 0,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
@@ -163,7 +168,8 @@
         },
         {
           "id": "rule_1",
-          "revision": 14,
+          "revision": 16,
+          "changed_from": 15,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
