@@ -122,7 +122,7 @@ class StandInTracker {
 		const id = pathname.slice("/v1/records/".length)
 		if (!id) return Response.json({ revision: this.revision, history, records: [...this.records.values()] })
 		const known = this.records.get(id)
-		const changed = () => problem(409, "conflict", `${id} was changed since.`, { record: known ?? null })
+		const changed = () => problem(409, "conflict", `${id} was changed since.`, { record: known ?? null, removed: this.removed.get(id) })
 		if (request.method === "PUT") {
 			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
 			if ((known?.revision ?? this.removed.get(id) ?? 0) !== revision) return changed()

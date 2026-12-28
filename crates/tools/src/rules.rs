@@ -6,114 +6,12 @@ use look::{Mark, space, text};
 use rune::{El, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::TextArea;
 use types::Ticket;
-use types::tracker::{Change, Content, Record, Records, Rule, RuleState};
+use types::rules::{contradicted, outcome, project_of, switched_off};
+use types::tracker::{Change, Content, Record, Rule, RuleState};
 
 use crate::ToolsHost;
 use crate::page::{icon, line, section, small_button, words, written};
 use crate::write::{self, Block};
-
-/// A rule that holds and that contradicts another one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Contradicted {
-    pub id: String,
-    pub text: String,
-    /// The id of the project's record that it is for. `None`: for all projects.
-    pub project: Option<String>,
-    pub becomes: Becomes,
-}
-
-/// What becomes of it when the other one begins to hold. The more special rule wins in its project, and the plugin tells
-/// each agent only the one that counts for it (`team/config/setups/tracker.ts`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Becomes {
-    /// Both are for the same projects, so it is switched off. It stays in the list.
-    Off,
-    /// It is for all projects and stays on. The other one is an exception from it in its project.
-    HoldsElsewhere,
-    /// It is for one project and stays on there, as an exception from the other one, which is for all.
-    HoldsThere,
-}
-
-/// The rules that hold now and that contradict `rule`, whichever of the two names the other. `rule` is the one with the id
-/// `id` as it is going to be: a suggestion with the project it is taken for, or with `None` for all projects. Rules of two
-/// different projects never meet.
-pub fn contradicted(records: &Records, id: &str, rule: &Rule) -> Vec<Contradicted> {
-    rivals(records, id, rule).into_iter().map(|(_, _, contradicted)| contradicted).collect()
-}
-
-/// The changes that switch those off whose place `rule` takes. Send them only after the tracker confirmed the change that
-/// makes `rule` hold ([`types::tracker::Update::Done`]), and ask for them only then: otherwise the old rule can be off
-/// while nothing took its place.
-pub fn switched_off(records: &Records, id: &str, rule: &Rule) -> Vec<Change> {
-    let off = rivals(records, id, rule).into_iter().filter(|(.., one)| one.becomes == Becomes::Off);
-    let off = off.map(|(record, now, _)| Change::Save {
-        id: record.id.clone(),
-        content: Content::Rule(Rule { state: RuleState::Off, ..now.clone() }),
-        revision: record.revision,
-    });
-    off.collect()
-}
-
-fn rivals<'a>(records: &'a Records, id: &str, rule: &Rule) -> Vec<(&'a Record, &'a Rule, Contradicted)> {
-    let found = records.iter().filter_map(|record| {
-        let Content::Rule(other) = &record.content else { return None };
-        let named = rule.against.as_ref() == Some(&record.id) || other.against.as_deref() == Some(id);
-        if record.id == id || other.state != RuleState::On || !named {
-            return None;
-        }
-        let becomes = match (&rule.project, &other.project) {
-            (one, two) if one == two => Becomes::Off,
-            (Some(_), None) => Becomes::HoldsElsewhere,
-            (None, Some(_)) => Becomes::HoldsThere,
-            _ => return None,
-        };
-        let (id, text, project) = (record.id.clone(), other.text.clone(), other.project.clone());
-        Some((record, other, Contradicted { id, text, project, becomes }))
-    });
-    found.collect()
-}
-
-/// What becomes of the rule that contradicts `rule`, before the user decides. For the same projects one takes the place of
-/// the other. A rule for one project is an exception from one for all, and both hold.
-fn outcome<H: ToolsHost>(s: &H, rule: &Rule, other: &Contradicted) -> String {
-    let name = |project: &Option<String>| {
-        let record = project.as_ref().and_then(|id| s.store().records.get(id));
-        match record.map(|record| &record.content) {
-            Some(Content::Project(project)) => project.name.clone(),
-            _ => "this project".to_owned(),
-        }
-    };
-    let here = name(&if other.project.is_some() { other.project.clone() } else { project_of(s, rule) });
-    match (rule.state, &rule.project, &other.project) {
-        // It can still be taken for either.
-        (RuleState::Suggested, _, None) => format!(
-            "This rule for all projects says something else. Taken for {here}, the new one is an exception there. Taken for all projects, it takes the place of this one:"
-        ),
-        (RuleState::Suggested, _, Some(_)) => format!(
-            "This rule for {here} says something else. Taken for {here}, the new one takes its place. Taken for all projects, this one stays as an exception there:"
-        ),
-        (RuleState::On, Some(_), None) => format!("An exception in {here} from this rule for all projects:"),
-        (RuleState::On, here, there) if here == there => "This rule says something else, and both hold now:".into(),
-        (RuleState::On, _, _) => format!("In {here}, this rule holds instead:"),
-        (RuleState::Off, Some(_), None) => format!(
-            "This rule for all projects says something else. Switched on, the one above is an exception in {here}:"
-        ),
-        (RuleState::Off, None, Some(_)) => {
-            format!(
-                "This rule for {here} says something else. It stays as an exception there when you switch on the one above:"
-            )
-        }
-        (RuleState::Off, _, _) => {
-            "This rule says something else and holds now. It is switched off when you switch on the one above:".into()
-        }
-    }
-}
-
-/// The project that a rule is for, or that its suggestion comes from.
-fn project_of<H: ToolsHost>(s: &H, rule: &Rule) -> Option<String> {
-    let from = || s.store().home(&rule.from.session).and_then(|home| s.store().records.project_at(home));
-    rule.project.clone().or_else(|| from().map(|record| record.id.clone()))
-}
 
 /// Shows the rules that contradict this one, so that the user decides with both in sight.
 fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> {
@@ -121,7 +19,8 @@ fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> 
     // One of its own project counts too, although a suggestion for all doesn't take its place: it can be taken for either.
     let mut found = contradicted(&s.store().records, &record.id, rule);
     if rule.state == RuleState::Suggested {
-        for project in [None, project_of(s, rule)] {
+        let own = project_of(s.store(), rule).map(|(project, _)| project.to_owned());
+        for project in [None, own] {
             let taken = Rule { project, ..rule.clone() };
             found.extend(contradicted(&s.store().records, &record.id, &taken));
         }
@@ -133,7 +32,7 @@ fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> 
             .key(format!("against-{}-{}", record.id, other.id))
             .w_full()
             .gap(space::XS)
-            .child(words(outcome(s, rule, other), text::SMALL, look.muted).w_full().wrap())
+            .child(words(outcome(s.store(), rule, other), text::SMALL, look.muted).w_full().wrap())
             .child(words(other.text.clone(), text::BODY, look.text).w_full().wrap_anywhere())
     });
     (!found.is_empty()).then(|| col().w_full().gap(space::XS).children(rows))

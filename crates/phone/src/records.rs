@@ -36,12 +36,19 @@ enum Until {
     Gone(String),
 }
 
+/// A change of the record `id`.
+struct Asked {
+    ticket: Ticket,
+    id: String,
+    removes: bool,
+}
+
 pub struct Records<F> {
     fetcher: F,
     tickets: u64,
     heard: Option<Receiver<Heard>>,
-    /// What was removed on the phone, by the ticket.
-    removes: Vec<(Ticket, String)>,
+    /// What was asked and isn't answered yet.
+    asked: Vec<Asked>,
     ids: HashSet<String>,
     revision: u64,
     /// Nothing is heard until all records are listed again.
@@ -73,16 +80,14 @@ fn known(record: Value) -> Result<Option<Record>, String> {
     read.map(Some).map_err(|e| format!("The work tracker has a record that this version can't read: {e}."))
 }
 
-/// The name of the problem in an answer, for a program.
-fn problem(text: &str) -> String {
-    let said = serde_json::from_str::<Value>(text).unwrap_or_default();
-    said["error"].as_str().unwrap_or_default().to_owned()
+/// An answer as JSON, and null when it isn't any.
+fn answer(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_default()
 }
 
 /// What an answer other than a good one says.
 fn message(status: u16, text: &str) -> String {
-    let said = serde_json::from_str::<Value>(text).ok();
-    match said.as_ref().and_then(|said| said["message"].as_str()) {
+    match answer(text)["message"].as_str() {
         Some(message) => message.to_owned(),
         None if status == 0 => "The computer doesn't answer.".to_owned(),
         None => format!("The work tracker refused it with status {status}."),
@@ -95,7 +100,7 @@ impl<F: Fetcher> Records<F> {
             fetcher,
             tickets: 0,
             heard: None,
-            removes: Vec::new(),
+            asked: Vec::new(),
             ids: HashSet::new(),
             revision: 0,
             offline: true,
@@ -124,7 +129,7 @@ impl<F: Fetcher> Records<F> {
                 match changed.record.map(known).transpose()? {
                     None => {
                         self.ids.remove(&changed.id);
-                        news.push(Update::Removed(changed.id.clone()));
+                        news.push(Update::Removed { id: changed.id.clone(), revision: changed.revision });
                     }
                     Some(Some(record)) => {
                         self.ids.insert(record.id.clone());
@@ -140,12 +145,12 @@ impl<F: Fetcher> Records<F> {
     }
 
     fn answered(&mut self, ticket: Ticket, status: u16, text: &str, news: &mut Vec<Update>) {
-        let at = self.removes.iter().position(|(asked, _)| *asked == ticket);
-        let removed = at.map(|at| self.removes.swap_remove(at).1);
+        let at = self.asked.iter().position(|asked| asked.ticket == ticket).expect("only what was asked is answered");
+        let Asked { id, removes, .. } = self.asked.swap_remove(at);
         let refuse = |why| Update::Refused { ticket, why };
-        let until = match (status, removed) {
-            (204, Some(id)) => Until::Gone(id),
-            (200, None) => {
+        let until = match (status, removes) {
+            (204, true) => Until::Gone(id),
+            (200, false) => {
                 match serde_json::from_str::<Value>(text).ok().and_then(|saved| saved["revision"].as_u64()) {
                     Some(revision) => Until::Revision(revision),
                     None => {
@@ -153,10 +158,16 @@ impl<F: Fetcher> Records<F> {
                     }
                 }
             }
-            (409, _) => return news.push(refuse(Refusal::Changed(message(status, text)))),
+            (409, _) => {
+                // The app may not have heard of the removal: it was before the list, or the news is still on its way. When
+                // nothing is heard, the number may be one of an older file.
+                let removed = answer(text)["removed"].as_u64().filter(|_| !self.offline);
+                news.extend(removed.map(|revision| Update::Removed { id, revision }));
+                return news.push(refuse(Refusal::Changed(message(status, text))));
+            }
             // It may have arrived before the connection broke.
             (0, _) => return news.push(refuse(Refusal::Unsure(message(status, text)))),
-            _ if problem(text) == "unsure" => return news.push(refuse(Refusal::Unsure(message(status, text)))),
+            _ if answer(text)["error"] == "unsure" => return news.push(refuse(Refusal::Unsure(message(status, text)))),
             _ => return news.push(refuse(Refusal::Failed(message(status, text)))),
         };
         let seen = match &until {
@@ -212,9 +223,7 @@ impl<F: Fetcher> Tracker for Records<F> {
             self.refused.push(Update::Refused { ticket, why });
             return ticket;
         }
-        if method == "DELETE" {
-            self.removes.push((ticket, id.clone()));
-        }
+        self.asked.push(Asked { ticket, id: id.clone(), removes: method == "DELETE" });
         self.fetcher.change(ticket, method, &format!("{id}{from}"), body);
         ticket
     }
@@ -313,7 +322,7 @@ mod tests {
         assert!(records.poll().is_empty());
         let gone = serde_json::json!({ "revision": revision + 2, "id": id, "record": null }).to_string();
         hear(&played, Heard::Changed(gone));
-        assert_eq!(records.poll(), [Update::Removed(id), Update::Done(ticket)]);
+        assert_eq!(records.poll(), [Update::Removed { id, revision: revision + 2 }, Update::Done(ticket)]);
     }
 
     #[test]
@@ -357,5 +366,30 @@ mod tests {
         let after = records.send(remove());
         hear(&played, Heard::Answer(after, 204, String::new()));
         assert_eq!(records.poll(), [Update::Done(after)]);
+    }
+
+    #[test]
+    fn a_removal_that_was_not_heard_of_is_told_with_the_refusal() {
+        let (mut records, played) = connected();
+        let list = example("list.json");
+        hear(&played, Heard::List(200, list.to_string()));
+        records.poll();
+        let content = serde_json::from_value::<Record>(list["records"][0].clone()).unwrap().content;
+        let refused = example("conflict-removed.json");
+        let number = refused["removed"].as_u64().unwrap();
+        let mut save = || {
+            let change = Change::Save { id: "issue_9".into(), content: content.clone(), revision: 1 };
+            let ticket = records.send(change);
+            hear(&played, Heard::Answer(ticket, 409, refused.to_string()));
+            records.poll()
+        };
+        let news = save();
+        let [Update::Removed { id, revision }, Update::Refused { why: Refusal::Changed(_), .. }] = &news[..] else {
+            panic!("{news:?}")
+        };
+        assert_eq!((&**id, *revision), ("issue_9", number));
+        hear(&played, Heard::Lost);
+        let news = save();
+        assert!(!news.iter().any(|update| matches!(update, Update::Removed { .. })), "{news:?}");
     }
 }
