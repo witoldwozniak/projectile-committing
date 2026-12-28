@@ -10,9 +10,9 @@ use opencode_kit::path::encode_path;
 use serde_json::{Value, json};
 use types::agents::{Prompt, Waiting, When};
 use types::{
-    Agent, Answer, Approval, Ask, Attachment, Catalog, Change, ChangeKind, Choice, Compaction, Failure, Message, Model,
-    ModelChoice, Notice, Outcome, Part, Project, Provider, Question, QuestionKind, Questions, Reply, Request, Retry,
-    Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
+    Agent, Answer, Approval, Ask, Attachment, Catalog, Change, ChangeKind, Choice, Compaction, Failure, Fits, Message,
+    Model, ModelChoice, Notice, Outcome, Part, Project, Provider, Question, QuestionKind, Questions, Reply, Request,
+    Retry, Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
 };
 
 use crate::approvals::Rest;
@@ -151,8 +151,8 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 folder: rest.folder.clone(),
                 cut: rest.cut.clone(),
             };
-            // A hook changed the command, and maybe the folder with it.
-            let folder = approval.folder.clone().filter(|_| approval.fits());
+            // Maybe a hook changed the command, and the folder with it.
+            let folder = approval.folder.clone().filter(|_| approval.fits() == Fits::Yes);
             Ask::Approval(Approval { folder, ..approval })
         }
         Pending::Form { title, fields, .. } => {
@@ -454,6 +454,14 @@ fn model_in(value: &Value) -> Option<ModelChoice> {
 mod tests {
     use super::*;
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
+
+    #[test]
+    fn an_approval_says_what_is_there_only_in_part() {
+        let approval = json!({"id": "p", "sessionID": "s", "action": "edit", "resources": ["a"]});
+        let rest = Rest { cut: vec!["a".into()], ..Rest::default() };
+        let Ask::Approval(approval) = request(&parse_permission(&approval).unwrap(), &rest).ask else { panic!() };
+        assert_eq!(approval.cut, ["a"]);
+    }
 
     #[test]
     fn what_is_outside_a_repository_has_no_project() {

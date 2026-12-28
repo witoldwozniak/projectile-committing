@@ -50,6 +50,16 @@ pub(crate) struct Call {
     pub what: What,
 }
 
+/// What is known of how a session began, when its rules are looked at.
+pub(crate) enum Begun {
+    /// This moment. The server said this about it.
+    Now(Value),
+    /// Earlier, and nobody listened, or it wasn't known then who made it.
+    Unheard,
+    /// It doesn't matter any more.
+    Known,
+}
+
 pub(crate) enum What {
     // Reading
     /// An open session: its messages and those that wait. `whole`: also its details and how full it is.
@@ -86,11 +96,10 @@ pub(crate) enum What {
         id: String,
     },
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
-    /// `created` is what the server said when it began just now.
     Guard {
         session: String,
         since: Instant,
-        created: Option<Value>,
+        begun: Begun,
     },
     /// Whether the server has the plugin that holds what is forbidden also while no window is open.
     Holds {
@@ -439,14 +448,15 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
-        What::Guard { session, since, created } => {
-            let begun = match created {
-                Some(created) => guard::at_once(server, shared, &session, &created).await,
-                None => Ok(()),
+        What::Guard { session, since, begun } => {
+            let begun = match begun {
+                Begun::Now(created) => guard::at_once(server, shared, &session, &created).await.map_err(Stopped::from),
+                Begun::Unheard => guard::adopt(server, shared, &session, since).await,
+                Begun::Known => Ok(()),
             };
             let looked = match begun {
                 Ok(()) => guard(server, shared, &session, None, None, since).await,
-                Err(error) => Err(error.into()),
+                Err(stopped) => Err(stopped),
             };
             let mut heard = Vec::new();
             let mut problem = None;
@@ -503,7 +513,13 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 Err(_) => None,
             };
             let told = Heard::Answered { request, taken };
-            std::iter::once(told).chain(done(ticket, sent)).collect()
+            let answered = match &sent {
+                Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
+                    vec![refused(ticket, Refusal::Failed("This was answered elsewhere.".into()))]
+                }
+                _ => done(ticket, sent),
+            };
+            std::iter::once(told).chain(answered).collect()
         }
         What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
         What::Start(new) => start(server, shared, *new).await,
@@ -731,7 +747,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     }
     if let Some(mode) = permissions {
         let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref()).await?;
-        body["metadata"] = permissions::keep(&Value::Null, mode, &rules);
+        body["metadata"] = permissions::keep(&Value::Null, mode);
         body["permissions"] = rules.into();
         looked = Some(now);
     }
@@ -1086,6 +1102,13 @@ mod tests {
     fn played(
         answer: impl Fn(usize, &str) -> Option<(u16, Value)> + Send + 'static,
     ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
+        heard_by(move |count, words, _| answer(count, words))
+    }
+
+    /// The same for one that looks at what it's sent.
+    fn heard_by(
+        answer: impl Fn(usize, &str, &Value) -> Option<(u16, Value)> + Send + 'static,
+    ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Server::new(&format!("http://{}", listener.local_addr().unwrap()));
@@ -1110,11 +1133,12 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let id = serde_json::from_slice::<Value>(&body).unwrap_or_default()["id"].as_str().map(str::to_owned);
+                let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                let id = body["id"].as_str().map(str::to_owned);
                 let words = first.split(' ').take(2).map(str::to_owned).chain(id).collect::<Vec<_>>().join(" ");
                 let mut told = told.lock().unwrap();
                 told.push(words.clone());
-                if let Some((status, body)) = answer(told.len(), &words) {
+                if let Some((status, body)) = answer(told.len(), &words, &body) {
                     let body = body.to_string();
                     let head = "content-type: application/json\r\nconnection: close";
                     let answer =
@@ -1142,6 +1166,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_request_that_is_gone_was_answered_elsewhere() {
+        let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
+        for (status, why, known) in [(404, Some("This was answered elsewhere."), Some(false)), (500, None, None)] {
+            let gone = gone.clone();
+            let (server, asked) = played(move |_, _| Some((status, gone.clone())));
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            for answer in [Answer::Once, Answer::Answers(json!({"color": "red"})), Answer::Dismiss] {
+                let what = What::Answer { session: "s".into(), request: "r".into(), directory: None, answer };
+                calls(Call { ticket: Some(Ticket(1)), what });
+                let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+                let Heard::Answered { taken, .. } = next() else { panic!("it says what became of it") };
+                assert_eq!(taken, known);
+                let Heard::Update(Update::Refused { why: said, .. }) = next() else { panic!("it was refused") };
+                match why {
+                    Some(why) => assert_eq!(said.words(), why),
+                    None => assert!(said.words().contains("500"), "{}", said.words()),
+                }
+            }
+            assert_eq!(asked.lock().unwrap().len(), 3);
+        }
+    }
+
     /// A folder where the agent `careful` may not edit, and a session `s` in it that says what it was created with.
     fn careful(words: &str) -> Option<(u16, Value)> {
         let deny = json!([{"action": "edit", "resource": "*", "effect": "deny"}]);
@@ -1162,25 +1209,93 @@ mod tests {
     fn thread() -> Value {
         let rules = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
         json!({"id": "s", "parentID": "p", "agent": "careful", "location": {"directory": "/work"},
-            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess, &[])})
+            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess)})
     }
 
     #[test]
     fn a_thread_gets_what_is_known_about_its_agent_before_anything_is_asked() {
         let (server, asked) = played(|_, words| careful(words));
         let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
-        let mut look = |created: Option<Value>| {
+        let mut look = |begun: Begun| {
             asked.lock().unwrap().clear();
-            let what = What::Guard { session: "s".into(), since: Instant::now(), created };
+            let what = What::Guard { session: "s".into(), since: Instant::now(), begun };
             calls(Call { ticket: None, what });
             let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
             while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
             asked.lock().unwrap().clone()
         };
-        look(None);
-        let asked = look(Some(thread()));
+        look(Begun::Known);
+        let asked = look(Begun::Now(thread()));
         assert_eq!(asked[0], "PATCH /api/session/s", "{asked:?}");
         assert!(asked.len() > 3, "it is checked afterwards: {asked:?}");
+    }
+
+    /// It began while no window listened, and only its first message says who made it.
+    #[test]
+    fn a_session_that_an_agent_made_unheard_gets_the_mode_that_its_rules_are_from() {
+        let denied = json!({"action": "shell", "resource": "*", "effect": "deny"});
+        let full = Value::from(permissions::rules(PermissionMode::FullAccess, std::slice::from_ref(&denied)));
+        let origin = json!({"sessionOrigin": {"sessionID": "ses_maker"}});
+        for (first, has_mode, adopts) in
+            [(origin.clone(), true, true), (origin, false, false), (json!({}), true, false)]
+        {
+            let full = full.clone();
+            let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = changes.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.starts_with("PATCH") {
+                    kept.lock().unwrap().push(body.clone());
+                }
+                let mut made = thread();
+                (made["parentID"], made["metadata"], made["permissions"]) = (Value::Null, Value::Null, full.clone());
+                let answer = match words {
+                    "GET /api/session/s" => made,
+                    "GET /api/session/s/message?limit=1&order=asc" => json!([{"metadata": first}]),
+                    "GET /api/session/ses_maker" if has_mode => thread(),
+                    "GET /api/session/ses_maker" => made,
+                    _ => return careful(words),
+                };
+                Some((200, json!({"data": answer})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::Guard { session: "s".into(), since: Instant::now(), begun: Begun::Unheard };
+            calls(Call { ticket: None, what });
+            assert!(matches!(
+                heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+                Heard::Guarded { problem: None, .. }
+            ));
+            let changes = changes.lock().unwrap();
+            assert_eq!(!changes.is_empty(), adopts, "{changes:?}");
+            // The maker's agent may not use the shell, and this one couldn't either until now.
+            let keeps = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&denied));
+            assert!(changes.first().is_none_or(keeps), "{changes:?}");
+            // Nor may it edit, which its own agent may not. That comes with the mode, not after it.
+            let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+            let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
+            assert!(changes.first().is_none_or(has), "{changes:?}");
+        }
+    }
+
+    /// The server takes the metadata only as a whole. Writing it again could bring back what another window took out.
+    #[test]
+    fn new_rules_leave_the_metadata_alone() {
+        let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = bodies.clone();
+        let (server, _) = heard_by(move |_, words, body| {
+            if words.starts_with("PATCH") {
+                kept.lock().unwrap().push(body.clone());
+            }
+            careful(words)
+        });
+        let guard = |mode| {
+            let shared = Shared::default();
+            let guarded = guard(&server, &shared, "s", mode, None, Instant::now());
+            assert!(opencode_kit::async_task::block_on_fast(guarded).is_ok());
+            bodies.lock().unwrap().pop().expect("the rules changed")
+        };
+        let settings = guard(None);
+        assert!(settings["permissions"].is_array() && settings["metadata"].is_null(), "{settings}");
+        assert!(guard(Some(PermissionMode::AskFirst))["metadata"].is_object());
     }
 
     #[test]

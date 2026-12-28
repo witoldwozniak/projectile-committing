@@ -25,7 +25,6 @@ pub use known::{Known, reach, start};
 pub use page::view;
 #[cfg(all(test, unix))]
 mod allow_tests;
-pub use rules::{Becomes, Contradicted, contradicted, switched_off};
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
 pub fn scenes() -> Vec<Scene> {
@@ -214,6 +213,7 @@ mod tests {
     use look::Look;
     use rune::Runtime;
     use types::Reach;
+    use types::rules::{Becomes, contradicted, switched_off};
     use types::tracker::{Change, Content, RuleState};
 
     const HOME: &str = "/work/lighthouse";

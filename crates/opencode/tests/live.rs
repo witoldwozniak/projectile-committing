@@ -158,8 +158,10 @@ fn a_stop_takes_back_a_message_on_its_way() {
             live.listen();
         }
         live.carry_out(Command::Stop { session: session.clone() });
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        live.listen();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        while std::time::Instant::now() < until {
+            live.listen();
+        }
         assert!(!live.store.works(&session), "{wait} ms: it works on");
         let running = live.ask("GET", "/api/session/active", &Value::Null);
         assert!(running["data"][&session].is_null(), "{wait} ms: {running}");
@@ -822,6 +824,147 @@ fn what_another_program_denied_stays_denied() {
     until_said(&mut live, &session, "Done.");
     assert!(!live.project.join("ran").exists(), "the shell is still denied");
     assert!(live.project.join("open.md").exists(), "the rest has the mode that the user chose");
+}
+
+/// An agent's tool makes a session with the rules of the maker and nothing else that says so. This one does it while the
+/// window doesn't listen.
+#[test]
+fn what_an_agent_made_while_no_window_listened_is_held_later() {
+    use types::agents::PermissionMode::FullAccess;
+    let markdown =
+        "---\nmode: all\npermissions:\n  - action: edit\n    resource: closed.md\n    effect: deny\n---\nWork.\n";
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Look there", "turns": [{"text": "Looked."}]},
+        {"said": "Write", "turns": [write("closed.md"), write("open.md"), {"text": "Written."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[(".opencode/agents/careful.md", markdown)]);
+    let maker = begin(&mut live, FullAccess, "Hello");
+    until_said(&mut live, &maker, "Hi.");
+    let info = live.ask("GET", &format!("/api/session/{maker}"), &Value::Null);
+    let permissions = &info["data"]["permissions"];
+    let body = json!({"location": {"directory": live.folder()}, "agent": "careful", "permissions": permissions});
+    let made = live.ask("POST", "/api/session", &body)["data"]["id"].as_str().unwrap().to_owned();
+    let prompt = format!("/api/session/{made}/prompt");
+    live.ask("POST", &prompt, &json!({"text": "Look there", "metadata": {"sessionOrigin": {"sessionID": maker}}}));
+    let ended =
+        |live: &Live| live.ask("GET", &format!("/api/session/{made}"), &Value::Null)["data"]["time"]["idle"].is_i64();
+    while !ended(&live) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    live.new_window();
+    live.until("its mode", |live| live.store.session(&made).is_some_and(|info| info.permissions == Some(FullAccess)));
+    // Not by this window, which would look at the rules first.
+    live.ask("POST", &prompt, &json!({"text": "Write"}));
+    live.until("its work", |live| live.project.join("open.md").exists());
+    live.until_quiet(&made);
+    assert!(!live.project.join("closed.md").exists(), "its own agent may not");
+}
+
+/// Another program made it, and its rules begin like full access. That one of our agents wrote to it first says nothing
+/// about who made it.
+#[test]
+fn a_session_of_another_program_keeps_its_rules_when_our_agent_writes_to_it() {
+    use types::agents::PermissionMode::FullAccess;
+    let shell = json!({"name": "shell", "input": {"command": "touch ran", "description": "Try"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Look there", "turns": [{"text": "Looked."}]},
+        {"said": "Try", "turns": [write("open.md"), {"tools": [shell]}, {"text": "Tried."}]},
+    ]});
+    let mut live = start(&rules);
+    let ours = begin(&mut live, FullAccess, "Hello");
+    until_said(&mut live, &ours, "Hi.");
+    let rule = |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
+    let body =
+        json!({"location": {"directory": live.folder()}, "permissions": [rule("*", "allow"), rule("shell", "ask")]});
+    let theirs = live.ask("POST", "/api/session", &body)["data"]["id"].as_str().unwrap().to_owned();
+    let prompt = format!("/api/session/{theirs}/prompt");
+    live.ask("POST", &prompt, &json!({"text": "Look there", "metadata": {"sessionOrigin": {"sessionID": ours}}}));
+    live.until_quiet(&theirs);
+    for new_window in [false, true] {
+        if new_window {
+            live.new_window();
+            live.until("the session", |live| live.store.session(&theirs).is_some());
+        } else {
+            live.ask("POST", &prompt, &json!({"text": "Try"}));
+        }
+        live.until("the approval", |live| {
+            live.store.requests().iter().any(|asks| asks.session.as_ref() == Some(&theirs))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        live.listen();
+        assert_eq!(live.store.session(&theirs).unwrap().permissions, None);
+        let info = live.ask("GET", &format!("/api/session/{theirs}"), &Value::Null);
+        assert_eq!(info["data"]["permissions"], body["permissions"]);
+        assert!(live.project.join("open.md").exists() && !live.project.join("ran").exists());
+    }
+}
+
+/// Another program wants to be asked about every command, and the person once said "always" to one of them. That answers the
+/// question also for a command that the settings deny, unless the denial stands behind it.
+#[test]
+fn a_question_of_another_program_does_not_open_what_the_settings_deny() {
+    let shell = |command: &str| json!({"name": "shell", "input": {"command": command, "description": "Try"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [{"tools": [shell("touch one")]}, {"text": "Done one."}]},
+        {"said": "Two", "turns": [{"tools": [shell("touch denied")]}, {"tools": [shell("touch two")]}, {"text": "Done two."}]},
+    ]});
+    let denied = json!({"permissions": [{"action": "shell", "resource": "touch denied*", "effect": "deny"}]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &denied.to_string())]);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let path = format!("/api/session/{session}");
+    let mut permissions = live.ask("GET", &path, &Value::Null)["data"]["permissions"].clone();
+    permissions.as_array_mut().unwrap().push(json!({"action": "shell", "resource": "*", "effect": "ask"}));
+    live.ask("PATCH", &path, &json!({"permissions": permissions}));
+    live.say(&session, "One", When::Now);
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let request = live.store.requests()[0].id.clone();
+    live.carry_out(Command::Answer { request, answer: types::Answer::Always });
+    until_said(&mut live, &session, "Done one.");
+    live.say(&session, "Two", When::Now);
+    until_said(&mut live, &session, "Done two.");
+    let there = ["one", "denied", "two"].map(|file| live.project.join(file).exists());
+    assert_eq!(there, [true, false, true], "the second is allowed by \"always\"");
+}
+
+/// A window that keeps a message until the agent is done must not take the end of the turn before for the end of this one.
+#[test]
+fn when_an_agent_is_done_it_is_known_how_that_ended() {
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    let script = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Talk", "turns": [{"text": "And so on. ".repeat(500)}]},
+        {"said": "Break", "turns": [{"fail": {"status": 400, "message": "No."}}]},
+        {"said": "Again", "turns": [{"text": "Yes."}]},
+        {"said": "Work", "turns": [limit]},
+    ]});
+    let mut live = start(&script);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    live.say(&session, "Talk", When::Now);
+    live.until("some text", |live| replies(live, &session).last().is_some_and(|reply| reply.text().starts_with("And")));
+    // As another window would.
+    live.ask("POST", &format!("/api/session/{session}/interrupt"), &Value::Null);
+    live.until("the end", |live| !live.store.works(&session));
+    for text in ["Break", "Again", "Work"] {
+        live.say(&session, text, When::Now);
+        live.until("the work", |live| live.store.works(&session));
+        live.until("the end", |live| !live.store.works(&session));
+    }
+    let mut window = types::Store::default();
+    let mut ends = Vec::new();
+    for told in &live.told {
+        window.apply(told.update.clone());
+        if matches!(&told.update, Update::Works { session: which, works: false } if *which == session) {
+            let info = window.session(&session).unwrap();
+            ends.push((info.outcome, info.halted.is_some()));
+        }
+    }
+    let (well, stopped, failed) = (Some(Outcome::Succeeded), Some(Outcome::Stopped), Some(Outcome::Failed));
+    assert_eq!(ends, [(well, false), (stopped, false), (failed, false), (well, false), (failed, true)]);
 }
 
 /// It has the rules of who started it, and an agent of its own.

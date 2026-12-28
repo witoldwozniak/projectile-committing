@@ -15,7 +15,7 @@ type Drawn = Runtime<Window>;
 
 /// A window that shows `bytes`, and polls as the app does.
 fn shown(bytes: Vec<u8>) -> Drawn {
-    let mut pdf = Pdf::new("ses_first", KEY, std::sync::Arc::new(|| {}));
+    let mut pdf = Pdf::new("ses_first", KEY, Copies::default().keeper(), std::sync::Arc::new(|| {}));
     pdf.read(Ok(bytes));
     let spec = AppSpec {
         fonts: look::FONTS,
@@ -228,7 +228,7 @@ fn no_damage_stops_the_app() {
         if case % 3 == 0 {
             bytes.truncate(next(bytes.len()));
         }
-        let mut pdf = Pdf::new("ses_first", KEY, std::sync::Arc::new(|| {}));
+        let mut pdf = Pdf::new("ses_first", KEY, Copies::default().keeper(), std::sync::Arc::new(|| {}));
         pdf.read(Ok(bytes));
         pdf.settle(SIZE, 1.0);
         match &mut pdf.content {
@@ -500,7 +500,7 @@ fn a_document_that_rests_asks_for_nothing_and_keeps_little() {
 
 #[test]
 fn a_document_that_nobody_sees_does_nothing() {
-    let mut pdf = Pdf::new("ses_first", KEY, std::sync::Arc::new(|| {}));
+    let mut pdf = Pdf::new("ses_first", KEY, Copies::default().keeper(), std::sync::Arc::new(|| {}));
     pdf.read(Ok(samples::long(40)));
     pdf.settle(SIZE, 1.0);
     pdf.is_seen(false);
@@ -868,6 +868,8 @@ fn a_system_without_protection_reads_none_and_offers_another_program() {
     assert!(matches!(pdf_of(&drawn).content, Content::Unprotected));
     assert!(host::words(&mut drawn).contains("no Landlock"), "{}", host::words(&mut drawn));
 
+    let mut copies = Copies::default();
+    drawn.state.pdf_mut(KEY).unwrap().copies = copies.keeper();
     // Nothing opens it, and the user hears that.
     let open = |drawn: &mut Drawn, program: &str| {
         PROGRAM.set(program.into());
@@ -892,9 +894,8 @@ fn a_system_without_protection_reads_none_and_offers_another_program() {
     assert_eq!(std::fs::read(&file).unwrap(), samples::long(2));
 
     // It stays when the document is closed, and goes with the window.
-    let copies = drawn.state.pdf_mut(KEY).unwrap().take_copies();
     drawn.update(|s, _| s.part = None);
     assert!(file.exists());
-    drop(copies);
+    copies.clear();
     assert!(!folder.exists());
 }
