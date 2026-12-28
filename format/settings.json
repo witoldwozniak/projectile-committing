@@ -21,6 +21,7 @@
   ],
   "notifications": "everything",
   "notes_in_window": false,
+  "words_when_locked": true,
   "muted": [
     "/work/garden"
   ],
