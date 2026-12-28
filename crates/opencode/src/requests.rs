@@ -20,6 +20,8 @@ pub struct Requests {
     waiting: Vec<Waiting>,
     /// Answers on their way to the server.
     sent: HashSet<String>,
+    /// Those of them that are over, says the server.
+    settled: HashSet<String>,
     /// Requests that were answered here or anywhere else. A late list may still name them.
     answered: HashSet<String>,
     reads: u64,
@@ -50,16 +52,33 @@ impl Requests {
         self.waiting.retain(|w| {
             let place = w.request.session() == session && (session != GLOBAL || w.request.directory() == directory);
             let covered = place && is_form(&w.request) == forms && w.arrived < read;
-            !covered || named.contains(w.request.id())
+            // The word about an answer from here is on its way, and says how it ended.
+            !covered || named.contains(w.request.id()) || self.sent.contains(w.request.id())
         });
         self.sent.retain(|id| self.waiting.iter().any(|w| w.request.id() == id));
+        self.settled.retain(|id| self.sent.contains(id));
         list.into_iter().for_each(|request| self.arrived(request));
+    }
+
+    /// The server says that `id` is over. Returns whether an answer from here is on its way, which decides what happened.
+    pub fn settle(&mut self, id: &str) -> bool {
+        let sent = self.sent.contains(id);
+        if sent {
+            self.settled.insert(id.to_owned());
+        }
+        sent
+    }
+
+    /// Whether the server said that `id` is over while an answer was on its way.
+    pub fn settled(&self, id: &str) -> bool {
+        self.settled.contains(id)
     }
 
     /// `id` was answered, here or anywhere else.
     pub fn answered(&mut self, id: &str) {
         self.waiting.retain(|w| w.request.id() != id);
         self.sent.remove(id);
+        self.settled.remove(id);
         self.answered.insert(id.to_owned());
     }
 
@@ -200,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_no_longer_on_its_way_once_its_request_is_gone() {
+    fn a_request_stays_until_the_word_about_its_answer_is_here() {
         let mut requests = Requests::default();
         requests.arrived(approval("a", "s"));
         requests.arrived(approval("b", "s"));
@@ -210,7 +229,11 @@ mod tests {
         assert!(!requests.is_sent("a"));
         let read = requests.next_read();
         requests.listed("s", None, false, read, vec![]);
-        assert!(!requests.is_sent("b"));
+        assert!(requests.waits("b") && requests.is_sent("b"), "the server took the answer, or somebody was faster");
+        assert!(requests.settle("b") && requests.settled("b"));
+        requests.failed("b");
+        requests.listed("s", None, false, read, vec![]);
+        assert!(!requests.waits("b") && !requests.settled("b"));
     }
 
     /// Whatever the order in which events and lists land, a request that waits on the server is shown, and one that was
