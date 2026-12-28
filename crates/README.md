@@ -144,8 +144,6 @@ What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
   `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
-- `projects::show_note` shows a note in the window. Nothing calls it until the window is connected to the program of
-  "Delivery to agents", which decides which notes come.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there. Then a file's card in that chat needs a look: it asks whether
   the file has a tab on the display of its own session (`ConversationHost::has_tab`), while a click opens it on the display
