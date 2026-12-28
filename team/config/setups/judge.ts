@@ -4,8 +4,8 @@
 
 import { basename } from "node:path"
 import known from "./known.json"
-import type { Word } from "./read.ts"
-import { walk } from "./walk.ts"
+import { HOLE, type Word } from "./read.ts"
+import { Budget, TooLong, walk } from "./walk.ts"
 
 export type Reach = "freely" | "look_only" | "always_ask" | "never"
 
@@ -35,6 +35,10 @@ export interface Known {
 	signed_in?: { run: string[]; yes: Sign; no: Sign; source: string }
 	/** What the user runs to sign in. */
 	sign_in?: string
+	/** Other names of a word in its commands, by the one that is used here. */
+	same?: Record<string, string[]>
+	/** Options in front of its commands that take the next word. */
+	before?: string[]
 	/** Options that stand between the words of a command and take the next word. */
 	values?: string[]
 	looks: Look[]
@@ -92,16 +96,22 @@ export interface Question {
 export function judge(question: Question): Verdict {
 	const { tools, parts, opaque, whole } = question
 	const judges = new Judge(tools, question.real, whole ?? parts.join("\n"))
-	const found = parts.map((part) => judges.script(part))
-	// Once more in one piece, so that nothing gets lost in how it was taken apart.
-	if (whole !== undefined) found.push(judges.script(whole))
-	if (opaque?.startsWith("dynamic") && judges.limited) found.push(judges.unclear())
-	const { rank, why } = worst(found)
-	return rank === NOTHING ? {} : { effect: rank === ASK ? "ask" : "deny", why }
+	try {
+		const found = parts.map((part) => judges.script(part))
+		// Once more in one piece, so that nothing gets lost in how it was taken apart.
+		if (whole !== undefined) found.push(judges.script(whole))
+		if (opaque?.startsWith("dynamic") && judges.limited) found.push(judges.unclear())
+		const { rank, why } = worst(found)
+		return rank === NOTHING ? {} : { effect: rank === ASK ? "ask" : "deny", why }
+	} catch (problem) {
+		if (problem instanceof TooLong) return { effect: "ask", why: `${problem.message} Split it up, and it doesn't have to be asked for.` }
+		throw problem
+	}
 }
 
 class Judge {
 	readonly #reaches = new Map<string, { tool: string; reach: Reach }>()
+	readonly #budget = new Budget()
 
 	constructor(
 		tools: Map<string, Reach>,
@@ -115,15 +125,15 @@ class Judge {
 
 	script(source: string): Found {
 		const itself = (program: string) => {
-			const found = this.#tool(program, true)
+			const found = this.#reaches.get(program)
 			return found !== undefined && !START.has(found.tool)
 		}
 		return worst(
-			walk(source, itself, this.whole).map((step) => {
+			walk(source, { itself, whole: this.whole, budget: this.#budget }).map((step) => {
 				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words
-				const found = head!.fixed ? this.#tool(head!.text, true) : undefined
+				const found = head!.sure ? this.#tool(head!.text, true) : undefined
 				const own = found ? this.#reach(found, rest) : FREE
 				return step.speaks ? own : worst([own, this.#within(rest, step.more)])
 			}),
@@ -144,9 +154,10 @@ class Judge {
 	/** A tool among the words of another program, which may start it: `env gh …`, `xargs gh …`, `cp $(which gh) …`. */
 	#within(words: Word[], more: boolean): Found {
 		const found = words.map((word, index) => {
-			const tool = word.fixed ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), false) : undefined
+			const tool = word.sure ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), false) : undefined
 			if (!tool) return FREE
-			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: "\0", fixed: false }] : [])])
+			this.#budget.spend(words.length)
+			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])])
 		})
 		return worst(found)
 	}
@@ -192,7 +203,7 @@ export function looks(tool: string, words: Word[]): boolean {
 	if (!about || words.length === 0) return false
 	const last = words.at(-1)!
 	if (about.help && last.fixed && last.text === "--help" && words.slice(0, -1).every((word) => word.fixed && !word.text.startsWith("-"))) return true
-	const plain = withoutValues(words, about.values ?? [])
+	const plain = named(about, withoutValues(words, about.values ?? []))
 	return about.looks.some((look) => {
 		const { words: start, without, only } = typeof look === "string" ? { words: look } : { without: undefined, only: undefined, ...look }
 		const path = start.split(" ")
@@ -209,20 +220,20 @@ export function looks(tool: string, words: Word[]): boolean {
 export function always(tool: string, words: Word[]): boolean {
 	const about = KNOWN.find(({ name }) => name === tool)
 	if (!about?.always || looks(tool, words)) return false
-	const plain = withoutValues(words, about.values ?? [])
+	const plain = named(about, withoutValues(words, about.values ?? []))
 	const maybe = (word: Word | undefined, part: string) => word !== undefined && (word.text === part || (!word.fixed && word.text.startsWith("\0")))
 	return about.always.some((one) => {
 		const { words: start, unless } = typeof one === "string" ? { words: one, unless: undefined } : one
 		const [first, second] = start.split(" ")
-		const named = plain.filter(({ text }) => !text.startsWith("-"))
-		if (!maybe(named[0], first!)) return false
-		if (second !== undefined && !maybe(named[1], second)) {
+		const spoken = plain.filter(({ text }) => !text.startsWith("-"))
+		if (!maybe(spoken[0], first!)) return false
+		if (second !== undefined && !maybe(spoken[1], second)) {
 			// An option in between may take the next word, so it can stand further back.
 			const at = plain.findIndex((word, index) => index > 0 && word.text === second)
 			if (at < 0 || !plain.slice(0, at).some(({ text }) => text.startsWith("-"))) return false
 		}
 		if (unless === undefined) return true
-		const rest = named.slice(second === undefined ? 1 : 2)
+		const rest = spoken.slice(second === undefined ? 1 : 2)
 		const fits = ({ text }: Word) => new RegExp(unless).test(text) && !text.includes("..")
 		return rest.some((word) => word.text.startsWith("\0") || (ADDRESS.test(word.text) && !fits(word))) || !rest.some(fits)
 	})
@@ -239,7 +250,18 @@ function is(word: string, option: string) {
 	return /^-[^-]/.test(word) && word.includes(option.slice(1))
 }
 
-function withoutValues(words: Word[], options: string[]): Word[] {
+/** The words with the names that are used here: `gh pr ls` is `gh pr list`. */
+function named({ same = {} }: Known, words: Word[]): Word[] {
+	const other = (text: string) => Object.entries(same).find(([, others]) => others.includes(text))?.[0]
+	let spoken = 0
+	return words.map((word) => {
+		if (word.text.startsWith("-") || ++spoken > 2) return word
+		const name = other(word.text)
+		return name === undefined ? word : { ...word, text: name }
+	})
+}
+
+export function withoutValues(words: Word[], options: string[]): Word[] {
 	const left: Word[] = []
 	for (let index = 0; index < words.length; index++) {
 		const { text, fixed } = words[index]!

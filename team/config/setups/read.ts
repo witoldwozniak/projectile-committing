@@ -6,7 +6,14 @@ export interface Word {
 	text: string
 	/** Whether `text` is all that the shell can make of it. */
 	fixed: boolean
+	/** The same for what stands behind the last `/`, so that `$HOME/bin/gh` names a program. */
+	sure: boolean
 }
+
+/** Stands in a text for what only running it would tell. */
+export const HOLE = "\0"
+/** The same for a file that another command writes: `<(…)`. */
+export const FED = "\x01"
 
 export interface Simple {
 	words: Word[]
@@ -52,9 +59,10 @@ export function read(source: string, depth = 0): Script {
 	let at = 0
 
 	const add = (text: string, fixed = true) => {
-		word ??= { text: "", fixed: true }
+		word ??= { text: "", fixed: true, sure: true }
 		word.text += text
 		word.fixed &&= fixed
+		word.sure = text.includes("/") ? fixed : word.sure && fixed
 	}
 	const endWord = () => {
 		if (!word) return
@@ -62,7 +70,7 @@ export function read(source: string, depth = 0): Script {
 		word = undefined
 		quoted = false
 		if (next === "delimiter") waiting.push({ delimiter: done.text, plain, of: simple })
-		else if (next === "input") simple.input.push(done.fixed ? done.text : "\0")
+		else if (next === "input") simple.input.push(done.text)
 		else if (next === "target") {
 			if (done.fixed && (done.text === "/dev/null" || /^(\d+|-)$/.test(done.text))) return void (next = undefined)
 			simple.redirects = true
@@ -115,23 +123,23 @@ export function read(source: string, depth = 0): Script {
 			script.broken ||= end < 0
 			inner(source.slice(at, end < 0 ? undefined : end))
 			at = end < 0 ? source.length : end + 1
-			return add("\0", false)
+			return add(HOLE, false)
 		}
 		const after = source[at + 1]
 		if (after === "(") {
 			at += 2
 			inner(upTo("(", ")"))
-			return add("\0", false)
+			return add(HOLE, false)
 		}
 		if (after === "{") {
 			at += 2
 			const inside = upTo("{", "}")
 			for (const nested of inside.matchAll(/\$\((.*)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
-			return add("\0", false)
+			return add(HOLE, false)
 		}
 		const name = /^\$([A-Za-z_]\w*|[0-9@*#?$!-])/.exec(source.slice(at, at + 200))
 		at += name ? name[0].length : 1
-		return name ? add("\0", false) : add("$")
+		return name ? add(HOLE, false) : add("$")
 	}
 	const heredocs = () => {
 		for (const { delimiter, plain, of } of waiting.splice(0)) {
@@ -174,7 +182,7 @@ export function read(source: string, depth = 0): Script {
 			at += char === "$" ? 2 : 1
 			add("")
 			while (at < source.length && source[at] !== '"') {
-				if (source[at] === "\\" && '$`"\\\n'.includes(source[at + 1] ?? "")) {
+				if (source[at] === "\\" && at + 1 < source.length && '$`"\\\n'.includes(source[at + 1]!)) {
 					if (source[at + 1] !== "\n") add(source[at + 1]!)
 					at += 2
 				} else if (source[at] === "$" || source[at] === "`") expansion()
@@ -196,7 +204,7 @@ export function read(source: string, depth = 0): Script {
 		} else if ((char === "<" || char === ">") && source[at + 1] === "(") {
 			at += 2
 			inner(upTo("(", ")"))
-			add("\0", false)
+			add(FED, false)
 		} else if (char === "<" || char === ">" || (char === "&" && source[at + 1] === ">")) {
 			// The number in front of it says which file, and isn't a word.
 			if (word?.fixed && /^\d+$/.test(word.text)) word = undefined
@@ -213,7 +221,7 @@ export function read(source: string, depth = 0): Script {
 			// A list for a variable. Only what is run to make it matters.
 			at++
 			for (const nested of upTo("(", ")").matchAll(/\$\((.*?)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
-			add("\0", false)
+			add(HOLE, false)
 		} else if (";&|()".includes(char)) {
 			// In `case`, what stands before a `)` that nothing opened is a pattern.
 			if (char === ")" && open === 0) {
@@ -226,7 +234,7 @@ export function read(source: string, depth = 0): Script {
 			// What the shell replaces by names of files or by several words, and a `~`, which matters to nobody here.
 			// `[ -e file ]` is a command, and not the beginning of such a name.
 			const test = char === "[" && (word ? word.fixed && word.text === "[" && /^\[\s/.test(source.slice(at, at + 2)) : /^\[\[?\s/.test(source.slice(at, at + 3)))
-			add(char, (test || !"*?[".includes(char)) && !(char === "{" && /^\{[^\s}]*(,|\.\.)/.test(source.slice(at, at + 200))))
+			add(char, char !== HOLE && char !== FED && (test || !"*?[".includes(char)) && !(char === "{" && /^\{[^\s}]*(,|\.\.)/.test(source.slice(at, at + 200))))
 			at++
 		}
 	}

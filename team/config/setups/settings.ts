@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { type Asked, denied, type Rule } from "./denied.ts"
 import { real } from "./guard.ts"
 import { KNOWN, looks } from "./judge.ts"
-import { walk } from "./walk.ts"
+import { Budget, walk } from "./walk.ts"
 
 /** What one file says about permissions. */
 interface Said {
@@ -232,7 +232,7 @@ function rulesIn(from: Record<string, unknown>, home: string): Rule[] {
 
 /** Whether a command only looks, for the time in which nobody knows what is denied. */
 export function onlyReads(command: string) {
-	return walk(command, () => false).every((step) => {
+	return walk(command, { itself: () => false, whole: command, budget: new Budget() }).every((step) => {
 		if (step.kind !== "command" || step.writes) return false
 		const [head, ...rest] = step.words
 		if (READS.has(head!.text)) return true

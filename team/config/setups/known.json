@@ -5,6 +5,7 @@
 		"start": "freely",
 		"version": ["--version"],
 		"values": ["-C"],
+		"before": ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"],
 		"looks": [
 			"status",
 			"blame",
@@ -81,6 +82,7 @@
 		},
 		"sign_in": "gh auth login",
 		"values": ["-R", "--repo"],
+		"same": { "extension": ["ext", "extensions"], "delete": ["remove"], "create": ["new"], "list": ["ls"] },
 		"looks": [
 			{ "words": "auth status", "without": ["-t", "--show-token"] },
 			"pr view",
@@ -134,6 +136,7 @@
 			"secret delete",
 			"variable set",
 			"variable delete",
+			"issue delete",
 			"release create",
 			"release edit",
 			"release delete",
@@ -151,7 +154,7 @@
 			"extension",
 			{ "words": "api", "unless": "^/?repos/[^/]+/[^/]+/(issues|pulls)(/|$)" }
 		],
-		"always_says": "Deleting a repository, changing its settings, access or secrets, publishing a release, and changing how `gh` itself is signed in or set up",
+		"always_says": "Deleting a repository, changing its settings, access or secrets, deleting an issue, publishing a release, and changing how `gh` itself is signed in or set up",
 		"help": true,
 		"sources": ["https://cli.github.com/manual/"]
 	},

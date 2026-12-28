@@ -5,9 +5,9 @@
 // How rules match is copied from OpenCode (packages/core/src/util/wildcard.ts and packages/core/src/permission/policy.ts at
 // e78283a2, MIT, see THIRD_PARTY_NOTICES.md). A test compares it with the server itself.
 
-import { basename } from "node:path"
-import { keepsToItself } from "./judge.ts"
-import { walk } from "./walk.ts"
+import { KNOWN, keepsToItself, withoutValues } from "./judge.ts"
+import { FED, HOLE, type Word } from "./read.ts"
+import { Budget, programOf, TooLong, walk } from "./walk.ts"
 
 export interface Rule {
 	readonly action: string
@@ -31,27 +31,76 @@ export function denied(rules: readonly Rule[], { action, resources, opaque }: As
 	return undefined
 }
 
-/** The same for the commands that a shell command runs inside: `sh -c '…'`, `env …`, `xargs …`, or by a full path.
- * OpenCode compares only the text from its beginning. */
+/** The same for the commands that a shell command runs inside: `sh -c '…'`, `env …`, `xargs …`, by a full path, or behind
+ * a tool's own options. OpenCode compares only the text from its beginning. What is certain is denied, and what is only
+ * possible is asked for. */
 export function deniedInside(rules: readonly Rule[], command: string): { effect: "deny" | "ask"; why: string } | undefined {
 	if (!someDenied(rules, "shell")) return undefined
-	const steps = walk(command, (program) => keepsToItself(basename(program).toLowerCase()))
-	for (const step of steps) {
-		if (step.kind !== "command" || !step.words[0]!.fixed) continue
-		const texts = step.words.map(({ text }) => text.replaceAll("\0", "$"))
-		// Where the command begins behind a launcher depends on its options, so every place is looked at.
-		const starts = step.launches ? texts.keys() : [0]
-		for (const start of starts) {
-			const [program, ...rest] = texts.slice(start)
-			const text = [basename(program!), ...rest].join(" ")
-			const rule = last(rules, "shell", text)
-			// A rule for everything is about the outer command, which OpenCode judges itself.
-			if (rule?.effect === "deny" && !EVERYTHING.test(rule.resource)) return { effect: "deny", why: `The settings or the agent's own rules deny \`${text}\`, also inside another command, and nothing else can allow it.` }
+	const budget = new Budget()
+	// A rule for everything is about the outer command, which OpenCode judges itself.
+	const denials = rules.filter((rule) => rule.effect === "deny" && match("shell", rule.action) && !EVERYTHING.test(rule.resource))
+	const begins = denials.map(({ resource }) => resource.split(" ")[0]!)
+	let possible = false
+	try {
+		for (const step of walk(command, { itself: keepsToItself, whole: command, budget })) {
+			if (step.kind === "unclear" || step.kind === "broken") possible = true
+			else if (step.kind === "code") possible ||= denials.some(({ resource }) => inCode(resource, step.text))
+			else
+				for (const [at, word] of step.words.entries()) {
+					if (at > 0 && step.speaks) break
+					const program = programOf(word)
+					// A pattern that begins with anything fits here only when it fits the whole command too.
+					if (!program || (at > 0 && !begins.some((begin) => !/^[*?]/.test(begin) && match(program, begin)))) continue
+					budget.spend(step.words.length)
+					const spoken = [program, ...bare(program, step.words.slice(at + 1))]
+					const text = spoken.map((one) => one.replaceAll(HOLE, "$").replaceAll(FED, "$")).join(" ")
+					const rule = last(rules, "shell", text)
+					if (rule?.effect === "deny" && !EVERYTHING.test(rule.resource)) return { effect: "deny", why: `The settings or the agent's own rules deny \`${text.slice(0, 200)}\`, also inside another command, and nothing else can allow it.` }
+					const hole = spoken.findIndex((one) => one.startsWith(HOLE))
+					const open = step.more ? `${spoken.join(" ")} ${HOLE}` : hole > 0 && hole < 3 ? spoken.join(" ") : undefined
+					if (open !== undefined) possible ||= denials.some(({ resource }) => !/^[*?]/.test(resource) && couldMatch(resource, open.slice(0, 500)))
+				}
 		}
+	} catch (problem) {
+		if (!(problem instanceof TooLong)) throw problem
+		return { effect: "ask", why: `${problem.message} The settings or the agent's own rules deny some commands. Split it up, and it doesn't have to be asked for.` }
 	}
-	if (steps.some(({ kind }) => kind === "unclear" || kind === "broken"))
-		return { effect: "ask", why: "The settings or the agent's own rules deny some commands, and it isn't clear from the text what this one runs. Write the command plainly, without `eval`, variables for its name or a script that is piped into a shell, and it doesn't have to be asked for." }
+	if (possible)
+		return { effect: "ask", why: "The settings or the agent's own rules deny some commands, and it isn't clear from the text whether this runs one of them. Write the command plainly, without `eval`, variables in its first words or a script that is piped into a shell, and it doesn't have to be asked for." }
 	return undefined
+}
+
+/** The words behind a program without its own options in front of its command: `git -C . push` is `git push`. */
+function bare(program: string, words: Word[]): string[] {
+	const about = KNOWN.find(({ name, also }) => name === program || also?.includes(program))
+	const before = about?.before ?? []
+	let at = 0
+	if (about?.before || about?.values) while (words[at]?.text.startsWith("-")) at += before.includes(words[at]!.text) || about.values?.includes(words[at]!.text) ? 2 : 1
+	return withoutValues(at < words.length ? words.slice(at) : words, about?.values ?? []).map(({ text }) => text)
+}
+
+/** Whether code in another language names what a rule denies: its words up to the first wildcard, one behind the other. */
+function inCode(resource: string, text: string) {
+	const words = resource.split(/[*?]/)[0]!.split(" ").filter(Boolean)
+	if (words.length === 0 || /\s-$/.test(resource.split("*")[0]!)) return false
+	return new RegExp(`(^|[^\\w.-])${words.map((word) => word.replace(/[.+^${}()|[\]\\]/g, "\\$&")).join(`[\\s'",]+`)}($|[^\\w-])`).test(text)
+}
+
+/** Whether a text with holes in it, which can be anything, could fit a pattern. */
+export function couldMatch(pattern: string, text: string): boolean {
+	// `ends[j]`: the pattern up to here fits the first `j` characters of the text.
+	let ends: boolean[] = Array.from({ length: text.length + 1 }, (_, at) => [...text.slice(0, at)].every((char) => char === HOLE))
+	const optional = pattern.endsWith(" *")
+	for (const [at, char] of [...pattern].entries()) {
+		const next: boolean[] = []
+		for (let to = 0; to <= text.length; to++) {
+			const open = to > 0 && text[to - 1] === HOLE
+			next[to] = char === "*" ? ends[to]! || (to > 0 && next[to - 1]!) : (to > 0 && ends[to - 1]! && (char === "?" || char === text[to - 1] || open)) || (open && (next[to - 1]! || ends[to]!))
+		}
+		if (optional && at === pattern.length - 3 && next[text.length]) return true
+		ends = next
+	}
+	return ends[text.length]!
 }
 
 /** A pattern that fits everything. */
