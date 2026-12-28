@@ -559,7 +559,7 @@ impl Host for App {
     }
     fn place(&self) -> Place {
         match self.page {
-            Page::Start => Place::Home,
+            Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
         }
     }
@@ -582,8 +582,9 @@ impl Host for App {
         self.tracker.send(change)
     }
     fn change_settings(&mut self, settings: Settings) {
-        self.look = colors(&settings);
-        if let Err(problem) = self.kept.change_settings(settings) {
+        let kept = self.kept.change_settings(settings);
+        self.look = colors(self.kept.settings());
+        if let Err(problem) = kept {
             self.say(problem);
         }
     }
@@ -597,7 +598,10 @@ impl Host for App {
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
         match place {
-            Place::Home => self.open_start(tx),
+            Place::Home | Place::Usage | Place::Settings => {
+                projects::turn_to(self, place);
+                self.open_start(tx);
+            }
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
             // OpenCode's message view can't be told to scroll to one.
@@ -605,8 +609,6 @@ impl Host for App {
                 self.open(&session, tx)
             }
             Place::Request(request) => self.open_request(&request, tx),
-            // "Projects, channels and home" makes these pages.
-            Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
         }
     }
     fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
