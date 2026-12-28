@@ -914,3 +914,33 @@ fn the_rules_of_a_session_are_looked_at_when_its_agent_changes_or_it_begins() {
     code.hear_call(Heard::Guarded { session: ROOT.into(), problem: None });
     assert_eq!(asked.take(&code), ["guard ses_root"], "it may have read the rules before they changed");
 }
+
+/// The messages were read while a tool still ran, and the answer lands after its end.
+#[test]
+fn a_page_from_before_the_end_of_a_tool_does_not_start_it_again() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    step(&mut code, "msg_2");
+    let tool = |more: Value| {
+        let mut data = json!({"assistantMessageID": "msg_2", "id": "call"});
+        data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        data
+    };
+    event(&mut code, "session.tool.input.started", tool(json!({"name": "shell"})));
+    event(&mut code, "session.tool.called", tool(json!({"input": {"command": "ls"}})));
+    let asked = code.talks.get_mut(ROOT).unwrap().ask_page();
+    let content = json!([{"type": "text", "text": "out"}]);
+    event(&mut code, "session.tool.success", tool(json!({"content": content})));
+    let state = |store: &Store| reply(store).steps().next().unwrap().state;
+    assert_eq!(state(window.hear(&mut code)), StepState::Done);
+    let model = json!({"id": "m", "providerID": "p"});
+    let running = json!([{"type": "tool", "id": "call", "name": "shell", "time": {"created": 1},
+        "state": {"status": "running", "input": {"command": "ls"}}}]);
+    let open = json!({"id": "msg_2", "type": "assistant", "agent": "build", "model": model, "content": running,
+        "time": {"created": 1}});
+    let messages = vec![theirs::parse_message(&open).unwrap()];
+    code.hear_call(Heard::Page { session: ROOT.into(), asked, messages, cursor: None });
+    assert_eq!(state(window.hear(&mut code)), StepState::Done);
+    event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
+    assert_eq!(state(window.hear(&mut code)), StepState::Done);
+}

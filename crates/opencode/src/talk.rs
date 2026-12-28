@@ -41,6 +41,8 @@ pub struct Talk {
     answered: u64,
     /// The replies that ended, each with the number of the last page that was asked for before that.
     ended: HashMap<String, u64>,
+    /// The replies where a tool did something, each with the number of the last page that was asked for before that.
+    tools: HashMap<String, u64>,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -71,6 +73,7 @@ impl Talk {
             asked: 0,
             answered: 0,
             ended: HashMap::new(),
+            tools: HashMap::new(),
             load_problem: None,
             expected: None,
             outbox: HashMap::new(),
@@ -125,14 +128,25 @@ impl Talk {
         self.listen(true);
     }
 
-    /// The newest messages arrived, asked for with the number `asked`. `older` is where those before them begin.
-    pub fn messages(&mut self, mut messages: Vec<Message>, older: Option<String>, asked: u64) {
+    /// The newest messages arrived, asked for with the number `asked`. `older` is where those before them begin. Returns
+    /// whether they have to be read again.
+    pub fn messages(&mut self, mut messages: Vec<Message>, older: Option<String>, asked: u64) -> bool {
         // A reply that was still being written when the server was asked may have ended since. The end counts.
         messages.retain(|message| {
             let open = matches!(message, Message::Assistant(reply) if reply.completed.is_none() && !reply.has_error());
             !(open && self.ended.get(message.id()).is_some_and(|before| asked <= *before))
         });
         self.ended.retain(|_, before| asked <= *before);
+        // One where a tool went on since shows less than the events said. What was written before anybody listened is only
+        // in a page, though, so such a reply is read once more.
+        let mut again = false;
+        messages.retain(|message| {
+            let open = matches!(message, Message::Assistant(reply) if reply.completed.is_none() && !reply.has_error());
+            let stale = open && self.tools.get(message.id()).is_some_and(|before| asked <= *before);
+            again |= stale && self.gapped.contains(message.id());
+            !(stale && self.talk.contains_id(message.id()))
+        });
+        self.tools.retain(|_, before| asked <= *before);
         let known = |message: &Message| self.talk.contains_id(message.id());
         let sent = |message: &Message| self.outbox.contains_key(message.id());
         let had_some = self.talk.messages.iter().any(|message| !sent(message));
@@ -166,6 +180,7 @@ impl Talk {
         }
         self.loaded = true;
         self.load_problem = None;
+        again
     }
 
     /// The messages before the oldest one here arrived. Returns those that are new.
@@ -313,6 +328,7 @@ impl Talk {
                 self.talk.apply_tool_progress_prepared(&session_id, &assistant_message_id, &id, raw, &mut prepared);
             }
             Incoming::ToolEvent(e) => {
+                self.tools.insert(e.assistant_message_id.clone(), self.asked);
                 let applied = e.payload.as_ref().and_then(|payload| {
                     self.talk.apply_tool_event_prepared(&e.session_id, &e.assistant_message_id, &e.id, payload, now)
                 });
@@ -326,6 +342,9 @@ impl Talk {
     /// Takes in an event about this session. Returns whether the messages have to be read again.
     pub fn event(&mut self, ty: &str, data: &Value, now: i64) -> bool {
         if let Some(reply) = data["assistantMessageID"].as_str() {
+            if ty.starts_with("session.tool.") {
+                self.tools.insert(reply.to_owned(), self.asked);
+            }
             match ty {
                 "session.step.ended" | "session.step.failed" => {
                     self.ended.insert(reply.to_owned(), self.asked);

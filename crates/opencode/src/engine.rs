@@ -1059,11 +1059,15 @@ impl Opencode {
             }
             Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
             Heard::Page { session, asked, messages, cursor } => {
+                let mut again = false;
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.messages(messages, cursor, asked);
+                    again = talk.messages(messages, cursor, asked);
                     self.touch(&session);
                 }
                 self.page_landed(&session);
+                if again {
+                    self.reload(&session, false);
+                }
             }
             Heard::Older { ticket, session, answer } => match answer {
                 Ok((messages, cursor)) => self.take_older(session, messages, cursor),
