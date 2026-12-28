@@ -2185,6 +2185,9 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
+ "serde",
+ "serde_json",
  "types",
 ]
 

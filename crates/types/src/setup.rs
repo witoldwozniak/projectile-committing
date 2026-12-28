@@ -1,7 +1,7 @@
 //! What agents have to work with: the setup for all projects, and what each project changes in it. The window keeps both
 //! in `~/.config/projectile-committing/setups.json` (`format/setups.json`), so nothing private gets into a repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,7 +15,8 @@ pub struct Setups {
 }
 
 /// Each entry of a map is a line, and so is each list. In a project's setup only its own lines stand: they win over the
-/// general ones, and taking one out puts the general one back.
+/// general ones, and taking one out puts the general one back. A general variable, secret or command that a project
+/// does without is in `without_variables` or `without_commands`. For a tool, a server or a skill its own line says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Setup {
@@ -25,8 +26,14 @@ pub struct Setup {
     pub variables: BTreeMap<String, String>,
     /// By the name of the variable that gets the value when a thread starts.
     pub secrets: BTreeMap<String, Secret>,
+    /// Only in a project's setup: the general variables and secrets that it doesn't take over.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub without_variables: BTreeSet<String>,
     /// The commands that are set here, by the name after the slash. Those of a `justfile` are read from it instead.
     pub commands: BTreeMap<String, ProjectCommand>,
+    /// Only in a project's setup: the general commands that it doesn't take over.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub without_commands: BTreeSet<String>,
     /// What runs in a new worktree before its agent starts, one command after the other. `None` in a project's setup:
     /// the general ones. An empty list: nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,12 +132,17 @@ impl Setups {
         fn over<T: Clone>(general: &BTreeMap<String, T>, own: &BTreeMap<String, T>) -> BTreeMap<String, T> {
             general.iter().chain(own).map(|(name, line)| (name.clone(), line.clone())).collect()
         }
-        let general = &self.general;
+        let mut general = self.general.clone();
+        general.variables.retain(|name, _| !own.without_variables.contains(name));
+        general.secrets.retain(|name, _| !own.without_variables.contains(name));
+        general.commands.retain(|name, _| !own.without_commands.contains(name));
         let mut setup = Setup {
             tools: over(&general.tools, &own.tools),
             variables: over(&general.variables, &own.variables),
             secrets: over(&general.secrets, &own.secrets),
             commands: over(&general.commands, &own.commands),
+            without_variables: BTreeSet::new(),
+            without_commands: BTreeSet::new(),
             worktree_made: own.worktree_made.clone().or_else(|| general.worktree_made.clone()),
             worktree_removed: own.worktree_removed.clone().or_else(|| general.worktree_removed.clone()),
             servers: over(&general.servers, &own.servers),
@@ -192,6 +204,8 @@ mod tests {
         assert_eq!((&found.variables, found.secrets.len()), (&line("TOKEN", "none"), 0));
         assert_eq!(found.worktree_made, Some(Vec::new()));
         assert_eq!(setups.of("/b"), general);
+        setups.projects.insert("/a".into(), Setup { without_variables: ["TOKEN".into()].into(), ..Setup::default() });
+        assert_eq!(setups.of("/a"), Setup { secrets: BTreeMap::new(), ..general.clone() });
         setups.projects.insert("/a".into(), Setup::default());
         assert_eq!(setups.of("/a"), general);
     }
