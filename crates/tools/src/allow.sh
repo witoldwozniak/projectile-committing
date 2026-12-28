@@ -22,7 +22,12 @@
 		[ "$answer" = y ] || exit
 		if [ "$(base64 <"$file")" = "$shown" ]; then
 			direnv allow "$1" || exit
-			[ "$(base64 <"$file")" = "$shown" ] && exit
+			if [ "$(base64 <"$file")" = "$shown" ]; then
+				printf '\nAllowed. Agents get this with their next command:\n'
+				# It says the names of the variables, not what they hold. What the file itself prints comes with it.
+				(cd "$1" && direnv export json 2>&1 >/dev/null) | cat -v | sed 's|\^\[\[[0-9;]*m||g'
+				exit
+			fi
 			direnv deny "$1"
 		fi
 		printf '\nThe file was changed since it was shown, so it is NOT allowed. This is how it is now:\n\n'
