@@ -1,12 +1,14 @@
 //! The page with everything that the user chooses for the whole app, and for each project.
 
+use std::collections::{HashMap, HashSet};
+
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
 use types::{Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, WebLinks};
 
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, bits, icons};
+use crate::{ProjectsHost, bits, icons, work};
 
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
@@ -44,6 +46,7 @@ fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of:
 pub fn view<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let is = s.settings();
+    let models = Models::of(s);
     let section =
         |words: &str, lines: Vec<El>| col().w_full().gap(space::XS).child(bits::title(look, words)).children(lines);
     let looks = section(
@@ -103,7 +106,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                     |s: &mut H, links, _| change(s, |settings| settings.file_links = links),
                 ),
             ),
-            line(s, "Model for new threads", "Each project can have its own, below.", model(s, None)),
+            line(s, "Model for new threads", "Each project can have its own, below.", model(s, &models, None)),
         ],
     );
     let sounds = SOUNDS.iter().map(|(sound, words)| {
@@ -183,7 +186,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let (folder, says) = (home.clone(), format!("Mute {name}"));
         let mute = bits::switch(look, &format!("mute-{home}"), &says, muted)
             .on_press(move |s: &mut H, _: &mut Tx| menu::mute(s, &folder, !muted));
-        let controls = row().items_center().gap(space::S).child(model(s, Some(home))).child(bits::note(look, "Mute"));
+        let controls =
+            row().items_center().gap(space::S).child(model(s, &models, Some(home))).child(bits::note(look, "Mute"));
         let words =
             col().grow(1.0).min_w(0.0).child(bits::body(look, name)).child(bits::note(look, home.as_str()).truncate());
         row()
@@ -198,11 +202,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     });
     let projects = section("Projects", projects.collect());
     let mut all = vec![looks, writing, told, works, projects];
-    all.extend(versions(s).map(|lines| section("Versions", lines)));
+    all.extend(versions(s, &models).map(|lines| section("Versions", lines)));
     bits::page(look, "settings", all)
 }
 
-fn versions<H: ProjectsHost>(s: &H) -> Option<Vec<El>> {
+fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Option<Vec<El>> {
     let look = s.look();
     let versions = &s.store().versions;
     if versions.programs.is_empty() && versions.models.is_empty() {
@@ -218,7 +222,7 @@ fn versions<H: ProjectsHost>(s: &H) -> Option<Vec<El>> {
         line(s, &program.program, "", rune::text(words).font(text::BODY).color(color))
     });
     let models = (!versions.models.is_empty()).then(|| {
-        let names: Vec<String> = versions.models.iter().map(|choice| name(s, choice)).collect();
+        let names: Vec<String> = versions.models.iter().map(|choice| models.name(choice)).collect();
         line(s, "New models", "", bits::body(look, names.join(", ")))
     });
     Some(programs.chain(models).collect())
@@ -226,43 +230,49 @@ fn versions<H: ProjectsHost>(s: &H) -> Option<Vec<El>> {
 
 // Models
 
-/// Everything that can be picked, in the order of the projects that offer it.
-fn models<H: ProjectsHost>(s: &H) -> Vec<Model> {
-    let store = s.store();
-    let mut directories: Vec<&str> = store.projects.order().iter().map(String::as_str).collect();
-    // A worktree has a list of its own.
-    directories.extend(store.sessions().map(|info| &*info.directory));
-    let mut all: Vec<Model> = Vec::new();
-    for directory in directories {
-        let Some(Ok(catalog)) = store.catalog(directory) else { continue };
-        for model in &catalog.models {
-            if !all.iter().any(|known| (&known.provider, &known.id) == (&model.provider, &model.id)) {
-                all.push(model.clone());
-            }
-        }
-    }
-    all
+/// Everything that can be picked, in the order of the projects that offer it. It is read once for a page.
+struct Models<'a> {
+    all: Vec<&'a Model>,
+    by_id: HashMap<(&'a str, &'a str), &'a Model>,
 }
 
-fn name<H: ProjectsHost>(s: &H, choice: &ModelChoice) -> String {
-    let models = models(s);
-    let model = models.iter().find(|model| model.provider == choice.provider && model.id == choice.id);
-    let name = model.map_or_else(|| format!("{}/{}", choice.provider, choice.id), |model| model.name.clone());
-    match &choice.effort {
-        Some(effort) => format!("{name}, {effort}"),
-        None => name,
+impl Models<'_> {
+    fn of<H: ProjectsHost>(s: &H) -> Models<'_> {
+        let store = s.store();
+        // A worktree has a list of its own.
+        let folders = store.projects.order().iter().chain(store.sessions().map(|info| &info.directory));
+        let (mut seen, mut models) = (HashSet::new(), Models { all: Vec::new(), by_id: HashMap::new() });
+        for folder in folders.filter(|folder| seen.insert(folder.as_str())) {
+            let Some(Ok(catalog)) = store.catalog(folder) else { continue };
+            for model in &catalog.models {
+                work::did("model");
+                if models.by_id.insert((&model.provider, &model.id), model).is_none() {
+                    models.all.push(model);
+                }
+            }
+        }
+        models
+    }
+
+    fn name(&self, choice: &ModelChoice) -> String {
+        let model = self.by_id.get(&(choice.provider.as_str(), choice.id.as_str()));
+        let name = model.map_or_else(|| format!("{}/{}", choice.provider, choice.id), |model| model.name.clone());
+        match &choice.effort {
+            Some(effort) => format!("{name}, {effort}"),
+            None => name,
+        }
     }
 }
 
 /// The button that says what new threads start with, and opens the list.
-fn model<H: ProjectsHost>(s: &H, home: Option<&String>) -> El {
+fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
     let look = s.look();
     let settings = s.settings();
     let (key, choice, none) = match home {
         Some(home) => (format!("model-{home}"), settings.project_models.get(home), "As for all"),
         None => ("model".to_owned(), settings.model.as_ref(), "As the harness says"),
     };
-    let words = choice.map_or_else(|| none.to_owned(), |choice| name(s, choice));
+    let words = choice.map_or_else(|| none.to_owned(), |choice| models.name(choice));
     let button = bits::pressable(look, key.clone(), format!("Model: {words}"))
         .h(look.row)
         .px(space::M)
@@ -282,7 +292,7 @@ fn model<H: ProjectsHost>(s: &H, home: Option<&String>) -> El {
 pub fn offers<H: ProjectsHost>(s: &H, home: Option<&String>) -> Vec<(String, Option<ModelChoice>)> {
     let none = if home.is_some() { "As for all" } else { "As the harness says" };
     let mut all = vec![(none.to_owned(), None)];
-    for model in models(s) {
+    for model in Models::of(s).all {
         let efforts = std::iter::once(None).chain(model.efforts.iter().cloned().map(Some));
         for effort in efforts {
             let how = effort.as_ref().map(|effort| format!(", {effort}")).unwrap_or_default();

@@ -272,6 +272,73 @@ pub fn night() -> Vec<Record> {
     records
 }
 
+/// As much as a heavy user has: 30 projects with 500 threads and 400 models, 1,834 records and 5,000 messages.
+#[cfg(test)]
+pub fn heaps() -> (Vec<Update>, Vec<Record>) {
+    let project = |at: usize| Project {
+        id: format!("prj_{at:02}"),
+        name: format!("Project {at:02}"),
+        directory: format!("/work/{at:02}"),
+        ..Project::default()
+    };
+    let mut told = vec![Update::Projects((0..30).map(project).collect())];
+    let models = (0..400).map(|at| types::Model {
+        provider: "p".into(),
+        id: format!("m{at}"),
+        name: format!("Model {at}"),
+        ..Default::default()
+    });
+    let catalog = types::Catalog { models: models.collect(), ..Default::default() };
+    for at in 0..30 {
+        let directory = format!("/work/{at:02}");
+        told.push(Update::Catalog { directory: directory.clone(), catalog: Ok(catalog.clone()) });
+        told.push(session(Session {
+            id: format!("ses_{at:02}"),
+            project: Some(format!("prj_{at:02}")),
+            title: "coordinator".into(),
+            directory,
+            created: now() - HOUR,
+            ..Session::default()
+        }));
+    }
+    for at in 0..500 {
+        let parent = format!("ses_{:02}", at % 30);
+        let thread = thread(&format!("ses_{at:02}_thread"), &parent, &format!("thread {at}"), HOUR, None);
+        told.push(session(Session { directory: format!("/work/{:02}", at % 30), ..thread }));
+    }
+    let message = |at: usize| {
+        let text = format!("Message {at}: the lamp turns and the boat comes home. {}", "More about it. ".repeat(20));
+        types::Message::User(types::UserMessage {
+            id: format!("msg_{at}"),
+            created: Some(now()),
+            text,
+            files: Vec::new(),
+        })
+    };
+    let messages = (0..5_000).map(message).collect();
+    told.push(Update::Messages { session: "ses_00".into(), messages, older: false });
+    told.push(Update::AllSessions);
+    let event = |at: usize| Event {
+        project: "project_00".into(),
+        task: None,
+        who: Author::User,
+        what: Happened::Decided,
+        text: format!("Decision {at}"),
+        why: None,
+        leads_to: None,
+        at: now() - at as Time * MINUTE,
+    };
+    let mut records: Vec<Record> = (0..1_734)
+        .map(|at| sample(&format!("event_{at:04}"), Author::User, now(), Content::Event(event(at))))
+        .collect();
+    // The dear ones: each asks for the newest words of its message.
+    records.extend((0..100).map(|at| {
+        let on = MessageRef { session: "ses_00".into(), message: format!("msg_{at}") };
+        sample(&format!("mark_{at:03}"), Author::User, now(), Content::Bookmark(Bookmark { on, note: String::new() }))
+    }));
+    (told, records)
+}
+
 /// The first message that the user wrote in the recording.
 pub fn first_message() -> MessageRef {
     let store = recordings::store(&recordings::lighthouse());

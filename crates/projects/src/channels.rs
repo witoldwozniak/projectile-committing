@@ -1,11 +1,14 @@
 //! The channels of the open project: the conversation with its Coordinator on top, one for each Worker's thread below, and
 //! what was put away. At the bottom is the user, with the limit that is closest to running out.
 
+use std::collections::HashMap;
+
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, ScrollSpec, Side, Tx, col, el, row};
 use types::{Session, State as Doing, ThreadsNote};
 
+use crate::bits::Scrolled;
 use crate::doing::{fresh, is_away, rests, runs_tool, state, words, working};
 use crate::kept::Settled;
 use crate::menu::{self, Of};
@@ -41,12 +44,14 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
         list.push(info.id.clone());
     };
     let main = conversations.first().map(|info| info.id.clone());
+    let mut threads = threads(s);
     for info in &conversations {
+        let threads = threads.remove(info.id.as_str()).unwrap_or_default();
         if main.as_ref() == Some(&info.id) {
-            store.threads(&info.id).into_iter().for_each(|thread| sort(thread, |found| &mut found.workers));
+            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.workers));
         } else {
             sort(info, |found| &mut found.others);
-            store.threads(&info.id).into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
+            threads.into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
         }
     }
     found.main = main;
@@ -70,6 +75,20 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     found
 }
 
+/// The threads of every conversation, by the conversation, the newest first.
+pub fn threads<H: ProjectsHost>(s: &H) -> HashMap<&str, Vec<&Session>> {
+    let store = s.store();
+    let mut threads: HashMap<&str, Vec<&Session>> = HashMap::new();
+    for info in store.sessions() {
+        let root = store.root(&info.id);
+        if root != info.id {
+            threads.entry(root).or_default().push(info);
+        }
+    }
+    threads.values_mut().for_each(|all| all.sort_by_key(|info| (std::cmp::Reverse(info.created), &info.id)));
+    threads
+}
+
 /// Puts `session` out of sight, or brings it back.
 pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
     let Some(at) = s.store().session(session).map(Session::active) else { return };
@@ -83,6 +102,16 @@ pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
     if away && root != session && s.place() == Place::Session(session.to_owned()) {
         s.go(Place::Session(root), tx);
     }
+}
+
+/// Whether something waits or is new in the Workers' section, which it says while it is folded.
+#[cfg(test)]
+pub fn folded<H: ProjectsHost>(s: &H, home: &str) -> (bool, bool) {
+    says(s, &channels(s, home).workers)
+}
+
+fn says<H: ProjectsHost>(s: &H, sessions: &[String]) -> (bool, bool) {
+    (sessions.iter().any(|id| state(s, id) == Doing::Waits), sessions.iter().any(|id| fresh(s, id)))
 }
 
 /// The channels in the order they stand on screen, for the keyboard.
@@ -132,26 +161,48 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let heading = menu::button::<H>(heading, Of::Project(home.clone()), "project-menu");
     let found = channels(s, &home);
     let main = found.main.as_deref();
-    let mut rows: Vec<El> = main.iter().map(|id| channel(s, id, main, false)).collect();
+    let mut lines: Vec<Line> = main.iter().map(|id| line(s, id, main, false)).collect();
     let note = main.and_then(|root| s.store().threads_note(root)).map(|note| match note {
         ThreadsNote::Late => "The threads didn't load. Asking again.",
         ThreadsNote::Loading => "Loading the threads",
     });
-    rows.extend(section(s, WORKERS, "Workers", main, &found.workers));
-    rows.extend(note.map(|words| bits::group(look, words)));
-    rows.extend(section(s, OTHERS, "Other conversations", main, &found.others));
-    rows.extend(section(s, AWAY, "Put away", main, &found.away));
+    lines.extend(section(s, WORKERS, "Workers", main, &found.workers));
+    lines.extend(note.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
+    lines.extend(section(s, OTHERS, "Other conversations", main, &found.others));
+    lines.extend(section(s, AWAY, "Put away", main, &found.away));
+    // What waits, with the middle of its row, to point to it when it is out of sight.
+    let mut top = space::S;
+    let mut waits: Vec<(String, f32)> = Vec::new();
+    let rows = lines.into_iter().map(|line| {
+        top += line.height;
+        waits.extend(line.waits.map(|key| (key, top - look.row / 2.0)));
+        line.el
+    });
+    let rows: Vec<El> = rows.collect();
     let list = col()
         .key("channel-list")
         .focus_group()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+        .h_full()
         .padding(space::S)
         .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut H, at, _| s.projects_mut().channels_at = Some(Scrolled::of(at)))
         .motion(motion::ASIDE)
         .children(rows);
+    let list = bits::with_edges::<H>(look, "channels", list, s.projects().channels_at, &waits);
     column.child(heading).child(look::line_across(look)).child(list).child(user(s, &home))
+}
+
+/// A row of the list, how tall it is, and its key when something waits there.
+struct Line {
+    el: El,
+    height: f32,
+    waits: Option<String>,
+}
+
+fn line<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> Line {
+    let waits = (state(s, id) == Doing::Waits).then(|| format!("channel-{id}"));
+    Line { el: channel(s, id, main, away), height: s.look().row, waits }
 }
 
 /// A heading that folds what is below it, and the rows. Nothing at all when there are none.
@@ -161,7 +212,7 @@ fn section<H: ProjectsHost>(
     words: &str,
     main: Option<&str>,
     sessions: &[String],
-) -> Vec<El> {
+) -> Vec<Line> {
     if sessions.is_empty() {
         return Vec::new();
     }
@@ -169,8 +220,10 @@ fn section<H: ProjectsHost>(
     let open = is_open(s, name);
     let words = if name == AWAY { format!("{words} — {}", sessions.len()) } else { words.to_owned() };
     // What is folded still says that something in it is new, and the open channel stays in sight.
-    let news = !open && sessions.iter().any(|id| fresh(s, id));
-    let heading = bits::pressable(look, format!("section-{name}"), words.clone())
+    let (waits, news) = if open { (false, false) } else { says(s, sessions) };
+    let key = format!("section-{name}");
+    let label = if waits { format!("{words}, waits for you") } else { words.clone() };
+    let heading = bits::pressable(look, key.clone(), label)
         .expanded(open)
         .h(look.row)
         .mt(space::S)
@@ -178,6 +231,8 @@ fn section<H: ProjectsHost>(
         .gap(space::XS)
         .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
         .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+        .children(waits.then(rune::spacer))
+        .children(waits.then(|| look::mark(look, Mark::Waits, "waits for you")))
         .on_press(move |s: &mut H, _: &mut Tx| {
             keep(s, |kept| {
                 if !kept.turned.remove(name) {
@@ -187,7 +242,11 @@ fn section<H: ProjectsHost>(
         });
     let here = s.place();
     let shown = sessions.iter().filter(|id| open || here == Place::Session((*id).clone()));
-    let rows = shown.map(|id| channel(s, id, main, name == AWAY).transition(motion::arrive()));
+    let rows = shown.map(|id| {
+        let line = line(s, id, main, name == AWAY);
+        Line { el: line.el.transition(motion::arrive()), ..line }
+    });
+    let heading = Line { el: heading, height: look.row + space::S, waits: waits.then_some(key) };
     std::iter::once(heading).chain(rows).collect()
 }
 
@@ -268,7 +327,7 @@ fn sign<H: ProjectsHost>(s: &H, id: &str, doing: Doing, color: rune::Color) -> E
     }
 }
 
-/// The user: how many agents work, the sounds, the settings, and the limit that is closest to running out.
+/// The user: how many agents work, the sounds, and the limit that is closest to running out.
 fn user<H: ProjectsHost>(s: &H, home: &str) -> El {
     let look = s.look();
     let working = working(s, home);
@@ -289,16 +348,13 @@ fn user<H: ProjectsHost>(s: &H, home: &str) -> El {
         settings.sounds = !settings.sounds;
         s.change_settings(settings);
     });
-    let settings = look::icon_button(look, "to-settings", "Settings", &bits::SETTINGS)
-        .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Settings, tx));
     let you = row()
         .w_full()
         .items_center()
         .gap(space::S)
         .child(look::picture(look, "You", size::PICTURE))
         .child(who)
-        .child(sounds)
-        .child(settings);
+        .child(sounds);
     let panel = col()
         .key("user")
         .w_full()

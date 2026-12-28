@@ -9,9 +9,9 @@ use rune::{Align, Color, El, LocalTime, TextEdit, Tx, col, el, row, spacer};
 use types::tracker::Content;
 use types::{BankedReset, Command, Limit, Plan, Refusal, Spent, Ticket, Time, Tokens, Update, UsageOf};
 
-use crate::ProjectsHost;
 use crate::bits::{self, DAY};
 use crate::doing::home_of;
+use crate::{ProjectsHost, work};
 
 /// The most threads of one project that are asked about. The latest count.
 const THREADS: usize = 40;
@@ -63,6 +63,11 @@ impl State {
     /// Whether this part shows itself what comes back for `ticket`.
     pub fn asked_for(&self, ticket: Ticket) -> bool {
         self.asked.contains_key(&ticket) || self.limits.asked == Some(ticket)
+    }
+
+    #[cfg(test)]
+    pub fn open_threads(&mut self, home: &str) {
+        self.open = Some(home.to_owned());
     }
 
     #[cfg(test)]
@@ -127,18 +132,20 @@ fn length(period: Period) -> Time {
     PERIODS.iter().find(|(known, ..)| *known == period).expect("every period is listed").2
 }
 
-/// The conversations and threads of a project that were active in the period, the latest first.
-fn sessions<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
+/// The conversations and threads of a project that were active in the period, the latest first, and how many more there
+/// are than are asked about.
+fn sessions<H: ProjectsHost>(s: &H, home: &str) -> (Vec<String>, usize) {
     let from = s.now() - length(s.projects().usage.period);
     let ours = |info: &&types::Session| home_of(s, &info.id) == Some(home);
     let recent = |info: &&types::Session| info.active() >= from || s.store().works(&info.id);
     let mut found: Vec<_> = s.store().sessions().filter(ours).filter(recent).collect();
     found.sort_by_key(|info| (std::cmp::Reverse(info.active()), info.id.clone()));
-    found.into_iter().take(THREADS).map(|info| info.id.clone()).collect()
+    let left = found.len().saturating_sub(THREADS);
+    (found.into_iter().take(THREADS).map(|info| info.id.clone()).collect(), left)
 }
 
 fn ask_threads<H: ProjectsHost>(s: &mut H, home: &str) {
-    for id in sessions(s, home) {
+    for id in sessions(s, home).0 {
         ask_for(s, UsageOf::Session(id));
     }
 }
@@ -278,12 +285,14 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     let ours = plan.resets.is_none();
     let entered = s.settings().resets.get(&plan.provider);
     let resets = plan.resets.as_ref().or(entered).map(Vec::as_slice).unwrap_or_default();
+    // One that expired is lost, and counts no more.
+    let resets: Vec<&BankedReset> = resets.iter().filter(|reset| reset.until > s.now()).collect();
     let words = match (resets.len(), ours) {
         (0, true) => "Banked resets: the provider doesn't tell. Enter yours, if you have any.".to_owned(),
         (0, false) => "No banked resets".to_owned(),
         (n, _) => format!("{}:", bits::count(n, "banked reset, lost on", "banked resets, lost on")),
     };
-    let dates = resets.iter().enumerate().map(|(at, reset)| {
+    let dates = resets.into_iter().enumerate().map(|(at, reset)| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
         let chip = row()
             .h(bits::low(look, 24.0))
@@ -292,13 +301,15 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .px(space::S)
             .radius(corner::ROW)
             .fill(look.selected);
-        let provider = plan.provider.clone();
+        let (provider, gone) = (plan.provider.clone(), reset.clone());
         let remove = ours.then(|| {
             look::icon_button(look, &format!("drop-reset-{}-{at}", plan.provider), "Remove", &bits::CLOSE)
                 .size(bits::low(look, 18.0), bits::low(look, 18.0))
                 .on_press(move |s: &mut H, _: &mut Tx| {
                     let mut settings = s.settings().clone();
-                    if let Some(resets) = settings.resets.get_mut(&provider) {
+                    if let Some(resets) = settings.resets.get_mut(&provider)
+                        && let Some(at) = resets.iter().position(|reset| *reset == gone)
+                    {
                         resets.remove(at);
                     }
                     s.change_settings(settings);
@@ -377,7 +388,7 @@ fn enter<H: ProjectsHost>(s: &mut H) {
     };
     let mut settings = s.settings().clone();
     let resets = settings.resets.entry(provider.clone()).or_default();
-    resets.push(BankedReset { until });
+    resets.push(BankedReset::new(until));
     resets.sort_by_key(|reset| reset.until);
     s.projects_mut().usage.entering = None;
     s.change_settings(settings);
@@ -532,7 +543,8 @@ fn threads<H: ProjectsHost>(s: &H, home: &str) -> El {
     let look = s.look();
     let told = &s.projects().usage.told;
     let mut rows: Vec<(u64, String, Told)> = Vec::new();
-    for id in sessions(s, home) {
+    let (sessions, left) = sessions(s, home);
+    for id in sessions {
         let told = told.get(&name_of(&UsageOf::Session(id.clone())));
         let used = match told {
             Some(Some(Ok(spent))) => Total::of(spent).tokens,
@@ -542,17 +554,24 @@ fn threads<H: ProjectsHost>(s: &H, home: &str) -> El {
     }
     rows.sort_by_key(|(used, ..)| std::cmp::Reverse(*used));
     let none = rows.is_empty().then(|| row().px(space::XL).child(bits::note(look, "Nothing ran in this time.")));
+    work::did("records");
+    let tasks = s.store().records.iter().filter_map(|record| match &record.content {
+        Content::Task(task) => Some((task.session.as_deref()?, task.goal.as_str())),
+        _ => None,
+    });
+    let tasks: HashMap<&str, &str> = tasks.collect();
+    let more = (left > 0).then(|| {
+        let words = format!("{left} more threads ran in this time. They count in the sum of the project.");
+        row().px(space::XL).py(space::XS).child(bits::note(look, words))
+    });
     let rows = rows.into_iter().map(|(_, id, told)| {
-        let task = s.store().records.iter().find_map(|record| match &record.content {
-            Content::Task(task) if task.session.as_ref() == Some(&id) => Some(task.goal.clone()),
-            _ => None,
-        });
+        let task = tasks.get(id.as_str());
         let name = task.map_or_else(|| format!("#{}", s.name(&id)), |goal| format!("Task: {goal}"));
         let place = Place::Session(id.clone());
         amount(s, format!("usage-session-{id}"), &name, told, space::L)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
     });
-    col().w_full().children(none).children(rows)
+    col().w_full().children(none).children(rows).children(more)
 }
 
 #[cfg(test)]

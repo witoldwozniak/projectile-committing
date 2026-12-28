@@ -13,6 +13,8 @@ pub const BOTH: f32 = 760.0;
 const LEAST: f32 = 340.0;
 /// What the column in the center gets until the user moves the line.
 const CENTER: f32 = 0.55;
+/// How long the cover stays before it fades, in seconds: a frame or two.
+const COVERED: f64 = 0.03;
 /// How far an arrow key moves the line.
 const STEP: f32 = 0.02;
 
@@ -67,7 +69,11 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
             true
         });
     let line = look::line_down(look).child(grip);
-    row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second)
+    let cover = s
+        .projects()
+        .covered
+        .map(|_| el().key("cover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(look.chat).a11y_hidden());
+    row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second).children(cover)
 }
 
 fn fits(share: f32, room: f32) -> f32 {
@@ -80,8 +86,26 @@ fn share<H: ProjectsHost>(s: &H, room: f32) -> f32 {
     fits(s.projects().share.or(s.projects().kept().share).unwrap_or(CENTER), room)
 }
 
-pub fn swap<H: ProjectsHost>(s: &mut H) {
+pub fn swap<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     keep(s, |kept| kept.swapped = !kept.swapped);
+    if s.projects().still.get() {
+        // Rune puts both in their new places at once then. A cover hides that and fades away.
+        let until = s.clock() + COVERED;
+        s.projects_mut().covered = Some(until);
+        tx.instant();
+    }
+}
+
+/// Takes the cover away once it was drawn. Rune fades it out.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let Some(until) = s.projects().covered else { return false };
+    let left = until - s.clock();
+    if left > 0.0 {
+        tx.wake_after(std::time::Duration::from_secs_f64(left));
+        return false;
+    }
+    s.projects_mut().covered = None;
+    true
 }
 
 /// The heading of the chat of `session`. `to_display` is there while the window is too narrow for both columns, and shows
@@ -107,7 +131,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     });
     let swap = (!alone).then(|| {
         look::icon_button(look, "swap", "Swap the chat and the display (Ctrl+\\)", &bits::SWAP)
-            .on_press(|s: &mut H, _: &mut Tx| swap(s))
+            .on_press(|s: &mut H, tx: &mut Tx| swap(s, tx))
     });
     let search = bits::pressable(look, "search", "Search (Ctrl+F)")
         .h(bits::low(look, 26.0))

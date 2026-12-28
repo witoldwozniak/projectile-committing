@@ -1,5 +1,7 @@
 //! The start screen: what waits for the user, a card for each project, and what the tracker knows.
 
+use std::collections::HashMap;
+
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
@@ -7,8 +9,8 @@ use types::tracker::{Change, Content, MessageRef, Record, Reminder, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
-use crate::doing::{Sum, going_on, sums, words};
-use crate::{Places, ProjectsHost, icons, timeline};
+use crate::doing::{Goings, Sum, goings, pressing, sums, words};
+use crate::{Places, ProjectsHost, finder, icons, timeline, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -113,8 +115,9 @@ fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
         let lost = s.store().offline.is_some();
         return if lost { Vec::new() } else { vec![bits::note(look, "Loading the projects.")] };
     }
-    let sums = sums(s);
-    let cards = order.iter().map(|home| project(s, home, sums.get(home).copied().unwrap_or_default()));
+    let goings = goings(s);
+    let sums = sums(s, &goings);
+    let cards = order.iter().map(|home| project(s, home, sums.get(home).copied().unwrap_or_default(), &goings));
     // Not a grid: its columns are never narrower than a card, and with large text a phone is.
     let share = |card: El| card.grow(1.0).flex_basis(CARD).min_w(0.0).max_w_frac(1.0);
     // They keep the cards of the last row as wide as the others.
@@ -122,7 +125,7 @@ fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
     vec![row().w_full().flex_wrap().gap(space::S).children(cards.map(share)).children(fill)]
 }
 
-fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {
+fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<'a>) -> El {
     let look = s.look();
     let name = s.store().projects.name(home).to_owned();
     let color = if sum.waits > 0 { look.waits } else { look.muted };
@@ -141,7 +144,7 @@ fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {
                 .child(rune::text(sum.words()).font(text::SMALL).color(color).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
-    let named = going_on(s, home);
+    let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No conversations yet")));
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
         let (mark, said) = words(s, id);
@@ -184,6 +187,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         TaskState::Done | TaskState::Failed => None,
     };
     let mut found: Vec<_> = Vec::new();
+    work::did("records");
     for record in s.store().records.iter() {
         if let Content::Task(task) = &record.content
             && let Some((order, words, color)) = place(task.state)
@@ -219,6 +223,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
 fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let mut newest: Vec<&Record> = Vec::new();
+    work::did("records");
     // They come in the order they were made.
     for record in s.store().records.iter().filter(|record| matches!(record.content, Content::Report(_))) {
         newest.retain(|known| known.content.project() != record.content.project());
@@ -252,25 +257,36 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     Some(col().w_full().gap(space::XS).children(cards))
 }
 
+/// What [`finder::edits`] gives.
+type Edits<'a> = HashMap<(&'a str, &'a str), Option<&'a str>>;
+
 /// The first words of the message, when the window has it.
-fn quote<H: ProjectsHost>(s: &H, on: &MessageRef) -> Option<String> {
+fn quote<H: ProjectsHost>(s: &H, edits: &Edits, on: &MessageRef) -> Option<String> {
     let messages = &s.store().talk(&on.session)?.messages;
     let text = match messages.iter().find(|message| message.id() == on.message)? {
         Message::User(message) => message.text.clone(),
         Message::Reply(reply) => reply.text(),
         Message::Notice(_) | Message::Compaction(_) => return None,
     };
-    let text = match s.store().records.edited(&on.session, &on.message) {
-        Some(newer) => newer?.to_owned(),
+    let text = match edits.get(&(on.session.as_str(), on.message.as_str())) {
+        Some(newer) => (*newer)?.to_owned(),
         None => text,
     };
     Some(text.split_whitespace().take(30).collect::<Vec<_>>().join(" "))
 }
 
 /// A row that leads to a message, with a button at its end.
-fn marked<H: ProjectsHost>(s: &H, id: &str, on: &MessageRef, note: &str, aside: Option<El>, button: El) -> El {
+fn marked<H: ProjectsHost>(
+    s: &H,
+    edits: &Edits,
+    id: &str,
+    on: &MessageRef,
+    note: &str,
+    aside: Option<El>,
+    button: El,
+) -> El {
     let look = s.look();
-    let quote = quote(s, on);
+    let quote = quote(s, edits, on);
     let title = if note.is_empty() { quote.clone().unwrap_or_else(|| "A message".into()) } else { note.to_owned() };
     let from = format!("#{}", s.name(&on.session));
     let below =
@@ -294,7 +310,9 @@ fn marked<H: ProjectsHost>(s: &H, id: &str, on: &MessageRef, note: &str, aside: 
 
 fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
+    let edits = finder::edits(s);
     let mut rows = Vec::new();
+    work::did("records");
     for record in s.store().records.iter() {
         let Content::Bookmark(mark) = &record.content else { continue };
         let id = record.id.clone();
@@ -303,7 +321,7 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
                 s.save(Change::Remove { id: id.clone() });
             },
         );
-        rows.insert(0, marked(s, &record.id, &mark.on, &mark.note, None, remove));
+        rows.insert(0, marked(s, &edits, &record.id, &mark.on, &mark.note, None, remove));
     }
     (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
 }
@@ -311,7 +329,9 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
 /// Those that aren't done, the next one first.
 fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
+    let edits = finder::edits(s);
     let mut found: Vec<(&Record, &Reminder)> = Vec::new();
+    work::did("records");
     for record in s.store().records.iter() {
         match &record.content {
             Content::Reminder(reminder) if !reminder.done => found.push((record, reminder)),
@@ -333,7 +353,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);
         let at = rune::text(words).font(text::SMALL).color(if due { look.waits } else { look.muted }).nowrap();
-        marked(s, &record.id, &reminder.on, &reminder.note, Some(at), done)
+        marked(s, &edits, &record.id, &reminder.on, &reminder.note, Some(at), done)
     });
     let rows: Vec<El> = rows.collect();
     (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))

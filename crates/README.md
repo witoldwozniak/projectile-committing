@@ -131,6 +131,10 @@ host::click(&mut drawn, "channel-ses_first_room");
 assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into()))]);
 ```
 
+Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
+entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
+has an id, such as `BankedReset::id`.
+
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
@@ -146,10 +150,12 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` is sent with each change of `Settings::go_on`, and once at the start when that is off. The
   adapter still refuses it.
 
-One thing that is known and left to a part:
+Two things that are known. The first is left to a part:
 
 - One record of a kind that the window doesn't know makes a whole list unreadable (`tracker::List`). "Tracker" decides how
   a newer tracker and an older window get along.
+- While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
+  changed holds only until the window closes. The window says so each time, and never overwrites the file.
 
 ## Where to find what the plan asks for
 

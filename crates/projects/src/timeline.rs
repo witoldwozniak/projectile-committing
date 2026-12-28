@@ -10,19 +10,26 @@ use types::Time;
 use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
+use crate::kept::Looked;
 use crate::{ProjectsHost, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
-/// Whoever is back within this time, in milliseconds, still finds the line where it was.
+/// Whoever comes back within this time, in milliseconds, still finds the line where it was.
 const BRIEF: Time = 5 * bits::MINUTE;
+/// The same for whoever stayed on the page and did nothing, because reading takes no hands.
+const READS: Time = 30 * bits::MINUTE;
+/// How long the page has to be in front until the user counts as there without doing anything, in seconds.
+const GLANCE: f64 = 10.0;
 
 #[derive(Default)]
 pub struct State {
-    /// Where the line stands. `None` until the user looks.
-    line: Option<Time>,
-    /// The user has it on screen.
-    looks: bool,
+    /// When the page came to the front, on the window's clock. `None` while it isn't there.
+    front: Option<f64>,
+    /// The user was really there since then.
+    there: bool,
+    /// The list goes back to where the line stood on the visit before.
+    pub earlier: bool,
     pub query: TextEdit,
     project: Option<String>,
     who: Option<Author>,
@@ -104,6 +111,7 @@ impl Entry<'_> {
 pub fn entries<H: ProjectsHost>(s: &H) -> Vec<Entry<'_>> {
     let records = &s.store().records;
     let mut all: BTreeMap<String, Entry> = BTreeMap::new();
+    crate::work::did("records");
     for record in records.iter() {
         let Content::Event(event) = &record.content else { continue };
         let key = event.task.clone().unwrap_or_else(|| record.id.clone());
@@ -153,22 +161,58 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
     if said.is_empty() { "Nothing new since you looked".to_owned() } else { said.join(", ") }
 }
 
-/// Moves the line to where the user left off, when they come to look, and remembers when they go.
-pub fn poll<H: ProjectsHost>(s: &mut H) -> bool {
-    let looks = s.focused() && s.place() == Place::Home;
-    if looks == s.projects().timeline.looks {
+/// Where the line stands: where the user left off on an earlier visit.
+pub fn line<H: ProjectsHost>(s: &H) -> Time {
+    let looked = s.projects().kept().timeline;
+    match looked.before {
+        Some((line, _)) if s.projects().timeline.earlier => line,
+        // Until they were really there, nobody knows that they came.
+        _ if !s.projects().timeline.there && s.now() - looked.last > BRIEF => looked.last,
+        _ => looked.line,
+    }
+}
+
+/// Remembers when the user was there. The page alone doesn't count: every window opens on it. They were there when they did
+/// something in the window (`used`) while the page was in front, or when it was in front for [`GLANCE`].
+pub fn poll<H: ProjectsHost>(s: &mut H, used: bool, tx: &mut Tx) -> bool {
+    let front = s.focused() && s.place() == Place::Home;
+    let clock = s.clock();
+    let timeline = &mut s.projects_mut().timeline;
+    if !front {
+        (timeline.front, timeline.there) = (None, false);
+        return std::mem::take(&mut timeline.earlier);
+    }
+    let left = GLANCE - (clock - *timeline.front.get_or_insert(clock));
+    if !used && (timeline.there || left > 0.0) {
+        if !timeline.there {
+            tx.wake_after(std::time::Duration::from_secs_f64(left));
+        }
         return false;
     }
-    let (now, before) = (s.now(), s.projects().kept().looked);
-    let timeline = &mut s.projects_mut().timeline;
-    timeline.looks = looks;
-    let moves = looks && (timeline.line.is_none() || now - before > BRIEF);
-    if moves {
-        timeline.line = Some(before);
-        timeline.more = (0, 0);
+    let absent = if std::mem::replace(&mut timeline.there, true) { READS } else { BRIEF };
+    let (now, last) = (s.now(), s.projects().kept().timeline.last);
+    if now - last > absent {
+        s.projects_mut().timeline.more = (0, 0);
+        keep(s, |kept| {
+            let looked = &mut kept.timeline;
+            *looked = Looked { last: now, line: last, before: Some((looked.line, now)) };
+        });
+        return true;
     }
-    keep(s, |kept| kept.looked = now);
-    moves
+    // Not for each move of the pointer, because it writes a file.
+    if now - last > bits::MINUTE {
+        keep(s, |kept| kept.timeline.last = now);
+    }
+    false
+}
+
+/// A clock that was wrong once must not hide anything: what was kept from a time that is still to come counts for nothing.
+pub fn mend(looked: &mut Looked, now: Time) {
+    if looked.last > now {
+        looked.last = now;
+        looked.line = if looked.line > now { 0 } else { looked.line };
+    }
+    looked.before = looked.before.filter(|(line, at)| *line <= now && *at <= now);
 }
 
 fn who<H: ProjectsHost>(s: &H, author: &Author) -> String {
@@ -244,12 +288,27 @@ fn word(what: Happened) -> &'static str {
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let all = entries(s);
+    let offline = s.store().records.offline.as_ref().map(|why| {
+        let words = format!("The tracker can't be reached, so something may be missing here: {why}");
+        rune::text(words).font(text::SMALL).color(look.failed).wrap().role("alert")
+    });
     if all.is_empty() {
-        return None;
+        return offline;
     }
     let state = &s.projects().timeline;
-    let line = state.line.unwrap_or(s.projects().kept().looked);
-    let summary = rune::text(summary(s, &all, line)).font(text::NAME).color(look.text).wrap();
+    let (line, now) = (line(s), s.now());
+    let summary = rune::text(summary(s, &all, line)).font(text::NAME).color(look.text).wrap().grow(1.0).min_w(0.0);
+    let looked = s.projects().kept().timeline;
+    let before = looked.before.filter(|(before, at)| now - at < bits::DAY && *before > 0 && *before < looked.line);
+    let before = before.map(|(before, _)| {
+        chip(s, "earlier".into(), &format!("Since {}", bits::when(now, before)), state.earlier)
+            .help("Everything since the visit before this one")
+            .on_press(|s: &mut H, _: &mut Tx| {
+                let timeline = &mut s.projects_mut().timeline;
+                timeline.earlier = !timeline.earlier;
+            })
+    });
+    let summary = row().w_full().items_center().gap(space::S).child(summary).children(before);
     let fitting: Vec<&Entry> = all.iter().filter(|entry| fits(s, entry)).collect();
     let (new, old): (Vec<&Entry>, Vec<&Entry>) = fitting.iter().partition(|entry| entry.at() > line);
     let more = |key: &str, left: usize, which: fn(&mut State) -> &mut usize| {
@@ -287,7 +346,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .children((line > 0 && !old.is_empty()).then_some(left_off))
         .children(olds)
         .children(more_old);
-    Some(col().w_full().gap(space::M).child(summary).child(filters(s, &all)).child(list))
+    Some(col().w_full().gap(space::M).children(offline).child(summary).child(filters(s, &all)).child(list))
 }
 
 fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {

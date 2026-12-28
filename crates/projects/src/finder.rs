@@ -1,19 +1,24 @@
 //! The command palette (Ctrl+K) and the search (Ctrl+F): one field over the window, and what fits the words below it. The
 //! same field asks for the folder of a new project.
 
+use std::collections::HashMap;
+
 use host::{Beside, Insert, Place};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
 use types::agents::Since;
 use types::tracker::{Content, MessageRef};
-use types::{Command, Item, Message, ShortcutFrom};
+use types::{Command, Item, Message, ShortcutFrom, Time};
 
-use crate::bits::{self, matches};
+use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline};
+use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
+const OPENED: &str = "Messages are searched in the conversations that you opened since the window started.";
+const NOTHING: &str =
+    "Nothing fits. Messages are searched only in the conversations that you opened since the window started.";
 /// How much of a message a result shows.
 const WORDS: usize = 90;
 
@@ -34,13 +39,36 @@ pub struct Finder {
     at: usize,
     /// Why the folder can't be opened.
     problem: Option<&'static str>,
+    index: Index,
+    /// What fits the words in `searched`.
+    found: Vec<Found>,
+    searched: Option<String>,
 }
 
-impl Finder {
-    pub fn write(&mut self, words: &str) {
-        self.query = TextEdit::new(words);
-    }
+/// Everything that can be found, read once when the field opens. A key only compares words.
+#[derive(Default)]
+struct Index {
+    commands: Vec<Entry>,
+    places: Vec<Entry>,
+    /// Both the newest first.
+    messages: Vec<Entry>,
+    happened: Vec<Entry>,
+    /// Something was heard since, and when to read again, on the window's clock.
+    stale: bool,
+    again: f64,
 }
+
+/// Something that can be found.
+struct Entry {
+    /// All that it says, in small letters.
+    lower: String,
+    /// Not cut yet. The title of what is found is the part around the words.
+    found: Found,
+    at: Time,
+}
+
+/// How long the index holds while messages come in, in seconds.
+const HOLDS: f64 = 2.0;
 
 /// What a row does.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +85,7 @@ pub enum Act {
     Write(String, String),
 }
 
+#[derive(Clone)]
 pub struct Found {
     group: &'static str,
     pub title: String,
@@ -65,25 +94,106 @@ pub struct Found {
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, mode: Mode, _: &mut Tx) {
+    let index = Index::of(s, mode);
+    let finder =
+        Finder { mode, query: TextEdit::new(""), at: 0, problem: None, index, found: Vec::new(), searched: None };
     s.projects_mut().menu = None;
-    s.projects_mut().finder = Some(Finder { mode, query: TextEdit::new(""), at: 0, problem: None });
+    s.projects_mut().finder = Some(finder);
+    search(s);
 }
 
-/// Everything that fits the words in the field.
-pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
-    let mut all = match mode {
-        Mode::Folder => return Vec::new(),
-        Mode::Commands => [commands(s), places(s), said(s, query), happened(s, query)],
-        Mode::Search => [said(s, query), happened(s, query), places(s), commands(s)],
-    };
-    for list in &mut all {
-        list.retain(|found| matches(query, &format!("{} {}", found.title, found.note)));
-        // What begins with the words comes first.
-        let query = query.trim().to_lowercase();
-        list.sort_by_key(|found| !found.title.trim_start_matches('/').to_lowercase().starts_with(&query));
-        list.truncate(MOST);
+/// Writes into the field, as a person does.
+pub fn write<H: ProjectsHost>(s: &mut H, words: &str) {
+    if let Some(finder) = &mut s.projects_mut().finder {
+        finder.query = TextEdit::new(words);
     }
-    all.into_iter().flatten().collect()
+    search(s);
+}
+
+/// Something was heard that may be found.
+pub fn stirred<H: ProjectsHost>(s: &mut H) {
+    if let Some(finder) = &mut s.projects_mut().finder {
+        finder.index.stale = true;
+    }
+}
+
+/// Looks for the words in the field when they changed, and reads again what came in since, but not for each word of it.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let clock = s.clock();
+    let Some(finder) = &mut s.projects_mut().finder else { return false };
+    if finder.index.stale {
+        if finder.index.again > clock {
+            tx.wake_after(std::time::Duration::from_secs_f64(finder.index.again - clock));
+        } else {
+            let mode = finder.mode;
+            let index = Index { again: clock + HOLDS, ..Index::of(s, mode) };
+            let finder = s.projects_mut().finder.as_mut().expect("it is open");
+            (finder.index, finder.searched) = (index, None);
+        }
+    }
+    search(s)
+}
+
+fn search<H: ProjectsHost>(s: &mut H) -> bool {
+    let Some(finder) = &mut s.projects_mut().finder else { return false };
+    if finder.searched.as_deref() == Some(finder.query.text.as_str()) {
+        return false;
+    }
+    let query = finder.query.text.clone();
+    finder.found = finder.index.find(finder.mode, &query);
+    finder.searched = Some(query);
+    true
+}
+
+#[cfg(test)]
+impl Finder {
+    pub fn found(&self) -> &[Found] {
+        &self.found
+    }
+}
+
+impl Index {
+    fn of<H: ProjectsHost>(s: &H, mode: Mode) -> Index {
+        if mode == Mode::Folder {
+            return Index::default();
+        }
+        let entry =
+            |found: Found| Entry { lower: format!("{} {}", found.title, found.note).to_lowercase(), found, at: 0 };
+        let commands = commands(s).into_iter().map(entry).collect();
+        let places = places(s).into_iter().map(entry).collect();
+        Index { commands, places, messages: messages(s), happened: happened(s), ..Index::default() }
+    }
+
+    fn find(&self, mode: Mode, query: &str) -> Vec<Found> {
+        let query = query.trim().to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let fits = |entry: &&Entry| words.iter().all(|word| entry.lower.contains(word));
+        let named = |all: &[Entry]| {
+            let mut found: Vec<Found> = all.iter().filter(fits).map(|entry| entry.found.clone()).collect();
+            // What begins with the words comes first.
+            found.sort_by_key(|found| !found.title.trim_start_matches('/').to_lowercase().starts_with(&query));
+            found.truncate(MOST);
+            found
+        };
+        // These are only looked for: without words there would be far too many.
+        let said = |all: &[Entry]| -> Vec<Found> {
+            let all = all.iter().filter(|_| !words.is_empty()).filter(fits).take(MOST);
+            all.map(|entry| Found { title: around(&entry.found.title, &query), ..entry.found.clone() }).collect()
+        };
+        let (commands, places) = (named(&self.commands), named(&self.places));
+        let (messages, happened) = (said(&self.messages), said(&self.happened));
+        match mode {
+            Mode::Folder => Vec::new(),
+            Mode::Commands => [commands, places, messages, happened].into_iter().flatten().collect(),
+            Mode::Search => [messages, happened, places, commands].into_iter().flatten().collect(),
+        }
+    }
+}
+
+/// Everything that fits, for whoever has no field open.
+#[cfg(test)]
+pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
+    Index::of(s, mode).find(mode, query)
 }
 
 fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
@@ -149,6 +259,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
 fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
     let store = s.store();
     let mut all = Vec::new();
+    let threads = channels::threads(s);
     for home in store.projects.order() {
         let name = store.projects.name(home).to_owned();
         let conversations = store.conversations(home);
@@ -157,7 +268,8 @@ fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
             let note = if doing.is_empty() { name.clone() } else { format!("{name}, {doing}") };
             Found { group: "Channels", title, note, act }
         };
-        let threads = conversations.iter().flat_map(|root| store.threads(&root.id)).map(|info| &*info.id);
+        let threads =
+            conversations.iter().filter_map(|root| threads.get(root.id.as_str())).flatten().map(|info| &*info.id);
         let roots = conversations.iter().map(|info| &*info.id).chain(s.written_in(home));
         all.extend(roots.map(|id| place(id, whole_words(s, id))));
         all.extend(threads.map(|id| place(id, words(s, id).1)));
@@ -172,39 +284,51 @@ fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
     all
 }
 
-/// Messages. The harness has no search, so only those that the window has.
-fn said<H: ProjectsHost>(s: &H, query: &str) -> Vec<Found> {
-    if query.trim().is_empty() {
-        return Vec::new();
+/// What each message says after its newest correction, by its session and its ID, and `None` for one that was deleted.
+/// All at once, because asking for each one reads every record each time.
+pub fn edits<H: ProjectsHost>(s: &H) -> HashMap<(&str, &str), Option<&str>> {
+    work::did("records");
+    let mut edits: HashMap<(&str, &str), (u64, Option<&str>)> = HashMap::new();
+    for record in s.store().records.iter() {
+        if let Content::Edit(edit) = &record.content {
+            let newest = edits.entry((&edit.on.session, &edit.on.message)).or_insert((0, None));
+            if record.revision >= newest.0 {
+                *newest = (record.revision, edit.text.as_deref());
+            }
+        }
     }
+    edits.into_iter().map(|(on, (_, text))| (on, text)).collect()
+}
+
+/// Messages. The harness has no search, so only those that the window has.
+fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
     let store = s.store();
+    let now = s.now();
+    let edits = edits(s);
     let mut all = Vec::new();
     for info in store.sessions() {
         let messages = store.talk(&info.id).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+        let name = s.name(&info.id);
         for message in messages {
+            work::did("message");
             let (written, at) = match message {
                 Message::User(message) => (message.text.clone(), message.created.unwrap_or_default()),
                 Message::Reply(reply) => (reply.text(), reply.created),
                 Message::Notice(_) | Message::Compaction(_) => continue,
             };
-            let text = match store.records.edited(&info.id, message.id()) {
+            let text = match edits.get(&(info.id.as_str(), message.id())) {
                 Some(None) => continue,
-                Some(Some(newer)) => newer.to_owned(),
+                Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
-            if !matches(query, &text) {
-                continue;
-            }
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
-            let note = format!("#{} {}", s.name(&info.id), bits::when(s.now(), at));
-            all.push((
-                at,
-                Found { group: "Messages", title: around(&text, query), note, act: Act::Go(Place::Message(on)) },
-            ));
+            let note = format!("#{name} {}", bits::when(now, at));
+            let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)) };
+            all.push(Entry { lower: found.title.to_lowercase(), found, at });
         }
     }
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    all.into_iter().map(|(_, found)| found).collect()
+    all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    all
 }
 
 /// The part of `text` where the first of the words stands, in one line.
@@ -228,11 +352,10 @@ fn around(text: &str, query: &str) -> String {
 }
 
 /// What the tracker knows: events, tasks, reports and bookmarks.
-fn happened<H: ProjectsHost>(s: &H, query: &str) -> Vec<Found> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
+fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
+    let now = s.now();
     let mut all = Vec::new();
+    work::did("records");
     for record in s.store().records.iter() {
         let (at, title, place) = match &record.content {
             Content::Event(event) => (event.at, event.text.clone(), timeline::place_of(s, event)),
@@ -241,14 +364,14 @@ fn happened<H: ProjectsHost>(s: &H, query: &str) -> Vec<Found> {
             Content::Bookmark(mark) => (record.made.at, mark.note.clone(), Some(Place::Message(mark.on.clone()))),
             _ => continue,
         };
-        if let Some(place) = place.filter(|_| matches(query, &title)) {
-            let what = format!("{}, {}", record.content.kind(), bits::when(s.now(), at));
-            let title = around(&title, query);
-            all.push((at, Found { group: "What happened", title, note: what, act: Act::Go(place) }));
+        if let Some(place) = place {
+            let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
+            let found = Found { group: "What happened", title, note, act: Act::Go(place) };
+            all.push(Entry { lower: found.title.to_lowercase(), found, at });
         }
     }
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    all.into_iter().map(|(_, found)| found).collect()
+    all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+    all
 }
 
 pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
@@ -258,7 +381,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Send(command) => {
             s.send(command);
         }
-        Act::Swap => columns::swap(s),
+        Act::Swap => columns::swap(s, tx),
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::Show(item) => s.show(item, Beside::Tab, tx),
@@ -289,17 +412,19 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
         }
         return;
     }
-    let at = finder.at;
-    let mut found = found(s, mode, &query);
-    if at < found.len() {
-        run(s, found.swap_remove(at).act, tx);
+    // The last key may not have been looked for yet.
+    search(s);
+    let act =
+        s.projects().finder.as_ref().and_then(|finder| finder.found.get(finder.at)).map(|found| found.act.clone());
+    if let Some(act) = act {
+        run(s, act, tx);
     }
 }
 
 fn keys<H: ProjectsHost>(s: &mut H, key: &Key, tx: &mut Tx) -> bool {
+    search(s);
     let Some(finder) = &s.projects().finder else { return false };
-    let (mode, query, at) = (finder.mode, finder.query.text.clone(), finder.at);
-    let last = found(s, mode, &query).len().saturating_sub(1);
+    let (at, last) = (finder.at, finder.found.len().saturating_sub(1));
     let at = match key {
         Key::Up => at.checked_sub(1).unwrap_or(last),
         Key::Down if at >= last => 0,
@@ -349,7 +474,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .px(space::L)
         .child(bits::glyph(look, if finder.mode == Mode::Folder { &bits::FOLDER } else { &bits::SEARCH }, 16.0))
         .child(field);
-    let found = found(s, finder.mode, query);
+    let found = &finder.found;
     let mut rows: Vec<El> = Vec::new();
     let mut group = "";
     for (at, found) in found.iter().enumerate() {
@@ -376,10 +501,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let hint = match (finder.mode, finder.problem) {
         (_, Some(problem)) => Some(problem),
         (Mode::Folder, None) => Some("Enter starts a conversation there."),
-        (Mode::Search, None) if query.trim().is_empty() => {
-            Some("Messages are searched in the conversations that you opened since the window started.")
-        }
-        (_, None) if found.is_empty() => Some("Nothing fits."),
+        (Mode::Search, None) if query.trim().is_empty() => Some(OPENED),
+        (_, None) if found.is_empty() => Some(NOTHING),
         _ => None,
     };
     let hint = hint.map(|words| {

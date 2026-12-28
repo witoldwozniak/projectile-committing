@@ -10,8 +10,9 @@ use rune::{Color, El, Image, ImageCache, SurfaceFit, Waker, el};
 
 use crate::ProjectsHost;
 
-/// A picture that is larger than this isn't an icon. In bytes, as it stands in the address.
-const LARGEST: usize = 12 * 1024 * 1024;
+/// A picture that is larger than this isn't an icon. In bytes, as it stands in the address: that is read while the window
+/// draws, so it has to be little.
+const LARGEST: usize = 256 * 1024;
 /// Screens that show more pixels for each point than this get no sharper picture.
 const SHARP: f32 = 2.0;
 

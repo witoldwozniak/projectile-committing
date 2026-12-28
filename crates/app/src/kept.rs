@@ -23,6 +23,8 @@ pub struct Kept {
     settings: Settings,
     /// What this window's parts read or kept last. The file can hold what another window kept since.
     parts: Map<String, Value>,
+    /// What to tell the user about the files once the window is open.
+    pub problem: Option<String>,
 }
 
 /// `~/.config/projectile-committing`, or where `XDG_CONFIG_HOME` puts it.
@@ -35,11 +37,20 @@ pub fn folder() -> Result<PathBuf, String> {
 
 impl Kept {
     /// Reads what is in `folder`. A file that isn't there yet is empty. One that can't be read is an error, because the
-    /// next change would overwrite it.
+    /// next change would overwrite it. A setting whose value this version doesn't know has the value it starts with, and
+    /// stays in the file as it is.
     pub fn read(folder: PathBuf) -> Result<Kept, String> {
-        let settings = read(&folder.join(SETTINGS))?.unwrap_or_default();
+        let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
         let parts = read(&folder.join(PARTS))?.unwrap_or_default();
-        Ok(Kept { folder, settings, parts })
+        let problem = (!unknown.is_empty()).then(|| {
+            let file = folder.join(SETTINGS);
+            format!(
+                "{} has values that this version doesn't know, and uses its own for them: {}.",
+                file.display(),
+                unknown.join(", ")
+            )
+        });
+        Ok(Kept { folder, settings, parts, problem })
     }
 
     pub fn settings(&self) -> &Settings {
@@ -50,7 +61,10 @@ impl Kept {
     /// window changed since comes along.
     pub fn change_settings(&mut self, settings: Settings) -> Result<(), String> {
         let before = std::mem::replace(&mut self.settings, settings);
-        self.settings = change(&self.folder, SETTINGS, &before, &self.settings)?;
+        let value = |settings: &Settings| serde_json::to_value(settings).expect("all keys are text");
+        let merged = change(&self.folder, SETTINGS, &value(&before), &value(&self.settings))?;
+        let Value::Object(merged) = merged else { unreachable!("what is written holds the settings by their names") };
+        (self.settings, _) = settings_of(merged);
         Ok(())
     }
 
@@ -66,33 +80,53 @@ impl Kept {
             return Ok(());
         }
         // Only this part, so that nothing is said about the others.
-        let only = |value: Option<&Value>| value.map(|value| (part.to_owned(), value.clone())).into_iter().collect();
-        let (before, after): (Map<String, Value>, Map<String, Value>) = (only(before.as_ref()), only(Some(after)));
-        change(&self.folder, PARTS, &before, &after).map(|_| ())
+        let only = |value: Option<&Value>| {
+            Value::Object(value.map(|value| (part.to_owned(), value.clone())).into_iter().collect())
+        };
+        change(&self.folder, PARTS, &only(before.as_ref()), &only(Some(after))).map(|_| ())
+    }
+
+    /// Reads again what `part` keeps, with what another window kept since. The next [`Self::keep`] starts from that.
+    pub fn again(&mut self, part: &str) -> Result<Option<Value>, String> {
+        let mut parts: Map<String, Value> = read(&self.folder.join(PARTS))?.unwrap_or_default();
+        let found = parts.remove(part);
+        if let Some(found) = &found {
+            self.parts.insert(part.to_owned(), found.clone());
+        }
+        Ok(found)
     }
 }
 
-/// Makes the change from `before` to `after` in the file `name`, and returns what it holds then.
-fn change<T: Serialize + DeserializeOwned>(folder: &Path, name: &str, before: &T, after: &T) -> Result<T, String> {
-    let file = folder.join(name);
-    let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
-    // It is let go of when it is closed, at the end of this function.
-    let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
-    let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
-    let value = |what: &T| serde_json::to_value(what).expect("all keys are text");
-    let (before, after) = (value(before), value(after));
-    let merged = match read::<Value>(&file)? {
-        Some(theirs) => merge(&before, &after, theirs),
-        None => after,
-    };
-    let what = serde_json::from_value(merged.clone());
-    let what = what.map_err(|problem| format!("{} has a mistake in it: {problem}", file.display()))?;
-    write(folder, name, &merged)?;
-    Ok(what)
+/// The settings in `file`, and the names of those whose value can't be understood.
+fn settings_of(file: Map<String, Value>) -> (Settings, Vec<String>) {
+    let mut unknown = Vec::new();
+    let mut known = Map::new();
+    for (name, value) in file {
+        let alone = Value::Object([(name.clone(), value.clone())].into_iter().collect());
+        match serde_json::from_value::<Settings>(alone) {
+            Ok(_) => _ = known.insert(name, value),
+            Err(_) => unknown.push(format!("\"{name}\": {value}")),
+        }
+    }
+    let settings = serde_json::from_value(Value::Object(known)).expect("each of them can be read alone");
+    (settings, unknown)
 }
 
-/// `theirs` with the change from `before` to `after` made to it. An object changes key by key, and a list of names loses
-/// and gets single ones. Everything else is replaced.
+/// Makes the change from `before` to `after` in the file `name`, and returns what it holds then.
+fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<Value, String> {
+    let file = folder.join(name);
+    let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
+    // The system lets go of it when it is closed, at the end of this function or with the program.
+    let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
+    let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
+    let theirs = read(&file)?.unwrap_or_else(|| Value::Object(Map::new()));
+    let merged = merge(before, after, theirs);
+    write(folder, name, &merged)?;
+    Ok(merged)
+}
+
+/// `theirs` with the change from `before` to `after` made to it. An object changes key by key. A list loses and gets single
+/// entries, which are compared as a whole, and keeps an order that only this side changed. Everything else is replaced.
 fn merge(before: &Value, after: &Value, theirs: Value) -> Value {
     if before == after {
         return theirs;
@@ -101,8 +135,11 @@ fn merge(before: &Value, after: &Value, theirs: Value) -> Value {
         return after.clone();
     }
     // Whoever knew of nothing took nothing out.
-    let nothing = Value::Object(Map::new());
-    let before = if before.is_null() && after.is_object() { &nothing } else { before };
+    let nothing = match after {
+        Value::Object(_) => Value::Object(Map::new()),
+        _ => Value::Array(Vec::new()),
+    };
+    let before = if before.is_null() && (after.is_object() || after.is_array()) { &nothing } else { before };
     match (before, after, theirs) {
         (Value::Object(before), Value::Object(after), Value::Object(mut theirs)) => {
             for key in before.keys().filter(|key| !after.contains_key(*key)) {
@@ -121,19 +158,16 @@ fn merge(before: &Value, after: &Value, theirs: Value) -> Value {
             }
             Value::Object(theirs)
         }
-        (Value::Array(before), Value::Array(after), Value::Array(mut theirs))
-            if before.iter().chain(after).all(Value::is_string) =>
-        {
+        (Value::Array(before), Value::Array(after), Value::Array(mut theirs)) => {
             theirs.retain(|one| after.contains(one) || !before.contains(one));
-            theirs.extend(after.iter().filter(|one| !before.contains(one)).cloned());
             // Both may have added the same.
-            let mut seen = Vec::new();
-            theirs.retain(|one| {
-                !seen.contains(one) && {
-                    seen.push(one.clone());
-                    true
-                }
-            });
+            let new: Vec<Value> =
+                after.iter().filter(|one| !before.contains(one) && !theirs.contains(one)).cloned().collect();
+            theirs.extend(new);
+            if before.iter().filter(|one| after.contains(one)).ne(after.iter().filter(|one| before.contains(one))) {
+                let place = |one: &Value| after.iter().position(|known| known == one).unwrap_or(usize::MAX);
+                theirs.sort_by_key(place);
+            }
             Value::Array(theirs)
         }
         _ => after.clone(),
@@ -213,6 +247,14 @@ pub mod tests {
         change(&mut one, |settings| _ = settings.muted.remove("/a"));
         // For the same setting the last change counts.
         change(&mut one, |settings| settings.colors = types::Colors::Lighter);
+        let reset = |id: &str| types::BankedReset { id: id.into(), until: 7 };
+        // Two resets that are lost on the same day, and a favorite from each window.
+        for (window, id) in [(&mut one, "a"), (&mut two, "b")] {
+            let mut settings = window.settings().clone();
+            settings.resets.entry("p".into()).or_default().push(reset(id));
+            settings.favorites.push(types::ModelChoice { provider: "p".into(), id: id.into(), effort: None });
+            window.change_settings(settings).unwrap();
+        }
         change(&mut two, |settings| settings.sounds = true);
         one.keep("projects", json!({ "swapped": true, "strip": ["a"] })).unwrap();
         two.keep("text-box", json!("a draft")).unwrap();
@@ -222,10 +264,64 @@ pub mod tests {
         let next = Kept::read(folder.clone()).unwrap();
         let muted = ["/b".to_owned()].into();
         let colors = types::Colors::Lighter;
-        assert_eq!(next.settings(), &Settings { less_motion: true, muted, colors, ..Settings::default() });
+        let resets = [("p".to_owned(), vec![reset("a"), reset("b")])].into();
+        let favorites = ["a", "b"].map(|id| types::ModelChoice { provider: "p".into(), id: id.into(), effort: None });
+        let settings =
+            Settings { less_motion: true, muted, colors, resets, favorites: favorites.into(), ..Settings::default() };
+        assert_eq!(next.settings(), &settings);
         assert_eq!(next.part("projects"), Some(&json!({ "swapped": false, "strip": ["a"], "looked": 5 })));
         assert_eq!(next.part("text-box"), Some(&json!("a draft")));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Two windows move projects on the strip and never hear of each other.
+    #[test]
+    fn what_a_window_did_not_touch_on_the_strip_stays_as_the_other_left_it() {
+        use projects::kept::{Dragged, Item, Kept as Strip, PART, Target};
+        let known: Vec<String> = ["a", "b", "c", "d", "e"].map(str::to_owned).into();
+        // The same numbers every time, so that a failure can be repeated.
+        let mut seed = 7_u64;
+        let mut any = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        for round in 0..40 {
+            let folder = nowhere();
+            let mut windows = [Kept::read(folder.clone()).unwrap(), Kept::read(folder.clone()).unwrap()];
+            let mut strips = [Strip::default(), Strip::default()];
+            for step in 0..12 {
+                let here = any(2);
+                let strip = &mut strips[here];
+                let before = strip.clone();
+                let ids: Vec<u64> = strip.folders.keys().copied().collect();
+                let what = Dragged::Project(known[any(5)].clone());
+                match any(4) {
+                    0 => strip.put(&known, &what, &Target::With(known[any(5)].clone()), round * 100 + step),
+                    1 if !ids.is_empty() => strip.ungroup(&known, ids[any(ids.len())]),
+                    2 if !ids.is_empty() => strip.put(&known, &what, &Target::Within(ids[any(ids.len())], any(3)), 0),
+                    _ => strip.put(&known, &what, &Target::Between(any(4)), 0),
+                }
+                let left = Kept::read(folder.clone()).unwrap();
+                let left: Strip =
+                    left.part(PART).map(|kept| serde_json::from_value(kept.clone()).unwrap()).unwrap_or_default();
+                windows[here].keep(PART, serde_json::to_value(&*strip).unwrap()).unwrap();
+                let now = Kept::read(folder.clone()).unwrap();
+                let now: Strip = serde_json::from_value(now.part(PART).expect("it was kept").clone()).unwrap();
+                for home in known.iter().filter(|home| before.places.get(*home) == strip.places.get(*home)) {
+                    assert_eq!(now.places.get(home), left.places.get(home), "{home} in round {round}, step {step}");
+                }
+                let mut shown = Vec::new();
+                for item in now.shown(&known) {
+                    match item {
+                        Item::Project(home) => shown.push(home),
+                        Item::Folder(folder) => shown.extend(folder.projects),
+                    }
+                }
+                shown.sort();
+                assert_eq!(shown, known, "each project is there once, in round {round}, step {step}");
+            }
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]
@@ -262,11 +358,18 @@ pub mod tests {
     fn a_setting_that_this_version_does_not_know_stays() {
         let folder = nowhere();
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(SETTINGS), r#"{ "sounds": true, "from_later": 7 }"#).unwrap();
+        let text = r#"{ "sounds": true, "from_later": 7, "colors": "high_contrast", "less_motion": true }"#;
+        fs::write(folder.join(SETTINGS), text).unwrap();
         let mut kept = Kept::read(folder.clone()).unwrap();
-        kept.change_settings(Settings { sounds: false, ..Settings::default() }).unwrap();
+        let problem = kept.problem.clone().expect("the user hears of it");
+        assert!(problem.contains(r#""colors": "high_contrast""#) && !problem.contains("sounds"), "{problem}");
+        let settings = Settings { less_motion: true, ..Settings::default() };
+        assert_eq!(kept.settings(), &settings, "the others hold");
+        kept.change_settings(Settings { sounds: false, ..settings.clone() }).unwrap();
+        assert_eq!(kept.settings(), &Settings { sounds: false, ..settings });
         let file: Value = serde_json::from_str(&fs::read_to_string(folder.join(SETTINGS)).unwrap()).unwrap();
         assert_eq!((&file["sounds"], &file["from_later"]), (&json!(false), &json!(7)));
+        assert_eq!(file["colors"], "high_contrast");
         fs::remove_dir_all(folder).unwrap();
     }
 

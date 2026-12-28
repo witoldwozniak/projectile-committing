@@ -37,7 +37,7 @@ pub struct App {
     pub store: Store,
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
-    kept: Kept,
+    pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
@@ -82,6 +82,7 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
+        let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let id = match launch.conversation {
@@ -106,7 +107,7 @@ impl App {
             open: id.clone(),
             last: HashMap::new(),
             directory: launch.directory.clone(),
-            problem: None,
+            problem,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -200,6 +201,8 @@ impl App {
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
+            // What a page shows in its place isn't said twice, and doesn't push out what is said already.
+            Update::Refused { .. } if projects::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;

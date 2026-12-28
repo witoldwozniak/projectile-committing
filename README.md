@@ -29,7 +29,7 @@ What it does today:
 - **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
   conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
   Alt+Up and Alt+Down go from channel to channel.
-- **Settings and usage** have pages of their own, behind the buttons at the bottom left and in the palette. The usage page
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the palette. The usage page
   says "unknown" so far, because the app can't read limits, tokens and cost from OpenCode yet.
 - **Agent, model and effort** are picked under the text box. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in

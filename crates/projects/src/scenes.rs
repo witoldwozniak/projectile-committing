@@ -38,6 +38,9 @@ impl ProjectsHost for Window {
     fn whole_state(&self, root: &str) -> types::State {
         self.store.whole_state(root, self.draft(root).as_ref())
     }
+    fn again(&mut self) -> Option<serde_json::Value> {
+        self.kept.get(kept::PART).cloned()
+    }
     fn write_here(&mut self, tx: &mut Tx) {
         tx.focus("text-box", true);
     }
@@ -61,6 +64,13 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/dragging", "A project is dragged between two others", (420.0, 520.0), dragging, draw),
+        Scene::new(
+            "projects/edges",
+            "Marks at the edge that point to what waits further down",
+            (1300.0, 290.0),
+            edges,
+            draw,
+        ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new(
             "projects/night",
@@ -83,7 +93,9 @@ pub(crate) fn project(look: Look) -> Window {
     let mut stage = Stage::new(State::default(), look, &sample::told(), place);
     stage.store.arrange(&[]);
     let known = stage.store.projects.order().to_vec();
-    let kept = Kept { since: stage.now - bits::HOUR, looked: stage.now - 6 * bits::HOUR, ..Kept::default() };
+    let looked = stage.now - 6 * bits::HOUR;
+    let timeline = kept::Looked { last: looked, line: looked - bits::DAY, before: None };
+    let kept = Kept { since: stage.now - bits::HOUR, timeline, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
     poll(&mut stage, &mut Tx::default());
@@ -95,6 +107,20 @@ pub(crate) fn project(look: Look) -> Window {
         kept.put(&known, &harbor, &Target::With(sample::folder("Garden")), 1);
         kept.folder(1, |folder| folder.name = "Outside".into());
     });
+    stage
+}
+
+/// So low that a project and a channel that wait are below the edge.
+pub(crate) fn edges(look: Look) -> Window {
+    let mut stage = project(look);
+    for session in ["ses_museum", "ses_stairs"] {
+        let request =
+            types::Request { id: format!("per_{session}"), session: Some(session.into()), ..recordings::approval() };
+        stage.hear(Update::Asked(request));
+    }
+    // A picture is the first frame, and the lists say how tall they are only after it.
+    let first = Some(bits::Scrolled { top: 0.0, height: 170.0 });
+    (stage.part.strip_at, stage.part.channels_at) = (first, first);
     stage
 }
 
@@ -170,7 +196,7 @@ fn search(look: Look) -> Window {
     let mut stage = start(look);
     stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
     finder::open(&mut stage, Mode::Search, &mut Tx::default());
-    stage.part.finder.as_mut().unwrap().write("room");
+    finder::write(&mut stage, "room");
     stage
 }
 
@@ -193,6 +219,7 @@ fn notes(look: Look) -> Window {
 }
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
+    s.part.less_motion(cx.is_reduced_motion());
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);

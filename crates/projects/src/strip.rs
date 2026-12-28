@@ -7,10 +7,10 @@ use host::Place;
 use look::{Look, corner, motion, size, space};
 use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
-use crate::bits::{self, count};
-use crate::doing::{Sum, sums};
+use crate::bits::{self, Scrolled, count};
+use crate::doing::{Sum, goings, sums};
 use crate::finder::{self, Mode};
-use crate::kept::{Dragged, Folder, Spot, Target};
+use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, icons, keep, open};
 
@@ -31,15 +31,34 @@ pub struct Drag {
 pub fn view<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let spots = s.projects().kept().shown(s.store().projects.order());
-    let sums = sums(s);
+    let sums = sums(s, &goings(s));
     let here = open(s);
     let strip = Strip { s, look, sums: &sums, here: here.as_deref(), drag: s.projects().drag.as_ref() };
     let mut icons: Vec<El> = Vec::new();
+    // What waits, with the middle of its icon, to point to it when it is out of sight.
+    let mut waits: Vec<(String, f32)> = Vec::new();
+    let mut top = 0.0;
     for (at, spot) in spots.iter().enumerate() {
+        let rows: Vec<(String, usize)> = match spot {
+            Item::Project(home) => vec![(format!("project-{home}"), strip.waits(home))],
+            Item::Folder(folder) => {
+                let inside = folder.projects.iter();
+                let all = inside.clone().map(|home| strip.waits(home)).sum();
+                let head = (format!("folder-{}", folder.id), if folder.open { 0 } else { all });
+                let inside = inside.filter(|_| folder.open).map(|home| (format!("project-{home}"), strip.waits(home)));
+                std::iter::once(head).chain(inside).collect()
+            }
+        };
+        for (nth, (key, count)) in rows.into_iter().enumerate() {
+            if count > 0 {
+                waits.push((key, top + SLOT * (nth as f32 + 0.5)));
+            }
+        }
+        top += height(spot);
         icons.extend(strip.gap(&Target::Between(at)));
         icons.push(match spot {
-            Spot::Project(home) => strip.project(home),
-            Spot::Folder(folder) => strip.folder(folder),
+            Item::Project(home) => strip.project(home),
+            Item::Folder(folder) => strip.folder(folder),
         });
     }
     icons.extend(strip.gap(&Target::Between(spots.len())));
@@ -73,21 +92,29 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .help_side(Side::Right)
         .child(bits::glyph(look, &bits::PLUS, 18.0))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Folder, tx));
-    let at_home = matches!(s.place(), Place::Home | Place::Usage | Place::Settings);
+    let at_home = s.place() == Place::Home;
     let start = el()
         .size(size::PROJECT, size::PROJECT)
         .center()
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
-    let start =
-        strip.slot("to-home", "Home", at_home, false, start).on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
+    let unplaced = s.store().requests().iter().filter(|one| s.store().home_of_request(one).is_none()).count();
+    let all = Sum::waits(&sums) + unplaced;
+    let says = match all {
+        0 => "Home".to_owned(),
+        1 => "Home: 1 waits for you".to_owned(),
+        n => format!("Home: {n} wait for you"),
+    };
+    let start = strip
+        .slot("to-home", &says, at_home, Mark { waits: all, news: false }, start)
+        .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
     let scrolls = col()
         .key("strip-scroll")
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+        .h_full()
         .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut H, at, _| s.projects_mut().strip_at = Some(Scrolled::of(at)))
         .child(list)
         .child(row().w_full().h(SLOT).center().child(add));
     col()
@@ -103,7 +130,35 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .fill(look.side)
         .child(start)
         .child(el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line))
-        .child(scrolls)
+        .child(bits::with_edges::<H>(look, "strip", scrolls, s.projects().strip_at, &waits))
+        .child(el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line))
+        .child(page(s, "to-usage", "Usage", &bits::USAGE, Place::Usage))
+        .child(page(s, "to-settings", "Settings", &bits::SETTINGS, Place::Settings))
+}
+
+/// A button for one of the pages, at the bottom, where it is on every page.
+fn page<H: ProjectsHost>(s: &H, key: &str, says: &str, glyph: &'static rune::Icon, to: Place) -> El {
+    let look = s.look();
+    let here = s.place() == to;
+    let button = bits::pressable(look, key, says)
+        .a11y_selected(here)
+        .size(size::PROJECT, look.row)
+        .shrink_by(0.0)
+        .mb(space::XS)
+        .center()
+        .help(says.to_owned())
+        .help_side(Side::Right)
+        .child(bits::glyph(look, glyph, 18.0).color(if here { look.text } else { look.muted }))
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(to.clone(), tx));
+    if here { button.fill(look.selected) } else { button }
+}
+
+/// What an icon says without words.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    /// So many things wait for the user. The number stands on the icon, whatever else it shows.
+    waits: usize,
+    news: bool,
 }
 
 struct Strip<'a, H> {
@@ -115,11 +170,31 @@ struct Strip<'a, H> {
 }
 
 impl<H: ProjectsHost> Strip<'_, H> {
-    fn slot(&self, key: &str, says: &str, here: bool, news: bool, icon: El) -> El {
+    fn waits(&self, home: &str) -> usize {
+        self.sums.get(home).map_or(0, |sum| sum.waits)
+    }
+
+    /// What a project says. A muted one says only that it waits.
+    fn sum(&self, home: &str) -> Sum {
+        let sum = self.sums.get(home).copied().unwrap_or_default();
+        if self.s.settings().muted.contains(home) { Sum { waits: sum.waits, ..Sum::default() } } else { sum }
+    }
+
+    fn slot(&self, key: &str, says: &str, here: bool, says_too: Mark, icon: El) -> El {
         let look = self.look;
+        let corner = |mark: El| el().pin(None, None, Some(6.0), Some(0.0)).child(mark);
+        let badge = match says_too {
+            Mark { waits: 1.., .. } => Some(corner(bits::badge(look, says_too.waits))),
+            // The bar on the left says already that it is open.
+            Mark { news: true, .. } if here => {
+                let dot = el().size(12.0, 12.0).radius(6.0).fill(look.text).border(2.0, look.side);
+                Some(corner(dot))
+            }
+            _ => None,
+        };
         let mark = if here {
             size::PROJECT
-        } else if news {
+        } else if says_too.news {
             space::S
         } else {
             0.0
@@ -141,17 +216,17 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .focus_ring(2.0, -2.0, look.accent)
             .press_scale(motion::PRESSED)
             .child(icon)
-            .child(mark);
+            .child(mark)
+            .children(badge);
         if here { slot.landmark_entry() } else { slot }
     }
 
     fn project(&self, home: &str) -> El {
         let look = self.look;
         let name = self.s.store().projects.name(home);
-        let sum = self.sums.get(home).copied().unwrap_or_default();
+        let sum = self.sum(home);
         let muted = self.s.settings().muted.contains(home);
-        // A muted project says only that it waits.
-        let news = if muted { sum.waits > 0 } else { sum.news() };
+        let news = sum.news();
         let says = match (news, muted) {
             (true, _) => format!("{name}: {}", sum.words()),
             (false, true) => format!("{name}, muted"),
@@ -162,7 +237,9 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let icon = if muted { icon.opacity(0.5) } else { icon };
         let icon = if self.aims(&Target::With(home.to_owned())) { icon.border(2.0, look.text) } else { icon };
         let (key, folder) = (format!("project-{home}"), home.to_owned());
-        let slot = self.slot(&key, &says, self.here == Some(home), news, icon);
+        // What is new in the open project stands in its channels, beside it.
+        let here = self.here == Some(home);
+        let slot = self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here }, icon);
         let slot = self.dragging(slot, dragged);
         menu::opens::<H>(slot, Of::Project(home.to_owned()), key, Side::Right)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))
@@ -171,7 +248,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
     fn folder(&self, folder: &Folder) -> El {
         let look = self.look;
         let mut sum = Sum::default();
-        folder.projects.iter().filter_map(|home| self.sums.get(home)).for_each(|project| sum.add(*project));
+        folder.projects.iter().for_each(|home| sum.add(self.sum(home)));
         let key = format!("folder-{}", folder.id);
         let name = name(folder);
         let says = if folder.open { format!("{name}, open") } else { format!("{name}: {}", sum.words()) };
@@ -186,7 +263,10 @@ impl<H: ProjectsHost> Strip<'_, H> {
             icon.fill(ground).child(row().flex_wrap().w(31.0).gap(3.0).children(small))
         };
         let id = folder.id;
-        let head = self.slot(&key, &says, here, !folder.open && sum.news(), icon).expanded(folder.open);
+        // The open project's own news stand in its channels.
+        let others = folder.projects.iter().filter(|home| self.here != Some(home)).any(|home| self.sum(home).news());
+        let mark = if folder.open { Mark::default() } else { Mark { waits: sum.waits, news: others } };
+        let head = self.slot(&key, &says, here, mark, icon).expanded(folder.open);
         let head = self.dragging(head, Dragged::Folder(id));
         let head = menu::opens::<H>(head, Of::Folder(id), key, Side::Right).on_press(move |s: &mut H, _: &mut Tx| {
             keep(s, |kept| kept.folder(id, |folder| folder.open = !folder.open))
@@ -253,26 +333,26 @@ pub(crate) fn land<H: ProjectsHost>(s: &mut H, what: &Dragged, target: &Target) 
     keep(s, |kept| kept.put(&known, what, target, id));
 }
 
-fn height(spot: &Spot) -> f32 {
+fn height(spot: &Item) -> f32 {
     match spot {
-        Spot::Folder(folder) if folder.open => SLOT * (1 + folder.projects.len()) as f32,
+        Item::Folder(folder) if folder.open => SLOT * (1 + folder.projects.len()) as f32,
         _ => SLOT,
     }
 }
 
-fn gap_at(spots: &[Spot], target: &Target) -> Option<f32> {
+fn gap_at(spots: &[Item], target: &Target) -> Option<f32> {
     let above = |at: usize| spots[..at.min(spots.len())].iter().map(height).sum::<f32>();
     match target {
         Target::Between(at) => Some(above(*at)),
         Target::Within(id, place) => {
-            let open = |spot: &Spot| matches!(spot, Spot::Folder(folder) if folder.id == *id && folder.open);
+            let open = |spot: &Item| matches!(spot, Item::Folder(folder) if folder.id == *id && folder.open);
             spots.iter().position(open).map(|at| above(at) + SLOT * (1 + place) as f32)
         }
         Target::With(_) => None,
     }
 }
 
-fn target_at(spots: &[Spot], y: f32, what: &Dragged) -> Target {
+fn target_at(spots: &[Item], y: f32, what: &Dragged) -> Target {
     let mut top = 0.0;
     for (at, spot) in spots.iter().enumerate() {
         let (inside, tall) = (y - top, height(spot));
@@ -284,12 +364,12 @@ fn target_at(spots: &[Spot], y: f32, what: &Dragged) -> Target {
         let Dragged::Project(dragged) = what else { return half };
         return match spot {
             _ if inside < EDGE => Target::Between(at),
-            Spot::Project(home) if home == dragged => half,
-            Spot::Project(_) if inside > SLOT - EDGE => Target::Between(at + 1),
-            Spot::Project(home) => Target::With(home.clone()),
-            Spot::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::Between(at + 1),
-            Spot::Folder(folder) if inside < SLOT => Target::Within(folder.id, folder.projects.len()),
-            Spot::Folder(folder) => Target::Within(folder.id, ((inside - SLOT) / SLOT).round() as usize),
+            Item::Project(home) if home == dragged => half,
+            Item::Project(_) if inside > SLOT - EDGE => Target::Between(at + 1),
+            Item::Project(home) => Target::With(home.clone()),
+            Item::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::Between(at + 1),
+            Item::Folder(folder) if inside < SLOT => Target::Within(folder.id, folder.projects.len()),
+            Item::Folder(folder) => Target::Within(folder.id, ((inside - SLOT) / SLOT).round() as usize),
         };
     }
     Target::Between(spots.len())
@@ -302,7 +382,7 @@ mod tests {
     #[test]
     fn the_middle_of_an_icon_groups_and_its_edges_move() {
         let folder = |id, open| Folder { id, name: String::new(), open, projects: vec!["b".into(), "c".into()] };
-        let spots = [Spot::Project("a".into()), Spot::Folder(folder(1, true)), Spot::Folder(folder(2, false))];
+        let spots = [Item::Project("a".into()), Item::Folder(folder(1, true)), Item::Folder(folder(2, false))];
         let at = |y: f32| target_at(&spots, y * SLOT, &Dragged::Project("d".into()));
         assert_eq!(at(0.1), Target::Between(0));
         assert_eq!(at(0.5), Target::With("a".into()));

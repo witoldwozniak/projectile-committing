@@ -14,7 +14,7 @@ use crate::view::{button, troubles};
 
 #[cfg(test)]
 pub use ::projects::{going_on, working};
-pub use ::projects::{page as start_page, turn_to};
+pub use ::projects::{page as start_page, shows_itself, turn_to};
 
 /// The width of everything beside the chat and the display.
 pub const BAR: f32 = projects::SIDE;
@@ -56,6 +56,10 @@ impl ProjectsHost for App {
     fn whole_state(&self, root: &str) -> State {
         App::whole_state(self, root)
     }
+    fn again(&mut self) -> Option<serde_json::Value> {
+        // What can't be read now can't be written either, and that says so.
+        self.kept.again(projects::PART).ok().flatten()
+    }
     fn write_here(&mut self, tx: &mut Tx) {
         self.projects.canvas_first = false;
         if !super::approvals::focus(self, tx) {
@@ -69,9 +73,6 @@ impl ProjectsHost for App {
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
-    if ::projects::shows_itself(s, update) {
-        s.problem = None;
-    }
     ::projects::hear(s, update, tx);
 }
 
@@ -87,8 +88,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     ::projects::poll(s, tx)
 }
 
-/// Nothing here depends on it any more.
-pub fn set_scale(_: &App, _: f32) {}
+/// Whether less motion is asked for, by the system or by the setting.
+pub fn less_motion(s: &App, less: bool) {
+    s.projects.state.less_motion(less);
+}
 
 /// The strip of projects, and beside a session its channels.
 pub fn taskbar(s: &App, _: &Pal) -> El {

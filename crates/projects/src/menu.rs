@@ -4,8 +4,8 @@ use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Align, El, HasPopup, ScrollSpec, Side, TextEdit, Tx, col};
 
-use crate::doing::is_away;
-use crate::kept::{Dragged, Spot, Target};
+use crate::doing::{is_away, rests};
+use crate::kept::{Dragged, Item, Target};
 use crate::{ProjectsHost, bits, channels, keep, settings, strip};
 
 /// What a menu is about.
@@ -44,11 +44,7 @@ pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mu
 }
 
 fn folder_name<H: ProjectsHost>(s: &H, id: u64) -> String {
-    let named = s.projects().kept().strip.iter().find_map(|spot| match spot {
-        Spot::Folder(folder) if folder.id == id => Some(folder.name.clone()),
-        _ => None,
-    });
-    named.unwrap_or_default()
+    s.projects().kept().folders.get(&id).map(|folder| folder.name.clone()).unwrap_or_default()
 }
 
 /// The button that opens the menu of `of` below itself.
@@ -86,13 +82,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             let words = if muted { "Speak up again" } else { "Mute" };
             item("mute", words, Box::new(move |s, _| mute(s, &folder, !muted)));
             let spots = s.projects().kept().shown(s.store().projects.order());
-            let place = |spot: &Spot| match spot {
-                Spot::Project(project) => project == home,
-                Spot::Folder(folder) => folder.projects.contains(home),
+            let place = |spot: &Item| match spot {
+                Item::Project(project) => project == home,
+                Item::Folder(folder) => folder.projects.contains(home),
             };
             let what = Dragged::Project(home.clone());
             if let Some(at) = spots.iter().position(place) {
-                if let Spot::Folder(folder) = &spots[at] {
+                if let Item::Folder(folder) = &spots[at] {
                     let what = what.clone();
                     let out = Target::Between(at + 1);
                     item("take-out", "Take out of the folder", Box::new(move |s, _| strip::land(s, &what, &out)));
@@ -104,8 +100,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                     moves(&mut item, &what, at, spots.len());
                     if at > 0 {
                         let onto = match &spots[at - 1] {
-                            Spot::Project(above) => Target::With(above.clone()),
-                            Spot::Folder(folder) => Target::Within(folder.id, folder.projects.len()),
+                            Item::Project(above) => Target::With(above.clone()),
+                            Item::Folder(folder) => Target::Within(folder.id, folder.projects.len()),
                         };
                         let what = what.clone();
                         let words = "Put into a folder with the one above";
@@ -117,14 +113,22 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         Of::Folder(id) => {
             let id = *id;
             let spots = s.projects().kept().shown(s.store().projects.order());
-            let at = spots.iter().position(|spot| matches!(spot, Spot::Folder(folder) if folder.id == id));
+            let at = spots.iter().position(|spot| matches!(spot, Item::Folder(folder) if folder.id == id));
             if let Some(at) = at {
                 moves(&mut item, &Dragged::Folder(id), at, spots.len());
             }
-            item("apart", "Take the folder apart", Box::new(move |s, _| keep(s, |kept| kept.ungroup(id))));
+            item(
+                "apart",
+                "Take the folder apart",
+                Box::new(move |s, _| {
+                    let known = s.store().projects.order().to_vec();
+                    keep(s, |kept| kept.ungroup(&known, id));
+                }),
+            );
         }
         Of::Channel(session) => {
-            if let Some(info) = s.store().session(session) {
+            // One that works or waits has nothing to put away.
+            if let Some(info) = s.store().session(session).filter(|_| rests(s, session)) {
                 let (id, away) = (session.clone(), is_away(s, info));
                 let words = if away { "Bring back" } else { "Put away" };
                 item("put", words, Box::new(move |s, tx| channels::put(s, &id, !away, tx)));
@@ -178,9 +182,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
 
 /// What a row of the menu does.
 type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
-type Item<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
+type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
 
-fn moves<H: ProjectsHost>(item: &mut Item<H>, what: &Dragged, at: usize, count: usize) {
+fn moves<H: ProjectsHost>(item: &mut Add<H>, what: &Dragged, at: usize, count: usize) {
     if at > 0 {
         let (what, to) = (what.clone(), Target::Between(at - 1));
         item("up", "Move up", Box::new(move |s, _| strip::land(s, &what, &to)));

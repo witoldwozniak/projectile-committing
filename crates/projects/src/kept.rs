@@ -1,7 +1,7 @@
 //! What this part keeps for the next window ([`host::Host::keep`]): how the strip is grouped, what was put away, what was
 //! read, and how the window is laid out.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use types::Time;
@@ -9,19 +9,22 @@ use types::Time;
 /// The name that it is kept under.
 pub const PART: &str = "projects";
 
+/// Two windows change this at once. The window writes only the keys that it changed (`crates/app/src/kept.rs`), so whatever
+/// belongs together stands under a key of its own, and nothing is a list whose order means something.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
-    /// The strip, from top to bottom. A project that isn't in it comes after the others.
-    pub strip: Vec<Spot>,
+    /// Where each project stands that was moved once, by its folder on the computer. The others come after them.
+    pub places: BTreeMap<String, Spot>,
+    /// The folders of the strip, by their ids.
+    pub folders: BTreeMap<u64, Named>,
     /// What the user did with a finished thread, by its session.
     pub settled: BTreeMap<String, Settled>,
     /// Up to when the user has read a thread. The harness keeps it for conversations only.
     pub read: BTreeMap<String, Time>,
     /// When this was first kept. What ended before that isn't news.
     pub since: Time,
-    /// When the user last looked at the timeline.
-    pub looked: Time,
+    pub timeline: Looked,
     /// The display is in the center, and the chat on the right.
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.
@@ -30,17 +33,45 @@ pub struct Kept {
     pub turned: BTreeSet<String>,
 }
 
-/// One place of the strip.
+/// Where a project stands.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    /// The folder that it is in. One that is gone counts as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<u64>,
+    /// Its place among its neighbors, the smallest first. One that moves between two others gets a number between theirs.
+    pub at: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Spot {
+pub struct Named {
+    pub name: String,
+    pub open: bool,
+    pub at: f64,
+}
+
+/// How far the user has looked at the timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Looked {
+    /// When they were there last.
+    pub last: Time,
+    /// Where the line stands on this visit.
+    pub line: Time,
+    /// Where it stood on the visit before, and when it left there.
+    pub before: Option<(Time, Time)>,
+}
+
+/// A place of the strip as it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
     /// By the project's folder on the computer.
     Project(String),
     Folder(Folder),
 }
 
 /// Projects that the user put together.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Folder {
     pub id: u64,
     pub name: String,
@@ -74,147 +105,134 @@ pub enum Target {
 }
 
 impl Kept {
-    /// The strip with every project in `known`, each once. It also has those that aren't known right now, so that they
-    /// come back to where they were.
-    pub fn spots(&self, known: &[String]) -> Vec<Spot> {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut spots = Vec::new();
-        for spot in &self.strip {
-            match spot {
-                Spot::Project(home) if seen.insert(home.clone()) => spots.push(spot.clone()),
-                Spot::Project(_) => {}
-                Spot::Folder(folder) => {
-                    let mut folder = folder.clone();
-                    folder.projects.retain(|home| seen.insert(home.clone()));
-                    if !folder.projects.is_empty() {
-                        spots.push(Spot::Folder(folder));
-                    }
-                }
+    /// The strip, from top to bottom, with each project in `known` once.
+    pub fn shown(&self, known: &[String]) -> Vec<Item> {
+        // Those that never moved come last, in the order that they have.
+        let place = |home: &String| self.places.get(home).copied().unwrap_or(Spot { folder: None, at: f64::MAX });
+        let mut inside: BTreeMap<u64, Vec<(f64, &String)>> = BTreeMap::new();
+        let mut all: Vec<(f64, Item)> = Vec::new();
+        for home in known {
+            let Spot { folder, at } = place(home);
+            match folder.filter(|id| self.folders.contains_key(id)) {
+                Some(id) => inside.entry(id).or_default().push((at, home)),
+                None => all.push((at, Item::Project(home.clone()))),
             }
         }
-        spots.extend(known.iter().filter(|home| !seen.contains(*home)).cloned().map(Spot::Project));
-        spots
+        for (id, mut projects) in inside {
+            projects.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let projects = projects.into_iter().map(|(_, home)| home.clone()).collect();
+            let Named { name, open, at } = self.folders[&id].clone();
+            all.push((at, Item::Folder(Folder { id, name, open, projects })));
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.into_iter().map(|(_, item)| item).collect()
     }
 
-    /// Only what is in `known`, for the eye.
-    pub fn shown(&self, known: &[String]) -> Vec<Spot> {
-        let mut spots = self.spots(known);
-        for spot in &mut spots {
-            if let Spot::Folder(folder) = spot {
-                folder.projects.retain(|home| known.contains(home));
+    /// Where the item stands. All of them were given a place before.
+    fn at(&self, item: &Item) -> f64 {
+        match item {
+            Item::Project(home) => self.places[home].at,
+            Item::Folder(folder) => self.folders[&folder.id].at,
+        }
+    }
+
+    /// Gives a place to each project that never moved, so that something can stand between them.
+    fn settle(&mut self, known: &[String]) {
+        let ats = self.places.values().filter(|spot| spot.folder.is_none()).map(|spot| spot.at);
+        let mut next = ats.chain(self.folders.values().map(|folder| folder.at)).fold(0.0, f64::max) + 1.0;
+        for item in self.shown(known) {
+            if let Item::Project(home) = item
+                && !self.places.contains_key(&home)
+            {
+                self.places.insert(home, Spot { folder: None, at: next });
+                next += 1.0;
             }
         }
-        spots.retain(|spot| match spot {
-            Spot::Project(home) => known.contains(home),
-            Spot::Folder(folder) => !folder.projects.is_empty(),
-        });
-        spots
     }
 
     /// Puts `dragged` at `target`, which counts the places of [`Self::shown`]. `id` names a folder that is made.
     pub fn put(&mut self, known: &[String], dragged: &Dragged, target: &Target, id: u64) {
+        self.settle(known);
         let shown = self.shown(known);
-        let mut spots = self.spots(known);
-        // What to stand before, because the places change once it is taken out.
-        let before = match target {
-            Target::Between(at) => shown[*at..].iter().find(|spot| !is(spot, dragged)).cloned(),
-            _ => None,
-        };
-        let beside = match target {
-            Target::Within(folder, at) => {
-                let projects = shown.iter().find_map(|spot| match spot {
-                    Spot::Folder(found) if found.id == *folder => Some(&found.projects),
+        match (target, dragged) {
+            (Target::Between(place), _) => {
+                let ats: Vec<f64> = shown.iter().map(|item| self.at(item)).collect();
+                // What is dragged leaves its own place, so it doesn't count as a neighbor.
+                let own = shown.iter().position(|item| is(item, dragged));
+                let before = (0..*place).rev().find(|at| Some(*at) != own).map(|at| ats[at]);
+                let after = (*place..shown.len()).find(|at| Some(*at) != own).map(|at| ats[at]);
+                let at = between(before, after);
+                match dragged {
+                    Dragged::Project(home) => _ = self.places.insert(home.clone(), Spot { folder: None, at }),
+                    Dragged::Folder(id) => self.folder(*id, |folder| folder.at = at),
+                }
+            }
+            (Target::Within(id, place), Dragged::Project(home)) => {
+                let projects = shown.into_iter().find_map(|item| match item {
+                    Item::Folder(folder) if folder.id == *id => Some(folder.projects),
                     _ => None,
                 });
-                projects
-                    .and_then(|all| all.get(*at..))
-                    .and_then(|rest| rest.iter().find(|home| Dragged::Project((*home).clone()) != *dragged).cloned())
+                let Some(projects) = projects else { return };
+                let at = |other: &String| self.places[other].at;
+                let before = projects.iter().take(*place).rfind(|other| *other != home).map(at);
+                let after = projects.iter().skip(*place).find(|other| *other != home).map(at);
+                self.places.insert(home.clone(), Spot { folder: Some(*id), at: between(before, after) });
             }
-            _ => None,
-        };
-        let taken = match dragged {
-            Dragged::Folder(id) => {
-                let Some(at) = spots.iter().position(|spot| matches!(spot, Spot::Folder(f) if f.id == *id)) else {
-                    return;
-                };
-                // A folder never goes into another one.
-                if !matches!(target, Target::Between(_)) {
-                    return;
-                }
-                spots.remove(at)
+            (Target::With(other), Dragged::Project(home)) if other != home => {
+                let at = self.places[other].at;
+                self.folders.insert(id, Named { name: String::new(), open: true, at });
+                self.places.insert(other.clone(), Spot { folder: Some(id), at: 0.0 });
+                self.places.insert(home.clone(), Spot { folder: Some(id), at: 1.0 });
             }
-            Dragged::Project(home) => {
-                if *target == Target::With(home.clone()) {
-                    return;
-                }
-                spots.retain(|spot| *spot != Spot::Project(home.clone()));
-                for spot in &mut spots {
-                    if let Spot::Folder(folder) = spot {
-                        folder.projects.retain(|project| project != home);
-                    }
-                }
-                Spot::Project(home.clone())
-            }
-        };
-        match (target, dragged) {
-            (Target::Between(_), _) => {
-                let same = |spot: &Spot| match (&before, spot) {
-                    (Some(Spot::Folder(a)), Spot::Folder(b)) => a.id == b.id,
-                    (Some(before), spot) => before == spot,
-                    (None, _) => false,
-                };
-                let at = spots.iter().position(same).unwrap_or(spots.len());
-                spots.insert(at, taken);
-            }
-            (Target::Within(id, _), Dragged::Project(home)) => {
-                for spot in &mut spots {
-                    if let Spot::Folder(folder) = spot
-                        && folder.id == *id
-                    {
-                        let place = beside.as_ref().and_then(|next| folder.projects.iter().position(|p| p == next));
-                        folder.projects.insert(place.unwrap_or(folder.projects.len()), home.clone());
-                    }
-                }
-            }
-            (Target::With(other), Dragged::Project(home)) => {
-                for spot in &mut spots {
-                    if *spot == Spot::Project(other.clone()) {
-                        let projects = vec![other.clone(), home.clone()];
-                        *spot = Spot::Folder(Folder { id, name: String::new(), open: true, projects });
-                    }
-                }
-            }
-            (_, Dragged::Folder(_)) => unreachable!("a folder only goes between others"),
+            // A folder never goes into another one, and nothing onto itself.
+            (Target::Within(..) | Target::With(_), _) => {}
         }
-        spots.retain(|spot| !matches!(spot, Spot::Folder(folder) if folder.projects.is_empty()));
-        self.strip = spots;
+        // An empty folder goes, but not one whose projects are only missing right now.
+        let places = &self.places;
+        self.folders.retain(|id, _| places.values().any(|spot| spot.folder == Some(*id)));
     }
 
     /// Changes the folder `id`.
-    pub fn folder(&mut self, id: u64, change: impl FnOnce(&mut Folder)) {
-        let mut folders = self.strip.iter_mut().filter_map(|spot| match spot {
-            Spot::Folder(folder) => Some(folder),
-            Spot::Project(_) => None,
-        });
-        if let Some(folder) = folders.find(|folder| folder.id == id) {
+    pub fn folder(&mut self, id: u64, change: impl FnOnce(&mut Named)) {
+        if let Some(folder) = self.folders.get_mut(&id) {
             change(folder);
         }
     }
 
     /// Puts the projects of the folder `id` where it stands.
-    pub fn ungroup(&mut self, id: u64) {
-        let apart = std::mem::take(&mut self.strip).into_iter().flat_map(|spot| match spot {
-            Spot::Folder(folder) if folder.id == id => folder.projects.into_iter().map(Spot::Project).collect(),
-            other => vec![other],
-        });
-        self.strip = apart.collect();
+    pub fn ungroup(&mut self, known: &[String], id: u64) {
+        self.settle(known);
+        let shown = self.shown(known);
+        let Some(place) = shown.iter().position(|item| is(item, &Dragged::Folder(id))) else { return };
+        let Some(folder) = self.folders.remove(&id) else { return };
+        let after = shown.get(place + 1).map_or(folder.at + 1.0, |item| self.at(item));
+        let mut inside: Vec<(f64, String)> = self
+            .places
+            .iter()
+            .filter(|(_, spot)| spot.folder == Some(id))
+            .map(|(home, spot)| (spot.at, home.clone()))
+            .collect();
+        inside.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let step = (after - folder.at) / (inside.len() + 1) as f64;
+        for (nth, (_, home)) in inside.into_iter().enumerate() {
+            self.places.insert(home, Spot { folder: None, at: folder.at + step * nth as f64 });
+        }
     }
 }
 
-fn is(spot: &Spot, dragged: &Dragged) -> bool {
-    match (spot, dragged) {
-        (Spot::Project(home), Dragged::Project(dragged)) => home == dragged,
-        (Spot::Folder(folder), Dragged::Folder(id)) => folder.id == *id,
+fn between(before: Option<f64>, after: Option<f64>) -> f64 {
+    match (before, after) {
+        (Some(before), Some(after)) => f64::midpoint(before, after),
+        (Some(before), None) => before + 1.0,
+        (None, Some(after)) => after - 1.0,
+        (None, None) => 0.0,
+    }
+}
+
+fn is(item: &Item, dragged: &Dragged) -> bool {
+    match (item, dragged) {
+        (Item::Project(home), Dragged::Project(dragged)) => home == dragged,
+        (Item::Folder(folder), Dragged::Folder(id)) => folder.id == *id,
         _ => false,
     }
 }
@@ -228,12 +246,12 @@ mod tests {
     }
 
     /// The strip in a line: `a(bc)d` has `b` and `c` in a folder.
-    fn line(spots: &[Spot]) -> String {
-        let one = |spot: &Spot| match spot {
-            Spot::Project(home) => home.clone(),
-            Spot::Folder(folder) => format!("({})", folder.projects.concat()),
+    fn line(kept: &Kept, known: &[String]) -> String {
+        let one = |item: &Item| match item {
+            Item::Project(home) => home.clone(),
+            Item::Folder(folder) => format!("({})", folder.projects.concat()),
         };
-        spots.iter().map(one).collect()
+        kept.shown(known).iter().map(one).collect()
     }
 
     fn project(name: &str) -> Dragged {
@@ -244,30 +262,34 @@ mod tests {
     fn a_project_on_another_makes_a_folder_and_leaving_it_takes_it_apart() {
         let (known, mut kept) = (known("abcd"), Kept::default());
         kept.put(&known, &project("d"), &Target::With("b".into()), 1);
-        assert_eq!(line(&kept.strip), "a(bd)c");
+        assert_eq!(line(&kept, &known), "a(bd)c");
         kept.put(&known, &project("a"), &Target::Within(1, 1), 2);
-        assert_eq!(line(&kept.strip), "(bad)c");
+        assert_eq!(line(&kept, &known), "(bad)c");
         kept.put(&known, &project("b"), &Target::Within(1, 3), 2);
-        assert_eq!(line(&kept.strip), "(adb)c");
+        assert_eq!(line(&kept, &known), "(adb)c");
         for name in ["a", "d", "b"] {
             kept.put(&known, &project(name), &Target::Between(0), 2);
         }
-        assert_eq!(line(&kept.strip), "bdac", "an empty folder goes");
+        assert_eq!(line(&kept, &known), "bdac");
+        assert!(kept.folders.is_empty(), "an empty folder goes");
     }
 
     #[test]
     fn what_is_dragged_lands_where_the_line_was() {
         let known = known("abcd");
-        // Every project to every place, against the same done by hand.
+        // Every project to every place, against the same done by hand, and again from what that led to.
         for from in 0..4 {
             for to in 0..=4 {
                 let mut kept = Kept::default();
-                kept.put(&known, &project(&known[from]), &Target::Between(to), 1);
-                let mut wanted: Vec<Option<&String>> = known.iter().map(Some).collect();
-                wanted[from] = None;
-                wanted.insert(to, Some(&known[from]));
-                let wanted: String = wanted.into_iter().flatten().cloned().collect();
-                assert_eq!(line(&kept.strip), wanted, "{from} to {to}");
+                let mut order = known.clone();
+                for _ in 0..3 {
+                    kept.put(&known, &project(&order[from]), &Target::Between(to), 1);
+                    let mut wanted: Vec<Option<&String>> = order.iter().map(Some).collect();
+                    wanted[from] = None;
+                    wanted.insert(to, Some(&order[from]));
+                    order = wanted.into_iter().flatten().cloned().collect();
+                    assert_eq!(line(&kept, &known), order.concat(), "{from} to {to}");
+                }
             }
         }
     }
@@ -278,27 +300,31 @@ mod tests {
         kept.put(&known, &project("b"), &Target::With("a".into()), 1);
         kept.put(&known, &project("d"), &Target::With("c".into()), 2);
         kept.put(&known, &Dragged::Folder(1), &Target::Between(2), 3);
-        assert_eq!(line(&kept.strip), "(cd)(ab)");
+        assert_eq!(line(&kept, &known), "(cd)(ab)");
         kept.put(&known, &Dragged::Folder(1), &Target::Within(2, 0), 3);
-        assert_eq!(line(&kept.strip), "(cd)(ab)");
-        kept.ungroup(2);
-        assert_eq!(line(&kept.strip), "cd(ab)");
+        assert_eq!(line(&kept, &known), "(cd)(ab)");
+        kept.ungroup(&known, 2);
+        assert_eq!(line(&kept, &known), "cd(ab)");
     }
 
     #[test]
     fn a_project_that_is_missing_for_a_while_keeps_its_place() {
+        let (all, some) = (known("abc"), known("cbd"));
         let mut kept = Kept::default();
-        kept.put(&known("abc"), &project("c"), &Target::With("a".into()), 1);
-        assert_eq!(line(&kept.shown(&known("cbd"))), "(c)bd");
-        kept.put(&known("cbd"), &project("d"), &Target::Between(0), 2);
-        assert_eq!(line(&kept.shown(&known("abcd"))), "d(ac)b");
+        kept.put(&all, &project("c"), &Target::With("a".into()), 1);
+        assert_eq!(line(&kept, &some), "(c)bd");
+        kept.put(&some, &project("d"), &Target::Between(0), 2);
+        assert_eq!(line(&kept, &known("abcd")), "d(ac)b");
+        // A folder whose projects are all missing is there again with them.
+        kept.put(&known("bd"), &project("b"), &Target::Between(0), 3);
+        assert_eq!(line(&kept, &known("abcd")), "bd(ac)");
     }
 
     #[test]
-    fn no_project_is_there_twice() {
-        let folder = Folder { id: 1, name: String::new(), open: false, projects: known("ab") };
-        let strip = vec![Spot::Project("a".into()), Spot::Folder(folder), Spot::Project("b".into())];
-        let kept = Kept { strip, ..Kept::default() };
-        assert_eq!(line(&kept.spots(&known("abc"))), "a(b)c");
+    fn a_folder_that_another_window_took_apart_leaves_its_projects() {
+        let places = [("a", None, 1.0), ("b", Some(7), 0.0)];
+        let places = places.map(|(home, folder, at)| (home.to_owned(), Spot { folder, at })).into();
+        let kept = Kept { places, ..Kept::default() };
+        assert_eq!(line(&kept, &known("abc")), "bac");
     }
 }

@@ -32,6 +32,8 @@ icons! {
     SETTINGS r#"<path d="M2.5 4.5H8.2M11.8 4.5H13.5M2.5 11.5H4.2M7.8 11.5H13.5M11.8 4.5A1.8 1.8 0 1 1 8.2 4.5A1.8 1.8 0 1 1 11.8 4.5M7.8 11.5A1.8 1.8 0 1 1 4.2 11.5A1.8 1.8 0 1 1 7.8 11.5"/>"#
     SOUND r#"<path d="M2.5 6H5L8.3 3.2V12.8L5 10H2.5ZM10.8 5.8Q12.3 8 10.8 10.2M12.6 4Q15.2 8 12.6 12"/>"#
     SILENT r#"<path d="M2.5 6H5L8.3 3.2V12.8L5 10H2.5ZM10.8 6.2L14.2 9.8M14.2 6.2L10.8 9.8"/>"#
+    UP r#"<path d="M4.5 9.8L8 6.3L11.5 9.8"/>"#
+    USAGE r#"<path d="M2.5 13.5V9.5M6.2 13.5V5.5M9.8 13.5V7.5M13.5 13.5V2.5"/>"#
     DOWN r#"<path d="M4.5 6.3L8 9.8L11.5 6.3"/>"#
     RIGHT r#"<path d="M6.3 4.5L9.8 8L6.3 11.5"/>"#
     PUT_AWAY r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
@@ -139,6 +141,52 @@ pub fn aside(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
 
 pub fn glyph(look: &Look, which: &'static Icon, side: f32) -> El {
     icon(which, side).color(look.muted).shrink_by(0.0)
+}
+
+/// How far a list is scrolled, and how much of it is in sight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrolled {
+    pub top: f32,
+    pub height: f32,
+}
+
+impl Scrolled {
+    pub fn of(at: rune::ScrollPos) -> Scrolled {
+        Scrolled { top: at.offset[1], height: at.viewport[1] }
+    }
+
+    /// The nearest of `waits` above what is in sight, and the nearest below. Each has its key and the middle of its row.
+    pub fn beyond<'a>(&self, waits: &'a [(String, f32)]) -> (Option<&'a str>, Option<&'a str>) {
+        let above = waits.iter().rfind(|(_, middle)| *middle < self.top);
+        let below = waits.iter().find(|(_, middle)| *middle > self.top + self.height);
+        (above.map(|(key, _)| key.as_str()), below.map(|(key, _)| key.as_str()))
+    }
+}
+
+/// `list`, with a mark at its edge that points to what waits for the user further up or down, and leads there.
+pub fn with_edges<S: 'static>(look: &Look, name: &str, list: El, at: Option<Scrolled>, waits: &[(String, f32)]) -> El {
+    let (above, below) = at.map(|at| at.beyond(waits)).unwrap_or_default();
+    let mark = |to: Option<&str>, up: bool| {
+        let to = to?.to_owned();
+        let (key, glyph) = if up { ("above", &UP) } else { ("below", &DOWN) };
+        let says = if up { "Something waits for you further up" } else { "Something waits for you further down" };
+        let pill =
+            row().size(28.0, 18.0).center().radius(9.0).fill(look.waits).child(icon(glyph, 14.0).color(look.side));
+        let mark =
+            pressable(look, format!("{name}-{key}"), says).help(says).h(low(look, 22.0)).px(space::S).child(pill);
+        let mark = mark.on_press(move |_: &mut S, tx: &mut Tx| tx.scroll_into_view(to.clone()));
+        let (top, bottom) = if up { (Some(0.0), None) } else { (None, Some(0.0)) };
+        Some(row().pin(Some(0.0), top, Some(0.0), bottom).justify_center().child(mark))
+    };
+    let marks = [mark(above, true), mark(below, false)];
+    col().w_full().grow(1.0).min_h(0.0).child(list).children(marks.into_iter().flatten())
+}
+
+/// The number of things that wait for the user, on the corner of an icon.
+pub fn badge(look: &Look, count: usize) -> El {
+    let words = if count > 9 { "9+".to_owned() } else { count.to_string() };
+    let words = rune::text(words).font(text::BADGE).color(look.side).nowrap();
+    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(look.waits).border(2.0, look.side).child(words)
 }
 
 /// How long ago `then` was.

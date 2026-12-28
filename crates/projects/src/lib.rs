@@ -11,7 +11,7 @@ mod doing;
 mod finder;
 mod home;
 mod icons;
-mod kept;
+pub mod kept;
 mod menu;
 mod notes;
 mod sample;
@@ -22,6 +22,7 @@ mod strip;
 mod tests;
 mod timeline;
 mod usage;
+mod work;
 
 use host::{Host, Place, Scene};
 use look::size;
@@ -33,6 +34,7 @@ pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, open as open_finder};
 pub use icons::icon;
+pub use kept::PART;
 pub use notes::{Note, show as show_note, take_back as take_back_note};
 pub use scenes::scenes;
 pub use strip::view as strip;
@@ -59,6 +61,13 @@ pub struct State {
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
+    /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
+    still: std::cell::Cell<bool>,
+    /// Until when chat and display are covered, on the window's clock.
+    covered: Option<f64>,
+    /// How far the strip and the channels are scrolled.
+    strip_at: Option<bits::Scrolled>,
+    channels_at: Option<bits::Scrolled>,
     /// The user of a test is somewhere else.
     #[cfg(test)]
     away: bool,
@@ -75,6 +84,11 @@ enum Page {
 impl State {
     fn kept(&self) -> &Kept {
         &self.kept
+    }
+
+    /// Whether less motion is asked for. The window says it with each frame, because only that knows.
+    pub fn less_motion(&self, less: bool) {
+        self.still.set(less);
     }
 
     /// `waker` is called when something is ready that was read beside the window.
@@ -104,16 +118,26 @@ pub trait ProjectsHost: Host {
     /// What the conversation `root` and its threads are up to together.
     fn whole_state(&self, root: &str) -> types::State;
 
+    /// Reads again what this part kept ([`kept::PART`]), with what another window kept since. `None`: there is nothing.
+    fn again(&mut self) -> Option<serde_json::Value>;
+
     /// Gives the keyboard to the text box of the open session, or to what waits in its place.
     fn write_here(&mut self, tx: &mut Tx);
 }
 
 /// Changes what is kept for the next window.
 fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
+    if s.projects().read == Some(Err(())) {
+        return change(&mut s.projects_mut().kept);
+    }
+    // What another window kept since comes first, so that the change is made to that and not to something old.
+    if let Some(fresh) = s.again().and_then(|fresh| serde_json::from_value(fresh).ok()) {
+        s.projects_mut().kept = fresh;
+    }
     let state = s.projects_mut();
     let before = state.kept.clone();
     change(&mut state.kept);
-    if state.kept == before || state.read == Some(Err(())) {
+    if state.kept == before {
         return;
     }
     let kept = serde_json::to_value(&state.kept).expect("all keys are text");
@@ -248,6 +272,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     if let Update::Projects(_) | Update::AllSessions = update {
         s.projects_mut().pictures.stale = true;
     }
+    finder::stirred(s);
 }
 
 /// Whether `update` refuses something that this part asked by itself, or that a page shows in its place. Then the window
@@ -257,7 +282,9 @@ pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: ProjectsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
+pub fn hear_tracker<H: ProjectsHost>(s: &mut H, _: &tracker::Update, _: &mut Tx) {
+    finder::stirred(s);
+}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
@@ -267,7 +294,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         read(s);
     }
     changed |= icons::poll(s);
-    changed |= timeline::poll(s);
+    changed |= timeline::poll(s, tx.input_waiting(), tx);
+    changed |= columns::poll(s, tx);
+    changed |= finder::poll(s, tx);
     usage::poll(s, tx);
     changed |= read_thread(s);
     changed | notes::poll(s, tx)
@@ -283,6 +312,7 @@ fn read<H: ProjectsHost>(s: &mut H) {
     match kept {
         Ok(kept) => {
             state.kept = kept.unwrap_or_default();
+            timeline::mend(&mut state.kept.timeline, now);
             state.read = Some(Ok(()));
         }
         Err(problem) => {
@@ -291,7 +321,10 @@ fn read<H: ProjectsHost>(s: &mut H) {
         }
     }
     if first {
-        keep(s, |kept| (kept.since, kept.looked) = (now, now));
+        keep(s, |kept| {
+            kept.since = now;
+            (kept.timeline.last, kept.timeline.line) = (now, now);
+        });
     }
     // The harness goes on by itself unless it is told not to.
     if !s.settings().go_on {
@@ -317,6 +350,11 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
 /// first it goes to what has `El::landmark_entry`.
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
+    // What is behind the palette or a menu doesn't move.
+    let covered = s.projects().finder.is_some() || s.projects().menu.is_some();
+    if covered && !ev.is_command('k') && !ev.is_command('f') {
+        return false;
+    }
     if ev.is_command('k') {
         finder::open(s, Mode::Commands, tx);
     } else if ev.is_command('f') {
@@ -324,7 +362,7 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     } else if ev.is_command(',') {
         s.go(Place::Settings, tx);
     } else if ev.is_command('\\') && talks {
-        columns::swap(s);
+        columns::swap(s, tx);
     } else if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) && talks {
         next_channel(s, ev.key == Key::Up, tx);
     } else {
