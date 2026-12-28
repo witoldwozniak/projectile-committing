@@ -1,5 +1,6 @@
 //! A tool that asks before it runs. What is allowed, where and for how long stands above the buttons.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use look::{corner, space, text};
@@ -17,7 +18,7 @@ const COVERS: f32 = 240.0;
 /// Something to judge by, in its box.
 pub enum Line {
     /// Our own words, as a warning and as a heading.
-    Says(&'static str),
+    Says(Cow<'static, str>),
     Note(&'static str),
     /// The harness's or the agent's.
     Message(String),
@@ -41,7 +42,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let lines = lines(approval, fits);
     let about: Vec<&str> = lines.iter().filter_map(Line::told).collect();
     let line = |line: &Line| match line {
-        Line::Says(says) => card::note(look, *says).color(look.waits),
+        Line::Says(says) => card::note(look, says.to_string()).color(look.waits),
         Line::Note(says) => card::note(look, *says),
         Line::Small(words) => card::code(look, words).font(text::SMALL.mono()).color(look.muted).px(space::S),
         Line::Message(words) => card::words(look, card::plain(words)),
@@ -51,7 +52,9 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         }
     };
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(lines.iter().map(line));
-    card.long(s, "commands", COMMANDS, &card::amount(&about.join("\n")), all);
+    let amount = card::amount(&about.join("\n"));
+    let amount = if approval.cut.is_empty() { amount + " in all" } else { amount + " here" };
+    card.long(s, "commands", COMMANDS, &amount, all);
 
     let fact = |name: &str, what: El| {
         let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(92.0).shrink_by(0.0);
@@ -71,6 +74,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     }
     let known = approval.step.is_some();
     let sure = fits == Fits::Yes;
+    // Large changes come here only in part.
+    let whole = approval.cut.is_empty();
     let says = match &approval.automation {
         // What it runs has to be known to be allowed for good.
         Some(Automation { runs: None, .. }) => None,
@@ -78,17 +83,23 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             Some("All runs from now on. It doesn't ask again, and nobody watches".to_owned())
         }
         Some(_) => Some("All runs from now on".to_owned()),
+        None if !whole => Some("The whole change, this one time, also what isn't shown".to_owned()),
         None if known && fits == Fits::No => Some("What OpenCode will run, this one time".to_owned()),
         None if known && !sure => Some("What OpenCode reads in it, this one time".to_owned()),
         None if known => Some("Only what stands above, this one time".to_owned()),
         None => Some("The whole call, this one time, also what is missing above".to_owned()),
     };
     let allow = if by_itself { "Allow every run" } else { "Allow once" };
+    let presses = match (by_itself, whole) {
+        (_, true) => allow,
+        (true, false) => "Allow every run, shown or not",
+        (false, false) => "Allow all, also what isn't shown",
+    };
     let allowed = says.as_deref().unwrap_or("Not offered here: it isn't known what it would run");
-    let color = if by_itself || !known || !sure { look.waits } else { look.text };
+    let color = if by_itself || !known || !sure || !whole { look.waits } else { look.text };
     facts.push(fact(allow, card::note(look, allowed).color(color)));
     // Nothing is allowed for good that can't be seen whole.
-    let always = approval.can_always && known && sure && !by_itself;
+    let always = approval.can_always && known && sure && whole && !by_itself;
     if always {
         facts.push(fact("Always allow", covers(s, request, approval)));
     } else if approval.can_always && !by_itself {
@@ -98,6 +109,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
                 look,
                 match fits {
                     _ if !known => "Not offered here: the whole call isn't known",
+                    _ if !whole => "Not offered here: only a part of the change is shown",
                     Fits::No => "Not offered here: the call isn't what will run",
                     _ => "Not offered here: it isn't sure what will run",
                 },
@@ -123,7 +135,9 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         buttons.push(answer("always", "Always allow", Answer::Always));
     }
     if says.is_some() {
-        buttons.push(card::main(look, answer("once", allow, Answer::Once)));
+        let once = answer("once", presses, Answer::Once);
+        // Nothing invites to allow what can't be seen.
+        buttons.push(if whole { card::main(look, once) } else { once });
     }
     card.view::<H>(buttons)
 }
@@ -165,13 +179,13 @@ fn itself(approval: &Approval) -> bool {
 
 /// All that is known of what is asked for, the main thing first.
 pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = approval.cut.iter().map(|name| Line::Says(cut(approval, name).into())).collect();
     if fits == Fits::Unsure {
-        lines.push(Line::Says("This app can't tell for sure what of this will run."));
+        lines.push(Line::Says("This app can't tell for sure what of this will run.".into()));
     }
     if fits == Fits::No {
         // Another plugin can change a call after the model wrote it. So what will really run comes first.
-        lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:"));
+        lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:".into()));
         lines.extend(approval.resources.iter().map(|resource| Line::Code(resource.clone())));
         lines.push(Line::Note("The agent's call:"));
     }
@@ -184,7 +198,7 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
             Some(Runs::Command(command)) => Line::Code(command.clone()),
             Some(Runs::Code(script)) => Line::Code(script.clone()),
             Some(Runs::Prompt(prompt)) => code("An agent is told", prompt),
-            None => Line::Says("It isn't known what it runs."),
+            None => Line::Says("It isn't known what it runs.".into()),
         });
         lines.push(code("Its name", name));
     }
@@ -225,9 +239,30 @@ pub fn lines(approval: &Approval, fits: Fits) -> Vec<Line> {
     let more = approval.input.iter().filter(|(name, _)| !given.contains_key(name));
     lines.extend(more.map(|(name, given)| code(name, given)));
     if step.is_none() {
-        lines.push(Line::Says("This is all that is known: the whole call didn't load, so something may be missing."));
+        lines.push(Line::Says(
+            "This is all that is known: the whole call didn't load, so something may be missing.".into(),
+        ));
     }
     lines
+}
+
+/// Says that of `name`, a file, only the beginning is shown, and how much there is.
+fn cut(approval: &Approval, name: &str) -> String {
+    let changes = approval.step.as_ref().map(|step| &*step.changes).unwrap_or_default();
+    let change = changes.iter().find(|change| change.path == name);
+    let name = card::plain(name);
+    let rest = "This app can't open the rest yet.";
+    match change {
+        Some(Change { added, removed, patch, .. }) => {
+            let shown = patch.as_ref().map_or(0, |patch| patch.len().div_ceil(1000));
+            format!(
+                "Only the first {shown} KB of the change to {name} stand here. In all it adds {added} {} and removes \
+                 {removed}. {rest}",
+                if *added == 1 { "line" } else { "lines" }
+            )
+        }
+        None => format!("Only the beginning of what is written to {name} stands here. {rest}"),
+    }
 }
 
 /// What "Always allow" would allow, for whom and for how long.

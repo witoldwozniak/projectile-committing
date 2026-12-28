@@ -135,7 +135,7 @@ pub const UNDER: f32 = space::M + size::LINE + space::S;
 
 impl Card<'_> {
     /// Adds something that can be long, in a box of at most `most`. When it doesn't fit, a line under it says so, and how
-    /// much there is in all: nobody may think that they read all of it. `about` is that amount, such as "84 lines", or
+    /// much there is in all: nobody may think that they read all of it. `about` says it, such as "84 lines in all", or
     /// empty.
     pub fn long<H: ApprovalsHost>(&mut self, s: &H, name: &str, most: f32, about: &str, what: El) {
         let key = format!("{name}-{}", self.id);
@@ -176,7 +176,7 @@ pub fn at_bottom<H: ApprovalsHost>(key: String) -> impl Fn(&mut H, bool) + 'stat
 
 /// The line under something that doesn't fit.
 pub fn more(look: &Look, end: bool, says: &str, about: &str) -> El {
-    let about = if about.is_empty() { String::new() } else { format!(" · {about} in all") };
+    let about = if about.is_empty() { String::new() } else { format!(" · {about}") };
     let color = if end { look.muted } else { look.waits };
     rune::text(format!("{says}{about}")).font(text::SMALL).color(color).nowrap().shrink_by(0.0)
 }

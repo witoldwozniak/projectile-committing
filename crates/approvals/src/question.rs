@@ -169,7 +169,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     } else {
         let all = questions.questions.iter().map(|question| one(s, id, question, given, live));
         let all = col().w_full().shrink_by(0.0).gap(space::L).children(all);
-        let about = if count == 1 { "1 question".into() } else { format!("{count} questions") };
+        let about = if count == 1 { "1 question in all".into() } else { format!("{count} questions in all") };
         card.long(s, "questions", QUESTIONS, &about, all);
         let says = match &answers {
             Ok(answers) if answers.len() < count => format!("{} of {count} questions are answered", answers.len()),

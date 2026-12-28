@@ -184,7 +184,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     if count > 1 {
         let lines = std::iter::once(line(None)).chain(by.sessions.iter().map(|session| line(Some(session))));
         let lines = col().w_full().shrink_by(0.0).gap(2.0).children(lines);
-        card.long(s, "threads", THREADS * look.row, &format!("{count} threads"), lines);
+        card.long(s, "threads", THREADS * look.row, &format!("{count} threads in all"), lines);
     }
 
     let picked = plan.picked.as_deref();
@@ -231,7 +231,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             choice(format!("{}/{}", model.provider, model.id), &label, &about, way)
         })),
     }
-    let about = format!("{} choices", choices.len());
+    let about = format!("{} choices in all", choices.len());
     let choices = col().w_full().shrink_by(0.0).gap(2.0).children(choices);
     card.long(s, "ways", CHOICES, &about, choices);
 

@@ -578,7 +578,10 @@ fn in_a_low_window_the_buttons_stay_and_the_rest_scrolls() {
         let (button, about) = main_button(&drawn.state);
         assert!(visible(&drawn, &button, height) >= size::ROW, "{button} at {height}");
         assert!(visible(&drawn, &about, height) >= 27.0, "{about} at {height}");
-        assert!(host::words(&mut drawn).contains("More below, scroll to read it"));
+        let words = host::words(&mut drawn);
+        let more: Vec<&str> = words.lines().filter(|line| line.starts_with("More below, scroll to read it")).collect();
+        // What an approval covers isn't counted.
+        assert!(more.iter().any(|line| line.ends_with(" in all")), "{more:?}");
     }
 }
 
@@ -1187,4 +1190,40 @@ fn keys_that_were_meant_for_the_text_box_press_nothing() {
         drawn.frame(FRAME);
     }
     assert_eq!(answered(&drawn), []);
+}
+
+#[test]
+fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
+    for width in [760.0, 320.0] {
+        let mut drawn = in_front(cut(Look::dark()), (width, 700.0), draw);
+        drawn.state.part.shown_for(TOO_SOON);
+        let words = host::words(&mut drawn);
+        for wanted in [
+            "Only the first 168 KB of the change to docs/rooms.md stand here. In all it adds 41000 lines and removes 12.",
+            "The whole change, this one time, also what isn't shown",
+            "Not offered here: only a part of the change is shown",
+        ] {
+            assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+        }
+        assert!(!words.contains("in all") && !words.contains("Only what stands above"), "{words}");
+        let request = first(&drawn.state);
+        assert!(drawn.find(&format!("always-{request}")).is_none());
+        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5003 lines here"), "{words}");
+        // The button says it too, all of it in the card.
+        let once = format!("once-{request}");
+        assert!(words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
+        let ([x, _, w, _], _) = drawn.presented(&once).unwrap();
+        assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        host::click(&mut drawn, &once);
+        assert_eq!(answered(&drawn), [(request, Answer::Once)]);
+    }
+}
+
+/// The harness can name something that isn't a file with a change, such as the text that a tool was given.
+#[test]
+fn whatever_is_only_partly_there_is_named() {
+    let mut drawn = drawn(approval_as(Look::dark(), |approval| approval.cut = vec!["lamp\u{202e}s".into()]));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Only the beginning of what is written to lamp"), "{words}");
+    assert!(!words.contains('\u{202e}'), "nothing hidden: {words}");
 }

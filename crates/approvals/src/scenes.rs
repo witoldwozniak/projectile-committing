@@ -37,6 +37,8 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-unsure", "The app can't tell what of it will run", (760.0, 380.0), unsure),
         scene("approvals/approval-anew", "It changed while it stood there", (760.0, 380.0), anew),
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
+        scene("approvals/approval-cut", "A change so large that only its beginning is there", (760.0, 520.0), cut),
+        scene("approvals/approval-cut-narrow", "The same in a narrow column", (320.0, 620.0), cut),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
@@ -185,6 +187,25 @@ fn file(look: Look) -> Window {
             step: Some(Box::new(step)),
             ..Approval::default()
         };
+    })
+}
+
+fn cut(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let lines: String = (1..5000).map(|at| format!("+{at}. Bring a lamp to room {at}.\n")).collect();
+        let change = Change {
+            path: "docs/rooms.md".into(),
+            change: ChangeKind::Modified,
+            added: 41_000,
+            removed: 12,
+            patch: Some(format!("--- docs/rooms.md\n+++ docs/rooms.md\n@@ -1,12 +1,41000 @@\n{lines}")),
+        };
+        approval.action = "edit".into();
+        approval.resources = vec!["docs/rooms.md".into()];
+        approval.always = vec!["*".into()];
+        approval.cut = vec!["docs/rooms.md".into()];
+        let step = Step { tool: "edit".into(), changes: vec![change], ..Step::default() };
+        approval.step = Some(Box::new(step));
     })
 }
 
