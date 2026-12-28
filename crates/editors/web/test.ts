@@ -83,8 +83,11 @@ export async function open(name: string, text?: string) {
   return it
 }
 
+/** For the end of each file of tests. The next one starts a browser of its own. */
 export async function stop() {
-  await (await browser)?.close()
+  const last = browser
+  browser = undefined
+  await (await last)?.close()
 }
 
 export async function until(holds: () => unknown, what: string, ms = 10_000) {
