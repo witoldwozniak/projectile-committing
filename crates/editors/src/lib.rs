@@ -18,6 +18,7 @@ pub mod docs;
 mod frame;
 pub mod merge;
 mod scenes;
+pub mod sheets;
 pub mod whiteboard;
 // Editors stay on the computer: the phone's browser has nothing that could serve a page.
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,7 +28,7 @@ pub use frame::{File, Keep, Stands};
 pub use scenes::scenes;
 
 /// Every editor there is.
-pub const EDITORS: &[&dyn Editor] = &[&docs::Docs, &whiteboard::Whiteboard];
+pub const EDITORS: &[&dyn Editor] = &[&docs::Docs, &whiteboard::Whiteboard, &sheets::Sheets];
 
 /// One kind of file that can be changed on the display.
 pub trait Editor: Sync {
@@ -247,8 +248,11 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         }
         let server = server.as_ref().expect("started above");
         let page = pages.entry(place.clone());
-        page.or_insert_with(|| server.page(assets, file.turn(), file.text(), waker.clone()))
-            .show(file.turn(), file.text());
+        page.or_insert_with(|| server.page(assets, file.turn(), file.text(), waker.clone())).show(
+            file.turn(),
+            file.text(),
+            !file.is_saved(),
+        );
     }
     problems.into_iter().for_each(|problem| s.say(problem));
     changed
