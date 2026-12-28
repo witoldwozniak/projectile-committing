@@ -1122,7 +1122,7 @@ mod tests {
     #[test]
     fn a_request_that_is_gone_was_answered_elsewhere() {
         let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
-        for (status, why) in [(404, Some("This was answered elsewhere.")), (500, None)] {
+        for (status, why, known) in [(404, Some("This was answered elsewhere."), Some(false)), (500, None, None)] {
             let gone = gone.clone();
             let (server, asked) = played(move |_, _| Some((status, gone.clone())));
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
@@ -1130,7 +1130,8 @@ mod tests {
                 let what = What::Answer { session: "s".into(), request: "r".into(), directory: None, answer };
                 calls(Call { ticket: Some(Ticket(1)), what });
                 let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
-                assert!(matches!(next(), Heard::Answered { taken: Some(false), .. }));
+                let Heard::Answered { taken, .. } = next() else { panic!("it says what became of it") };
+                assert_eq!(taken, known);
                 let Heard::Update(Update::Refused { why: said, .. }) = next() else { panic!("it was refused") };
                 match why {
                     Some(why) => assert_eq!(said.words(), why),

@@ -158,14 +158,17 @@ mod tests {
         [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
         assert_eq!(drawn.state.writing().edit.text, "Hel");
         assert!(!drawn.state.store.answering("per_ses_root"));
-        // From the card, Tab goes to its first button.
-        press(&mut drawn, Key::Tab);
-        press(&mut drawn, Key::Text(" ".into()));
-        assert!(drawn.state.store.answering("per_ses_root"));
         event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
         assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
         press(&mut drawn, Key::Text("lo".into()));
         assert_eq!(drawn.state.writing().edit.text, "Hello");
+        // From the card, Tab goes to its first button.
+        event(&mut drawn, "permission.asked", serde_json::json!({"id": "per_next", "sessionID": ROOT,
+            "action": "shell", "resources": ["ls"]}));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        press(&mut drawn, Key::Tab);
+        press(&mut drawn, Key::Text(" ".into()));
+        assert!(drawn.state.store.answering("per_next"));
     }
 
     #[test]
