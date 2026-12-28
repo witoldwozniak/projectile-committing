@@ -228,7 +228,8 @@ fn a_message_that_was_not_sent_is_drawn_again() {
     press(&mut drawn, Key::Enter);
     let prompt = sent(&drawn).0;
     let why = Refusal::Failed("no connection".into());
-    let back = Update::NotSent { session: SESSION.into(), message: prompt.id, text: prompt.text, why };
+    let back =
+        Update::NotSent { session: SESSION.into(), message: prompt.id, text: prompt.text, files: Vec::new(), why };
     hear(&mut drawn, back);
     assert!(words(&mut drawn).contains("Is the lamp lit at dusk?"));
 }
@@ -273,7 +274,10 @@ fn a_message_that_was_sent_can_still_come_back_with_everything() {
     let waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
     hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
     let why = Refusal::Failed("You stopped it before the agent read it.".into());
-    hear(&mut drawn, Update::NotSent { session: HARBOR.into(), message: prompt.id, text: prompt.text, why });
+    hear(
+        &mut drawn,
+        Update::NotSent { session: HARBOR.into(), message: prompt.id, text: prompt.text, files: Vec::new(), why },
+    );
     assert_eq!(draft(&drawn).written(), written);
     assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("You stopped it")));
 }
@@ -472,6 +476,7 @@ fn a_message_that_may_have_arrived_is_not_sent_twice_by_accident() {
             session: SESSION.into(),
             message: id.into(),
             text: long.into(),
+            files: Vec::new(),
             why: Refusal::Unsure("no answer".into()),
         };
         hear(&mut drawn, back(&id));
@@ -523,7 +528,10 @@ fn a_second_message_that_comes_back_still_runs_its_command() {
     });
     for message in ids.collect::<Vec<_>>() {
         let why = Refusal::Failed("no connection".into());
-        hear(&mut drawn, Update::NotSent { session: SESSION.into(), message, text: "?".into(), why });
+        hear(
+            &mut drawn,
+            Update::NotSent { session: SESSION.into(), message, text: "?".into(), files: Vec::new(), why },
+        );
     }
     settle(&mut drawn);
     click(&mut drawn, "again-ses_lighthouse-0");
@@ -758,7 +766,7 @@ fn going_back_asks_to_which_message_and_whether_the_files_go_too() {
     press(&mut drawn, Key::Enter);
     press(&mut drawn, Key::Down);
     press(&mut drawn, Key::Enter);
-    assert_eq!(asked(&drawn), [Ask::Rewind { session: SESSION.into(), to: said, files: true }]);
+    assert_eq!(asked(&drawn), [Ask::Rewind { session: SESSION.into(), to: said, files: true, overwrite: false }]);
 }
 
 #[test]
@@ -802,7 +810,10 @@ fn choosing_between_two_commands_cuts_nothing_off() {
     type_in(&mut drawn, "/review the guide");
     press(&mut drawn, Key::Enter);
     let why = Refusal::Failed("no connection".into());
-    hear(&mut drawn, Update::NotSent { session: SESSION.into(), message: id, text: "żółw".into(), why });
+    hear(
+        &mut drawn,
+        Update::NotSent { session: SESSION.into(), message: id, text: "żółw".into(), files: Vec::new(), why },
+    );
     press(&mut drawn, Key::Enter);
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("/review the guide", vec!["żółw".to_owned()]));
     assert_eq!(draft(&drawn).written().words(), (Some("command:review".into()), "the guide".into()));
@@ -1504,7 +1515,10 @@ fn a_message_that_comes_back_does_not_mix_with_the_words() {
     click(&mut drawn, "dictate-ses_lighthouse");
     hears(&mut drawn, Heard::SoFar("light".into()));
     let why = Refusal::Failed("no connection".into());
-    hear(&mut drawn, Update::NotSent { session: SESSION.into(), message: id, text: "sent".into(), why });
+    hear(
+        &mut drawn,
+        Update::NotSent { session: SESSION.into(), message: id, text: "sent".into(), files: Vec::new(), why },
+    );
     hears(&mut drawn, Heard::All("Light it.".into()));
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("Light it.", vec!["sent".to_owned()]));
 }
