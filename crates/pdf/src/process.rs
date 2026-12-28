@@ -133,11 +133,25 @@ fn thread(name: &str, work: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).spawn(work).expect("the system starts a thread");
 }
 
+/// What the process gets of the window's variables: what it needs to find fonts and libraries. The rest can hold secrets,
+/// such as the password of the server.
+const VARIABLES: [&str; 8] = [
+    "HOME",
+    "LANG",
+    "LD_LIBRARY_PATH",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "FONTCONFIG_FILE",
+    "FONTCONFIG_PATH",
+];
+
 /// The program that becomes the process: this one.
 fn program() -> std::io::Result<Command> {
     // An update can have replaced the file of a program that runs. On Linux this name still leads to it.
     let linux = cfg!(target_os = "linux").then(|| "/proc/self/exe".into());
     let mut program = Command::new(linux.map_or_else(std::env::current_exe, Ok)?);
+    program.env_clear().envs(VARIABLES.iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
     #[cfg(not(test))]
     program.arg(crate::engine::ARGUMENT);
     // The program of the tests runs one of them, which becomes the process.
@@ -340,6 +354,8 @@ pub mod tests {
                 );
                 refused("writing", std::fs::write("/tmp/pdf-probe", "x"));
             }
+            // Every test has variables of Cargo.
+            assert!(std::env::vars_os().all(|(name, _)| !name.to_string_lossy().starts_with("CARGO")), "no variables");
             std::fs::read_dir("/usr").expect("fonts are there");
             let mut much: Vec<u8> = Vec::new();
             much.try_reserve_exact(2 << 30).expect_err("two GiB are too much");

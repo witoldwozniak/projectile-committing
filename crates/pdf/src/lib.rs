@@ -14,6 +14,7 @@ mod address;
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod engine;
+#[cfg(not(target_arch = "wasm32"))]
 mod limits;
 mod open;
 #[cfg(not(target_arch = "wasm32"))]

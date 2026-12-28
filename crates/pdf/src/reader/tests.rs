@@ -685,7 +685,7 @@ fn one_that_nobody_sees_is_closed_after_a_while_and_comes_back_at_its_page() {
     stage.part.get_mut("a").unwrap().is_seen(false);
     poll(&mut stage, "b");
     assert_eq!(stage.part.count(), 2, "it stays for a while");
-    std::thread::sleep(crate::limits::UNSEEN);
+    std::thread::sleep(crate::open::UNSEEN);
     poll(&mut stage, "b");
     assert_eq!(stage.part.count(), 1, "b is still seen");
     crate::draw(&stage, &stage.part, file("a"), &waker());

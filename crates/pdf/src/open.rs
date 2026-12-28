@@ -2,12 +2,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use rune::{El, Tx, Waker};
 
-use crate::limits::UNSEEN;
 use crate::{Pdf, PdfHost, Spot, view};
 
+/// How long a document that nobody sees stays open.
+pub const UNSEEN: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(180) };
 /// So many stay open besides those on screen.
 const KEPT: usize = 4;
 /// The places of so many closed ones are remembered.
