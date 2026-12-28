@@ -27,6 +27,10 @@ pub struct Known {
     pub talks: Vec<Talk>,
     /// Those who wrote too many, by the name of the limit.
     pub held: BTreeMap<String, Held>,
+    /// How many letters weren't kept since then, by who wrote them and for whom.
+    pub dropped: Vec<Dropped>,
+    /// When the user wrote or answered something in a session the last time, as far as it is known.
+    pub acted: BTreeMap<String, Time>,
     /// Events that the tracker doesn't have yet, by the ids of their records.
     pub unsaved: BTreeMap<String, Content>,
     /// Letters that were given up, in words for the user.
@@ -56,6 +60,9 @@ pub struct Waiting {
     /// The session that it goes to, once it was sent. Another coordinator may be the latest by the next try, and it may
     /// have arrived already.
     pub to: Option<String>,
+    /// When it was sent the first time.
+    #[serde(default)]
+    pub sent: Option<Time>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +71,13 @@ pub struct Talk {
     pub from: String,
     pub to: String,
     pub at: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    pub from: String,
+    pub to: String,
+    pub count: usize,
 }
 
 /// A conversation between agents that waits for the user, or that the user ended.
@@ -94,6 +108,8 @@ impl Known {
         let times = times.chain(self.held.values_mut().map(|held| &mut held.since));
         let times = times.chain(self.lost.iter_mut().map(|lost| &mut lost.at));
         let times = times.chain(self.shown.values_mut().map(|shown| &mut shown.at));
+        let times = times.chain(self.acted.values_mut());
+        let times = times.chain(self.waiting.iter_mut().filter_map(|waiting| waiting.sent.as_mut()));
         times.chain([&mut self.runs]).for_each(|at| *at = (*at).min(now));
     }
 }

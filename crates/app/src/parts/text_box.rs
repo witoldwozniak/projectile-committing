@@ -1,14 +1,9 @@
-//! The "Text box" part in the window. The requests that wait in its place are still drawn by OpenCode's code, which knows
-//! only OpenCode's text box: [`ComposerHost`] is here for that, and goes with it.
+//! The "Text box" part in the window.
 
-use opencode_ui::palette::Pal;
-use opencode_ui::style::DOCK_SIDE;
-use rune::{El, KeyEvent, TextEdit, Transition, Tx, Waker, col};
+use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use session_view::composer::{self, ComposerHost};
-use session_view::dock;
+use session_view::composer;
 use text_box::{State, TextBoxHost};
-use types::agents::When;
 use types::{Command, Update, tracker};
 
 use crate::app::App;
@@ -41,17 +36,14 @@ impl TextBoxHost for App {
     }
 }
 
-/// The text box of the open conversation, or the request that waits in its place.
-pub fn view(s: &App, p: &Pal) -> El {
-    match composer::request_dock(s, p) {
-        Some(request) => col().key("dock").w_full().center().px(DOCK_SIDE).pb(DOCK_SIDE).child(request),
-        None => ::text_box::view(s, s.here()),
-    }
+/// The text box of the open conversation.
+pub fn view(s: &App) -> El {
+    ::text_box::view(s, s.here())
 }
 
-/// A key that nothing with the focus took. While a request waits there is no text box to use.
+/// A key that nothing with the focus took. While something waits in its place there is no text box to use.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.writes() && dock::shown(s).is_none() && ::text_box::key(s, ev, tx)
+    s.writes() && !super::approvals::waits(s) && ::text_box::key(s, ev, tx)
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -83,32 +75,4 @@ fn load_catalog(s: &mut App) {
 pub fn moved(s: &mut App) {
     s.text_box.problem = None;
     load_catalog(s);
-}
-
-impl ComposerHost for App {
-    fn composer_edit(&self) -> &TextEdit {
-        &self.writing().edit
-    }
-    fn composer_edit_mut(&mut self) -> &mut TextEdit {
-        &mut self.writing_mut().edit
-    }
-    fn composer_busy(&self) -> bool {
-        self.store.works(self.here())
-    }
-    fn composer_send(&mut self, tx: &mut Tx) {
-        let session = self.here().to_owned();
-        text_box::send(self, &session, When::Now, tx);
-    }
-    fn composer_stop(&mut self, tx: &mut Tx) {
-        self.stop(tx);
-    }
-    fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
-        dock::face(self, p)
-    }
-    fn composer_face_transition(&self) -> Transition {
-        dock::face_transition(&self.conversation.knobs)
-    }
-    fn composer_face_bare(&self) -> bool {
-        dock::bare(self)
-    }
 }
