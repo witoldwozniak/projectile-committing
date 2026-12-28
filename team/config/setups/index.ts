@@ -36,6 +36,14 @@ const RPC = {
 	events: {},
 } as const
 
+/** A copy of `value` with the secrets hidden in every text of it. */
+function without<T>(value: T, hide: string[]): T {
+	if (typeof value === "string") return hidden(value, hide) as T
+	if (Array.isArray(value)) return value.map((one) => without(one, hide)) as T
+	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
+	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, without(one, hide)])) as T
+}
+
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
 
 const plugin: Plugin.Plugin = {
@@ -91,7 +99,11 @@ const plugin: Plugin.Plugin = {
 				throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 			}
 		})
-		await ctx.tool.hook("execute.after", (event) => void written.delete(event.id))
+		await ctx.tool.hook("execute.after", (event) => {
+			written.delete(event.id)
+			// A command may have written a secret to a file, which another tool then reads.
+			if (event.status === "completed" && secrets.values.length > 0) event.result = without(event.result, secrets.values)
+		})
 		await ctx.permission.hook("evaluate", (event) => {
 			const refuse = (why: string) => {
 				event.effect = "deny"

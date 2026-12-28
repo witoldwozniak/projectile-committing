@@ -14,8 +14,12 @@ const kept = () => [configFolder(), join(dataFolder(), "tracker.json"), passFold
 
 export const WHY = "This belongs to the setup, which only the user changes, on its page in the app."
 
+/** What a program was started with. That of the server holds its sign-ins. */
+const SURROUNDINGS = /^\/proc\/.*environ$/
+
 /** Whether a file or folder is one that agents may not touch, or holds one when `whole` is set. */
 export function isKept(path: string, folder: string, whole = false): boolean {
+	if (SURROUNDINGS.test(path)) return true
 	const asked = real(resolve(folder, tilde(path).replace(/\/\*+$/, "")))
 	return kept().some((one) => {
 		const at = real(one)
@@ -36,7 +40,7 @@ export function names(command: string, folder: string): boolean {
 		if (head?.text === "cd" && rest[0]?.fixed) at = resolve(at, tilde(rest[0].text))
 		// Taking away or moving a folder takes what is in it.
 		const whole = head !== undefined && /^(rm|mv|rsync|chmod|chown)$/.test(basename(head.text))
-		return all.some((word) => word !== "" && !word.includes("\0") && isKept(word, at, whole)) || isKept(".", at)
+		return all.some((word) => word !== "" && (SURROUNDINGS.test(word) || (!word.includes("\0") && isKept(word, at, whole)))) || isKept(".", at)
 	})
 }
 

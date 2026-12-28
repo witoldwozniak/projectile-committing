@@ -11,11 +11,12 @@ mod scenes;
 mod secretish;
 mod write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use host::{Host, Scene};
+use host::{Host, Place, Scene};
 use rune::{KeyEvent, TextEdit, Tx};
-use types::{Setup, Setups, Update, tracker};
+use types::agents::DisplayRefusal;
+use types::{Command, Setup, Setups, Update, tracker};
 
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
@@ -33,6 +34,8 @@ pub struct State {
     /// What the plugin found, by the folder that was asked about. The page for all projects asks about the folder of
     /// [`ToolsHost::anywhere`].
     found: BTreeMap<String, Result<Found, String>>,
+    /// The folders that were asked about since something changed.
+    asked: BTreeSet<String>,
     fields: Fields,
     /// Why what was typed isn't taken, below the fields that it is about.
     wrong: Option<(&'static str, String)>,
@@ -106,16 +109,46 @@ fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut 
         }
     }
     s.change_setups(setups);
+    // What the plugin finds depends on it, such as whether a secret can be read.
+    s.tools_mut().asked.clear();
 }
 
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
-pub fn hear<H: ToolsHost>(_: &mut H, _: &Update, _: &mut Tx) {}
+pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
+    let state = s.tools_mut();
+    match update {
+        // Without a ticket it only says that something changed there.
+        Update::Setups { ticket: None, directory, .. } => {
+            state.asked.remove(directory);
+        }
+        Update::Setups { directory, answer, .. } => {
+            let found = answer.as_ref().map_err(why).and_then(Found::read);
+            state.found(directory.clone(), found);
+        }
+        Update::PluginsChanged => state.asked.clear(),
+        _ => {}
+    }
+}
+
+fn why(refusal: &DisplayRefusal) -> String {
+    match refusal {
+        DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
+        DisplayRefusal::Refused(why) => why.clone(),
+        DisplayRefusal::Failed(why) => format!("What agents find on this computer can't be told now: {why}"),
+    }
+}
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
 pub fn hear_tracker<H: ToolsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
-/// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: ToolsHost>(_: &mut H, _: &mut Tx) -> bool {
+/// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
+/// what is there, once and again after each change.
+pub fn poll<H: ToolsHost>(s: &mut H, _: &mut Tx) -> bool {
+    let Place::Setup(home) = s.place() else { return false };
+    let Some(directory) = home.or_else(|| s.anywhere()) else { return false };
+    if s.tools_mut().asked.insert(directory.clone()) {
+        s.send(Command::Setups { directory, method: "look".into(), input: serde_json::json!({}) });
+    }
     false
 }
 
@@ -128,7 +161,7 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::scenes::{Window, general, project, stage, suggestion};
-    use host::{Done, Place, click, draw, words};
+    use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
     use types::Reach;
@@ -139,6 +172,39 @@ mod tests {
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
         draw(stage(Look::dark()), SIZE, view)
+    }
+
+    #[test]
+    fn an_open_page_asks_the_plugin_once_and_again_after_a_change() {
+        let mut drawn = page(project);
+        let look = Command::Setups { directory: HOME.into(), method: "look".into(), input: serde_json::json!({}) };
+        let count = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(look.clone())).count();
+        let tx = &mut Tx::default();
+        poll(&mut drawn.state, tx);
+        assert_eq!(count(&drawn.state), 0, "no page is open");
+        drawn.state.place = Place::Setup(Some(HOME.into()));
+        poll(&mut drawn.state, tx);
+        poll(&mut drawn.state, tx);
+        assert_eq!(count(&drawn.state), 1);
+        click(&mut drawn, "reach-gh-never");
+        poll(&mut drawn.state, tx);
+        assert_eq!(count(&drawn.state), 2);
+        hear(&mut drawn.state, &Update::PluginsChanged, tx);
+        poll(&mut drawn.state, tx);
+        assert_eq!(count(&drawn.state), 3);
+    }
+
+    #[test]
+    fn a_server_without_the_plugin_is_said_on_the_page() {
+        let mut state = stage(Look::dark());
+        let answer = Err(DisplayRefusal::NoPlugin);
+        hear(
+            &mut state,
+            &Update::Setups { ticket: Some(types::Ticket(1)), directory: HOME.into(), answer },
+            &mut Tx::default(),
+        );
+        let said = words(&mut draw(state, SIZE, project));
+        assert!(said.contains("nothing on this page holds"), "{said}");
     }
 
     fn write(drawn: &mut Runtime<Window>, field: &'static str, text: &str) {

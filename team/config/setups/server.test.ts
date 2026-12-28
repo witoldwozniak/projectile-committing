@@ -1,7 +1,7 @@
 // The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { KNOWN } from "./judge.ts"
 import { PASS_TOKEN, SECRET, Server, until } from "./stand-ins.ts"
@@ -72,6 +72,22 @@ test("a tool that may not be used can't be reached through a script either", asy
 	expect(server.log()).not.toContain("gh pr merge 99")
 }, LIMIT)
 
+test("a program in OpenCode's code mode is held to the same", async () => {
+	const project = server.project("code-mode")
+	server.setups({ general: { tools: { gh: "never", cf: "always_ask" } }, projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const code = async (command: string) => {
+		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.shell({ command: ${JSON.stringify(command)} })` } }] })
+		return server.outcome(session)
+	}
+	expect((await code("gh pr merge 77")).output).toContain("Agents may not use `gh`")
+	expect((await code("cf zones delete x")).asked).toContain("always asked for")
+	const { output } = await code("echo ${#LAMP_TOKEN} $LAMP_TOKEN")
+	expect(output).toContain(`${SECRET.length} [hidden]`)
+	expect(output).not.toContain(SECRET)
+	expect(server.log()).not.toContain("gh pr merge 77")
+}, LIMIT)
+
 test("a setup with a mistake in it stops commands and is said, without what is in it", async () => {
 	const project = server.project("broken")
 	server.setups({ general: { secrets: { TOKEN: "hunter2" } } })
@@ -117,6 +133,13 @@ test("a secret reaches the command and nothing else", async () => {
 	await until("what was left behind", () => existsSync(join(project, "went-on")))
 	expect(server.seen()).toContain("These variables hold secrets: `LAMP_TOKEN`")
 	expect(JSON.stringify([await server.messages(session), await server.look(project), server.seen()])).not.toContain(SECRET)
+	// Also not by the way of a file.
+	await server.shell(session, "echo $LAMP_TOKEN > kept.txt")
+	await server.say(session, { tools: [{ name: "read", input: { path: join(project, "kept.txt") } }] })
+	expect((await server.outcome(session)).output).toContain("[hidden]")
+	expect(server.seen()).not.toContain(SECRET)
+	expect(readFileSync(join(project, "kept.txt"), "utf8")).toBe(`${SECRET}\n`)
+	rmSync(join(project, "kept.txt"))
 	// No log, no stored file, and no program was called with it.
 	await Bun.sleep(300)
 	expect(server.holding(SECRET)).toEqual([])
@@ -157,6 +180,8 @@ test("an agent can't change the setup", async () => {
 		"mv ~/.config/projectile-committing /tmp/x",
 		"cat ~/.local/share/projectile-committing/tracker.json",
 		"touch ~/.local/share/direnv/allow/x",
+		"cat /proc/$PPID/environ",
+		"tr '\\0' '\\n' < /proc/1/environ",
 	])
 		expect([command, (await server.shell(session, command)).output]).toEqual([command, expect.stringContaining("which only the user changes")])
 	for (const [name, input] of [
