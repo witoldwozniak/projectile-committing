@@ -13,10 +13,13 @@ export const INSTEAD = "opencode: this doesn't run in commands of the app, becau
 
 const NAME = /^opencode(-ai)?$/
 /** As `npx` and its like get it. */
-const PACKAGE = /^(opencode(-ai)?|@opencode(-ai)?\/cli[\w-]*)(@[^/]*)?$/
-/** These start a program only behind such a word. */
+const PACKAGE = /^(npm:)?(opencode(-ai)?|@opencode(-ai)?\/cli[\w-]*)(@[^/]*)?$/
+/** These start a program behind words such as `run` or `x`, and most of them also without one. */
 const MANAGERS = /^(bun|npm|pnpm|yarn|deno)$/
-const STARTS = /^(x|exec|dlx|run)$/
+/** Their words that start nothing named behind them. */
+const STARTS_NOTHING = /^(a|add|i|in|install|ci|isntall|rm|remove|un|uninstall|unlink|up|update|upgrade|outdated|link|ln|ls|list|ll|la|why|explain|info|view|show|v|search|audit|publish|pack|patch|patch-commit|pm|init|create|test|t|build|version|config|c|cache|store|dedupe|prune|rebuild|rb|import|fetch|licenses|help|bin|root|docs|repo|bugs|owner|access|team|token|login|logout|whoami|ping|star|dist-tag|deprecate|set|plugin|constraints|fund|doctor|check|fmt|lint|types|doc|compile|bundle|completions)$/
+/** Their options that take the next word. */
+const TAKES = /^(-F|-C|-w|--filter|--workspace|--cwd|--dir|--prefix|--config|--env-file)$/
 
 /** What only tells something about the program. `team/config/setups/shims.ts` lets the same through. */
 export const HARMLESS = ["--version", "-v", "--help", "-h", "debug paths"]
@@ -37,6 +40,7 @@ export function startsItself(step: Step, real: (program: string) => string | und
 	if (hit(0, NAME)) return true
 	const link = words[0]!.fixed ? real(words[0]!.text) : undefined
 	if (link !== undefined && NAME.test(basename(link))) return !harmless(words.slice(1))
-	const from = MANAGERS.test(head) ? words.findIndex(({ text }) => STARTS.test(text)) : LAUNCH.has(head) ? 0 : -1
-	return from >= 0 && words.some((_, at) => at > from && hit(at, PACKAGE))
+	if (!MANAGERS.test(head) && !LAUNCH.has(head)) return false
+	const from = MANAGERS.test(head) ? words.findIndex(({ text }, at) => at > 0 && !text.startsWith("-") && !(TAKES.test(words[at - 1]!.text))) : 1
+	return from > 0 && !(MANAGERS.test(head) && STARTS_NOTHING.test(words[from]!.text)) && words.some((_, at) => at >= from && hit(at, PACKAGE))
 }

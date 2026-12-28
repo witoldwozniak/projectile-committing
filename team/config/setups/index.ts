@@ -15,8 +15,10 @@ import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { Shims } from "./shims.ts"
+import { shells as sharedShells } from "./shells.ts"
+import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
+import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
@@ -71,7 +73,7 @@ const plugin: Plugin.Plugin = {
 		const file = new SetupFile()
 		const secrets = new Secrets(undefined, undefined, () => file.setups().agents_token)
 		const direnv = new Direnv()
-		const shims = new Shims()
+		const shells = sharedShells()
 		const tracker = new Tracker()
 		const settings = new Settings(ctx.storage, directory)
 
@@ -117,6 +119,20 @@ const plugin: Plugin.Plugin = {
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()
 
+			/** Why an agent may not reach another thread with one of OpenCode's own tools (threads.ts). */
+			const outOfReach = async ({ tool, input, sessionID, agent }: { tool: string; input: unknown; sessionID: string; agent: string }) => {
+				const thread = async (id: string) => (await ctx.session.get({ sessionID: id } as Parameters<typeof ctx.session.get>[0])) as unknown as Thread
+				const { projectID, ...caller } = await thread(sessionID)
+				const trees = (await ctx.worktree.list({ projectID } as Parameters<typeof ctx.worktree.list>[0])) as unknown as { directory: string }[]
+				return refused(tool, input, {
+					caller: { ...caller, projectID, agent },
+					thread,
+					agents: listed(await ctx.agent.list()) as { id: string; permissions: Rule[] }[],
+					folders: [directory, home, ...trees.map((tree) => tree.directory)],
+					made: async (automation) => (await ctx.storage.get(`automation:${automation}`)) as string | undefined,
+				})
+			}
+
 			/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
 			const environment = async (cwd: string, base: Env, withhold = false): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
 				const { all, own, general } = file.of(home)
@@ -133,7 +149,7 @@ const plugin: Plugin.Plugin = {
 				for (const name of secret) env[name] = values[name]
 				Object.assign(env, ownPass())
 				const never = [...reaches(all.tools)].filter(([, reach]) => reach === "never").map(([tool]) => tool)
-				env.PATH = `${shims.refusing(never, env.PATH ?? "")}:${env.PATH ?? ""}`
+				env.PATH = `${refusing(shells, never, env.PATH ?? "")}:${env.PATH ?? ""}`
 				return { env, secret, envrc }
 			}
 
@@ -146,20 +162,37 @@ const plugin: Plugin.Plugin = {
 
 			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
 			const written = new Map<string, string>()
+			/** Commands that OpenCode is going to start, by their call. */
+			const calls = new Map<string, { command: string; session: string; ended?: (well: boolean) => void }>()
 			keep(await ctx.tool.hook("execute.before", async (event) => {
+				if (/^(opencode_session|automation)_/.test(event.tool)) {
+					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
+					if (why) throw new Error(why)
+				}
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
-				if (typeof command === "string") written.set(event.id, command)
+				if (typeof command === "string") {
+					written.set(event.id, command)
+					calls.set(event.id, { command, session: event.sessionID })
+				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
 					written.delete(event.id)
+					calls.delete(event.id)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			}))
-			keep(await ctx.tool.hook("execute.after", (event) => {
+			keep(await ctx.tool.hook("execute.after", async (event) => {
 				written.delete(event.id)
+				// Also when the user refused it, or its session is gone.
+				calls.get(event.id)?.ended?.(event.status === "completed")
+				calls.delete(event.id)
+				if (event.tool === "automation_create" && event.status === "completed") {
+					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
+					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
+				}
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
 			}))
@@ -250,16 +283,23 @@ const plugin: Plugin.Plugin = {
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					shell = () => shims.shell(event.shell, { secrets: given, hide: hiding() })
+					const call = [...calls.values()].find((one) => one.command === event.command && !one.ended)
+					shell = () => {
+						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, session: call?.session }, { secrets: given, hide: hiding() })
+						if (call) call.ended = ended
+						return path
+					}
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					// A secret that can't be read. Anything else goes wrong here again.
 					found = await environment(event.cwd, base, true)
-					shell = () => shims.stopping(event.shell, `The command didn't run. ${problem.message}`)
+					shell = () => stopping(shells, event.shell, `The command didn't run. ${problem.message}`)
 				}
 				// The secrets come with our shell. OpenCode takes that for agents and for the user's `!`, and puts an
 				// automation's own back. There the variables aren't set: a script would send whatever stood in them as its token.
 				for (const name of found.secret) delete found.env[name]
+				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
+				delete found.env.OPENCODE_SESSION_ID
 				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
 				Object.assign(event.env, found.env)
 				event.shell = shell()
@@ -498,10 +538,7 @@ const plugin: Plugin.Plugin = {
 			return starting
 		}
 		await attempt()
-		return () => {
-			stop?.()
-			shims.clear()
-		}
+		return () => stop?.()
 	},
 }
 

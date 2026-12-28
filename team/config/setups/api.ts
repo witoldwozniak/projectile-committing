@@ -88,10 +88,14 @@ export function replaced(words: Word[]): string[] | undefined {
 		return /^\s*(query\b|\{)/.test(query) && !/\bmutation\b/.test(query) ? [] : undefined
 	}
 	if (method.includes(HOLE)) return undefined
+	// What only the shell knows stands for one part of the address, and for the owner and the name of a repository together.
+	const paths = [path, ...(path.startsWith(`repos/${HOLE}/`) ? [path.replace(HOLE, `${HOLE}/${HOLE}`)] : [])]
 	const found = REPLACES.flatMap(([methods, end, command]) => {
-		const hit = methods.test(method) && new RegExp(REPOSITORY + end).exec(path)
+		const hit = methods.test(method) && paths.map((one) => new RegExp(REPOSITORY + end).exec(one)).find(Boolean)
 		return hit ? [command(hit[1] ?? "", fields)] : []
 	})
-	if (found.includes(undefined) || (found.length === 0 && path.includes(HOLE))) return undefined
+	// The end says what the call is about.
+	const about = path.startsWith("repos/") && !path.slice(path.lastIndexOf("/")).includes(HOLE)
+	if (found.includes(undefined) || (found.length === 0 && path.includes(HOLE) && !about)) return undefined
 	return found.map((command) => command!.trim())
 }

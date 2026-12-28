@@ -146,9 +146,13 @@ test("a call of `gh api` that changes something counts like the command that it 
 		"graphql -f query='mutation { mergePullRequest(input: {pullRequestId: 1}) { clientMutationId } }'",
 	])
 		expect([rest, api(rest)]).toEqual([rest, "deny"])
+	for (const rest of ['-X PUT "repos/a/b/pulls/$N/merge"', '-X PUT "repos/$REPOSITORY/pulls/$N/merge"', '"repos/$OWNER/$NAME/releases" -f tag_name=v1']) expect([rest, api(rest)]).toEqual([rest, "deny"])
 	expect(inside("env gh -R a/b api -X PUT repos/a/b/pulls/7/merge")).toBe("deny")
-	for (const rest of ["-X $M repos/a/b/pulls/7/merge", "-X PUT $URL", "graphql --input query.json", "repos/a/b/git/refs --input ref.json", "graphql -f query='mutation { x }'"]) expect([rest, api(rest)]).toEqual([rest, "ask"])
+	for (const rest of ["-X $M repos/a/b/pulls/7/merge", "-X PUT $URL", '-X PUT "repos/a/b/pulls/$REST"', '-X PUT "$BASE/comments"', "graphql --input query.json", "repos/a/b/git/refs --input ref.json", "graphql -f query='mutation { x }'"]) expect([rest, api(rest)]).toEqual([rest, "ask"])
 	for (const rest of [
+		'"repos/a/b/pulls/$N/comments" -f body=x',
+		'"repos/$REPOSITORY/issues/$N/comments" -f body=x',
+		'"repos/$OWNER/$NAME/issues" -f title=x',
 		"repos/a/b/pulls/7/comments",
 		"repos/a/b/pulls/7/merge",
 		"repos/a/b/releases --jq '.[0]'",

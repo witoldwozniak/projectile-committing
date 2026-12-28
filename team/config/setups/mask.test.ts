@@ -1,29 +1,22 @@
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
-import { Shims } from "./shims.ts"
+import { Shells } from "./shells.ts"
 
-const shims = new Shims()
-afterAll(() => shims.clear())
+const shells = new Shells()
+afterAll(() => shells.clear())
+
+/** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
+const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => [shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide }).path, "-c", command]
 
 async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
-	const child = Bun.spawn([shims.shell("/bin/bash", { secrets, hide }), "-c", command], { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+	const child = Bun.spawn(started(command, secrets, hide), { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
 }
-
-test("a shell works once, and leaves nothing behind", async () => {
-	const path = shims.shell("/bin/bash", { secrets: { S: "lamp-oil" }, hide: [] })
-	expect(readFileSync(path, "utf8")).not.toContain("lamp-oil")
-	const child = Bun.spawn([path, "-c", 'echo "${#S}"; env'], { stdout: "pipe" })
-	const said = await new Response(child.stdout).text()
-	expect(said).toStartWith("8\n")
-	expect(said).not.toContain("PROJECTILE_COMMITTING")
-	expect(existsSync(path)).toBe(false)
-})
 
 test("a secret is hidden wherever the output is cut, and what only looks like one stays", async () => {
 	const secret = "aab-aac-aab"
@@ -72,7 +65,7 @@ test("all that the shell wrote is there when it ends, also when the filter is sl
 	try {
 		// Into a file, which has what was written until now and nothing that is still on its way.
 		const out = join(folder, "out")
-		const child = Bun.spawn([shims.shell("/bin/bash", { secrets, hide: [] }), "-c", "yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end"], { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
+		const child = Bun.spawn(started("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", secrets), { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
 		await child.exited
 		const said = readFileSync(out, "utf8")
 		expect(said.slice(-20)).toEndWith("the end\n")

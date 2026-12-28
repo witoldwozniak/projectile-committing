@@ -2,10 +2,11 @@
 // `direnv` may load. Like the judge, it reads what a command says and is no wall against a program that hides it.
 
 import { existsSync, readdirSync, realpathSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { FED, HOLE, read, type Simple, type Word } from "./read.ts"
 import type { Env } from "./run.ts"
+import { PREFIX } from "./shells.ts"
 
 export const WHY = "This belongs to the setup, which only the user changes, on its page in the app."
 export const PERHAPS = "It isn't clear from the text whether this touches the setup, which only the user changes. Write the path plainly, without variables, and it doesn't have to be asked for."
@@ -102,7 +103,7 @@ export class Kept extends Paths {
 		const state = own(folders(env.XDG_STATE_HOME, ".local/state"))
 		const direnv = [...config.map((folder) => join(folder, "direnv")), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))]
 		super(
-			[...own(config), data, ...state, ...direnv, ...signIns(env, folders)],
+			[...own(config), data, ...state, ...direnv, ...signIns(env, folders), ...readdirSync(tmpdir()).filter((name) => name.startsWith(PREFIX)).map((name) => join(tmpdir(), name))],
 			home,
 			NEEDED.map((name) => join(data, name)),
 			[...own(config).map((folder) => join(folder, "setups.json")), join(data, "tracker.json"), ...config.map((folder) => join(folder, "direnv/direnv.toml"))],
