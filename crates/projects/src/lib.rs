@@ -262,8 +262,11 @@ pub fn covers<H: ProjectsHost>(s: &H) -> bool {
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     let over = [menu::view(s), finder::view(s), notes::view(s)];
-    over.into_iter().flatten().fold(on, |on, layer| on.portal("over-the-window", layer))
+    over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
 }
+/// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
+pub const LAYER: &str = "over-the-window";
+
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {

@@ -195,6 +195,23 @@ mod tests {
         top(drawn, &format!("text-box-{HERE}/prompt")).expect("there is a text box")
     }
 
+    /// What Rune warns about can be a defect that nobody sees, such as a view that stays as it was.
+    #[test]
+    fn the_pointer_on_its_way_through_the_window_makes_no_warnings() {
+        let (mut drawn, _asked) = window(4, false);
+        drawn.enable_key_warnings();
+        let mut warnings = Vec::new();
+        for (x, y) in (0..80).map(|at| at as f32 * 10.0).flat_map(|y| [(500.0, y), (900.0, y), (30.0, y)]) {
+            drawn.pointer_move(x, y);
+            run(&mut drawn, 20);
+            warnings.extend(drawn.portal_warnings().iter().chain(drawn.key_warnings().unwrap()).cloned());
+        }
+        warnings.extend(drawn.live_only_warnings().iter().cloned());
+        warnings.sort();
+        warnings.dedup();
+        assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+
     #[test]
     fn a_sent_message_flies_from_the_text_box_to_its_place_and_goes_out_once() {
         let (mut drawn, asked) = window(2, false);

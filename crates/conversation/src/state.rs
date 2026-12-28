@@ -769,8 +769,14 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         changed = true;
     }
     let gone = |since: &mut f64| clock - *since > SETTLED;
+    let moving = room.closing.len() + room.fresh.len();
     room.closing.retain(|_, since| !gone(since));
     room.fresh.retain(|_, since| !gone(since));
+    let left = room.closing.len() + room.fresh.len();
+    changed |= left < moving;
+    if left > 0 {
+        tx.wake_after(std::time::Duration::from_secs_f64(SETTLED + 0.1));
+    }
     changed |= room.flash.take_if(|(_, since)| clock - *since > FLASH).is_some();
     match room.older {
         Older::Arrived => (room.older, changed) = (Older::Idle, true),

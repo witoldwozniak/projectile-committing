@@ -421,10 +421,17 @@ fn framed<H: ConversationHost>(
     let above = marks.and_then(|marks| marks.answers.as_deref()).map(|on| answered(s, d, frame, on));
     let row = row()
         .w_full()
+        .key("said")
         .gap(frame.gap)
         .child(el().shrink_by(0.0).pt(2.0).child(picture))
         .child(col().grow(1.0).min_w(0.0).children(inside));
-    let framed = col().w_full().px(frame.side).py(6.0).children(above).child(row).hover(look.hover);
+    let framed = col()
+        .w_full()
+        .px(frame.side)
+        .py(6.0)
+        .children(above.map(|above| above.key("answered")))
+        .child(row)
+        .hover(look.hover);
     match id {
         Some(id) => touched(s, d, format!("message-{key}"), (id, also), framed),
         None => framed.key(format!("message-{key}")),

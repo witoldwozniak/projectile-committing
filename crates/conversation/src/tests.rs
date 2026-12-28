@@ -1836,6 +1836,22 @@ fn a_finished_turn_folds_and_can_be_caught_halfway() {
     assert!(high(&drawn) < 1.0, "with less motion it is folded at once");
 }
 
+#[test]
+fn what_folded_is_gone_without_waiting_for_the_next_change() {
+    let steps = |drawn: &Runtime<Window>| {
+        let inside = |element: &&rune::ElementInfo| element.path.contains("/work-turn-m03/");
+        drawn.elements().iter().filter(inside).count()
+    };
+    let mut drawn = moving(false);
+    assert!(steps(&drawn) > 0);
+    click(&mut drawn, "Finish");
+    run(&mut drawn, 60);
+    drawn.state.clock += 2.0;
+    drawn.update(|s, tx| assert!(poll(s, tx), "the window is told to draw"));
+    run(&mut drawn, 1);
+    assert_eq!(steps(&drawn), 0);
+}
+
 /// The chat with a display on its right, which has the tabs that the window keeps under [`TABS`].
 fn beside_the_display(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
     let tabs = s.kept.get(TABS).and_then(Value::as_array).cloned().unwrap_or_default();
