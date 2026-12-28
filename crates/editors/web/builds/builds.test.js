@@ -27,7 +27,7 @@ function baku({ slow = false, wait = 0 } = {}) {
     if (!isDeepStrictEqual(what, state.change)) throw new Error(`not in the example: ${JSON.stringify(what)}`);
     return example.states[++at].answers[0].answer;
   };
-  return { answer, pictures, fall: () => at++, get at() { return at; } };
+  return { answer, pictures, fall: () => at++, back: () => example.states[--at].answers[0].answer, get at() { return at; } };
 }
 
 const quiet = (page) => page.waitForFunction(() => !document.querySelector("[aria-busy]"));
@@ -74,6 +74,38 @@ test("an object is picked in the picture, renamed and moved at once", async () =
   await page.click("[data-do=comment]");
   const [[comment]] = await calls("comment");
   expect(comment).toEqual({ lines: undefined, about: 'Object "Plinth", seen from 310° around and 25° up', text: "Rounder edges" });
+  await shut();
+});
+
+test("a change is taken back, by the button and by the keys, but not from a field", async () => {
+  const program = baku();
+  const asked = [];
+  const answer = async (what) => {
+    asked.push(what.ask);
+    if (what.ask !== "undo") return program.answer(what);
+    expect(what.stamp).toBe(String(program.at + 1));
+    return program.back();
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  const button = page.locator("[data-do=undo]");
+  await page.locator(".stage").click();
+  await expect(button).toBeDisabled();
+  await page.keyboard.press("Control+z");
+  for (const how of [() => button.click(), () => page.locator(".stage").press("Control+z")]) {
+    await page.fill("[name=name]", "Plinth");
+    await page.keyboard.press("Enter");
+    await page.locator("li [aria-current]", { hasText: "Plinth" }).waitFor();
+    await page.click("[name=comment]");
+    await page.keyboard.type("x");
+    await page.keyboard.press("Control+z");
+    expect(await page.inputValue("[name=comment]")).toBe("");
+    expect(asked).not.toContain("undo");
+    await how();
+    await page.locator("li [aria-current]", { hasText: "Cube" }).waitFor();
+    await expect(button).toBeDisabled();
+    asked.length = 0;
+  }
+  expect(await calls("say")).toEqual([]);
   await shut();
 });
 

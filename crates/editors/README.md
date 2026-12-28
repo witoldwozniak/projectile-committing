@@ -32,7 +32,7 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
   goes back into its own row, and when that isn't clear any more, into none.
 
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
-CSV and JSON can be changed up to 8 MB. Neither Data nor 3D Builds can undo a change yet.
+CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
 left with its log is read from a private copy, up to 1 GB. No value may be
@@ -50,10 +50,27 @@ link to one elsewhere. A PDF keeps only links to the web and mail, so that it do
 
 ## Baku
 
-[Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs` calls
-its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`. `PROJECTILE_BAKU` names another program than `ba`.
-Each build that is shown has a session of its own in Baku, apart from those of the agents, so what an agent hasn't saved
-isn't shown. Nothing that a build carries runs when it is opened: no scripts, and no drivers in Python.
+[Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs`
+calls its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`, and one of them compares its answers with
+those of the real Baku in `src/builds/recorded.json`. Two more tests need the real one, and `src/builds/tests.rs` says
+how to run them. `PROJECTILE_BAKU` names another program than `ba`. Each build that is shown has a session of its own in
+Baku, apart from those of the agents, so what an agent hasn't saved isn't shown.
+
+Nothing that a build carries runs when it is opened with `--run_scripts false`, which is always sent. This was shown for
+Baku 0.7.5: files whose Python text blocks, handlers and drivers run in Blender 5.3.0 ran none of them there. A script
+in JavaScript, the only language that Baku runs, ran only with `true`. It is the same for what a build links from a
+library. With another version, the page says once that it wasn't checked. Try it again with the scripts in the
+description of pull request 12 before `CHECKED` in `src/builds.rs` is changed. Not tried: Freestyle and shader scripts,
+and files that are broken on purpose.
+
+A library that a build links is read from wherever its path leads, also outside the project.
+
+Baku ends a session by itself after a while, and the next call starts one with a scene of Baku's own. That must never be
+shown as the user's build or saved over it. So before a file is replaced, `Build::change` looks at two things that don't
+depend on each other: whether the session says that it has this file, and whether its objects are those that were read
+from the file. If not, the file is opened again and the change made once more. If that doesn't help, nothing is written,
+and the change is kept as words beside the file, such as `chair (your change).txt`. The last 10 versions, up to 1 GB,
+are kept while the build is open, and "Undo" puts them back one by one, until somebody else has saved the file.
 
 An agent that saves a build it opened earlier writes over what the user changed since, and Baku says nothing. While the
 build is open here, this is noticed: when something that the user changed is again exactly what it was before, their

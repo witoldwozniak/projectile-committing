@@ -42,6 +42,7 @@ export function builds(root, port) {
       <span class="looks" role="group" aria-label="Look from"></span>
       <button data-do="fit">Fit</button>
       <button data-do="light" aria-pressed="false">Own lights</button>
+      <button data-do="undo" disabled>Undo</button>
       <span class="gap"></span><span class="where" role="status"></span>
     </header>
     <main>
@@ -298,6 +299,35 @@ export function builds(root, port) {
     return last;
   }
 
+  /** Puts the file back as it was before the last change. */
+  function undo() {
+    saving++;
+    last = last.then(async () => {
+      try {
+        take(await port.ask({ ask: "undo", stamp }));
+        // They have their earlier names again.
+        const name = [...renamed].find(([, now]) => now === picked)?.[0];
+        renamed.clear();
+        pick(objects.some((one) => one.name === picked) ? picked : name);
+      } catch (problem) {
+        port.say(problem.message);
+        await load();
+      } finally {
+        saving--;
+        picture();
+      }
+    });
+    port.saving?.(last);
+  }
+  button("undo").onclick = undo;
+  root.addEventListener("keydown", (event) => {
+    // A field has an undo of its own.
+    if (event.target.closest("input, textarea") || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+    if (event.key.toLowerCase() !== "z" || button("undo").disabled) return;
+    event.preventDefault();
+    undo();
+  });
+
   form.name.onchange = () => {
     const name = form.name.value.trim();
     if (!name || name === picked) return fill(true);
@@ -341,7 +371,8 @@ export function builds(root, port) {
 
   function take(answer) {
     ({ objects, stamp } = answer);
-    if (answer.lost) port.say(answer.lost);
+    button("undo").disabled = !answer.undo;
+    if (answer.say) port.say(answer.say);
     list.replaceChildren(...objects.map((one) => {
       const [row, name] = [document.createElement("li"), document.createElement("button")];
       name.textContent = one.name;
