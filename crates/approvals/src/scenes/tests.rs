@@ -1260,7 +1260,7 @@ fn what_happens_to_other_files_is_told_above_the_change() {
     let at =
         |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
     for says in [
-        "docs/guide.py is moved to docs/rooms/guide.py.",
+        "docs/guide.py is moved to docs/rooms/guide.py. All of its content moves, not only these lines.",
         "docs/rooms/guide.py is there already. Allowing replaces it.",
         "It isn't known whether /etc/lamps was changed after the agent asked.",
     ] {

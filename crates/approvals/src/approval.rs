@@ -389,7 +389,13 @@ fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
         }
     });
     let moves = approval.moves.iter();
-    let moves = moves.map(|Moved { from, to }| format!("{} is moved to {}.", card::plain(from), card::plain(to)));
+    let moves = moves.map(|Moved { from, to }| {
+        format!(
+            "{} is moved to {}. All of its content moves, not only these lines.",
+            card::plain(from),
+            card::plain(to)
+        )
+    });
     let replaces = approval.replaces.iter().map(plain);
     let replaces = replaces.map(|path| format!("{path} is there already. Allowing replaces it."));
     outdated.chain(uncompared).chain(moves).chain(replaces).map(|says| Line::Says(says.into())).collect()

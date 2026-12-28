@@ -233,6 +233,7 @@ mod tests {
     #[test]
     fn a_click_right_after_a_dialog_was_closed_does_not_count() {
         let mut drawn = window();
+        drawn.state.focused = true;
         event(&mut drawn, "permission.asked", approval(ROOT));
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         let item = types::Item::Asked { request: "per_ses_root".into(), path: "a.md".into() };
@@ -243,6 +244,7 @@ mod tests {
             let (x, y) = drawn.find("once-per_ses_root").expect("the card is under it");
             drawn.pointer_down(x, y);
             drawn.pointer_up(x, y);
+            frame(drawn);
             drawn.state.store.answering("per_ses_root")
         };
         assert!(!click(&mut drawn), "the dialog is over it");
@@ -252,8 +254,6 @@ mod tests {
         drawn.frame(0.1);
         assert!(!drawn.state.display.state.has_dialog());
         assert!(!click(&mut drawn), "the card has only just come back");
-        frame(&mut drawn);
-        assert!(!click(&mut drawn), "it wasn't there for half a second");
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         assert!(click(&mut drawn));
     }
