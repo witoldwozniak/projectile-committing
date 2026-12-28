@@ -5,24 +5,24 @@ import { join } from "node:path"
 import { launcher, menuEntry } from "./files.ts"
 
 // A folder name that a shell would take apart.
-const app = join(mkdtempSync(join(tmpdir(), "command-center-app-")), `it's "here" $HOME`)
+const app = join(mkdtempSync(join(tmpdir(), "projectile-committing-app-")), `it's "here" $HOME`)
 afterAll(() => rmSync(join(app, ".."), { recursive: true, force: true }))
 
 test("the program starts the installed team with the installed window, and passes its arguments on", async () => {
 	for (const folder of ["bin", "team"]) mkdirSync(join(app, folder), { recursive: true })
-	writeFileSync(join(app, "bin/command-center"), "#!/bin/sh\n")
-	chmodSync(join(app, "bin/command-center"), 0o755)
-	writeFileSync(join(app, "team/start.ts"), `console.log(JSON.stringify([Bun.which("command-center"), ...process.argv.slice(2)]))`)
-	const program = join(app, "command-center")
+	writeFileSync(join(app, "bin/projectile-committing"), "#!/bin/sh\n")
+	chmodSync(join(app, "bin/projectile-committing"), 0o755)
+	writeFileSync(join(app, "team/start.ts"), `console.log(JSON.stringify([Bun.which("projectile-committing"), ...process.argv.slice(2)]))`)
+	const program = join(app, "projectile-committing")
 	writeFileSync(program, launcher(app, process.execPath))
 	chmodSync(program, 0o755)
 	const started = Bun.spawn([program, "--new"], { stdout: "pipe" })
-	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(app, "bin/command-center"), "--desktop", "--new"])
+	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(app, "bin/projectile-committing"), "--desktop", "--new"])
 })
 
 test("a missing Bun is said in a window", async () => {
-	writeFileSync(join(app, "bin/command-center"), `#!/bin/sh\necho "$1: $2"\n`)
-	const program = join(app, "command-center")
+	writeFileSync(join(app, "bin/projectile-committing"), `#!/bin/sh\necho "$1: $2"\n`)
+	const program = join(app, "projectile-committing")
 	writeFileSync(program, launcher(app, "/gone/it's bun"))
 	const started = Bun.spawn([program], { stdout: "pipe" })
 	const said = await new Response(started.stdout).text()
@@ -40,7 +40,7 @@ test("the menu entry quotes the program as its format wants", () => {
 })
 
 test("the window finds its icon by the name that it gives itself", async () => {
-	const main = await Bun.file(join(import.meta.dir, "../../src/main.rs")).text()
+	const main = await Bun.file(join(import.meta.dir, "../../crates/app/src/main.rs")).text()
 	const id = main.match(/APP_ID: &str = "([^"]+)"/)?.[1]
 	expect(id).toBeDefined()
 	expect(await Bun.file(join(import.meta.dir, "../install.ts")).text()).toContain(`ID = "${id}"`)

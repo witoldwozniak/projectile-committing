@@ -19,6 +19,7 @@ function policy(options: { readonly [name: string]: unknown }): Policy {
 }
 
 const plugin: Plugin.Plugin = {
+	// OpenCode keeps the reviews that were counted under it, so it has the program's old name.
 	id: "command-center.pull-requests",
 	async setup(ctx) {
 		const rules = policy(ctx.options)
@@ -27,7 +28,7 @@ const plugin: Plugin.Plugin = {
 
 		const github = async () => {
 			const git = Bun.spawn(["git", "remote", "get-url", "origin"], { cwd: ctx.location.directory, stdout: "pipe", stderr: "pipe" })
-			return new GitHub(repositoryOf(await new Response(git.stdout).text()), token, process.env.COMMAND_CENTER_GITHUB_API)
+			return new GitHub(repositoryOf(await new Response(git.stdout).text()), token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
 		}
 		const ledger: Ledger = {
 			get: async (key) => (await ctx.storage.get(key)) as Standing | undefined,

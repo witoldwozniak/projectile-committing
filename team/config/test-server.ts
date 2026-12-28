@@ -15,7 +15,7 @@ export class TestServer {
 	) {}
 
 	static async start(): Promise<TestServer> {
-		const home = realpathSync(mkdtempSync(join(tmpdir(), "command-center-test-")))
+		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const port = 20_000 + Math.floor(Math.random() * 20_000)
 		const child = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 			cwd: home,

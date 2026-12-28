@@ -1,4 +1,4 @@
-// The OpenCode plugin behind the canvas: the space in the middle of the command center's window. An agent changes the
+// The OpenCode plugin behind the canvas: the space beside the chat in the window. An agent changes the
 // canvas of its own conversation or thread with the tools below. The window reads it, and changes it for the person, over
 // the RPC. How a canvas is laid out is in layout.ts, and which files it shows in files.ts.
 
@@ -11,9 +11,12 @@ const text = { type: "string", minLength: 1 } as const
 const layout = { type: "object" } as const
 const refused = { refused: { type: "object" } } as const
 
-/** What the window and the plugin say to each other. The window's side is in src/canvas.rs. */
+/** OpenCode keeps the canvases under it, so it has the program's old name: with another one, all would be empty. */
+const ID = "command-center.canvas"
+
+/** What the window and the plugin say to each other: format/README.md. The window's side is in crates/display. */
 const RPC = {
-	id: "command-center.canvas",
+	id: ID,
 	methods: {
 		read: { input: object({ session: text }), output: layout },
 		show: { input: object({ session: text, file: text }), output: layout, errors: refused },
@@ -42,7 +45,7 @@ interface ShowInput {
 }
 
 const plugin: Plugin.Plugin = {
-	id: "command-center.canvas",
+	id: ID,
 	async setup(ctx) {
 		const limit = ctx.options.panes
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)

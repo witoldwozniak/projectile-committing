@@ -1,4 +1,4 @@
-// The canvas as the window meets it: over HTTP, on OpenCode itself. The window's side is in src/canvas.rs.
+// The canvas as the window meets it: over HTTP, on OpenCode itself. The window's side is in crates/display.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"

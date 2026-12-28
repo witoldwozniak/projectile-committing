@@ -1,11 +1,11 @@
 {
-	"name": "command-center-team",
+	"name": "projectile-committing-team",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"start": "bun start.ts",
 		"install-app": "bun install.ts",
-		"check": "tsc --noEmit && bun test"
+		"check": "tsc --noEmit && bun test && bun test ../dev"
 	},
 	"dependencies": {
 		"@opencode/cli-linux-x64": "2.6.7"

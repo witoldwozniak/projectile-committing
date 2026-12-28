@@ -5,8 +5,8 @@ permissions:
   - { action: "*", resource: "*", effect: deny }
   - { action: read, resource: "*", effect: allow }
   - { action: read, resource: "*.env*", effect: deny }
-  - { action: external_directory, resource: "~/.local/share/command-center-team/data/opencode/shell/*", effect: allow }
-  - { action: external_directory, resource: "~/.local/share/command-center-team/data/opencode/tool-output/*", effect: allow }
+  - { action: external_directory, resource: "~/.local/share/projectile-committing/data/opencode/shell/*", effect: allow }
+  - { action: external_directory, resource: "~/.local/share/projectile-committing/data/opencode/tool-output/*", effect: allow }
   - { action: glob, resource: "*", effect: allow }
   - { action: grep, resource: "*", effect: allow }
   - { action: "canvas_*", resource: "*", effect: allow }

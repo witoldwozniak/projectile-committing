@@ -9,7 +9,7 @@ export function launcher(app: string, bun: string) {
 PATH=${shell(`${app}/bin`)}:"$PATH"
 export PATH
 if [ ! -x ${shell(bun)} ]; then
-	exec command-center --problem ${shell(`Bun isn't at ${bun} anymore. To repair the app, clone https://github.com/${REPOSITORY} and run \`bun install\` and \`bun run install-app\` in its \`team\` folder.`)}
+	exec projectile-committing --problem ${shell(`Bun isn't at ${bun} anymore. To repair the app, clone https://github.com/${REPOSITORY} and run \`bun install\` and \`bun run install-app\` in its \`team\` folder.`)}
 fi
 exec ${shell(bun)} ${shell(`${app}/team/start.ts`)} --desktop "$@"
 `
@@ -20,7 +20,7 @@ export function menuEntry(id: string, program: string) {
 	const command = exec(program)
 	return `[Desktop Entry]
 Type=Application
-Name=Command center
+Name=Projectile Committing
 Comment=Work with a team of agents
 Exec=${command}
 Icon=${id}
