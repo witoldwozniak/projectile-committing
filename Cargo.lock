@@ -240,6 +240,7 @@ dependencies = [
  "look",
  "projects",
  "rune",
+ "rune-theme-opencode",
  "text-box",
  "types",
 ]

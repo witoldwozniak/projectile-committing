@@ -13,5 +13,6 @@ host.workspace = true
 look.workspace = true
 projects.workspace = true
 rune.workspace = true
+rune-theme-opencode.workspace = true
 text-box.workspace = true
 types.workspace = true

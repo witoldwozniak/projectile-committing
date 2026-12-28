@@ -10,5 +10,5 @@
 		"skipLibCheck": true,
 		"types": ["bun"]
 	},
-	"include": ["*.ts", "desktop/*.ts", "config/**/*.ts"]
+	"include": ["../dev/*.ts", "*.ts", "desktop/*.ts", "config/**/*.ts"]
 }

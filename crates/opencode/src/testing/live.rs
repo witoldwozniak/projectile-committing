@@ -202,6 +202,8 @@ fn serve(home: &Path, project: &Path, port: u16) -> Running {
         .env("HOME", home)
         .env("OPENCODE_SERVER_PASSWORD", PASSWORD)
         .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+        // Only the stand-in may answer.
+        .env("OPENCODE_DISABLE_FREE_MODELS", "1")
         .stdin(Stdio::null())
         .stdout(log.try_clone().expect("the same file"))
         .stderr(log)

@@ -21,3 +21,7 @@ opencode = { workspace = true, features = ["testing"] }
 [[example]]
 name = "record"
 required-features = ["testing"]
+
+[[test]]
+name = "live"
+required-features = ["testing"]

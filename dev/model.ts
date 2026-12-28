@@ -208,7 +208,15 @@ export function standIn(script: Script = { rules: [], otherwise: "words" }, port
 				const end = { ...base, choices: [{ index: 0, delta: {}, finish_reason: tools.length > 0 ? "tool_calls" : "stop" }], usage }
 				yield encoder.encode(`data: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`)
 			}
-			return new Response(ReadableStream.from(pieces()), { headers: { "content-type": "text/event-stream" } })
+			const all = pieces()
+			const stream = new ReadableStream<Uint8Array>({
+				async pull(controller) {
+					const { done, value } = await all.next()
+					if (done) controller.close()
+					else controller.enqueue(value)
+				},
+			})
+			return new Response(stream, { headers: { "content-type": "text/event-stream" } })
 		},
 	})
 	return { url: `http://127.0.0.1:${server.port}/v1`, calls, stop: () => server.stop(true) }
