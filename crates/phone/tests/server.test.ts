@@ -1,0 +1,233 @@
+// The door to the computer: who gets in, and what is passed on. Behind the program is a real OpenCode server.
+
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { request } from "node:http"
+import { connect } from "node:net"
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { World, until } from "./world.ts"
+
+setDefaultTimeout(60_000)
+
+let world: World
+beforeAll(async () => {
+	world = await World.start({ rules: [], otherwise: "words" })
+})
+afterAll(() => world?.stop())
+
+interface Answer {
+	status: number
+	text: string
+	headers: Record<string, string | string[] | undefined>
+}
+
+/** Sends exactly these headers, which `fetch` doesn't. */
+function send(to: string, method: string, path: string, headers: Record<string, string | string[]> = {}, body?: string): Promise<Answer> {
+	return new Promise((done, failed) => {
+		const { hostname, port } = new URL(to)
+		const call = request({ hostname, port, method, path, headers: { ...(body !== undefined && { "content-length": String(Buffer.byteLength(body)) }), ...headers }, agent: false }, (answer) => {
+			let text = ""
+			answer.setEncoding("utf8").on("data", (piece) => (text += piece))
+			answer.on("end", () => done({ status: answer.statusCode!, text, headers: answer.headers }))
+			answer.on("error", failed)
+		})
+		call.on("error", failed)
+		call.end(body)
+	})
+}
+
+/** The headers of our own page, as a browser sends them. */
+const page = (origin: string) => ({ origin, "sec-fetch-site": "same-origin", "content-type": "application/json" })
+const origin = () => new URL(world.url).origin
+const own = () => new URL(world.direct).origin
+
+const pair = (code: string, headers: Record<string, string> = page(own())) => send(world.direct, "POST", "/phone/pair", headers, JSON.stringify({ code, name: "Test phone" }))
+
+async function paired(name = "Test phone") {
+	const answer = await send(world.direct, "POST", "/phone/pair", page(own()), JSON.stringify({ code: world.code(), name }))
+	expect(answer.status).toBe(200)
+	const cookie = String(answer.headers["set-cookie"])
+	return { cookie: cookie.split(";")[0]!, whole: cookie, name: JSON.parse(answer.text).phone as string }
+}
+
+test("nobody gets in without pairing, whatever a server in front says about them", async () => {
+	const signedIn = { "remote-user": "owner", "x-forwarded-user": "owner", "tailscale-user-login": "owner", authorization: `Basic ${btoa("opencode:test")}` }
+	for (const path of ["/api/session", "/api/project", "/api/event", "/v1/records", "/phone/settings", "/anything"]) {
+		const cookies = ["", "projectile-phone=", "projectile-phone=owner", `projectile-phone=${"0".repeat(64)}`]
+		for (const cookie of cookies) {
+			const answer = await send(world.direct, "GET", path, { ...signedIn, cookie })
+			expect([path, cookie, answer.status]).toEqual([path, cookie, 401])
+			expect(JSON.parse(answer.text)._tag).toBe("UnauthorizedError")
+		}
+		// The stand-in for the user's server adds that the user is signed in.
+		expect((await send(world.url, "GET", `/committing${path}`)).status).toBe(401)
+	}
+	const write = await send(world.url, "POST", "/committing/api/session", page(origin()), "{}")
+	expect(write.status).toBe(401)
+	expect(JSON.parse((await send(world.direct, "GET", "/phone/state")).text).phone).toBeNull()
+})
+
+test("a code works once, and a wrong one says no more than that", async () => {
+	const code = world.code()
+	const wrong = await pair("AAAA-AAAA")
+	expect(wrong.status).toBe(403)
+	expect((await pair(code.toLowerCase())).status).toBe(200)
+	const again = await pair(code)
+	expect([again.status, again.text]).toEqual([wrong.status, wrong.text])
+	const late = world.code()
+	for (let tries = 0; tries < 5; tries++) expect((await pair("AAAA-AAAA")).status).toBe(403)
+	expect((await pair(late)).status).toBe(403)
+})
+
+test("the cookie stays with our own page", async () => {
+	const { whole } = await paired()
+	for (const part of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/;"]) expect(whole).toContain(part)
+	const through = await send(world.url, "POST", "/committing/phone/pair", page(origin()), JSON.stringify({ code: world.code(), name: "x" }))
+	expect(String(through.headers["set-cookie"])).toContain("Path=/committing/;")
+})
+
+test("another website can't use the phone's cookie", async () => {
+	const { cookie } = await paired()
+	const ask = (headers: Record<string, string>, method = "GET", path = "/api/project") => send(world.direct, method, path, { cookie, ...headers }, method === "GET" ? undefined : "{}")
+	expect((await ask({})).status).toBe(200)
+	expect((await ask(page(own()))).status).toBe(200)
+	for (const site of ["https://evil.example", "null", `${own()}.evil.example`, own().replace("http:", "https:")]) {
+		expect([site, (await ask({ origin: site })).status]).toEqual([site, 403])
+		expect([site, (await ask({ ...page(site) }, "POST", "/phone/leave")).status]).toEqual([site, 403])
+	}
+	for (const site of ["cross-site", "same-site", "none"]) expect((await ask({ "sec-fetch-site": site })).status).toBe(403)
+	// Every browser names the page when something is changed.
+	expect((await ask({}, "POST", "/phone/leave")).status).toBe(403)
+	const evil = await pair(world.code(), page("https://evil.example"))
+	expect(evil.status).toBe(403)
+	const answer = await ask({ origin: own() })
+	expect(Object.keys(answer.headers).filter((name) => name.startsWith("access-control"))).toEqual([])
+})
+
+test("a name that somebody points at this computer doesn't count", async () => {
+	const { cookie } = await paired()
+	for (const host of ["evil.example", "evil.example:80", "127.0.0.1.evil.example"]) {
+		expect([host, (await send(world.direct, "GET", "/api/project", { cookie, host })).status]).toEqual([host, 421])
+		expect((await send(world.direct, "GET", "/", { host })).status).toBe(421)
+	}
+})
+
+test("no WebSocket is opened, from our page or another", async () => {
+	const { cookie } = await paired()
+	const upgrade = { cookie, connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": btoa("0123456789abcdef") }
+	for (const site of ["https://evil.example", own()]) {
+		for (const path of ["/api/event", "/api/pty/pty_1/connect"]) {
+			expect((await send(world.direct, "GET", path, { ...upgrade, origin: site })).status).toBe(403)
+		}
+	}
+})
+
+test("only what the phone needs is passed on", async () => {
+	const { cookie } = await paired()
+	const ask = (method: string, path: string, body?: unknown) => send(world.direct, method, path, { cookie, ...page(own()) }, body === undefined ? undefined : JSON.stringify(body))
+	const session = await world.say("Hello")
+	expect((await ask("GET", `/api/session/${session}/message?limit=80&order=desc`)).status).toBe(200)
+	const refused: [string, string, unknown?][] = [
+		["POST", `/api/session/${session}/shell`, { command: "touch stolen" }],
+		["POST", "/api/pty", {}],
+		["GET", "/api/credential"],
+		["GET", `/api/session/${session}/../../pty`],
+		["GET", `/api/session/%2e%2e/pty`],
+		["POST", "/mcp", {}],
+		["DELETE", `/api/session/${session}`],
+		["POST", "/api/experimental/fs/write?path=x", {}],
+	]
+	for (const [method, path, body] of refused) expect([path, (await ask(method, path, body)).status]).toEqual([path, 403])
+	expect(existsSync(join(world.project, "stolen"))).toBe(false)
+
+	const inside = encodeURIComponent(world.project)
+	expect((await ask("GET", `/api/agent?location%5Bdirectory%5D=${inside}`)).status).toBe(200)
+	expect((await ask("GET", "/api/agent?location%5Bdirectory%5D=%2Fetc")).status).toBe(403)
+	expect((await ask("POST", "/api/session", { location: { directory: "/etc" } })).status).toBe(403)
+	expect((await ask("POST", "/api/session", {})).status).toBe(403)
+
+	const config = await ask("GET", `/api/config?location%5Bdirectory%5D=${inside}`)
+	expect(JSON.parse(config.text)[0]).toEqual({ info: { model: { providerID: "standin", model: "standin" } } })
+	expect(config.text).not.toContain("a-key-that-stays-here")
+	const provider = await ask("GET", `/api/provider?location%5Bdirectory%5D=${inside}`)
+	expect(provider.text).toContain("Stand-in")
+	expect(provider.text).not.toContain("a-key-that-stays-here")
+})
+
+test("an answer can't run as a page of ours", async () => {
+	const { cookie } = await paired()
+	const answer = await send(world.direct, "GET", "/api/project", { cookie })
+	expect(answer.headers["content-security-policy"]).toContain("sandbox")
+	expect(answer.headers["x-content-type-options"]).toBe("nosniff")
+	expect(answer.headers["cache-control"]).toBe("no-store")
+	const first = await send(world.direct, "GET", "/")
+	expect(first.headers["content-security-policy"]).toContain("frame-ancestors 'none'")
+})
+
+test("a removed phone is out at once, also from what it still has open", async () => {
+	const { cookie, name } = await paired("Lost phone")
+	const stays = await paired("Kept phone")
+	const { hostname, port } = new URL(world.direct)
+	const listen = (cookie: string) => {
+		const heard = { text: "", closed: false }
+		const socket = connect(Number(port), hostname)
+		socket.write(`GET /api/event HTTP/1.1\r\nhost: ${hostname}:${port}\r\ncookie: ${cookie}\r\nconnection: close\r\n\r\n`)
+		socket.on("data", (piece) => (heard.text += piece)).on("close", () => (heard.closed = true)).on("error", () => {})
+		return { heard, socket }
+	}
+	const [lost, kept] = [listen(cookie), listen(stays.cookie)]
+	await until("both streams", () => lost.heard.text.includes("server.connected") && kept.heard.text.includes("server.connected"))
+	expect(world.command("phones").text).toContain("Lost phone")
+	expect(world.command("remove", name).ok).toBe(true)
+	await until("the end of its stream", () => lost.heard.closed, 2_000)
+	expect(kept.heard.closed).toBe(false)
+	kept.socket.destroy()
+	expect((await send(world.direct, "GET", "/api/project", { cookie })).status).toBe(401)
+	expect((await send(world.url, "GET", "/committing/api/project", { cookie })).status).toBe(401)
+	expect((await send(world.direct, "GET", "/api/project", { cookie: stays.cookie })).status).toBe(200)
+	expect(world.command("phones").text).not.toContain("Lost phone")
+	expect(world.command("remove", name).ok).toBe(false)
+})
+
+test("the program listens on this computer only, and its files are the user's", async () => {
+	const port = Number(new URL(world.direct).port).toString(16).toUpperCase().padStart(4, "0")
+	const sockets = ["/proc/net/tcp", "/proc/net/tcp6"].filter(existsSync).flatMap((file) => readFileSync(file, "utf8").split("\n"))
+	// Those in the state 0A listen. 127.0.0.1 stands there backwards.
+	const listening = sockets.map((line) => line.trim().split(/\s+/)).filter((line) => line[1]?.endsWith(`:${port}`) && line[3] === "0A")
+	expect(listening.map((line) => line[1])).toEqual([`0100007F:${port}`])
+	const { cookie } = await paired()
+	const data = join(world.home, ".local/share/projectile-committing")
+	for (const file of ["phones.json", "phone.sock", "phone-push-key.json"]) expect([file, statSync(join(data, file)).mode & 0o077]).toEqual([file, 0])
+	expect(readFileSync(join(data, "phones.json"), "utf8")).not.toContain(cookie.split("=")[1]!)
+})
+
+test("the tracker gets the window's token, and nothing of the browser's", async () => {
+	const { cookie } = await paired()
+	const got: Request[] = []
+	const tracker = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch(request) {
+			got.push(request.clone() as Request)
+			return Response.json({ revision: 0, records: [] })
+		},
+	})
+	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
+	const none = await send(world.direct, "GET", "/v1/records", { cookie })
+	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The tracker isn't running on the computer."])
+	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${tracker.port}`, tokens: { window: "window-token", agents: "a", delivery: "d" } }))
+	const answer = await send(world.direct, "GET", "/v1/records?kind=task", { cookie, ...page(own()) })
+	expect(answer.status).toBe(200)
+	const headers = got[0]!.headers
+	expect([headers.get("authorization"), headers.get("origin"), headers.get("cookie")]).toEqual(["Bearer window-token", null, null])
+	expect(new URL(got[0]!.url).search).toBe("?kind=task")
+	await tracker.stop(true)
+})
+
+test("a large or a slow request doesn't hold the program up", async () => {
+	const big = await send(world.direct, "POST", "/phone/pair", page(own()), JSON.stringify({ code: "x".repeat(20_000), name: "x" }))
+	expect(big.status).toBe(413)
+	const twice = await send(world.direct, "GET", "/api/project", { host: ["127.0.0.1", "evil.example"] as string[] }).catch(() => ({ status: 400 }))
+	expect([400, 421]).toContain(twice.status)
+	expect((await send(world.direct, "GET", "/phone/state")).status).toBe(200)
+})
