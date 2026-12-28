@@ -113,7 +113,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   `project_` and the first 16 hex digits of the SHA-256 of `directory`, which is the folder's real path as the harness
   gives it, without a slash at the end. So two windows make the same record. Everybody else finds a project by
   `directory`, because an older record can have another id. The window changes only its `name`, to the one in the harness.
-  A folder that moved is another project.
+  A folder that moved is another project. Nothing in the window removes one, so it makes a removed one again.
 - `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).

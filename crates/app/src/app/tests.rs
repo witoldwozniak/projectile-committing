@@ -1026,6 +1026,42 @@ fn a_project_whose_record_was_removed_is_no_error() {
     assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
 }
 
+/// The number of the removal shows the tracker that whoever makes the record again knows of it.
+#[test]
+fn a_project_record_that_was_removed_is_made_again_once() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let mut nth = 0;
+    // Polls, and gives what was tried for the lamp since, with its ticket.
+    let mut tries = |app: &mut App, news: Vec<Update>| {
+        told.borrow_mut().news.extend(news);
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let all = told.borrow().sent.clone();
+        let new = all.iter().enumerate().skip(std::mem::replace(&mut nth, all.len()));
+        let tried = new.filter_map(|(at, change)| match change {
+            Change::Save { id, content: Content::Project(project), revision } if project.directory == "/lamp" => {
+                Some((id.clone(), *revision, Ticket(at as u64 + 1)))
+            }
+            _ => None,
+        });
+        tried.collect::<Vec<_>>()
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Changed("It was removed.".into()) };
+    let [(id, 0, first)] = &tries(&mut app, vec![Update::All(Vec::new())])[..] else { panic!("it is new here") };
+    let removed = Update::Removed { id: id.clone(), revision: 7 };
+    let [(again, 7, second)] = &tries(&mut app, vec![removed, refused(*first)])[..] else { panic!("it is made again") };
+    assert_eq!((again, ::projects::without_record(&app), &app.problem), (id, None, &None));
+    // The tracker says no again, and has no other number.
+    assert!(tries(&mut app, vec![refused(*second)]).is_empty());
+    assert!(::projects::without_record(&app).is_some() && app.problem.is_none());
+    // While the window is open it is removed once more.
+    let later = Update::Removed { id: id.clone(), revision: 9 };
+    assert!(matches!(&tries(&mut app, vec![later])[..], [(_, 9, _)]));
+}
+
 /// The server names a folder without the slash that somebody typed.
 #[test]
 fn a_slash_at_the_end_of_a_folder_makes_no_second_record() {
