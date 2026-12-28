@@ -53,6 +53,9 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
+and can't be used with the next team.
+
 The team ends about 15 seconds after the last window is closed, when nothing works any more. Nothing runs after that, so a
 reminder that comes due later is shown at the next start.
 

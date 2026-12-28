@@ -28,6 +28,8 @@ fn asking_in(directory: &str, start: bool) -> (App, Asked) {
         conversation,
         start,
         kept,
+        team: None,
+        says: None,
     });
     app.attach(std::sync::Arc::new(|| {}));
     app.focused = true;
@@ -358,7 +360,8 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
 fn window_with(conversation: Conversation, kept: Kept) -> App {
     let (agents, _) = opencode::testing::opencode();
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app =
+        App::new(Launch { agents, tracker, directory, conversation, start: false, kept, team: None, says: None });
     app.attach(std::sync::Arc::new(|| {}));
     app
 }
@@ -414,7 +417,8 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app =
+        App::new(Launch { agents, tracker, directory, conversation, start: false, kept, team: None, says: None });
     app.attach(std::sync::Arc::new(|| {}));
     asked.take(&app.agents);
     let id = say(&mut app, "Hello");
@@ -476,7 +480,8 @@ fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
     let window = |conversation, kept| {
         let (agents, asked) = opencode::testing::opencode();
         let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, kept, team: None, says: None });
         app.attach(std::sync::Arc::new(|| {}));
         (app, asked)
     };
@@ -1463,4 +1468,27 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+/// A killed team takes its server along, and the next one has another password.
+#[test]
+fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    app.team = Some(crate::team::Team::gone(control.clone()));
+    let tx = &mut Tx::default();
+    app.poll(10.0, tx);
+    assert!(app.trouble().is_empty(), "nobody looks while its server is there");
+    app.store.apply(Update::Offline("GET /api/event: status 401".into()));
+    assert!(app.poll(20.0, tx));
+    let [said] = &app.trouble()[..] else { panic!("{:?}", app.trouble()) };
+    assert!(said.contains("The team ended") && said.contains("can still be copied"), "{said}");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(!app.poll(21.0, tx), "it doesn't look all the time");
+    assert!(app.poll(22.0, tx));
+    assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
+    drop(team);
+    std::fs::remove_dir_all(folder).unwrap();
 }

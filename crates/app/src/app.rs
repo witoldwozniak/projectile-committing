@@ -18,6 +18,7 @@ use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part, tools};
+use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -74,6 +75,9 @@ pub struct App {
     pub tools: tools::Part,
     pub clock: f64,
     tracker_there: Tracked,
+    team: Option<Team>,
+    /// When it was looked at the last time, by [`Self::clock`].
+    team_looked: f64,
     pub page: Page,
     /// The session that's on screen, or was last. It always has a draft.
     open: String,
@@ -111,7 +115,8 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
-        let problem = launch.kept.problem.clone();
+        let problem: Vec<String> = launch.kept.problem.iter().chain(&launch.says).cloned().collect();
+        let problem = (!problem.is_empty()).then(|| problem.join(" "));
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let (id, begun) = match launch.conversation {
@@ -138,6 +143,8 @@ impl App {
             display: display::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
+            team: launch.team,
+            team_looked: f64::NEG_INFINITY,
             page,
             open: id.clone(),
             last: HashMap::new(),
@@ -271,7 +278,7 @@ impl App {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
         let mut changed = self.listen(tx);
-        changed |= self.miss_tracker(tx);
+        changed |= self.miss_tracker(tx) | self.miss_team(tx);
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
@@ -312,6 +319,22 @@ impl App {
             ::tools::hear_tracker(self, &update, tx);
         }
         changed
+    }
+
+    /// Looks after the team while nothing is heard of its server. Returns whether there is something new to draw.
+    fn miss_team(&mut self, tx: &mut Tx) -> bool {
+        let Some(team) = self.team.as_mut().filter(|team| self.store.offline.is_some() || team.trouble().is_some())
+        else {
+            return false;
+        };
+        let left = self.team_looked + team::LOOK - self.clock;
+        if left > 0.0 {
+            tx.wake_after(Duration::from_secs_f64(left));
+            return false;
+        }
+        self.team_looked = self.clock;
+        tx.wake_after(Duration::from_secs_f64(team::LOOK));
+        team.look()
     }
 
     /// Says that the tracker is away when it has been for a while. Returns whether there is something new to draw.
@@ -654,6 +677,10 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
+        // Everything else that is wrong then comes from that.
+        if let Some(ended) = self.team.as_ref().and_then(Team::trouble) {
+            return vec![ended.into()];
+        }
         let missed = self.tracker_there == Tracked::Missed;
         let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
         self.store

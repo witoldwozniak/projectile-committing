@@ -85,7 +85,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
-	const agentsPass = await passToken(signal)
+	const { found: agentsPass, says } = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -97,7 +97,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	await free(signal)
 	await before?.(password)
 	// Only the server gets it, and none of the other programs.
-	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password }
+	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password, says }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -131,6 +131,8 @@ class Team {
 	#delivery: Bun.Subprocess | undefined
 	/** Set when the server is ready. */
 	#password: string | undefined
+	/** What the next window has to say. */
+	#says: string | undefined
 	#ending = false
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
@@ -168,13 +170,14 @@ class Team {
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password } = await start(signal, async (password) => {
+		const { server, password, says } = await start(signal, async (password) => {
 			void this.#deliver(password).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
 		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
 		await ready(server, password, signal)
+		this.#says = says
 		this.#password = password
 		for (const request of this.#early.splice(0)) this.take(request)
 		if (!desktop) this.#typed().catch(this.#end.reject)
@@ -217,6 +220,8 @@ class Team {
 
 	/** One window, until it's closed. */
 	async #window(request: Request & { kind: "open" }, password: string) {
+		const says = this.#says
+		this.#says = undefined
 		const child = Bun.spawn(["projectile-committing", ...(request.fresh ? ["--new"] : []), project], {
 			env: {
 				...process.env,
@@ -225,6 +230,10 @@ class Team {
 				OPENCODE_SERVER_URL: url,
 				OPENCODE_SERVER_PASSWORD: password,
 				XDG_ACTIVATION_TOKEN: request.token,
+				// With these it knows when this process is gone, and whether there is another team.
+				PROJECTILE_COMMITTING_TEAM: String(process.pid),
+				PROJECTILE_COMMITTING_CONTROL: control,
+				PROJECTILE_COMMITTING_SAYS: says,
 			},
 			stdio: ["ignore", "inherit", "pipe"],
 		})
@@ -278,22 +287,28 @@ async function token(signal?: AbortSignal) {
 
 /** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
  * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
-async function passToken(signal?: AbortSignal) {
+async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
-	if (given) return given
-	if (!Bun.which("pass-cli")) return undefined
-	const without = (why: string) => console.error(`Projects can't use secrets: ${why} config/setups/README.md says how to set it up.`)
+	if (given) return { found: given }
+	if (!Bun.which("pass-cli")) return {}
+	let needed = true
+	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
+	const without = (why: string) => {
+		const says = `Projects can't use secrets: ${why} team/config/setups/README.md says how to set it up.`
+		console.error(says)
+		return needed ? { says } : {}
+	}
 	try {
+		const { agents_token: place, general, projects } = new SetupFile().setups()
+		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
 		// The page for all projects says where it is.
-		const place = new SetupFile().setups().agents_token
 		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
-		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return found
-		without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return { found }
+		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
 		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
-		without(`their token for Proton Pass can't be read. ${problem.message}`)
+		return without(`their token for Proton Pass can't be read. ${problem.message}`)
 	}
-	return undefined
 }
 
 /** What the server and the commands of its agents get. */

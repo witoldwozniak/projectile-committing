@@ -1,0 +1,67 @@
+//! The team that opened this window (`team/start.ts`). When its process is killed, its server ends with it, and the next
+//! team has a server with another password. This window can't get that one: whoever could ask for it could be an agent too.
+//! So it stays for what was written in it, and says so.
+
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+
+/// How many seconds pass between two looks at whether there is another team.
+pub const LOOK: f64 = 2.0;
+
+const ENDED: &str = "The team ended. Open the app again. What you wrote here can still be copied.";
+const AGAIN: &str =
+    "The team was started again, in a window of its own. Copy what you still need from this one, then close it.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Runs,
+    Ended,
+    /// Another one runs.
+    Again,
+}
+
+pub struct Team {
+    process: u32,
+    /// Where a team listens for the next start.
+    control: PathBuf,
+    state: State,
+    /// The process that started this one. The system names another when that has ended.
+    parent: fn() -> u32,
+}
+
+impl Team {
+    /// The one that this window's variables name. A window that was started by itself has none.
+    pub fn new() -> Option<Team> {
+        let process = std::env::var("PROJECTILE_COMMITTING_TEAM").ok()?.parse().ok()?;
+        let control = std::env::var_os("PROJECTILE_COMMITTING_CONTROL")?.into();
+        let team = Team { process, control, state: State::Runs, parent: std::os::unix::process::parent_id };
+        // Something in between, such as a script, would look like a team that has ended.
+        ((team.parent)() == process).then_some(team)
+    }
+
+    /// Returns whether something changed.
+    pub fn look(&mut self) -> bool {
+        let state = if (self.parent)() == self.process {
+            State::Runs
+        } else if UnixStream::connect(&self.control).is_ok() {
+            State::Again
+        } else {
+            State::Ended
+        };
+        std::mem::replace(&mut self.state, state) != state
+    }
+
+    /// What the person has to know, once it isn't there any more.
+    pub fn trouble(&self) -> Option<&'static str> {
+        match self.state {
+            State::Runs => None,
+            State::Ended => Some(ENDED),
+            State::Again => Some(AGAIN),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn gone(control: PathBuf) -> Team {
+        Team { process: 7, control, state: State::Runs, parent: || 1 }
+    }
+}

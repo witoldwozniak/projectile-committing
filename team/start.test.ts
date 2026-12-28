@@ -277,6 +277,28 @@ test("a team without a sign-in for Proton Pass starts as before", async () => {
 	expect(written("problems")).toBe("")
 })
 
+test("a project with secrets that can't be read is said in the first window, and only there", async () => {
+	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
+	const setups = (secrets: object) => writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets }, projects: {} }))
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
+	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; exec sleep 60`)
+	setups({ LAMP: "pass://work/lamp/token" })
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("--desktop").exited
+	await until("the second window", () => windows().length === 2)
+	const itself = `${team.pid} ${join(home, ".local/share/projectile-committing/control.sock")}`
+	expect(windows()[0]).toStartWith(`${itself} Projects can't use secrets: their token for Proton Pass can't be read.`)
+	expect(windows()[1]!.trim()).toBe(itself)
+	await start("stop").exited
+	await team.exited
+	// Without a project that has secrets, nothing is missing.
+	setups({})
+	start("--desktop")
+	await until("the third window", () => windows().length === 3)
+	expect(windows()[2]).not.toContain("secrets")
+})
+
 test("a window opens in front with the desktop's token", async () => {
 	program("projectile-committing", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
 	start({ XDG_ACTIVATION_TOKEN: "first" }, "--desktop")

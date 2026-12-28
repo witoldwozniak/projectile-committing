@@ -7,6 +7,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod team;
 mod unsaved;
 mod view;
 
