@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 approvals = { path = "crates/approvals" }
 conversation = { path = "crates/conversation" }
+delivery = { path = "crates/delivery" }
 display = { path = "crates/display" }
 host = { path = "crates/host" }
 look = { path = "crates/look" }

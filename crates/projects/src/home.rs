@@ -10,7 +10,7 @@ use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, finder, icons, timeline, work};
+use crate::{Places, ProjectsHost, finder, icons, notes, timeline, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -64,7 +64,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
         let place = Place::Session(first.id.clone());
         waiting(s, key, store.home(&first.id), Some(format!("#{}", s.name(&first.id))), words, place)
     });
-    let mut rows: Vec<El> = requests.chain(used_up).collect();
+    let mut rows: Vec<El> = requests.chain(used_up).chain(notes::rows(s)).collect();
     let note = match store.waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),

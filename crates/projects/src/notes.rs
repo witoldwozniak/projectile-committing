@@ -8,9 +8,9 @@ use rune::{El, Tx, col, el, row};
 
 use crate::{ProjectsHost, bits};
 
-/// How long a note stays, in seconds.
+/// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
-/// The most that are on screen. The newest count.
+/// The most of these that are on screen. The newest count.
 const MOST: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,35 @@ pub struct Note {
     pub mark: Mark,
     /// What a click opens.
     pub opens: Place,
+    /// The answers that it offers. One that has any stays until it is answered or taken back, and stands on Home too.
+    pub choices: Vec<Choice>,
+}
+
+/// An answer that a note offers as a button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+/// What the user chose, to be passed on to whoever sent the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chosen {
+    pub key: String,
+    pub choice: String,
+}
+
+impl Note {
+    fn asks(&self) -> bool {
+        !self.choices.is_empty()
+    }
+}
+
+/// The notes of the window.
+#[derive(Default)]
+pub struct Notes {
+    pub all: Vec<Shown>,
+    chosen: Vec<Chosen>,
 }
 
 /// A note, and when it goes, on the window's clock.
@@ -29,42 +58,141 @@ pub struct Note {
 pub struct Shown {
     pub note: Note,
     until: f64,
+    /// The user closed it. A question is still on Home then.
+    closed: bool,
+    /// The answer that was given and isn't confirmed yet.
+    answer: Option<String>,
 }
 
 pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     let until = s.clock() + STAYS;
+    let notes = &mut s.projects_mut().notes.all;
+    // A question that is told again stays as the user left it.
+    let known = notes.iter().position(|shown| shown.note.key == note.key).map(|at| notes.remove(at));
+    let closed = known.is_some_and(|known| known.closed && known.note == note);
+    notes.push(Shown { note, until, closed, answer: None });
+    let mut brief = notes.iter().filter(|shown| !shown.note.asks()).count();
+    notes.retain(|shown| {
+        let goes = !shown.note.asks() && brief > MOST;
+        brief -= usize::from(goes);
+        !goes
+    });
+}
+
+/// How many questions wait for an answer.
+pub fn questions<H: ProjectsHost>(s: &H) -> usize {
+    asked(s).count()
+}
+
+/// The questions that wait for an answer, in the order they came.
+fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Note> {
+    s.projects().notes.all.iter().map(|shown| &shown.note).filter(|note| note.asks())
+}
+
+/// What the user chose since the last time. Each has to be passed on, or given back with [`not_passed_on`].
+pub fn chosen<H: ProjectsHost>(s: &mut H) -> Vec<Chosen> {
+    std::mem::take(&mut s.projects_mut().notes.chosen)
+}
+
+/// The answer to this note didn't arrive, so it can be given again.
+pub fn not_passed_on<H: ProjectsHost>(s: &mut H, key: &str) {
+    let mut notes = s.projects_mut().notes.all.iter_mut();
+    if let Some(shown) = notes.find(|shown| shown.note.key == key) {
+        shown.answer = None;
+    }
+}
+
+/// Whoever asked them is gone. They come again when it is back.
+pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
+    s.projects_mut().notes.all.retain(|shown| !shown.note.asks());
+}
+
+/// The user picks this answer. The first one counts.
+pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
     let notes = &mut s.projects_mut().notes;
-    notes.retain(|shown| shown.note.key != note.key);
-    notes.push(Shown { note, until });
-    let gone = notes.len().saturating_sub(MOST);
-    notes.drain(..gone);
+    let shown = notes.all.iter_mut().find(|shown| shown.note.key == key);
+    let Some(shown) = shown.filter(|shown| shown.answer.is_none()) else { return };
+    shown.answer = Some(choice.to_owned());
+    notes.chosen.push(Chosen { key: key.to_owned(), choice: choice.to_owned() });
+}
+
+fn close<H: ProjectsHost>(s: &mut H, key: &str) {
+    let notes = &mut s.projects_mut().notes.all;
+    notes.iter_mut().filter(|shown| shown.note.key == key).for_each(|shown| shown.closed = true);
+    notes.retain(|shown| !shown.closed || shown.note.asks());
 }
 
 /// Takes back the note with this key: it was dealt with elsewhere.
 pub fn take_back<H: ProjectsHost>(s: &mut H, key: &str) {
-    s.projects_mut().notes.retain(|shown| shown.note.key != key);
+    s.projects_mut().notes.all.retain(|shown| shown.note.key != key);
 }
 
 /// Takes away what was there long enough. Returns whether something changed.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let (clock, place) = (s.clock(), s.place());
-    let notes = &mut s.projects_mut().notes;
+    let notes = &mut s.projects_mut().notes.all;
     let before = notes.len();
     // Whoever is there already needs no note.
-    notes.retain(|shown| shown.until > clock && shown.note.opens != place);
-    if let Some(next) = notes.iter().map(|shown| shown.until).reduce(f64::min) {
+    notes.retain(|shown| shown.note.asks() || shown.until > clock && shown.note.opens != place);
+    let brief = notes.iter().filter(|shown| !shown.note.asks());
+    if let Some(next) = brief.map(|shown| shown.until).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - clock).max(0.01)));
     }
     notes.len() != before
 }
 
+/// The buttons of a note, or nothing when it has none. `place` tells the ones in the corner from those on Home.
+fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
+    let look = s.look();
+    let note = &shown.note;
+    let buttons = note.choices.iter().map(|choice| {
+        let picked = shown.answer.as_ref() == Some(&choice.id);
+        let button = look::button(look, &format!("{place}-{}-{}", choice.id, note.key), &choice.label)
+            .min_h(bits::low(look, 28.0))
+            .fill(if picked { look.accent } else { look.selected });
+        if shown.answer.is_some() {
+            // It keeps the click: a disabled one would let it through to the note, which opens something.
+            return button.opacity(if picked { 1.0 } else { 0.5 }).on_press(|_: &mut H, _: &mut Tx| {});
+        }
+        let (key, id) = (note.key.clone(), choice.id.clone());
+        button.on_press(move |s: &mut H, _: &mut Tx| choose(s, &key, &id))
+    });
+    note.asks().then(|| row().flex_wrap().gap(space::S).pt(space::XS).children(buttons))
+}
+
+/// The questions as rows of Home, among what waits.
+pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
+    let look = s.look();
+    let asked = s.projects().notes.all.iter().filter(|shown| shown.note.asks());
+    let rows = asked.map(|shown| {
+        let note = &shown.note;
+        let opens = note.opens.clone();
+        bits::pressable(look, format!("waits-{}", note.key), format!("{}: {}", note.title, note.words))
+            .w_full()
+            .padding(space::M)
+            .fill(look.raised)
+            .hover(look.selected)
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).wrap())
+                    .child(bits::note(look, note.words.clone()).wrap())
+                    .children(choices(s, shown, "home")),
+            )
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
+    });
+    rows.collect()
+}
+
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
-    let notes = &s.projects().notes;
+    let notes: Vec<&Shown> = s.projects().notes.all.iter().filter(|shown| !shown.closed).collect();
     if notes.is_empty() {
         return None;
     }
-    let rows = notes.iter().map(|Shown { note, .. }| {
+    let rows = notes.into_iter().map(|shown| {
+        let note = &shown.note;
         let color = match note.mark {
             Mark::Waits => look.waits,
             Mark::Done => look.done,
@@ -72,13 +200,20 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             Mark::Works | Mark::Quiet => look.link,
         };
         let key = note.key.clone();
-        let close = look::icon_button(look, &format!("close-note-{key}"), "Close", &bits::CLOSE)
-            .on_press(move |s: &mut H, _: &mut Tx| take_back(s, &key));
+        let shut = look::icon_button(look, &format!("close-note-{key}"), "Close", &bits::CLOSE)
+            .on_press(move |s: &mut H, _: &mut Tx| close(s, &key));
         let words = col()
             .grow(1.0)
             .min_w(0.0)
             .child(rune::text(note.title.clone()).font(text::NAME).color(look.text).truncate())
-            .child(rune::text(note.words.clone()).font(text::BODY).color(look.muted).max_lines(2).wrap_anywhere());
+            .child(
+                rune::text(note.words.clone())
+                    .font(text::BODY)
+                    .color(look.muted)
+                    .max_lines(if note.asks() { 5 } else { 2 })
+                    .wrap_anywhere(),
+            )
+            .children(choices(s, shown, "note"));
         let (key, opens) = (note.key.clone(), note.opens.clone());
         bits::pressable(look, format!("note-{key}"), format!("{}: {}", note.title, note.words))
             .w_full()
@@ -92,9 +227,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .transition(motion::arrive())
             .child(el().w(3.0).h(36.0).shrink_by(0.0).radius(1.5).fill(color))
             .child(words)
-            .child(close)
+            .child(shut)
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                take_back(s, &key);
+                close(s, &key);
                 s.go(opens.clone(), tx);
             })
     });

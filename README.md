@@ -39,6 +39,9 @@ What it does today:
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+- **Notes.** While the program that [delivers to agents](crates/delivery/README.md) runs, small notes in the window say
+  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
+  waits on Home too until it is answered.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in

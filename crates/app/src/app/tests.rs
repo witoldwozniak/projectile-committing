@@ -640,6 +640,62 @@ fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
 }
 
 #[test]
+fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
+    use delivery::notices::{Choice, Kind, Notice, Opens};
+    use delivery::windows::{News, Said, Starter, Told, Windows as _, listen as program};
+    let long = std::time::Duration::from_secs(10);
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (news, heard) = std::sync::mpsc::channel();
+    let mut there = program(&folder, Starter::Program, move |what| _ = news.send(what), |why| panic!("{why}")).unwrap();
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(folder.clone(), std::sync::Arc::new(move || _ = woke.send(())));
+    // Until it said something that fits, or it takes too long.
+    let said = |app: &mut App, wanted: Said| {
+        app.poll(0.0, &mut Tx::default());
+        loop {
+            if let News::Said(_, said) = heard.recv_timeout(long).expect("it says it")
+                && said == wanted
+            {
+                return;
+            }
+        }
+    };
+    let looks = |shows: &[&str]| Said::Window { focused: true, shows: shows.iter().map(|one| (*one).into()).collect() };
+    said(&mut app, looks(&[ROOT]));
+    // The request of its thread stands in the conversation, so nobody has to be told of it.
+    event(&mut app, "permission.asked", approval("ses_thread"));
+    said(&mut app, looks(&[ROOT, "ses_thread"]));
+    app.go(Place::Home, &mut Tx::default());
+    said(&mut app, looks(&[]));
+
+    let [title, text, text_when_locked] = ["Too many letters", "Two agents", ""].map(str::to_owned);
+    let choices = vec![Choice { id: "stop".into(), label: "Stop".into() }];
+    let (key, kind, opens) = ("talk".to_owned(), Kind::Question, Opens::Session(ROOT.into()));
+    let notice = Notice { key, kind, title, text, text_when_locked, opens, session: None, home: None, choices };
+    let mut told = |app: &mut App, what: Told, until: &dyn Fn(&App) -> bool| {
+        there.tell(1, &what);
+        while !until(app) {
+            wakes.recv_timeout(long).expect("it is told");
+            app.poll(0.0, &mut Tx::default());
+        }
+    };
+    let asks = |app: &App| ::projects::questions(app);
+    told(&mut app, Told::Note(notice), &|app| asks(app) == 1);
+    ::projects::choose(&mut app, "talk", "stop");
+    said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
+    told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
+    told(&mut app, Told::Problems(vec!["The tracker stopped.".into()]), &|app| !app.trouble().is_empty());
+    assert_eq!(app.trouble(), ["The tracker stopped."]);
+    let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
+    told(&mut app, opens, &|app| app.page == Page::Talk);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);

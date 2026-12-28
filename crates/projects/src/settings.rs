@@ -10,7 +10,7 @@ use types::{
     Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, Ticket, Time, Update, WebLinks,
 };
 
-use crate::kept::Program;
+use crate::kept::{New, Program};
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
@@ -57,7 +57,11 @@ pub struct Versions {
     /// The question that wasn't answered yet.
     asked: Option<Ticket>,
     /// An answer that wasn't kept yet.
-    came: Option<types::Versions>,
+    came: Option<(types::Versions, bool)>,
+    /// The program that delivers to agents looks for them, so this window doesn't.
+    delivers: bool,
+    /// Nothing that can wait is looked for: the screen is locked, or the computer saves power.
+    rests: bool,
     /// Why the last look failed.
     refused: Option<String>,
     /// The new models that the user sees on the page. Once they leave it, these aren't news any more.
@@ -88,13 +92,33 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
         // What was asked before the connection was lost gets no answer any more.
         Update::Connected => (versions.connected, versions.asked) = (true, None),
         Update::Versions(found) => {
-            (versions.came, versions.asked, versions.refused) = (Some(found.clone()), None, None);
+            (versions.came, versions.asked, versions.refused) = (Some((found.clone(), true)), None, None);
         }
         Update::Refused { ticket, why } if versions.asked == Some(*ticket) => {
             (versions.asked, versions.refused) = (None, Some(why.words().to_owned()));
         }
         _ => {}
     }
+}
+
+/// Whether the program that delivers to agents is there. It looks for versions for every window, and the harness tells a new
+/// model only to whoever asks first.
+pub fn delivers<H: ProjectsHost>(s: &mut H, there: bool) {
+    s.projects_mut().versions.delivers = there;
+}
+
+/// That program found these. `now`: just now, and not before this window came.
+pub fn delivered<H: ProjectsHost>(s: &mut H, found: types::Versions, now: bool) {
+    s.projects_mut().versions.came = Some((found, now));
+}
+
+/// Whether to look for nothing that can wait.
+pub fn rest<H: ProjectsHost>(s: &mut H, rests: bool) {
+    s.projects_mut().versions.rests = rests;
+}
+
+pub fn rests<H: ProjectsHost>(s: &H) -> bool {
+    s.projects().versions.rests
 }
 
 /// When to look next. A time that is still to come, from a clock that was wrong, counts for nothing.
@@ -110,29 +134,41 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.now();
     let came = s.projects_mut().versions.came.take();
     let changed = came.is_some();
-    if let Some(found) = came {
+    if let Some((found, just_now)) = came {
         keep(s, |kept| {
             let updates = &mut kept.updates;
-            updates.at = now;
+            // Nobody says when an older one was found.
+            if just_now || updates.at == 0 {
+                updates.at = now;
+            }
             let programs = found.programs.into_iter();
             updates.programs =
                 programs.map(|one| (one.program, Program { installed: one.installed, newest: one.newest })).collect();
-            updates.models.retain(|_, at| now - *at < NEWS);
-            for model in found.models {
-                updates.models.entry(format!("{}/{}", model.provider, model.id)).or_insert(now);
+            // One that is told again stays as it is, so that it isn't news twice.
+            let told: Vec<String> =
+                found.models.iter().map(|model| format!("{}/{}", model.provider, model.id)).collect();
+            updates.models.retain(|model, new| told.contains(model) || now - new.at < NEWS);
+            for model in told {
+                updates.models.entry(model).or_insert(New { at: now, seen: false });
             }
         });
     }
     if s.place() == Place::Settings {
         if s.focused() {
-            let shown: Vec<String> = s.projects().kept().updates.models.keys().cloned().collect();
+            let new = s.projects().kept().updates.models.iter().filter(|(_, new)| !new.seen);
+            let shown: Vec<String> = new.map(|(model, _)| model.clone()).collect();
             s.projects_mut().versions.seen.extend(shown);
         }
     } else if !s.projects().versions.seen.is_empty() {
         let seen = std::mem::take(&mut s.projects_mut().versions.seen);
-        keep(s, |kept| kept.updates.models.retain(|model, _| !seen.contains(model)));
+        keep(s, |kept| {
+            let models = kept.updates.models.iter_mut().filter(|(model, _)| seen.contains(*model));
+            models.for_each(|(_, new)| new.seen = true);
+        });
     }
-    if !(s.projects().versions.connected && s.settings().look_for_updates && s.focused()) {
+    let versions = &s.projects().versions;
+    let looks = versions.connected && !versions.delivers && !versions.rests;
+    if !(looks && s.settings().look_for_updates && s.focused()) {
         return changed;
     }
     if now >= due(s) {
@@ -369,7 +405,7 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<El> {
         };
         line(s, name, "", rune::text(words).font(text::BODY).color(color))
     });
-    let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < NEWS);
+    let fresh = updates.models.iter().filter(|(_, new)| !new.seen && s.now() - new.at < NEWS);
     let names: Vec<String> = fresh.map(|(model, _)| models.name(&choice_of(model))).collect();
     let models = (!names.is_empty()).then(|| line(s, "New models", "", bits::body(look, names.join(", ")).wrap()));
     std::iter::once(asks).chain(refused).chain(programs).chain(models).collect()
