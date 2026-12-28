@@ -351,7 +351,7 @@ fn words_whose_beginning_may_be_missing_have_to_be_checked() {
         room.user_talks(1.5);
         room.silence(3.2);
         let [(length, _)] = recordings(&mut room)[..] else { panic!("it is one turn") };
-        assert_eq!(length > frames(5.0), longer, "{noticed}: they are heard from where they began");
+        assert_eq!(length > frames(8.0), longer, "{noticed}: they are heard from where they began");
         let played = room.played.len();
         room.catch_up();
         let checks: Vec<bool> = room
