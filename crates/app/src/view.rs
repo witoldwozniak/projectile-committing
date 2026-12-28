@@ -10,6 +10,7 @@ use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
+use crate::closing;
 use crate::parts::{conversation, display, pointing, projects, text_box};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -28,9 +29,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
         }
     };
-    let (overlays, popup) = (session_view::overlays(s, p, cx), popup::view(s, p));
+    let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
-    let covered = !overlays.is_empty() || !popup.is_empty() || ::projects::covers(s);
+    let covered = !overlays.is_empty() || !popup.is_empty() || closing.is_some() || ::projects::covers(s);
     s.display.drawn.set((Some([width, height]), covered));
     row()
         .key("window")
@@ -42,6 +43,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(overlays)
         .children(display::layer(s))
         .children(popup)
+        .children(closing)
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is

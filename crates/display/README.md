@@ -36,6 +36,22 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
+An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
+
+- `own_pages()` lists every address that lives, with the file it belongs to. A page opens when its file is first on screen.
+  When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
+  up to the part that serves it.
+- Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
+- **It can't be left.** A plain link, a form or `location` that leads to another server is stopped, and its address goes
+  where the user's links go, like that of `window.open`. Only the web and mail are followed. Its own server's pages may
+  replace each other. If a page of another server gets there all the same, such as from a frame, the user sees a note with
+  "Back to the editor" in its place, which loads the page's first address again.
+- A file that it saves (`<a download>`) asks the user where to.
+- Its server must refuse every call without the secret, from whomever it comes, and can still be called for up to 15 seconds
+  after the window is gone.
+- `display::shown(s)` says which files are on which display, and `None` for a display that isn't loaded. So a lost
+  connection isn't taken for a closed tab.
+
 ## The user and an agent in one file
 
 This is for the text and code that the display edits itself. All of it is in `Shared`, which knows neither window nor
@@ -51,7 +67,8 @@ server:
 
 What the user typed is never dropped. When it can't be saved (the answer is missing, the file can't be read or isn't text any
 more), closing the tab says so, the text stays for when the file is opened again, and agents stop waiting. The window writes
-what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks.
+what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
+several windows left of one file comes in one after the other, each against the version it was made from.
 
 ## The browser
 
@@ -121,7 +138,8 @@ cargo run -p gallery -- display/moves --script crates/display/scripts/moves.json
 
 These need a screen, a keyboard and the clipboard, which the tests don't have. They take about ten minutes after the build.
 
-**Before.** On `main`, with [the team](../../team/README.md) set up:
+**Before.** You need [the team](../../team/README.md), "Set it up". If it isn't there yet, that is a longer job of its own, with a token
+for GitHub and a sign-in for a model. When it is, on `main`:
 
 ```sh
 cd team && bun install && bun run install-app
@@ -144,8 +162,10 @@ the large area on the left. If it says "This server has no display", the server 
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.
-5. **The server goes away.** With the terminal open, stop the team (right-click the icon, **Stop the team**) and open the
-   app again. The conversation and its tabs are back. The terminal says that nothing runs, and "Start it" gives a new one.
+5. **The server goes away.** Leave this window open with the terminal in front. Right-click the icon in the app menu, choose
+   **Stop the team**, and open the app again, which starts the team anew. Look at the window that stayed open: it connects by
+   itself, the conversation and its tabs are still there, and the terminal says that nothing runs. "Start it" gives a new
+   one that takes what you type.
 
 **When something is different,** write down the number of the step, what you saw instead (a picture helps), and any words in
 red or above the text box. For the browser also the output of `ls ~/.local/state/projectile-committing/browser-engine`, and

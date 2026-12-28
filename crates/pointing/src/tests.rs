@@ -595,7 +595,7 @@ fn in_a_low_window_the_buttons_and_the_text_box_stay_on_screen() {
     take_in(&mut stage, crate::scenes::here::captured(crate::scenes::here::WINDOW));
     settle(&mut stage, &mut Tx::default());
     stage.part.state.large = Some(0);
-    let mut drawn = host::draw(stage, (700.0, 360.0), low);
+    let drawn = host::draw(stage, (700.0, 360.0), low);
     let (_, add) = drawn.find("capture-add").unwrap();
     let (_, text_box) = drawn.find("text-box").unwrap();
     assert!(add < 300.0, "{add}");

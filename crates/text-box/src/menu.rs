@@ -10,8 +10,10 @@ use types::agents::PermissionMode;
 use types::{Command as Ask, Item, ModelChoice, Time};
 
 use crate::commands::{self, Own, What};
+use crate::draft::Rows;
+use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{TextBoxHost, aside, choice, focus, least, ready, submit};
+use crate::{Asked, TextBoxHost, aside, choice, focus, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +34,14 @@ pub enum Kind {
     Rewind,
     /// Whether the files go back too, for this message.
     RewindFiles(String),
+    /// Whether going back to before `to` may overwrite these files.
+    Overwrites {
+        to: String,
+        files: Vec<String>,
+        unclear: Vec<String>,
+    },
+    /// What to do with a draft that can't be read.
+    Broken(Broken),
     /// Commands with this name, when what was typed fits several of them.
     Which(String),
 }
@@ -50,6 +60,10 @@ pub(crate) struct Row {
     pub says: String,
     /// `says` is a warning.
     pub warns: bool,
+    /// The title is shown whole, on several lines if need be.
+    pub whole: bool,
+    /// And its line breaks are meant.
+    pub lines: bool,
     /// At the end, such as where it comes from.
     pub tag: String,
     pub checked: bool,
@@ -72,6 +86,8 @@ impl Row {
             title: title.into(),
             says: says.into(),
             warns: false,
+            whole: false,
+            lines: false,
             tag: String::new(),
             checked: false,
             star: None,
@@ -101,7 +117,11 @@ pub(crate) enum Does {
     BringBack(String),
     /// Writes this into the text box, behind what is there.
     Write(String),
-    Rewind(String, bool),
+    /// To before this message, whether the files go back too, and whether those of the person may be overwritten.
+    Rewind(String, bool, bool),
+    ThrowAway(Broken),
+    /// Leaves everything as it is.
+    Nothing,
 }
 
 /// What is being typed.
@@ -269,13 +289,37 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             [Row::note("used", used, "")].into_iter().chain(compact).collect()
         }
         Kind::RewindFiles(to) => {
-            let row =
-                |key: &str, title: &str, says: &str, files| Row::new(key, title, says, Does::Rewind(to.clone(), files));
+            let row = |key: &str, title: &str, says: &str, files| {
+                Row::new(key, title, says, Does::Rewind(to.clone(), files, false))
+            };
             vec![
                 row("messages", "Only the messages", "The files stay as they are now", false),
                 row("files", "The messages and the files", "The files go back to what they were then", true),
             ]
         }
+        Kind::Overwrites { to, files, unclear } => {
+            let does = |files, overwrite| Does::Rewind(to.clone(), files, overwrite);
+            let list = |key: &str, head: &str, files: &[String]| -> Vec<Row> {
+                let row = |(nth, file): (usize, &String)| Row {
+                    head: (nth == 0).then(|| head.to_owned()),
+                    whole: true,
+                    ..Row::note(format!("{key}-{nth}"), file.clone(), "")
+                };
+                files.iter().enumerate().map(row).collect()
+            };
+            let mut rows = vec![
+                Row::new("leave", "Leave everything as it is", "", Does::Nothing),
+                Row::new("messages", "Only the messages", "The files stay as they are now", does(false, false)),
+                Row {
+                    warns: true,
+                    ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))
+                },
+            ];
+            rows.extend(list("yours", "You changed these since", files));
+            rows.extend(list("unclear", "You or the agent changed these since", unclear));
+            rows
+        }
+        Kind::Broken(broken) => aside::broken_rows(s, broken),
         Kind::Which(name) => {
             let same = commands::every(s, session).into_iter().filter(|command| command.name == *name);
             same.map(command_row).collect()
@@ -346,6 +390,57 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
     } else {
         tx.focus_when_shown(format!("menu-{session}"), false);
     }
+}
+
+/// A question that came up by itself. It stands above the text box and takes no key from it: whoever writes goes on
+/// writing. It is answered with a click or, with Tab, on one of its rows.
+pub(crate) struct Question {
+    pub session: String,
+    kind: Kind,
+    /// It came up under the pointer.
+    pub rows: Rows,
+}
+
+pub(crate) fn ask<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind) {
+    s.text_box_mut().question = Some(Question { session: session.to_owned(), kind, rows: Rows::Moved });
+}
+
+fn answer<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
+    let question = &mut s.text_box_mut().question;
+    if question.take_if(|question| question.session == session && question.rows == Rows::Still).is_some() {
+        focus(session, tx);
+        act(s, session, does, tx);
+    }
+}
+
+/// The question for `session`, unless a list stands there.
+fn question<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let look = s.look();
+    let question = s.text_box().question.as_ref().filter(|question| question.session == session)?;
+    let search = TextEdit::new("");
+    let open = Open { session: session.to_owned(), kind: question.kind.clone(), search, at: 0 };
+    let rows = opened_rows(s, &open);
+    let drawn = rows.iter().flat_map(|row| {
+        let mut drawn = draw_row::<H>(look, session, row, false, answer);
+        // Nothing in the list has the keyboard, so Tab goes to each of its answers.
+        let line = drawn.pop().map(|line| match row.does {
+            Some(_) => line.role("button").focusable(true).press_on_return().focus_ring(2.0, 0.0, look.accent),
+            None => line,
+        });
+        drawn.into_iter().chain(line).collect::<Vec<_>>()
+    });
+    let list = list(session, title(&open.kind)).role("group").children(drawn);
+    let leaves = session.to_owned();
+    let panel = panel(look, session).role("group").label(title(&open.kind)).on_key(
+        move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            let leave = ev.key == Key::Escape;
+            if leave {
+                answer(s, &leaves, Does::Nothing, tx);
+            }
+            leave
+        },
+    );
+    Some(panel.child(head(look, title(&open.kind))).child(list))
 }
 
 fn searches(kind: &Kind) -> bool {
@@ -446,7 +541,13 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::PutAside => aside::put(s, session),
         Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
-        Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files, overwrite: false }),
+        Does::Rewind(to, files, overwrite) => {
+            let session = session.to_owned();
+            let ticket = s.send(Ask::Rewind { session: session.clone(), to: to.clone(), files, overwrite });
+            s.text_box_mut().asked.insert(ticket, Asked::Rewind { session, to });
+        }
+        Does::ThrowAway(broken) => aside::throw_away(s, &broken),
+        Does::Nothing => {}
     }
 }
 
@@ -454,12 +555,8 @@ fn row_key(session: &str, row: &str) -> String {
     format!("pick-{session}-{row}")
 }
 
-/// The list over the messages, right above the text box.
-pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
-    let (rows, at) = shown(s, session)?;
-    let look = s.look();
-    let open = s.text_box().menu.as_ref().filter(|open| open.session == session);
-    let title = open.map(|open| match &open.kind {
+fn title(kind: &Kind) -> &'static str {
+    match kind {
         Kind::Add => "Add",
         Kind::Model => "Model",
         Kind::Effort => "Effort",
@@ -470,36 +567,53 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         Kind::Full => "How full this thread is",
         Kind::Rewind => "Go back to before",
         Kind::RewindFiles(_) => "What goes back",
+        Kind::Overwrites { .. } => "Files would be overwritten",
+        Kind::Broken(_) => "A draft that can't be read",
         Kind::Which(_) => "Several have this name",
-    });
-    let nothing = rows.is_empty().then(|| {
-        let words = open.map_or("", |open| choice::nothing(s, session, &open.kind));
-        rune::text(words.to_owned()).font(text::SMALL).color(look.muted).padding(space::S).wrap()
-    });
-    let list = col()
+    }
+}
+
+fn list(session: &str, label: &str) -> El {
+    col()
         .key(format!("menu-rows-{session}"))
         .role("listbox")
-        .label(title.unwrap_or("Suggestions"))
+        .label(label.to_owned())
         .w_full()
         .shrink()
         .max_h(300.0)
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS)
-        .children(rows.iter().enumerate().flat_map(|(nth, row)| draw_row::<H>(look, session, row, nth == at)))
-        .children(nothing);
-    let panel = col()
+}
+
+fn panel(look: &Look, session: &str) -> El {
+    col()
         .key(format!("menu-{session}"))
-        .focusable(true)
         .w_full()
         .fill(look.raised)
         .radius(corner::MENU)
         .border(size::LINE, look.selected)
-        .transition(look::motion::arrive());
-    let Some(open) = open else { return Some(panel.child(list)) };
-    let head = title.map(|title| {
-        let title = rune::text(title).font(text::SMALL).color(look.muted);
-        row().w_full().px(space::M).pt(space::S).child(title)
+        .transition(look::motion::arrive())
+}
+
+fn head(look: &Look, title: &str) -> El {
+    let title = rune::text(title.to_owned()).font(text::SMALL).color(look.muted);
+    row().w_full().px(space::M).pt(space::S).child(title)
+}
+
+/// The list over the messages, right above the text box.
+pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let Some((rows, at)) = shown(s, session) else { return question(s, session) };
+    let look = s.look();
+    let open = s.text_box().menu.as_ref().filter(|open| open.session == session);
+    let nothing = rows.is_empty().then(|| {
+        let words = open.map_or("", |open| choice::nothing(s, session, &open.kind));
+        rune::text(words.to_owned()).font(text::SMALL).color(look.muted).padding(space::S).wrap()
     });
+    let list = list(session, open.map_or("Suggestions", |open| title(&open.kind)))
+        .children(rows.iter().enumerate().flat_map(|(nth, row)| draw_row::<H>(look, session, row, nth == at, pick)))
+        .children(nothing);
+    let panel = panel(look, session).focusable(true);
+    let Some(open) = open else { return Some(panel.child(list)) };
     let search = searches(&open.kind).then(|| {
         let input = TextInput::new(&open.search)
             .placeholder("Search")
@@ -516,13 +630,20 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let panel = panel
         .on_key_preview(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| key(s, &keys, ev, tx))
         .modal_tx(true, move |s: &mut H, tx: &mut Tx| close(s, &dismissed, tx))
-        .children(head)
+        .child(head(look, title(&open.kind)))
         .children(search)
         .child(list);
     Some(panel)
 }
 
-fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool) -> Vec<El> {
+/// `picks`: what a click on it does with what it is for.
+fn draw_row<H: TextBoxHost>(
+    look: &Look,
+    session: &str,
+    row: &Row,
+    chosen: bool,
+    picks: fn(&mut H, &str, Does, &mut Tx),
+) -> Vec<El> {
     let head = row.head.as_ref().map(|head| {
         let words = rune::text(head.clone()).font(text::SMALL).color(look.muted).truncate();
         rune::row().w_full().px(space::S).pt(space::S).pb(space::XS).child(words)
@@ -530,7 +651,15 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
     if row.title.is_empty() {
         return head.into_iter().collect();
     }
-    let title = rune::text(row.title.clone()).font(text::BODY).color(look.text).truncate();
+    let title = if row.whole {
+        // A file can have a line break in its name, which must not look like another file.
+        let words = row.title.split('\n').map(|line| line.replace(char::is_control, " "));
+        let words = if row.lines { words.collect::<Vec<_>>().join("\n") } else { words.collect::<Vec<_>>().join(" ") };
+        rune::text(words).wrap().wrap_anywhere()
+    } else {
+        rune::text(row.title.clone()).truncate()
+    };
+    let title = title.font(text::BODY).color(look.text);
     // The name matters more than what it says.
     let title = if row.says.is_empty() { title.shrink().min_w(0.0) } else { title.shrink_by(0.0).max_w_frac(0.6) };
     let color = if row.warns { look.waits } else { look.muted };
@@ -559,7 +688,7 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
     }
     if let Some(does) = &row.does {
         let (does, session) = (does.clone(), session.to_owned());
-        line = line.hover(look.hover).on_press(move |s: &mut H, tx: &mut Tx| pick(s, &session, does.clone(), tx));
+        line = line.hover(look.hover).on_press(move |s: &mut H, tx: &mut Tx| picks(s, &session, does.clone(), tx));
     }
     if let (Some(favorite), Some(Does::Model(model))) = (row.star, &row.does) {
         let says = if favorite { "Take off the favorites" } else { "Add to the favorites" };

@@ -14,6 +14,7 @@ use text_box::Draft;
 use types::tracker::Tracker;
 use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
+use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part};
@@ -73,6 +74,8 @@ pub struct App {
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
     waker: Option<Waker>,
+    /// Since when the window waits to close: `closing.rs`.
+    pub closing: Option<Instant>,
 }
 
 pub fn now_ms() -> Time {
@@ -92,9 +95,9 @@ impl App {
         let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
-        let id = match launch.conversation {
-            Conversation::Open(id) => id,
-            Conversation::New => agents.session_id(),
+        let (id, begun) = match launch.conversation {
+            Conversation::Open(id) => (id, true),
+            Conversation::New(id) => (id, false),
         };
         agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
         let mut app = App {
@@ -123,11 +126,18 @@ impl App {
             news: Vec::new(),
             instead: None,
             waker: None,
+            closing: None,
         };
-        let mut draft = Draft::new(id, launch.directory);
-        draft.edit.focused = page == Page::Talk;
-        app.text_box.state.insert(draft);
+        // First, because in a conversation that is open already a draft brings no picks along.
         text_box::restore(&mut app);
+        if app.text_box.state.draft(&id).is_none() {
+            app.text_box.state.insert(Draft::new(id, launch.directory));
+        }
+        let draft = app.writing_mut();
+        draft.edit.focused = page == Page::Talk;
+        if begun {
+            draft.begin();
+        }
         app.take_in();
         app
     }
@@ -168,6 +178,15 @@ impl App {
         }
     }
 
+    /// The person comes to the window, or leaves it.
+    pub fn looks(&mut self, focused: bool) {
+        self.focused = focused;
+        if focused {
+            // They may come from another one that they closed.
+            text_box::restore(self);
+        }
+    }
+
     /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
     /// saved then for the next window.
     pub fn quit(&mut self) {
@@ -180,8 +199,10 @@ impl App {
         }
         let (start, tx) = (Instant::now(), &mut Tx::default());
         display::quit(self, tx);
-        while (self.unsaved.waits() || display::saving(self)) && start.elapsed() < LAST_WAIT {
-            if display::saving(self) {
+        // The person waited already, or didn't want to.
+        let longest = if self.closing.is_some() { Duration::ZERO } else { LAST_WAIT };
+        while (self.unsaved.waits() || !display::saving(self).is_empty()) && start.elapsed() < longest {
+            if !display::saving(self).is_empty() {
                 self.take_in();
                 std::mem::take(&mut self.news).iter().for_each(|update| display::hear(self, update, tx));
                 display::quit(self, tx);
@@ -202,11 +223,16 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
         }
-        if let Some(left) = display::to_keep(self)
-            && let Err(problem) = self.kept.keep(display::PART, left)
-        {
-            eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+        for (part, left) in display::to_keep(self) {
+            if let Err(problem) = self.kept.keep(part, left) {
+                eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+            }
         }
+    }
+
+    /// Whether the tracker still has to answer something.
+    pub fn tracker_waits(&self) -> bool {
+        self.unsaved.waits()
     }
 
     fn attach(&mut self, waker: Waker) {
@@ -227,6 +253,7 @@ impl App {
         changed |= display::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
+        changed |= closing::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
     }
 
@@ -353,7 +380,8 @@ impl App {
                 });
                 return;
             };
-            let draft = Draft::new(session.to_owned(), info.directory.clone());
+            let mut draft = Draft::new(session.to_owned(), info.directory.clone());
+            draft.begin();
             self.text_box.state.insert(draft);
         }
         self.bring(session.to_owned(), tx);

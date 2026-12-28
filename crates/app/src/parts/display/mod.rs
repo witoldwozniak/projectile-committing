@@ -10,7 +10,7 @@ use types::Item;
 use crate::app::{App, Page};
 
 pub use display::{
-    PART, follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, record, saving, to_keep, trouble,
+    follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, record, saving, to_keep, trouble,
 };
 
 #[derive(Default)]

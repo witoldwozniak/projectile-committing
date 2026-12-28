@@ -128,10 +128,11 @@ fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
     poll(&mut stage, &mut Tx::default());
     let mut drawn = drawn(stage, LONE);
     // The stand-in's program can't tell a paste from keys.
-    for (words, asks) in [("ls -l", false), ("ls\nrm door", true)] {
+    let mods = |ctrl| rune::Mods { ctrl, shift: true, ..rune::Mods::NONE };
+    let (v, insert) = ((rune::Key::Command('v'), mods(true)), (rune::Key::Insert, mods(false)));
+    for (words, asks, (key, mods)) in [("ls -l", false, v.clone()), ("ls", false, insert), ("ls\nrm door", true, v)] {
         click(&mut drawn, "terminal-pty_1");
-        let mods = rune::Mods { ctrl: true, shift: true, ..rune::Mods::NONE };
-        drawn.key(KeyEvent { key: rune::Key::Command('v'), mods });
+        drawn.key(KeyEvent { key, mods });
         drawn.frame(1.0 / 60.0);
         let asked = drawn.take_clipboard_read_requests();
         assert_eq!(asked.len(), 1, "it asks for what was copied");
@@ -210,7 +211,7 @@ fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
 fn the_address_of_a_pop_up_is_not_kept() {
     let mut stage = shows(Look::dark(), &[]);
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    let kept = |stage: &Window| to_keep(stage).unwrap().to_string();
+    let kept = |stage: &Window| kept_as(stage, PART).to_string();
     let mine = Item::Web { address: "https://example.org/mine".into(), profile: Profile::User };
     show(&mut stage, ROOT, mine, Beside::Tab, &mut Tx::default());
     web::opened(&mut stage, ROOT, "https://example.org/back?code=4711".into(), Profile::User);
@@ -220,15 +221,50 @@ fn the_address_of_a_pop_up_is_not_kept() {
     assert!(!kept(&stage).contains("4711"), "{}", kept(&stage));
 }
 
+/// What `stage` keeps for the next window under this name.
+fn kept_as(stage: &Window, part: &str) -> serde_json::Value {
+    let mut kept = to_keep(stage).into_iter().filter(|(name, _)| *name == part);
+    kept.next().unwrap_or_else(|| panic!("nothing is kept as {part}")).1
+}
+
 #[test]
 fn a_window_that_never_had_a_connection_leaves_what_was_kept() {
-    let mut stage = shows(Look::dark(), &[]);
-    assert_eq!(to_keep(&stage), None);
-    // Neither does one that can't read it.
-    stage.keep(PART, json!({"unsaved": "odd"}));
-    hear(&mut stage, &Update::Connected, &mut Tx::default());
-    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("can't be read"))));
-    assert_eq!(to_keep(&stage), None);
+    assert_eq!(to_keep(&shows(Look::dark(), &[])), []);
+}
+
+#[test]
+fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
+    let next = |before: &[(&str, serde_json::Value)]| {
+        let mut stage = one(Look::dark(), a("src/lamp.rs"));
+        before.iter().for_each(|(part, kept)| stage.keep(part, kept.clone()));
+        hear(&mut stage, &Update::Connected, &mut Tx::default());
+        stage
+    };
+    let odd = json!({"unsaved": "odd"});
+    let mut stage = next(&[(PART, odd.clone())]);
+    let says = |stage: &Window, words: &str| {
+        stage.done.iter().any(|done| matches!(done, Done::Said(said) if said.contains(words)))
+    };
+    assert!(says(&stage, "can't be read, so it stays"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    let names = |stage: &Window| to_keep(stage).into_iter().map(|(part, _)| part).collect::<Vec<_>>();
+    assert_eq!(names(&stage), [BESIDE], "the odd one isn't touched");
+    let beside = kept_as(&stage, BESIDE);
+    assert_eq!(beside["unsaved"][0]["text"], "my words");
+    // The next window takes it in, whether the first place can be read by then or not.
+    for (first, places) in [(odd.clone(), vec![BESIDE]), (json!(null), vec![PART, BESIDE])] {
+        let next = next(&[(PART, first), (BESIDE, beside.clone())]);
+        assert_eq!(names(&next), places);
+        assert_eq!(kept_as(&next, places[0])["unsaved"].as_array().unwrap().len(), 1);
+    }
+    // Both places have something of the same file.
+    let left = |text: &str| json!([{"directory": "/work/lighthouse", "path": "src/lamp.rs", "text": text, "base": "a\n", "version": "1"}]);
+    let first = json!({"unsaved": left("a\nof the first\n"), "pages": {}});
+    let both = next(&[(PART, first), (BESIDE, json!({"unsaved": left("a\nof the second\n"), "pages": {}}))]);
+    let kept = kept_as(&both, PART)["unsaved"].to_string();
+    assert!(kept.contains("of the first") && kept.contains("of the second"), "{kept}");
+    let stage = next(&[(PART, odd.clone()), (BESIDE, odd)]);
+    assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
 }
 
 /// OpenCode's terminals hold back all input until they were told a size.
@@ -409,6 +445,99 @@ fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
 }
 
 #[test]
+fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
+    let mut stage = split(Look::dark());
+    let files = |paths: &[&str]| vec![(ROOT.to_owned(), Some(paths.iter().map(|path| id(path)).collect::<Vec<_>>()))];
+    assert_eq!(shown(&stage), files(&["docs/guide.md", "docs/rooms.csv", "src/lamp.rs"]));
+    show(&mut stage, ROOT, a("docs/map.svg"), Beside::Over, &mut Tx::default());
+    assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
+    forget(&mut stage, ROOT);
+    assert_eq!(shown(&stage), []);
+}
+
+#[test]
+fn a_link_in_a_page_of_this_app_goes_where_the_users_links_go() {
+    let own = "http://127.0.0.1:4000/secret/board";
+    let follows = |link: &str| {
+        let mut stage = guide(Look::dark());
+        stage.done.clear();
+        web::own_link(&mut stage, own, link, &mut Tx::default());
+        stage.done
+    };
+    for link in ["https://example.org/a", "mailto:keeper@example.org"] {
+        assert_eq!(follows(link), [Done::Followed(link.to_owned(), false)]);
+    }
+    for link in ["file:///etc/passwd", "vscode://file/x", "docs/a.md", own, "HTTP://localhost:4000/secret/other"] {
+        assert!(matches!(&follows(link)[..], [Done::Said(words)] if !words.contains("secret")), "{link}");
+    }
+}
+
+#[test]
+fn agents_stop_waiting_when_nobody_sees_the_question_any_more() {
+    let mut stage = clash(Look::dark());
+    poll(&mut stage, &mut Tx::default());
+    let until = |stage: &Window| {
+        let calls = asked(stage).into_iter().rev();
+        calls.filter(|(method, _)| method == "typing").find_map(|(_, input)| input["until"].as_i64()).unwrap()
+    };
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(until(&stage), stage.now + QUIET, "somebody sees it");
+    let sides = json!([{"open": "9", "tabs": [{"id": "9", "item": changes(), "by": "user", "shown": 2}]}]);
+    let canvas = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    stage.part.canvases.changed(ROOT, &canvas).unwrap();
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(until(&stage), 0, "the file is free");
+}
+
+#[test]
+fn a_window_that_closes_does_not_wait_for_the_text_to_rest() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    poll(&mut stage, &mut Tx::default());
+    let writes = |stage: &Window| stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. })));
+    assert!(!writes(&stage), "it rests first");
+    quit(&mut stage, &mut Tx::default());
+    assert!(writes(&stage));
+    assert_eq!(saving(&stage), ["src/lamp.rs"]);
+}
+
+#[test]
+fn a_dialog_that_closes_over_unsaved_text_says_so() {
+    let mut stage = clash(Look::dark());
+    let file = a("src/lamp.rs");
+    show(&mut stage, ROOT, file.clone(), Beside::Over, &mut Tx::default());
+    let says = |stage: &Window| {
+        stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("isn't saved")))
+    };
+    // Going on in a tab doesn't close it.
+    show(&mut stage, ROOT, file.clone(), Beside::Tab, &mut Tx::default());
+    assert!(!says(&stage));
+    show(&mut stage, ROOT, file, Beside::Over, &mut Tx::default());
+    let escape = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE };
+    assert!(key(&mut stage, &escape, &mut Tx::default()));
+    assert!(says(&stage));
+}
+
+#[test]
+fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
+    let mut stage = one(Look::dark(), changes());
+    let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
+    let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
+    stage.part.changes.arrived(&("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    let mut drawn = drawn(stage, (480.0, 700.0));
+    let says = words(&mut drawn);
+    assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
+    let (x, y) = drawn.find("warning").unwrap();
+    // Its middle is lower than that of a single line would be.
+    let top = look::size::HEADING * 2.0;
+    assert!(x < 480.0 && y > top + 14.0, "{y}");
+}
+
+#[test]
 fn a_file_with_hidden_characters_says_so() {
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     arrives(&mut stage, "src/lamp.rs", "let a = 1;\nlet b = \"\u{202e}\";\n".as_bytes(), "2");
@@ -444,7 +573,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
 
     // The next window reads the file. An agent's line is still another one, so the user has to decide.
-    let kept = to_keep(&drawn.state).expect("everything was taken in");
+    let kept = kept_as(&drawn.state, PART);
     let offers = |theirs: String| {
         let mut next = shows(Look::dark(), &[]);
         next.keep(PART, kept.clone());
@@ -463,7 +592,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     let says =
         |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
     assert!(next.done.iter().any(says), "{:?}", next.done);
-    assert_eq!(to_keep(&next).unwrap()["unsaved"][0]["path"], "src/lamp.rs");
+    assert_eq!(kept_as(&next, PART)["unsaved"][0]["path"], "src/lamp.rs");
     // Without a change in the same line, it is saved by itself.
     let next = offers(LAMP.replace("lit: bool", "on: bool"));
     let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
@@ -491,7 +620,7 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
     let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
     hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    let kept = to_keep(&stage).unwrap();
+    let kept = kept_as(&stage, PART);
     let mut drawn = self::drawn(stage, LONE);
     assert!(drawn.find("web-allow").is_none());
     assert!(words(&mut drawn).contains("example.org"), "the user sees it");
@@ -555,6 +684,26 @@ mod browser {
         const t = document.getElementById('t');\
         const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
         t.oninput = t.onfocus = say; onresize = say; say()</script>";
+
+    const SLOW: u64 = 2;
+
+    /// Sends its last words when its tab closes, and goes on working for a while.
+    const OWN: &str = "<!doctype html><title>new</title><p>Board<script>\
+        const had = document.cookie.includes('board') ? 'had' : 'fresh'; document.cookie = 'board=1; max-age=60';\
+        const say = (words) => { document.title = had + '|' + words }; say(document.visibilityState);\
+        document.onvisibilitychange = async () => { say(document.visibilityState);\
+        if (document.visibilityState === 'hidden') { await fetch('/last-words'); \
+        setTimeout(async () => { await fetch('/slow'); fetch('/still-there') }, 500) } }</script>";
+
+    /// Wants to go to another server, by itself and then with the first click, and saves a file with the second.
+    const MOVES: &str = "<!doctype html><title>new</title><body style='height:100vh'><script>let clicks = 0;\
+        const other = 'http://127.0.0.2:' + location.port + '/other';\
+        const save = Object.assign(document.createElement('a'), { download: 'board.txt', \
+        href: URL.createObjectURL(new Blob(['the board'])) });\
+        onclick = (event) => { if (!event.isTrusted) return; clicks += 1; document.title = 'clicked ' + clicks; \
+        if (clicks == 1) location.href = other; if (clicks == 2) save.click() };\
+        setTimeout(() => { location.href = other + '?alone'; setTimeout(() => { document.title = 'here' }, 500) }, 1000)\
+        </script>";
 
     /// Goes to other apps, and is still there.
     const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
@@ -630,9 +779,15 @@ mod browser {
                 }
                 // Browsers open connections ahead of time and ask for icons.
                 let path = lines[0].split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+                // An answer that takes its time comes to a page that nobody sees, too. Editors wait up to 20 seconds.
+                if path == "slow" {
+                    std::thread::sleep(Duration::from_secs(SLOW));
+                }
                 let page = match &*path {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
+                    "own/secret" => OWN,
+                    "own/moves" => MOVES,
                     _ => PAGE,
                 };
                 if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
@@ -719,6 +874,116 @@ mod browser {
         until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
         let mut agents = web(address, Profile::Agents);
         until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
+
+        // A page of another part of the app lives on when its tab closes, until that part says so.
+        for time in ["the first", "another, which gets none of the first one's cookies"] {
+            let mut stage = one(Look::dark(), a("a.tide"));
+            let file = Attachment { data: Some(kind::base64(b"low")), ..Attachment::default() };
+            stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+            stage.part.own = vec![OwnPage { address: format!("{address}own/secret"), file: id("a.tide") }];
+            let mut own = drawn(stage, LONE);
+            until(&mut own, time, |title| title == "fresh|visible", |_| ());
+            while served.got.try_recv().is_ok() {}
+            own.update(|s, _| {
+                let sides = json!([{"open": "9", "tabs": [{"id": "9", "item": changes(), "by": "user", "shown": 2}]}]);
+                let canvas = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+                s.part.canvases.changed(ROOT, &canvas).unwrap();
+            });
+            let mut heard = Vec::new();
+            until(&mut own, "it works on while hidden", |title| title == "fresh|hidden", |_| ());
+            let start = Instant::now();
+            while heard != ["last-words", "slow", "still-there"] {
+                assert!(start.elapsed() < Duration::from_secs(40), "{heard:?}");
+                own.update(|s, tx| {
+                    poll(s, tx);
+                });
+                own.frame(1.0 / 60.0);
+                heard.extend(served.got.try_iter());
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            own.update(|s, tx| {
+                s.part.own.clear();
+                poll(s, tx);
+            });
+            assert_eq!(own.state.part.web.says().0, "", "the browser has no page any more");
+        }
+
+        // It stays where it is, and what it wants to go to opens like a link of the user's.
+        let mut stage = one(Look::dark(), a("a.tide"));
+        let file = Attachment { data: Some(kind::base64(b"low")), ..Attachment::default() };
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+        stage.part.own = vec![OwnPage { address: format!("{address}own/moves"), file: id("a.tide") }];
+        let mut own = drawn(stage, LONE);
+        until(&mut own, "an editor that wants to go on by itself", |title| title == "here", |_| ());
+        let click = |own: &mut Runtime<Window>| {
+            let area = own.find("own-page").expect("the page is drawn");
+            own.pointer_down(area.0, area.1);
+            own.pointer_up(area.0, area.1);
+        };
+        let mut frames = 0;
+        until(
+            &mut own,
+            "a click arrives",
+            |title| title == "clicked 1",
+            |own| {
+                frames += 1;
+                if frames % 30 == 1 {
+                    click(own);
+                }
+            },
+        );
+        let other = address.replace("127.0.0.1", "127.0.0.2") + "other";
+        let went = |own: &Runtime<Window>| {
+            let went = own.state.done.iter().filter_map(|done| match done {
+                Done::Followed(link, _) => Some(link.clone()),
+                _ => None,
+            });
+            went.collect::<Vec<_>>()
+        };
+        let start = Instant::now();
+        while went(&own).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(20), "the link never came");
+            until(&mut own, "it stays", |title| title == "clicked 1", |_| ());
+        }
+        assert_eq!(went(&own), [&*other]);
+        // It saves files where the user says.
+        let folder = std::env::temp_dir().join(format!("projectile-committing-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        click(&mut own);
+        let start = Instant::now();
+        while own.resolve_file_dialog(Some(folder.join("mine.txt"))).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nobody asked where to save it");
+            until(&mut own, "it saves", |title| title.starts_with("clicked"), |_| ());
+        }
+        while std::fs::read_to_string(folder.join("mine.txt")).ok().as_deref() != Some("the board") {
+            assert!(start.elapsed() < Duration::from_secs(20), "it wasn't saved: {:?}", own.state.done);
+            until(&mut own, "it saves", |title| title == "clicked 2", |_| ());
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        // Should another page get there all the same, there is a way back.
+        own.state.part.web.go(&other);
+        while own.find("web-back").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(40), "the other page is shown as if it were the editor");
+            until(&mut own, "it goes", |_| true, |_| ());
+        }
+        assert!(own.find("own-page").is_none() && !words(&mut own).contains("moves"));
+        host::click(&mut own, "web-back");
+        until(&mut own, "the editor again", |title| title == "here", |_| ());
+        assert!(own.find("web-back").is_none());
+        drop(own);
+
+        // When it doesn't load, that is said without its address, which has a secret in it.
+        let mut stage = one(Look::dark(), a("a.tide"));
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+        stage.part.own = vec![OwnPage { address: "http://127.0.0.1:9/secret/board".into(), file: id("a.tide") }];
+        let mut own = drawn(stage, LONE);
+        let start = Instant::now();
+        while !words(&mut own).contains("The page didn't load") {
+            assert!(start.elapsed() < Duration::from_secs(20), "it is said: {}", words(&mut own));
+            until(&mut own, "it tries", |_| true, |_| ());
+        }
+        assert!(!words(&mut own).contains("secret") && !words(&mut own).contains("127.0.0.1"));
+        drop(own);
 
         // A page that wants to open another app stays where it is, and that is said.
         let mut leaves = web(&format!("{address}leaves"), Profile::Agents);
