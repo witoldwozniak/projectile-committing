@@ -142,8 +142,8 @@ What other parts fill or connect later:
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
   "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
   they aren't there yet.
-- `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
-  `Settings::go_on` sends it, and the window sends it once at its start.
+- `Command::GoOnAfterRestart` isn't sent by the window yet, so work that a restart cut off waits for the user. Whoever
+  changes `Settings::go_on` sends it, and the window sends it once at its start.
 
 One thing that is known and left to a part:
 

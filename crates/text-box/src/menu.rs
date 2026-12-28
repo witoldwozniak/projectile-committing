@@ -446,7 +446,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::PutAside => aside::put(s, session),
         Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
-        Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files }),
+        Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files, overwrite: false }),
     }
 }
 
