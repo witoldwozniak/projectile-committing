@@ -30,6 +30,10 @@ fn scenes() -> Vec<Scene> {
         approvals::scenes(),
         projects::scenes(),
         display::scenes(),
+        tools::scenes(),
+        duel::scenes(),
+        voice_view::scenes(),
+        phone::scenes(),
     ];
     parts.into_iter().flatten().collect()
 }

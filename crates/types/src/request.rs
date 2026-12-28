@@ -36,6 +36,10 @@ pub struct Approval {
     pub input: Vec<(String, String)>,
     /// Whether [`Answer::Always`] is on offer.
     pub can_always: bool,
+    /// What [`Answer::Always`] would allow, in the harness's patterns, such as `git push *`. Empty although
+    /// `can_always`: the harness didn't tell, and then the window doesn't offer it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

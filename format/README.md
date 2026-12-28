@@ -61,6 +61,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `edit` | What a message says now, or that it was deleted. The newest one counts |
 | `forward` | A message passed on to another session |
 | `post` | What an agent wrote to another agent, or to a project's main channel |
+| `rule` | What agents keep to from now on, for a project or for all, and the message it came from. Agents only suggest one |
 
 - Whoever makes a record chooses its `id`: the kind, `_`, and at least 16 random letters or digits. The ids in the
   examples are shorter, to be read.
@@ -82,8 +83,8 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 What narrows a list down:
 
 - `kind` gives the records of one kind.
-- `project` gives what has that id in its field `project`: issues, tasks, events, duels and reports. The project's own
-  record and a post to the project aren't among them.
+- `project` gives what has that id in its field `project`: issues, tasks, events, duels, reports and
+  rules. The project's own record, a post to the project and a rule for all projects aren't among them.
 - `session` gives what is on a message of that session, so what has it in `on`. The task that the session does, a forward
   to it and a post to it aren't among them. `message` goes with `session` and gives what is on that one message.
 - Several at once give what fits all of them.
@@ -93,7 +94,9 @@ by the time that the records were made, whatever kinds are in it. Two that are e
 
 `PUT` names the `revision` that the change was made from, or 0 for a new record. When the record has changed since, the
 answer is 409 with the record as it is, and nothing is saved. When it was removed since, the answer is 409 too, with
-`null` as the record. The tracker doesn't remember what was removed, so a `PUT` with revision 0 makes the record again. A `PUT` that repeats the last one (the same fields, by the
+`null` as the record. Of a removed record the tracker keeps the id and
+the number of the removal, for `/v1/changes` and for good. That doesn't stop a `PUT` with revision 0 from making the record
+again (`tracker/create-again.json`). A `PUT` that repeats the last one (the same fields, by the
 same author, from the same revision) answers like the first, so a caller that got no answer can send it again. An answer
 comes only after the change is safely on disk.
 
@@ -124,6 +127,9 @@ OpenCode reaches the tracker as an MCP server at `/mcp` ("streamable HTTP", prot
 | `tracker_list` | Those of `GET /v1/records` | `tracker/tool-list.json` |
 | `tracker_save` | `kind`, `fields`, and `id` with `revision` to change one | `tracker/tool-save.json` |
 | `tracker_remove` | `id` | `tracker/tool-remove.json` |
+
+An agent can suggest a rule, and change or remove one that is still suggested. The tracker refuses it a rule in any other
+state (`tracker/tool-rule.json`), so nothing becomes a rule without the user.
 
 They answer with the same JSON as the HTTP calls, as text. A refusal comes as a text with `isError`.
 
@@ -162,4 +168,8 @@ that delivers to agents reads it at its start and when it changes, and never wri
 value it starts with, and those are in `crates/types/src/settings.rs`. A file with a mistake in it is an error that the
 user is told of, because the next change would overwrite it.
 
-Beside it, `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
+Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
+differ, and they win over the general ones. A secret is always a reference and never a value, and a reader refuses
+anything else. `crates/types/src/setup.rs` explains the fields.
+
+`window.json` holds what the parts of the window keep for themselves. Nothing else reads it.

@@ -57,12 +57,13 @@ pub enum Content {
     Edit(Edit),
     Forward(Forward),
     Post(Post),
+    Rule(Rule),
 }
 
 /// The names of the kinds, as they stand in `kind`.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 14] = [
     "project", "issue", "task", "event", "duel", "report", "reaction", "reply", "bookmark", "reminder", "edit",
-    "forward", "post",
+    "forward", "post", "rule",
 ];
 
 /// A message of a conversation or a thread.
@@ -325,6 +326,29 @@ pub struct Post {
     pub text: String,
 }
 
+/// What agents keep to from now on, out of a correction by the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    /// The id of the project's record that it is for. `None`: for all projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub text: String,
+    pub state: RuleState,
+    /// The message with the correction.
+    pub from: MessageRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleState {
+    /// By an agent. It is a note below the message, and no agent is told of it. One that the user waves away is removed.
+    Suggested,
+    /// The user accepted it, and the agents it is for are told.
+    On,
+    /// The user switched it off for now.
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Address {
@@ -349,6 +373,7 @@ impl Content {
             Content::Edit(_) => "edit",
             Content::Forward(_) => "forward",
             Content::Post(_) => "post",
+            Content::Rule(_) => "rule",
         }
     }
 
@@ -367,7 +392,8 @@ impl Content {
             | Content::Event(_)
             | Content::Duel(_)
             | Content::Report(_)
-            | Content::Post(_) => None,
+            | Content::Post(_)
+            | Content::Rule(_) => None,
         }
     }
 
@@ -379,6 +405,7 @@ impl Content {
             Content::Event(event) => Some(&event.project),
             Content::Duel(duel) => Some(&duel.project),
             Content::Report(report) => Some(&report.project),
+            Content::Rule(rule) => rule.project.as_deref(),
             _ => None,
         }
     }
