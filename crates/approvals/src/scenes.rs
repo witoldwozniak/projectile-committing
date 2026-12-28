@@ -28,7 +28,7 @@ impl ApprovalsHost for Window {
 pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
     vec![
-        scene("approvals/approval", "A tool that asks before it runs", (760.0, 320.0), approval),
+        scene("approvals/approval", "A tool that asks before it runs", (760.0, 360.0), approval),
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),

@@ -257,9 +257,11 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
         .children(what)
 }
 
-/// Whether an answer to `request` is on its way.
+/// Whether an answer to `request` is on its way, also before the harness has said so.
 fn on_its_way<H: ApprovalsHost>(s: &H, request: &str) -> bool {
-    s.store().answering(request) && !s.approvals().refused.contains(request)
+    let state = s.approvals();
+    let sent = state.sent.values().any(|sent| sent.request == request);
+    sent || (s.store().answering(request) && !state.refused.contains(request))
 }
 
 /// Whether a click in what waits in `session` was meant for it.

@@ -219,4 +219,26 @@ mod tests {
         press(&mut drawn, Key::Text("lo".into()));
         assert_eq!(drawn.state.writing().edit.text, "Hello");
     }
+
+    #[test]
+    fn a_click_counts_in_a_window_that_has_been_in_front_for_a_while() {
+        let mut drawn = window();
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        let click = |drawn: &mut Runtime<App>| {
+            let (x, y) = drawn.find("once-per_ses_root").unwrap();
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            frame(drawn);
+            drawn.state.store.answering("per_ses_root")
+        };
+        // The person comes back to the window, which the system tells the app.
+        drawn.window_focus(false);
+        drawn.state.focused = false;
+        frame(&mut drawn);
+        drawn.window_focus(true);
+        drawn.state.focused = true;
+        frame(&mut drawn);
+        drawn.state.approvals.state.grow_old();
+        assert!(click(&mut drawn), "it is the first click since then, but the card could be read before");
+    }
 }

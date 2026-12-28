@@ -385,10 +385,12 @@ fn a_request_is_answered_once_until_the_answer_fails() {
     let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once, &Tx::default());
     let on_its_way = |sent| Update::Answering { request: request.clone(), sent };
     answer(&mut stage);
-    stage.hear(on_its_way(true));
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 1, "the harness hasn't spoken yet");
+    told(&mut stage, on_its_way(true));
     answer(&mut stage);
     assert_eq!(stage.done.len(), 1);
-    stage.hear(on_its_way(false));
+    told(&mut stage, on_its_way(false));
     answer(&mut stage);
     assert_eq!(stage.done.len(), 2);
 }
