@@ -20,7 +20,7 @@ use app::App;
 const APP_ID: &str = "dev.witoldwozniak.projectile-committing";
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    s.poll(now, tx) | popup::poll(s, tx) | opencode_pickers::hover::poll(s, now, tx) | session_view::poll(s, now, tx)
+    s.poll(now, tx) | popup::poll(s, tx) | session_view::poll(s, now, tx)
 }
 
 /// Keys the focused control left alone: the topmost thing that's open gets them first.

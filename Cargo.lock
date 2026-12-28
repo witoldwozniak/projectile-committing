@@ -426,6 +426,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hex-client"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+dependencies = [
+ "harness-log",
+ "net-trust",
+ "serde_json",
+ "ureq",
+ "ureq-web",
+ "web-time",
+ "windows",
+]
+
+[[package]]
 name = "host"
 version = "0.1.0"
 dependencies = [
@@ -726,24 +740,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-pickers"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-i18n",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-knobs",
- "rune-theme-opencode",
- "rustc-hash",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "opencode-runtime"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
@@ -755,17 +751,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "opencode-search"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "icu_normalizer",
- "icu_properties",
- "memchr",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -890,7 +875,6 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
- "opencode-pickers",
  "opencode-ui",
  "project-icon",
  "projects",
@@ -2162,9 +2146,15 @@ dependencies = [
 name = "text-box"
 version = "0.1.0"
 dependencies = [
+ "hex-client",
  "host",
  "look",
  "rune",
+ "rune-core",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "serde",
+ "serde_json",
  "types",
 ]
 
@@ -2507,6 +2497,16 @@ name = "web-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

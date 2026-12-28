@@ -8,6 +8,7 @@ import { join, relative } from "node:path"
 import { standIn, type StandIn } from "../dev/model.ts"
 import { hold } from "./control.ts"
 import { moveOldHome } from "./home.ts"
+import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(60_000)
 
@@ -37,7 +38,7 @@ function git(cwd: string, ...args: string[]) {
 
 /** OpenCode as the team runs it, on the data in `folder`. */
 async function serve(folder: string) {
-	const port = 20_000 + Math.floor(Math.random() * 20_000)
+	const port = await testPort()
 	const settings = { baseURL: model.url, apiKey: "none" }
 	const config = {
 		model: "test/test",

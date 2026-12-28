@@ -37,13 +37,23 @@ impl Shared {
     }
 }
 
-/// The server's four lists.
+/// The server's lists.
 pub struct Answers {
     pub providers: Value,
     pub config: Value,
     pub models: Value,
     pub agents: Value,
+    /// Who can be signed in to, and who is.
+    pub integrations: Value,
+    pub commands: Value,
+    pub skills: Value,
+    /// The names of the commands that the project brings.
+    pub own_commands: Vec<String>,
+    pub directory: String,
 }
+
+/// Where a project keeps its commands.
+const COMMANDS: [&str; 2] = [".opencode/command", ".opencode/commands"];
 
 impl Reader {
     pub fn set_waker(&self, waker: Waker) {
@@ -51,14 +61,14 @@ impl Reader {
     }
 
     pub fn request(&self, server: &Server, directory: &str) {
-        let (shared, server, query) = (self.0.clone(), server.clone(), location_query(Some(directory)));
+        let (shared, server, directory) = (self.0.clone(), server.clone(), directory.to_owned());
         let mine = shared.last.fetch_add(1, Ordering::SeqCst) + 1;
         let read = async move {
             let is_last = || shared.last.load(Ordering::SeqCst) == mine;
             if !is_last() {
                 return;
             }
-            let answer = fetch(&server, &query).await;
+            let answer = fetch(&server, &directory).await;
             let mut slot = shared.slot();
             if is_last() {
                 slot.answer = Some(answer);
@@ -76,17 +86,31 @@ impl Reader {
     }
 }
 
-async fn fetch(server: &Server, query: &str) -> Result<Answers, String> {
+async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
+    let query = location_query(Some(directory));
     let get = async |what: &str| {
         let text = server.get_text_ready(&format!("/api/{what}{query}")).await.map_err(|e| e.to_string());
         let rows = text.and_then(|text| rows(&text));
         rows.map_err(|e| format!("The {what} list didn't load: {}", plain_error(&e)))
     };
+    let mut own_commands = Vec::new();
+    for folder in COMMANDS {
+        // Most projects have none.
+        let listed = server.get(&format!("/api/fs/list{query}&path={folder}")).await.unwrap_or_default();
+        let paths = listed["data"].as_array().into_iter().flatten().filter_map(|row| row["path"].as_str());
+        let names = paths.filter_map(|path| path.rsplit('/').next()?.strip_suffix(".md"));
+        own_commands.extend(names.map(str::to_owned));
+    }
     Ok(Answers {
         providers: get("provider").await?,
         config: get("config").await?,
         models: get("model").await?,
         agents: get("agent").await?,
+        integrations: get("integration").await?,
+        commands: get("command").await?,
+        skills: get("skill").await?,
+        own_commands,
+        directory: directory.to_owned(),
     })
 }
 
