@@ -906,7 +906,7 @@ fn an_old_look_at_a_session_changes_nothing() {
     let later = |id: &str| json!({"at": now() - 1, "id": id});
     let details = |mode, later: Value| {
         let note = json!({"session": ROOT, "made": 5, "limit": limit, "later": later});
-        let mut metadata = crate::permissions::keep(&Value::Null, mode);
+        let mut metadata = crate::permissions::keep(&Value::Null, mode, &[]);
         metadata[crate::halts::NOTE] = note;
         crate::halts::Details::of(&ran_with(metadata))
     };
@@ -1080,6 +1080,23 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
     assert!(!asked.has(&code, "lookup ses_older"));
     code.hear(Incoming::Reconnected);
     assert!(asked.has(&code, "lookup ses_older"));
+}
+
+/// Hundreds can rest, and each look takes a while.
+#[test]
+fn a_new_thread_does_not_wait_behind_those_that_rest() {
+    let (mut code, asked) = asking();
+    let resting = |id: usize| {
+        let metadata = crate::permissions::keep(&Value::Null, PermissionMode::FullAccess, &[]);
+        ran(&format!("ses_{id:03}"), now() - 10, Some(now() - 5), json!({"metadata": metadata}))
+    };
+    let rows: Vec<Value> = (0..50).map(resting).collect();
+    code.hear_call(Heard::AllDetails { asked: code.sessions.now(), look: 1, sessions: Ok(rows) });
+    let looks = |asked: Vec<String>| asked.into_iter().filter(|asked| asked.starts_with("guard")).collect::<Vec<_>>();
+    let first = looks(asked.take(&code));
+    assert!(!first.is_empty() && first.len() < 10, "a few at a time: {first:?}");
+    event(&mut code, "session.created", json!({"sessionID": "ses_thread", "parentID": "ses_000"}));
+    assert_eq!(looks(asked.take(&code)), ["guard ses_thread"]);
 }
 
 #[test]

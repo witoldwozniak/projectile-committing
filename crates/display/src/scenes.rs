@@ -231,6 +231,17 @@ fn clash(look: Look) -> Window {
     stage
 }
 
+/// Code of 200 lines.
+fn long(look: Look) -> Window {
+    let path = "src/steps.rs";
+    let mut stage = one(look, a(path));
+    let text: String = (1..=200).map(|at| format!("const STEP_{at}: u32 = {};\n", at * 18)).collect();
+    let file = Attachment { data: Some(kind::base64(text.as_bytes())), ..Attachment::default() };
+    let id = ("/work/lighthouse".to_owned(), path.to_owned());
+    stage.part.files.arrived(&id, &file, "1", false, std::sync::Arc::new(|| {}));
+    stage
+}
+
 fn picture(look: Look) -> Window {
     let stage = one(look, a("docs/map.svg"));
     stage.part.files.wait();
@@ -282,6 +293,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/split", "Two things side by side", TWO, split, draw),
         Scene::new("display/narrow", "The same in a window without room for both", (900.0, 760.0), split, draw),
         Scene::new("display/code", "Code at the lines an agent named, and a comment on it", ONE, code, draw),
+        Scene::new("display/long", "Code that is longer than its room, to scroll in", ONE, long, draw),
         Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
