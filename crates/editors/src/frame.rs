@@ -124,14 +124,23 @@ impl File {
         self.stands != Stands::Reads && self.mine == self.base.0 && self.base.1.is_some()
     }
 
-    fn can_change(&self) -> bool {
+    /// Whether the user has it in front of them.
+    pub fn is_open(&self) -> bool {
         matches!(self.stands, Stands::Open | Stands::Unsaved(_) | Stands::Torn { .. })
     }
 
     /// The user made `text` out of what [`Self::text`] was at `turn`. If somebody else's change came in since, both are
     /// brought together.
     pub fn change(&mut self, text: String, turn: u64, now: f64) {
-        assert!(self.can_change(), "{} was changed before it was open", self.path);
+        if let (Stands::Shut(why), (theirs, Some(version))) = (&self.stands, &self.base) {
+            // A page sent it off just before somebody else made something of the file that can't be opened.
+            self.stands = Stands::Torn { why: why.clone(), theirs: theirs.clone(), version: version.clone() };
+            self.given.clear();
+            self.mine = text;
+            self.turn += 1;
+            return;
+        }
+        assert!(self.is_open(), "{} was changed before it was open", self.path);
         assert!(turn <= self.turn, "a turn that wasn't yet");
         let from = self.given.iter().position(|(given, _)| *given == turn);
         self.given.drain(..from.unwrap_or(self.given.len()));
@@ -200,6 +209,10 @@ impl File {
         }
         self.base = (theirs, Some(version));
         self.changed = None;
+    }
+
+    pub(crate) fn shut(&mut self, why: String) {
+        self.stands = Stands::Shut(why);
     }
 
     pub(crate) fn keep_open(&mut self) {

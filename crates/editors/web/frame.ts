@@ -1,0 +1,126 @@
+// What every editor in a browser has in common: how it gets its file and hands back what the user changed. The other side
+// is ../src/server.rs, which says what is asked and answered.
+
+export interface Editor {
+  /** Shows the text of the file, in place of what is shown. `first` is the first time. Whatever the editor makes of the
+   * text by itself is no change by the user. Throws when it can't. */
+  show(text: string, first: boolean): void | Promise<void>
+  /** The whole file as the editor writes it now. */
+  text(): string
+  /** Whether the user is in the middle of something, such as a line that is being drawn. Nothing new is shown then. */
+  busy(): boolean
+}
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+/** Runs `editor`. Call what it returns whenever something may have changed. */
+export function connect(editor: Editor): () => void {
+  // 0 until the window knows this page.
+  let viewer = 0
+  let turn = -1
+  // What the editor made of the text of this turn by itself, and what was last sent.
+  let before = ""
+  let sent = ""
+  let touched = false
+  let sending: Promise<void> | undefined
+  let over = false
+
+  const post = (path: string, body: string) => fetch(path, { method: "POST", body })
+
+  /** Sends what the user changed since the last time, until there is nothing more. */
+  async function send() {
+    while (touched && !over && turn >= 0) {
+      touched = false
+      const after = editor.text()
+      if (after === sent) continue
+      try {
+        await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
+        sent = after
+        say("")
+      } catch (why) {
+        // It is sent again, so it isn't lost as long as the page is there.
+        touched = true
+        say(`Your changes haven't been saved: ${reason(why)}. Trying again…`)
+        await wait(1000)
+      }
+      await wait(50)
+    }
+  }
+
+  function changed() {
+    touched = true
+    sending ??= send().finally(() => {
+      sending = undefined
+    })
+  }
+
+  function end() {
+    over = true
+    say("This file was closed, or it is open in another place.", { "Use it here": () => location.reload() })
+  }
+
+  async function listen() {
+    if (!viewer) viewer = (await answered(post("open", ""))).viewer
+    while (!over) {
+      const next: { turn: number; text: string } | undefined = await answered(
+        fetch(`next?viewer=${viewer}&after=${turn}`),
+      )
+      if (!next) continue
+      // What the user did meanwhile goes out first. The window brings it together with this, which makes another turn.
+      if (editor.busy() || touched || sending) {
+        while (editor.busy() || touched || sending) await wait(50)
+        continue
+      }
+      await editor.show(next.text, turn < 0)
+      turn = next.turn
+      before = sent = editor.text()
+      document.documentElement.dataset.turn = String(turn)
+      say("")
+    }
+  }
+
+  /** `undefined` when there is nothing to say. */
+  async function answered(asked: Promise<Response>) {
+    const answer = await asked
+    if (answer.status === 410) end()
+    else if (answer.status === 200) return answer.json()
+    else if (answer.status !== 204) throw new Error(`The window said ${answer.status}`)
+  }
+
+  async function run() {
+    while (!over) {
+      await listen().catch(async (why) => {
+        say(`${reason(why)}. Trying again…`)
+        await wait(1000)
+      })
+    }
+  }
+  run()
+  return changed
+}
+
+const reason = (why: unknown) => (why instanceof TypeError ? "The window doesn't answer" : String((why as Error).message ?? why))
+
+/** Says something above the editor, or nothing. */
+function say(words: string, buttons: Record<string, () => void> = {}) {
+  document.getElementById("says")?.remove()
+  if (!words) return
+  const bar = document.createElement("div")
+  bar.id = "says"
+  bar.setAttribute("role", "alert")
+  bar.style.cssText =
+    "position:fixed;inset:0 0 auto;z-index:9999;display:flex;gap:12px;align-items:center;padding:8px 16px;" +
+    "background:#222327;color:#dfe0e3;border-bottom:1px solid #28282d;font:14px/20px system-ui,sans-serif"
+  const text = document.createElement("span")
+  text.textContent = words
+  text.style.flex = "1"
+  bar.append(text)
+  for (const [label, act] of Object.entries(buttons)) {
+    const button = document.createElement("button")
+    button.textContent = label
+    button.style.cssText = "background:#2c2c30;color:inherit;border:0;border-radius:4px;padding:5px 12px;font:inherit"
+    button.onclick = act
+    bar.append(button)
+  }
+  document.body.append(bar)
+}

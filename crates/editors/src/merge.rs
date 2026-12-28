@@ -8,17 +8,77 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> Result<String, String> {
     diffy::merge(base, mine, theirs).map_err(|_| "Somebody else changed the same lines as you.".to_owned())
 }
 
+/// The JSON in `text`, or where it stops being JSON.
+pub fn parse(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|odd| format!("it isn't valid JSON: {odd}."))
+}
+
+/// JSON as the web editors write it, two spaces deep. It ends with a line break if `like` does.
+pub fn pretty(json: &Value, like: &str) -> String {
+    let text = serde_json::to_string_pretty(json).expect("JSON can always be written");
+    if like.ends_with('\n') { text + "\n" } else { text }
+}
+
 /// For JSON: both may change any fields, as long as they aren't the same. A list of objects that each have an `id` counts
-/// as objects by that name, in the order of whoever moved them. Any other list is one value.
-pub fn json(base: &Value, mine: &Value, theirs: &Value) -> Result<Value, String> {
-    three(Some(base), Some(mine), Some(theirs), &mut Vec::new())
+/// as objects by that name, in the order of whoever moved them. Any other list is one value. When both changed a field
+/// that `counts` names, mine stays: it is for what an editor counts by itself with every change.
+pub fn json(base: &Value, mine: &Value, theirs: &Value, counts: &[&str]) -> Result<Value, String> {
+    three(Some(base), Some(mine), Some(theirs), counts, &mut Vec::new())
         .map(|all| all.expect("neither side can delete everything"))
+}
+
+/// Does to `file` what turns `before` into `after`. Both are how an editor writes the file, once as it opened it and once
+/// as the user left it. What the editor left out or filled in by itself is in both or in neither, so that stays as it is
+/// in `file`. Lists of objects that each have an `id` are changed object by object.
+pub fn onto(file: &Value, before: &Value, after: &Value) -> Value {
+    change(Some(file), Some(before), Some(after)).expect("an editor doesn't write nothing")
+}
+
+fn change(file: Option<&Value>, before: Option<&Value>, after: Option<&Value>) -> Option<Value> {
+    if before == after {
+        return file.cloned();
+    }
+    match (file, after?) {
+        (Some(Value::Object(file)), Value::Object(after)) => {
+            let mut all = serde_json::Map::new();
+            for name in file.keys().chain(after.keys().filter(|name| !file.contains_key(*name))) {
+                let value = change(file.get(name), before.and_then(|before| before.get(name)), after.get(name));
+                value.into_iter().for_each(|value| drop(all.insert(name.clone(), value)));
+            }
+            Some(Value::Object(all))
+        }
+        (Some(Value::Array(file)), Value::Array(after)) => {
+            let before = before.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let (Some(old), Some(was), Some(is)) = (ids(file), ids(before), ids(after)) else {
+                return Some(Value::Array(after.clone()));
+            };
+            let find = |all: &[Value], id: &str| all.iter().find(|one| one["id"] == *id).cloned();
+            // The editor doesn't know the others, so they stay behind what they stood behind.
+            let mut order = is.clone();
+            insert(&mut order, &old, |id| !was.contains(id) && !is.contains(id));
+            let one = |id: &str| {
+                let (file, before, after) = (find(file, id), find(before, id), find(after, id));
+                change(file.as_ref(), before.as_ref(), after.as_ref()).or(after)
+            };
+            Some(Value::Array(order.into_iter().filter_map(one).collect()))
+        }
+        (_, after) => Some(after.clone()),
+    }
+}
+
+/// Puts those of `from` that `wanted` picks into `order`, each behind what it stands behind in `from`.
+fn insert<'a>(order: &mut Vec<&'a str>, from: &[&'a str], wanted: impl Fn(&&str) -> bool) {
+    for (place, id) in from.iter().enumerate().filter(|(_, id)| wanted(id)) {
+        let before = from[..place].iter().rev().find_map(|id| order.iter().position(|known| known == id));
+        order.insert(before.map_or(0, |before| before + 1), id);
+    }
 }
 
 fn three<'a>(
     base: Option<&'a Value>,
     mine: Option<&'a Value>,
     theirs: Option<&'a Value>,
+    counts: &[&str],
     at: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
     if mine == theirs || theirs == base {
@@ -32,7 +92,7 @@ fn three<'a>(
             let mut all = serde_json::Map::new();
             for name in mine.keys().chain(theirs.keys().filter(|name| !mine.contains_key(*name))) {
                 at.push(name.clone());
-                let merged = three(base.get(name), mine.get(name), theirs.get(name), at)?;
+                let merged = three(base.get(name), mine.get(name), theirs.get(name), counts, at)?;
                 at.pop();
                 merged.into_iter().for_each(|value| drop(all.insert(name.clone(), value)));
             }
@@ -49,18 +109,16 @@ fn three<'a>(
             let i_moved = kept(&my, &old) != kept(&old, &my);
             let (first, second) = if i_moved { (&my, &their) } else { (&their, &my) };
             let mut order = first.clone();
-            for (place, id) in second.iter().enumerate().filter(|(_, id)| !first.contains(id)) {
-                let before = second[..place].iter().rev().find_map(|id| order.iter().position(|known| known == id));
-                order.insert(before.map_or(0, |before| before + 1), id);
-            }
+            insert(&mut order, second, |id| !first.contains(id));
             let mut all = Vec::new();
             for id in order {
                 at.push(id.to_owned());
-                all.extend(three(find(base, id), find(mine, id), find(theirs, id), at)?);
+                all.extend(three(find(base, id), find(mine, id), find(theirs, id), counts, at)?);
                 at.pop();
             }
             Ok(Some(Value::Array(all)))
         }
+        (_, mine, _) if at.last().is_some_and(|name| counts.contains(&name.as_str())) => Ok(mine.cloned()),
         _ => Err(torn(at)),
     }
 }
@@ -98,7 +156,7 @@ mod tests {
         let base = json!({"a": 1, "list": [{"id": "x", "at": 1}, {"id": "y", "at": 1}], "gone": 1});
         let mine = json!({"a": 2, "list": [{"id": "x", "at": 5}, {"id": "y", "at": 1}, {"id": "m"}], "gone": 1});
         let theirs = json!({"a": 1, "list": [{"id": "x", "at": 1, "color": "red"}, {"id": "t"}, {"id": "y", "at": 1}]});
-        let both = json(&base, &mine, &theirs).unwrap();
+        let both = json(&base, &mine, &theirs, &[]).unwrap();
         let list = json!([{"id": "x", "at": 5, "color": "red"}, {"id": "t"}, {"id": "y", "at": 1}, {"id": "m"}]);
         assert_eq!(both, json!({"a": 2, "list": list}));
     }
@@ -107,17 +165,43 @@ mod tests {
     fn who_moved_something_decides_the_order() {
         let list = |ids: &str| Value::Array(ids.chars().map(|id| json!({"id": id})).collect());
         for (mine, theirs, wanted) in [("cab", "abcd", "cdab"), ("abcd", "cab", "cdab"), ("ab", "abcd", "abd")] {
-            assert_eq!(json(&list("abc"), &list(mine), &list(theirs)).unwrap(), list(wanted), "{mine} and {theirs}");
+            assert_eq!(
+                json(&list("abc"), &list(mine), &list(theirs), &[]).unwrap(),
+                list(wanted),
+                "{mine} and {theirs}"
+            );
         }
     }
 
     #[test]
     fn the_same_field_is_asked_about() {
-        let words = json(&json!({"a": {"b": 1}}), &json!({"a": {"b": 2}}), &json!({"a": {"b": 3}})).unwrap_err();
+        let words = json(&json!({"a": {"b": 1}}), &json!({"a": {"b": 2}}), &json!({"a": {"b": 3}}), &[]).unwrap_err();
         assert!(words.contains("a › b"), "{words}");
         // Changed here and deleted there, and lists without names.
-        assert!(json(&json!({"a": 1}), &json!({"a": 2}), &json!({})).is_err());
-        assert!(json(&json!([1]), &json!([1, 2]), &json!([1, 3])).is_err());
-        assert!(json(&json!([{"id": "a"}]), &json!([{"id": "a"}, {"id": "a"}]), &json!([])).is_err());
+        assert!(json(&json!({"a": 1}), &json!({"a": 2}), &json!({}), &[]).is_err());
+        assert!(json(&json!([1]), &json!([1, 2]), &json!([1, 3]), &[]).is_err());
+        assert!(json(&json!([{"id": "a"}]), &json!([{"id": "a"}, {"id": "a"}]), &json!([]), &[]).is_err());
+    }
+
+    #[test]
+    fn counters_never_tear() {
+        let one = |version: u32, x: u32, color: &str| json!([{"id": "a", "version": version, "x": x, "color": color}]);
+        let both = json(&one(1, 1, "red"), &one(2, 5, "red"), &one(3, 1, "blue"), &["version"]).unwrap();
+        assert_eq!(both, one(2, 5, "blue"));
+    }
+
+    #[test]
+    fn only_what_the_user_did_reaches_the_file() {
+        let file = json!({"mine": {"deep": [1, 2.50]}, "list": [{"id": "new-kind"}, {"id": "a", "x": 1, "own": 7},
+            {"id": "b"}, {"id": "odd"}], "size": "10"});
+        // The editor left out what it doesn't know, filled in a color, and made a number of the size.
+        let before =
+            json!({"list": [{"id": "a", "x": 1, "color": "black"}, {"id": "b", "color": "black"}], "size": 10});
+        assert_eq!(onto(&file, &before, &before), file);
+        let after =
+            json!({"list": [{"id": "c", "x": 3}, {"id": "a", "x": 2, "color": "red"}], "size": 10, "grid": true});
+        let wanted = json!({"mine": {"deep": [1, 2.50]}, "list": [{"id": "new-kind"}, {"id": "c", "x": 3},
+            {"id": "a", "x": 2, "own": 7, "color": "red"}, {"id": "odd"}], "size": "10", "grid": true});
+        assert_eq!(onto(&file, &before, &after), wanted);
     }
 }

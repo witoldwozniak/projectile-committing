@@ -1,0 +1,391 @@
+//! Web editors run in a browser: the one on the display, or the user's own. This program serves them their page, their
+//! file and nothing else, on this computer only. Every open file has an address that can't be guessed, and the page may
+//! load nothing from elsewhere.
+//!
+//! The page's side is `web/frame.ts`. It asks for these, next to its own address:
+//!
+//! - `POST open` says that a page is there: `{"viewer": 2}`. One that was there before gets 410 from then on, because two
+//!   pages would overwrite each other.
+//! - `GET next?viewer=2&after=3` gives `{"turn": 4, "text": "…"}` once there is a turn after 3, and 204 when there was
+//!   none for a while.
+//! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
+//!   when it opened it, and what the user has made of that since.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+use types::agents::Waker;
+
+use crate::Asset;
+
+/// How long a question for the next turn stays open.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a page may take to send something.
+const SLOW: Duration = Duration::from_secs(20);
+const MOST_HEAD: u64 = 16 * 1024;
+const MOST_BODY: usize = 256 * 1024 * 1024;
+
+/// What a page may do: run what comes from here, and reach nothing else.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: \
+                      blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; base-uri \
+                      'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// A change that a page sent.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Sent {
+    pub turn: u64,
+    pub before: String,
+    pub after: String,
+}
+
+/// What the window and a page have in common.
+#[derive(Default)]
+struct Desk {
+    turn: u64,
+    text: String,
+    viewer: u64,
+    /// The text of each turn as the page got it, from the one it was last known to have.
+    given: Vec<(u64, String)>,
+    /// What pages sent, with the text it was made from.
+    sent: Vec<(Sent, String)>,
+    /// The file was closed.
+    gone: bool,
+}
+
+struct Open {
+    assets: &'static [Asset],
+    desk: Mutex<Desk>,
+    turned: Condvar,
+    waker: Waker,
+}
+
+impl Open {
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        self.desk.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+type Pages = Arc<Mutex<HashMap<String, Arc<Open>>>>;
+
+/// Runs until the window closes.
+pub struct Server {
+    at: SocketAddr,
+    pages: Pages,
+}
+
+impl Server {
+    pub fn start() -> Result<Server, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|odd| odd.to_string())?;
+        let at = listener.local_addr().map_err(|odd| odd.to_string())?;
+        let pages = Pages::default();
+        let shared = pages.clone();
+        let serve = move || {
+            for stream in listener.incoming().flatten() {
+                let pages = shared.clone();
+                let talk = std::thread::Builder::new().name("editor page".into());
+                // Without a thread the page gets no answer, asks again and says so.
+                talk.spawn(move || answer(stream, at, &pages)).ok();
+            }
+        };
+        std::thread::Builder::new().name("editor pages".into()).spawn(serve).map_err(|odd| odd.to_string())?;
+        Ok(Server { at, pages })
+    }
+
+    /// A page for one file. It is there until it is dropped.
+    pub fn page(&self, assets: &'static [Asset], turn: u64, text: &str, waker: Waker) -> Page {
+        let mut secret = [0; 24];
+        getrandom::fill(&mut secret).expect("the system has random numbers");
+        let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        let desk = Mutex::new(Desk { turn, text: text.to_owned(), ..Desk::default() });
+        let open = Arc::new(Open { assets, desk, turned: Condvar::new(), waker });
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), open.clone());
+        let address = format!("http://{}/{token}/", self.at);
+        Page { address, token, open, pages: self.pages.clone() }
+    }
+}
+
+pub struct Page {
+    pub address: String,
+    token: String,
+    open: Arc<Open>,
+    pages: Pages,
+}
+
+impl Page {
+    /// What pages sent since the last call, each with the text it was made from.
+    pub fn sent(&self) -> Vec<(Sent, String)> {
+        std::mem::take(&mut self.open.desk().sent)
+    }
+
+    /// The file has `text` now. The page gets it when `turn` is a new one, and otherwise when it is loaded again.
+    pub fn show(&self, turn: u64, text: &str) {
+        let mut desk = self.open.desk();
+        if desk.text != text {
+            text.clone_into(&mut desk.text);
+        }
+        if desk.turn != turn {
+            desk.turn = turn;
+            self.open.turned.notify_all();
+        }
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.token);
+        self.open.desk().gone = true;
+        self.open.turned.notify_all();
+    }
+}
+
+struct Asked {
+    post: bool,
+    path: String,
+    query: HashMap<String, u64>,
+    body: Vec<u8>,
+}
+
+enum Reply {
+    Asset(&'static Asset),
+    Json(serde_json::Value),
+    /// Nothing to say, or no: a status without words.
+    Bare(&'static str),
+}
+
+const NOTHING: Reply = Reply::Bare("204 No Content");
+const ODD: Reply = Reply::Bare("400 Bad Request");
+const UNKNOWN: Reply = Reply::Bare("404 Not Found");
+const GONE: Reply = Reply::Bare("410 Gone");
+
+fn answer(stream: TcpStream, at: SocketAddr, pages: &Pages) {
+    // A page that went away in the middle hears nothing more, and has nothing to be told.
+    let _ = stream.set_read_timeout(Some(SLOW)).and_then(|()| stream.set_write_timeout(Some(SLOW)));
+    let reply = read(&stream, at).map_or(ODD, |asked| reply(&asked, pages));
+    let (status, about, body) = match &reply {
+        Reply::Asset(asset) => {
+            let about = format!("Content-Type: {}\r\nContent-Encoding: gzip\r\n", asset.mime);
+            ("200 OK", about, asset.gzip.to_vec())
+        }
+        Reply::Json(json) => ("200 OK", "Content-Type: application/json\r\n".to_owned(), json.to_string().into_bytes()),
+        Reply::Bare(status) => (*status, String::new(), Vec::new()),
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\n{about}Content-Length: {}\r\nContent-Security-Policy: {POLICY}\r\nCache-Control: \
+         no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = (&stream).write_all(head.as_bytes()).and_then(|()| (&stream).write_all(&body));
+}
+
+/// `None` for anything that isn't a plain question from a page of ours.
+fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
+    let mut head = BufReader::new(stream).take(MOST_HEAD);
+    let mut line = String::new();
+    let mut next = |head: &mut std::io::Take<BufReader<&TcpStream>>| {
+        line.clear();
+        head.read_line(&mut line).ok().filter(|read| *read > 0)?;
+        Some(line.trim_end().to_owned())
+    };
+    let first = next(&mut head)?;
+    let (method, target) = first.strip_suffix(" HTTP/1.1")?.split_once(' ')?;
+    let mut length = 0;
+    let mut host = false;
+    loop {
+        let line = next(&mut head)?;
+        let Some((name, value)) = line.split_once(':') else { break line.is_empty().then_some(())? };
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            // Another name for this computer means that somebody else's page is asking.
+            "host" => host = value == at.to_string(),
+            "origin" if value != format!("http://{at}") => return None,
+            "content-length" => length = value.parse().ok().filter(|length| *length <= MOST_BODY)?,
+            _ => {}
+        }
+    }
+    if !host {
+        return None;
+    }
+    let mut body = vec![0; length];
+    head.set_limit(length as u64);
+    head.read_exact(&mut body).ok()?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    let query = pairs.filter_map(|(name, value)| Some((name.to_owned(), value.parse().ok()?))).collect();
+    Some(Asked { post: method == "POST", path: path.to_owned(), query, body })
+}
+
+fn reply(asked: &Asked, pages: &Pages) -> Reply {
+    let Some((token, path)) = asked.path.trim_start_matches('/').split_once('/') else { return UNKNOWN };
+    let open = pages.lock().unwrap_or_else(PoisonError::into_inner).get(token).cloned();
+    let Some(open) = open else { return GONE };
+    let number = |name: &str| asked.query.get(name).copied();
+    match (asked.post, path) {
+        (true, "open") => {
+            let mut desk = open.desk();
+            desk.viewer += 1;
+            desk.given.clear();
+            open.turned.notify_all();
+            Reply::Json(json!({"viewer": desk.viewer}))
+        }
+        (false, "next") => {
+            let (viewer, after) = (number("viewer"), number("after"));
+            let waits = |desk: &mut Desk| !desk.gone && viewer == Some(desk.viewer) && after == Some(desk.turn);
+            let waited = open.turned.wait_timeout_while(open.desk(), PATIENCE, waits);
+            let (mut desk, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+            if desk.gone || viewer != Some(desk.viewer) {
+                return GONE;
+            }
+            if waited.timed_out() {
+                return NOTHING;
+            }
+            let (turn, text) = (desk.turn, desk.text.clone());
+            desk.given.retain(|(given, _)| *given != turn);
+            desk.given.push((turn, text.clone()));
+            Reply::Json(json!({"turn": turn, "text": text}))
+        }
+        (true, "change") => {
+            let Ok(sent) = serde_json::from_slice::<Sent>(&asked.body) else { return ODD };
+            let mut desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
+                return GONE;
+            }
+            let Some(at) = desk.given.iter().position(|(turn, _)| *turn == sent.turn) else { return ODD };
+            // The page never goes back to an earlier turn.
+            desk.given.drain(..at);
+            let from = desk.given[0].1.clone();
+            // Only the newest of a turn counts: each has all that the user changed since they got it.
+            desk.sent.retain(|(before, _)| before.turn != sent.turn);
+            desk.sent.push((sent, from));
+            drop(desk);
+            (open.waker)();
+            NOTHING
+        }
+        (false, path) => {
+            let path = if path.is_empty() { "index.html" } else { path };
+            open.assets.iter().find(|asset| asset.path == path).map_or(UNKNOWN, Reply::Asset)
+        }
+        _ => UNKNOWN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    const ASSETS: &[Asset] = &[Asset { path: "index.html", mime: "text/html", gzip: b"zipped" }];
+
+    /// The page of a file with `text` in turn 1, and how often the window was woken.
+    fn page(text: &str) -> (Server, Page, Arc<AtomicUsize>) {
+        let server = Server::start().unwrap();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let count = woken.clone();
+        let wake = move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        };
+        let page = server.page(ASSETS, 1, text, Arc::new(wake));
+        (server, page, woken)
+    }
+
+    /// The status and the body of the answer. `about` are more lines of the head.
+    fn ask(server: &Server, method: &str, path: &str, about: &str, body: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(server.at).unwrap();
+        let about = if about.contains("Host:") { about.to_owned() } else { format!("Host: {}\r\n{about}", server.at) };
+        let length = body.len();
+        write!(stream, "{method} {path} HTTP/1.1\r\n{about}Content-Length: {length}\r\n\r\n{body}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("default-src 'none'"));
+        (head[9..12].parse().unwrap(), body.to_owned())
+    }
+
+    fn change(turn: u64) -> String {
+        json!({"turn": turn, "before": "b", "after": "a"}).to_string()
+    }
+
+    #[test]
+    fn a_page_gets_the_file_and_sends_a_change() {
+        let (server, page, woken) = page("one");
+        let at = format!("/{}/", page.token);
+        let to = |path: &str| format!("{at}{path}");
+        assert_eq!(ask(&server, "GET", &at, "", ""), (200, "zipped".into()));
+        assert_eq!(ask(&server, "GET", &to("../secret"), "", "").0, 404);
+        assert_eq!(ask(&server, "POST", &to("open"), "", ""), (200, r#"{"viewer":1}"#.into()));
+        assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 400, "it never got turn 1");
+        assert_eq!(ask(&server, "GET", &to("next?viewer=1"), "", ""), (200, r#"{"turn":1,"text":"one"}"#.into()));
+        page.show(1, "one and more");
+        page.show(2, "two");
+        assert_eq!(ask(&server, "GET", &to("next?viewer=1&after=1"), "", "").1, r#"{"turn":2,"text":"two"}"#);
+        assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 204);
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        let sent = Sent { turn: 1, before: "b".into(), after: "a".into() };
+        assert_eq!(page.sent(), [(sent, "one".to_owned())], "with the text that it was made from");
+        assert_eq!(page.sent(), []);
+    }
+
+    #[test]
+    fn a_question_waits_for_the_next_turn() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        ask(&server, "POST", &format!("{at}open"), "", "");
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| ask(&server, "GET", &format!("{at}next?viewer=1&after=1"), "", ""));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!waits.is_finished());
+            page.show(2, "two");
+            assert_eq!(waits.join().unwrap().1, r#"{"turn":2,"text":"two"}"#);
+        });
+    }
+
+    #[test]
+    fn only_the_newest_page_of_an_open_file_is_heard() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        ask(&server, "POST", &format!("{at}open"), "", "");
+        ask(&server, "GET", &format!("{at}next?viewer=1"), "", "");
+        ask(&server, "POST", &format!("{at}open"), "", "");
+        assert_eq!(ask(&server, "POST", &format!("{at}change?viewer=1"), "", &change(1)).0, 410);
+        assert_eq!(ask(&server, "GET", &format!("{at}next?viewer=1"), "", "").0, 410);
+        assert_eq!(page.sent(), []);
+        drop(page);
+        assert_eq!(ask(&server, "GET", &format!("{at}next?viewer=2"), "", "").0, 410);
+        assert_eq!(ask(&server, "GET", &at, "", "").0, 410);
+    }
+
+    #[test]
+    fn nobody_else_gets_in() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        assert_eq!(page.token.len(), 48);
+        for (method, path, about) in [
+            // A page from elsewhere, and one whose name was made to lead here.
+            ("POST", format!("{at}open"), "Origin: https://example.com\r\n".to_owned()),
+            ("POST", format!("{at}open"), "Origin: null\r\n".to_owned()),
+            ("GET", at.clone(), format!("Host: example.com:{}\r\n", server.at.port())),
+            ("GET", at.clone(), format!("Long: {}\r\n", "x".repeat(MOST_HEAD as usize))),
+        ] {
+            assert_eq!(ask_carelessly(&server, method, &path, &about), 400, "{about:.60}");
+        }
+        for path in ["/", "/open", "/0000/", "/0000/next?viewer=1"] {
+            assert!(matches!(ask(&server, "GET", path, "", "").0, 404 | 410), "{path}");
+        }
+        assert_eq!(ask(&server, "POST", &format!("{at}open"), &format!("Origin: http://{}\r\n", server.at), "").0, 200);
+    }
+
+    /// Only the status: the server may close before it has read everything.
+    fn ask_carelessly(server: &Server, method: &str, path: &str, about: &str) -> u16 {
+        let mut stream = TcpStream::connect(server.at).unwrap();
+        let host = if about.contains("Host:") { String::new() } else { format!("Host: {}\r\n", server.at) };
+        let _ = write!(stream, "{method} {path} HTTP/1.1\r\n{host}{about}\r\n");
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        std::str::from_utf8(&status[9..]).unwrap().parse().unwrap()
+    }
+}
