@@ -336,6 +336,9 @@ pub struct Rule {
     pub state: RuleState,
     /// The message with the correction.
     pub from: MessageRef,
+    /// The id of the rule that it contradicts. That one was there when this was saved, and may be gone since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +428,9 @@ pub enum Change {
     },
     Remove {
         id: String,
+        /// The [`Record::revision`] that the removal was made from. The tracker refuses it when the record has changed
+        /// since.
+        revision: u64,
     },
 }
 
@@ -539,6 +545,9 @@ pub struct Save {
 /// What `GET /v1/records` answers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct List {
+    /// Names the row of changes that the numbers count. It is another one when an older file took the place of the
+    /// records, such as a backup. Whoever kept a number from before lists everything again.
+    pub history: String,
     /// The number of the tracker's last change. `GET /v1/changes?after=` goes on from it without a gap.
     pub revision: u64,
     pub records: Vec<Record>,

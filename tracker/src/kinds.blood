@@ -1,0 +1,338 @@
+/// What each kind of record holds. The table here is the only place that knows the fields: it checks what is saved,
+/// says what is wrong in words, and tells agents what they can write. The window's side is `crates/types/src/tracker.rs`.
+namespace tracker
+
+/// What stands in a field.
+pub enum Shape {
+    Text
+    /// `null` is a value of its own here, and leaving it out isn't.
+    TextOrNull
+    Flag
+    Number
+    /// Milliseconds since the start of 1970.
+    Time
+    Texts
+    /// One of these words.
+    Word { words: Vec<str> }
+    Object { fields: Vec<Field> }
+    /// One of these words, or an object with one of these fields.
+    Either { words: Vec<str>, fields: Vec<Field> }
+}
+
+pub struct Field {
+    pub name: str
+    pub shape: Shape
+    pub needed: bool = true
+}
+
+/// What agents may do with the records of a kind. The user and our own programs may do everything.
+@derive(Copy, Eq, Show)
+pub enum Agents {
+    /// Make some, and change and remove their own.
+    Own
+    /// Make some, change anybody's, and remove their own.
+    Share
+    /// Make some and change and remove their own, until the user has chosen. The choice is the user's.
+    Prepare
+    /// Suggest some, and change and remove their own while they are only suggested.
+    Suggest
+    /// Only read them.
+    Read
+}
+
+pub struct Kind {
+    pub name: str
+    pub fields: Vec<Field>
+    /// The field that a list of this kind is sorted by, instead of the time that the records were made.
+    pub sorted_by: Option<str> = .None
+    pub agents: Agents = .Own
+}
+
+/// What was wrong with a body, for a person to read.
+@derive(Show)
+pub struct Wrong {
+    pub message: str
+}
+
+priv fn must(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape } }
+
+priv fn may(name: str, move shape: Shape) -> Field { Field { name: name.clone(), shape, needed: false } }
+
+priv fn word(move words: Vec<str>) -> Shape { .Word { words } }
+
+priv fn message() -> Shape { .Object { fields: [must("session", .Text), must("message", .Text)] } }
+
+priv fn author() -> Shape { .Either { words: ["user"], fields: [must("agent", .Text), must("program", .Text)] } }
+
+priv fn model() -> Shape {
+    .Object { fields: [must("provider", .Text), must("id", .Text), may("effort", .Text)] }
+}
+
+priv fn place() -> Shape {
+    let worktree: Shape = .Object { fields: [must("of", .Text), may("branch", .Text)] }
+    .Either { words: [], fields: [must("folder", .Text), must("new_worktree", move worktree)] }
+}
+
+priv fn leads_to() -> Shape {
+    .Either {
+        words: []
+        fields: [
+            must("message", message()), must("session", .Text), must("commit", .Text), must("pull_request", .Text),
+        ]
+    }
+}
+
+pub fn kinds() -> Vec<Kind> {
+    [
+        Kind {
+            name: "project"
+            fields: [must("name", .Text), must("directory", .Text), must("state", word(["active", "paused", "finished"]))]
+            agents: .Read
+        },
+        Kind {
+            name: "issue"
+            fields: [
+                must("project", .Text),
+                must("title", .Text),
+                must("description", .Text),
+                must("size", word(["unknown", "small", "medium", "large"])),
+                must("priority", word(["urgent", "high", "normal", "low"])),
+                must("status", word(["open", "in_progress", "in_review", "done", "dropped"])),
+                must("position", .Number),
+            ]
+            sorted_by: .Some("position")
+            agents: .Share
+        },
+        Kind {
+            name: "task"
+            fields: [
+                must("project", .Text),
+                may("issue", .Text),
+                must("goal", .Text),
+                may("agent", .Text),
+                may("model", model()),
+                may("permissions", word(["ask_first", "accept_edits", "full_access"])),
+                must("place", place()),
+                must("check", .Text),
+                must("state", word(["next", "working", "needs_user", "done", "failed"])),
+                may("session", .Text),
+                may("commits", .Texts),
+                may("pull_requests", .Texts),
+                must("position", .Number),
+            ]
+            sorted_by: .Some("position")
+            agents: .Share
+        },
+        Kind {
+            name: "event"
+            fields: [
+                must("project", .Text),
+                may("task", .Text),
+                must("who", author()),
+                must("what", word([
+                    "started", "finished", "failed", "merged", "undone", "decided", "wrote", "asked", "answered",
+                ])),
+                must("text", .Text),
+                may("why", .Text),
+                may("leads_to", leads_to()),
+                must("at", .Time),
+            ]
+            sorted_by: .Some("at")
+        },
+        Kind {
+            name: "duel"
+            fields: [
+                must("project", .Text),
+                must("task", .Text),
+                must("attempts", .Texts),
+                must("kind_of_work", .Text),
+                may("choice", .Either { words: ["tie", "none"], fields: [must("winner", .Text)] }),
+            ]
+            agents: .Prepare
+        },
+        Kind {
+            name: "report"
+            fields: [must("project", .Text), must("now", .Text), must("waits", .Text), must("next", .Text)]
+        },
+        Kind { name: "reaction", fields: [must("on", message()), must("emoji", .Text)] },
+        Kind { name: "reply", fields: [must("on", message()), must("message", .Text)] },
+        Kind { name: "bookmark", fields: [must("on", message()), must("note", .Text)] },
+        Kind {
+            name: "reminder"
+            fields: [must("on", message()), must("at", .Time), must("note", .Text), must("done", .Flag)]
+        },
+        Kind { name: "edit", fields: [must("on", message()), must("text", .TextOrNull)] },
+        Kind {
+            name: "forward"
+            fields: [must("on", message()), must("text", .Text), must("to", .Text), must("note", .Text)]
+        },
+        Kind {
+            name: "post"
+            fields: [
+                must("to", .Either { words: [], fields: [must("session", .Text), must("project", .Text)] }),
+                must("text", .Text),
+            ]
+        },
+        Kind {
+            name: "rule"
+            fields: [
+                may("project", .Text), must("text", .Text), must("state", word(["suggested", "on", "off"])), must("from", message()),
+                may("against", .Text),
+            ]
+            agents: .Suggest
+        },
+    ]
+}
+
+/// The kind that is called `name`.
+pub fn kind_named(name: str) -> Kind fails { Wrong } {
+    for kind in move kinds() {
+        if kind.name == name { return kind }
+    }
+    fail Wrong { message: "There is no kind of record called \"$name\"." }
+}
+
+/// "a report", "an issue".
+priv fn one(name: str) -> str {
+    let vowel = name.starts_with("a") || name.starts_with("e") || name.starts_with("i") || name.starts_with("o")
+    if vowel { "an $name" } else { "a $name" }
+}
+
+priv fn sentence(text: str) -> str { "A${text[1..]}" }
+
+/// Checks `fields` and gives them back as JSON the way they are kept: in the order of the table, without what is `null`
+/// or empty and needn't be there, and without fields that nobody knows. Two records that say the same are the same text.
+pub fn check(kind: Kind, fields: std.json.Value) -> str fails { Wrong } {
+    let out = std.bytes.Bytes.new()
+    check_object(one(kind.name), "", kind.fields, fields, mut out)?
+    out.into_str_lossy()
+}
+
+priv fn check_object(what: str, path: str, fields: Vec<Field>, value: std.json.Value, mut out: std.bytes.Bytes)
+    fails { Wrong }
+{
+    if !value.is_object() { fail Wrong { message: "The ${if path == "" { "fields" } else { path[..path.len() - 1] }} of $what have to be an object." } }
+    out.push_byte('{')
+    let first = true
+    for field in fields {
+        let name = "$path${field.name}"
+        let given = value.get_view(field.name)
+        let missing = match given {
+            .None => true
+            .Some(found) => found.is_null() && !(field.shape is .TextOrNull)
+        }
+        if missing {
+            if field.needed { fail Wrong { message: "${sentence(what)} needs ${one(name)}." } }
+            continue
+        }
+        let .Some(found) = given else { continue }
+        // An empty list that needn't be there says the same as none.
+        if !field.needed && found.is_array() && found.len() == 0 { continue }
+        if !first { out.push_byte(',') }
+        first = false
+        std.json.push_str(mut out, field.name)
+        out.push_byte(':')
+        check_value(what, name, field.shape, found, mut out)?
+    }
+    out.push_byte('}')
+}
+
+priv fn check_value(what: str, name: str, shape: Shape, value: std.json.Value, mut out: std.bytes.Bytes) fails { Wrong } {
+    match shape {
+        .Text => {
+            let .Some(text) = value.as_str_view() else { fail not(what, name, "a text") }
+            std.json.push_str(mut out, text)
+        }
+        .TextOrNull => {
+            if value.is_null() { out.push_str("null") } else { check_value(what, name, .Text, value, mut out)? }
+        }
+        .Flag => {
+            let .Some(flag) = value.as_bool() else { fail not(what, name, "true or false") }
+            out.push_str(if flag { "true" } else { "false" })
+        }
+        .Number => {
+            let .Some(number) = value.as_f64() else { fail not(what, name, "a number") }
+            if !std.f64.is_finite(number) { fail not(what, name, "a number that can be kept") }
+            out.push_str(std.json.encode(number))
+        }
+        .Time => {
+            let .Some(time) = value.as_i64() else { fail not(what, name, "a time in milliseconds since the start of 1970") }
+            out.push_i64(time)
+        }
+        .Texts => {
+            if !value.is_array() { fail not(what, name, "a list of texts") }
+            out.push_byte('[')
+            for i in 0..value.len() {
+                let .Some(item) = value.at_view(i) else { break }
+                let .Some(text) = item.as_str_view() else { fail not(what, name, "a list of texts") }
+                if i > 0 { out.push_byte(',') }
+                std.json.push_str(mut out, text)
+            }
+            out.push_byte(']')
+        }
+        .Word { words } => {
+            let given = value.as_str() ?? ""
+            if !words.contains(given) { fail not(what, name, "one of ${std.text.join(words, ", ")}") }
+            std.json.push_str(mut out, given)
+        }
+        .Object { fields } => check_object(what, "$name.", fields, value, mut out)?
+        .Either { words, fields } => {
+            if value.as_str() is .Some(given) && words.contains(given) {
+                std.json.push_str(mut out, given)
+                return
+            }
+            let options = words.clone()
+            for field in fields { options.push("{\"${field.name}\": …}") }
+            for field in fields {
+                if value.is_object() && value.len() == 1 && value.get_view(field.name) is .Some(found) {
+                    out.push_byte('{')
+                    std.json.push_str(mut out, field.name)
+                    out.push_byte(':')
+                    check_value(what, "$name.${field.name}", field.shape, found, mut out)?
+                    out.push_byte('}')
+                    return
+                }
+            }
+            fail not(what, name, "one of ${std.text.join(options, ", ")}")
+        }
+    }
+}
+
+priv fn not(what: str, name: str, wanted: str) -> Wrong {
+    Wrong { message: "In $what, \"$name\" has to be $wanted." }
+}
+
+/// The fields of every kind in words, for agents.
+pub fn explained() -> str {
+    let lines: Vec<str> = []
+    for kind in move kinds() {
+        lines.push("- ${kind.name}: ${explain_fields(kind.fields)}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn explain_fields(fields: Vec<Field>) -> str {
+    let parts: Vec<str> = []
+    for field in fields {
+        parts.push("${field.name}${if field.needed { "" } else { "?" }} ${explain(field.shape)}")
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn explain(shape: Shape) -> str {
+    match shape {
+        .Text => "(text)"
+        .TextOrNull => "(text or null)"
+        .Flag => "(true or false)"
+        .Number => "(number)"
+        .Time => "(milliseconds since 1970)"
+        .Texts => "(list of texts)"
+        .Word { words } => "(${std.text.join(words, " | ")})"
+        .Object { fields } => "{${explain_fields(fields)}}"
+        .Either { words, fields } => {
+            let options = words.clone()
+            for field in fields { options.push("{${field.name} ${explain(field.shape)}}") }
+            "(${std.text.join(options, " | ")})"
+        }
+    }
+}

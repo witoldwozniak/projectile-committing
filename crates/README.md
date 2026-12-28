@@ -137,7 +137,7 @@ What other parts fill or connect later:
   `crates/app/src/view.rs`.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
-- `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
+- `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
   "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
@@ -145,12 +145,10 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` isn't sent by the window yet, so work that a restart cut off waits for the user. Whoever
   changes `Settings::go_on` sends it, and the window sends it once at its start.
 
-Two things that are known and left to a part:
+One thing that is known and left to a part:
 
 - Two windows overwrite each other's settings, because each writes all of what it read at its start
   (`crates/app/src/kept.rs`). "Projects, channels and home" makes the last change count for each setting.
-- One record of a kind that the window doesn't know makes a whole list unreadable (`tracker::List`). "Tracker" decides how
-  a newer tracker and an older window get along.
 
 ## Where to find what the plan asks for
 

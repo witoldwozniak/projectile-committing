@@ -1,0 +1,253 @@
+//! What an agent did on the way to its answer: a line for each step, which opens to what went in and what came out.
+
+use look::{Look, corner, motion, size, space, text};
+use rune::{El, Icon, Tx, col, el, icon, row};
+use rune_kit::diff::{DiffState, DiffView};
+use rune_theme_opencode::icons as shared;
+use types::{Attachment, Change, Step};
+
+use crate::page::Goes;
+use crate::view::{Drawing, fold};
+use crate::{ConversationHost, dense};
+
+/// The most lines of output that are drawn. The newest matter most.
+const LINES: usize = 200;
+/// Higher than this, what is in a step scrolls by itself.
+const HIGH: f32 = 360.0;
+
+/// What a tool does, in words for while it runs and for after.
+struct Verb {
+    glyph: &'static Icon,
+    does: &'static str,
+    did: &'static str,
+}
+
+fn verb(tool: &str) -> Option<Verb> {
+    let (glyph, does, did): (&'static Icon, _, _) = match tool {
+        "shell" | "bash" => (&shared::CONSOLE, "Running", "Ran"),
+        "read" => (&shared::GLASSES, "Reading", "Read"),
+        "write" => (&shared::PLUS, "Writing", "Wrote"),
+        "edit" | "patch" | "apply_patch" | "multiedit" => (&shared::PENCIL_LINE, "Changing", "Changed"),
+        "glob" | "grep" | "list" | "search" | "codesearch" => {
+            (&shared::MAGNIFYING_GLASS_MENU, "Searching for", "Searched for")
+        }
+        "webfetch" => (&shared::GLOBE, "Opening", "Opened"),
+        "websearch" => (&shared::GLOBE, "Searching the web for", "Searched the web for"),
+        "question" => (&shared::HELP, "Asking you:", "Asked you:"),
+        "subagent" | "task" => (&shared::BRANCH_OUT, "Starting", "Started"),
+        "skill" => (&shared::POST_SKILL, "Loading the skill", "Loaded the skill"),
+        "todowrite" | "todo" => (&shared::CHECKLIST, "Updating its list", "Updated its list"),
+        "canvas_show" | "display_open" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Showing you", "Showed you"),
+        "canvas_close" | "display_close" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Closing", "Closed"),
+        "canvas_look" | "display_look" => (&shared::EYE, "Looking at your display", "Looked at your display"),
+        _ => return None,
+    };
+    Some(Verb { glyph, does, did })
+}
+
+/// What the step is about, when its title doesn't say it.
+fn about(step: &Step) -> String {
+    if !step.title.trim().is_empty() {
+        return step.title.trim().to_owned();
+    }
+    let said = |key: &str| step.input.get(key).and_then(|value| value.as_str());
+    let question = step.input.pointer("/questions/0/question").and_then(|value| value.as_str());
+    let keys = ["description", "file", "path", "command", "pattern", "query", "url", "name"];
+    let found = keys.into_iter().find_map(said).or(question).unwrap_or_default();
+    found.lines().next().unwrap_or_default().to_owned()
+}
+
+/// What the step is about, or at least its tool.
+pub(crate) fn name(step: &Step) -> String {
+    let about = about(step);
+    if about.is_empty() { step.tool.replace('_', " ") } else { about }
+}
+
+/// Such as "Read docs/rooms.md".
+pub(crate) fn words(step: &Step, goes: Goes) -> String {
+    let about = about(step);
+    let named = name(step);
+    // The title of a command says already what it does.
+    let titled = !step.title.trim().is_empty() && step.input.get("command").is_some_and(|it| *it != *step.title);
+    let verb = match (goes, verb(&step.tool)) {
+        (Goes::Failed, _) => return format!("Failed: {named}"),
+        (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        _ if titled => return about,
+        (_, None) => step.tool.replace('_', " "),
+        (Goes::Runs, Some(verb)) => verb.does.to_owned(),
+        (Goes::Done, Some(verb)) => verb.did.to_owned(),
+    };
+    if about.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {about}") }
+}
+
+/// The three dots of a step that runs.
+pub(crate) fn dots(look: &Look) -> El {
+    let dot = |at| el().size(4.0, 4.0).radius(2.0).fill(look.muted).looping(motion::runs(at));
+    row().shrink_by(0.0).gap(3.0).items_center().children((0..3).map(dot))
+}
+
+pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: Goes) -> El {
+    let look = s.look();
+    let key = format!("step-{}-{}", d.session, step.id);
+    let room = s.conversation().room(&d.session);
+    let failed = matches!(goes, Goes::Failed | Goes::BrokeOff);
+    let (color, glyph) = match verb(&step.tool) {
+        _ if failed => (look.failed, &shared::CIRCLE_EXCLAMATION),
+        Some(verb) => (look.muted, verb.glyph),
+        None => (look.muted, &shared::MCP),
+    };
+    let counts =
+        step.changes.iter().fold((0, 0), |(added, removed), change| (added + change.added, removed + change.removed));
+    let runs = goes == Goes::Runs;
+    let open = room.is_open(&key);
+    let words = words(step, goes);
+    let line = row()
+        .key(key.clone())
+        .role("button")
+        .label(words.clone())
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_h(dense(look, 24.0))
+        .px(space::XS)
+        .gap(space::S)
+        .items_center()
+        .radius(corner::ROW)
+        .hover(look.hover)
+        .focus_ring(2.0, 0.0, look.accent)
+        .child(icon(glyph, 14.0).color(color))
+        .child(rune::text(words).font(text::SMALL).color(color).truncate().shrink().min_w(0.0))
+        .children((counts != (0, 0)).then(|| lines(look, Some(counts))))
+        .children(runs.then(|| dots(look)))
+        .on_press({
+            let (session, key, changes) = (d.session.clone(), key.clone(), step.changes.clone());
+            move |s: &mut H, _: &mut Tx| toggle(s, &session, &key, &changes)
+        });
+    // Why it failed stands there without a click.
+    let why = step.error.as_deref().filter(|_| !open).and_then(|error| error.lines().next());
+    let why = why.map(|why| {
+        let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+        row().w_full().pl(space::XS + 14.0 + space::S).child(why.shrink().min_w(0.0))
+    });
+    let inside = room.draws(&key).then(|| details(s, d, step, &key));
+    col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
+}
+
+/// Such as "+12 −3".
+pub(crate) fn lines(look: &Look, counts: Option<(u32, u32)>) -> El {
+    let number = |words: String, color| rune::text(words).font(text::SMALL).color(color).nowrap();
+    let row = row().shrink_by(0.0).gap(space::XS);
+    match counts {
+        Some((added, removed)) => {
+            row.child(number(format!("+{added}"), look.done)).child(number(format!("\u{2212}{removed}"), look.failed))
+        }
+        None => row,
+    }
+}
+
+fn toggle<H: ConversationHost>(s: &mut H, session: &str, key: &str, changes: &[Change]) {
+    let now = s.clock();
+    let room = s.conversation_mut().room_mut(session);
+    room.toggle(key, now);
+    if room.is_open(key) {
+        let patches = changes.iter().filter_map(|change| change.patch.as_deref());
+        let files: Vec<_> = patches.flat_map(rune_kit::diff::parse).collect();
+        if !files.is_empty() {
+            room.diffs.insert(key.to_owned(), DiffState::new(files));
+        }
+    }
+}
+
+fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> El {
+    let look = s.look();
+    let mut parts: Vec<El> = Vec::new();
+    if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
+        parts.push(code(look, &format!("{key}-command"), &format!("$ {command}")));
+    } else if let Some(prompt) = step.input.get("prompt").and_then(|prompt| prompt.as_str()) {
+        parts.push(code(look, &format!("{key}-prompt"), prompt));
+    } else if verb(&step.tool).is_none() && !step.input.is_null() {
+        let input = serde_json::to_string_pretty(&step.input).expect("a value can be written");
+        parts.push(code(look, &format!("{key}-input"), &input));
+    }
+    let room = s.conversation().room(&d.session);
+    if let Some(diff) = room.diffs.get(key) {
+        parts.push(changes(s, d, key, diff));
+    } else if let Some(content) = step.input.get("content").and_then(|content| content.as_str()) {
+        parts.push(code(look, &format!("{key}-content"), content));
+    } else if !step.output.trim().is_empty() {
+        parts.push(code(look, &format!("{key}-output"), step.output.trim_end()));
+    }
+    if let Some(error) = &step.error {
+        parts.push(code(look, &format!("{key}-error"), error));
+    }
+    if !step.files.is_empty() {
+        parts.push(files(look, &step.files));
+    }
+    if parts.is_empty() {
+        parts.push(rune::text("Nothing more is known about this step.").font(text::SMALL).color(look.muted));
+    }
+    col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
+}
+
+/// The names of files that came with a message or out of a step.
+pub(crate) fn files(look: &Look, files: &[Attachment]) -> El {
+    let file = |file: &Attachment| {
+        let name = if file.name.trim().is_empty() { &file.mime } else { &file.name };
+        let glyph = if file.mime.starts_with("image/") { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
+        let name = rune::text(name.clone()).font(text::SMALL).color(look.text).truncate();
+        row()
+            .max_w_full()
+            .h(24.0)
+            .px(space::S)
+            .gap(space::XS)
+            .items_center()
+            .radius(corner::ROW)
+            .fill(look.raised)
+            .child(icon(glyph, 14.0).color(look.muted))
+            .child(name.shrink().min_w(0.0))
+    };
+    row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file))
+}
+
+/// Words of a program, as they came.
+fn code(look: &Look, key: &str, words: &str) -> El {
+    let count = words.lines().count();
+    let left = count.saturating_sub(LINES);
+    let shown: String = match left {
+        0 => words.to_owned(),
+        _ => words.lines().skip(left).collect::<Vec<_>>().join("\n"),
+    };
+    let more = (left > 0)
+        .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
+    let words = rune::text(shown).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .max_h(HIGH)
+        .scroll(rune::ScrollSpec::default())
+        .padding(space::S)
+        .gap(space::XS)
+        .radius(corner::ROW)
+        .fill(look.sunken)
+        .children(more)
+        .child(words.w_full())
+}
+
+fn changes<H: ConversationHost>(s: &H, d: &Drawing, key: &str, diff: &DiffState) -> El {
+    const FILE: f32 = 30.0;
+    let lines = |file: &rune_kit::diff::FileDiff| file.hunks.iter().map(|hunk| hunk.lines.len() + 1).sum::<usize>();
+    let high = diff.files().iter().map(|file| FILE + (lines(file) - 1) as f32 * 20.0).sum::<f32>() + space::S;
+    let (get, at) = ((d.session.clone(), key.to_owned()), (d.session.clone(), key.to_owned()));
+    let view = DiffView::new(
+        move |s: &H| s.conversation().diff(&get.0, &get.1),
+        move |s: &mut H| s.conversation_mut().diff_mut(&at.0, &at.1),
+    );
+    let view = view.key(format!("{key}-diff")).header_height(FILE).build(s, &d.kit);
+    col()
+        .w_full()
+        .h(high.min(HIGH))
+        .radius(corner::ROW)
+        .clip_rounded(corner::ROW)
+        .border(size::LINE, s.look().line)
+        .child(view.grow(1.0).min_h(0.0).w_full())
+}
