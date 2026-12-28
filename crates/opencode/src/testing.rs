@@ -19,6 +19,7 @@ use crate::Opencode;
 use crate::calls::{Call, What};
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
+use crate::files;
 pub use crate::requests::GLOBAL;
 
 /// What marks the end of a queue. The app itself asks for none of these.
@@ -31,26 +32,29 @@ pub struct Asked(Receiver<String>);
 pub fn opencode() -> (Opencode, Asked) {
     let mut opencode = Opencode::new(Server::new("http://127.0.0.1:9"));
     let (sender, asked) = channel();
-    let (drawn, called) = (sender.clone(), sender.clone());
+    let (drawn, set, called) = (sender.clone(), sender.clone(), sender.clone());
     // A test that doesn't care what is asked for has let go of the other end.
     let reads = async_queue("reads", move |request: Read| {
         sender.send(read_words(request)).ok();
         std::future::ready(ControlFlow::Continue(()))
     });
     let display = async_queue("display", move |question: Question| {
-        let end = question.session == END;
-        let Question { session, method, input, .. } = question;
-        drawn
-            .send(if end { END.into() } else { format!("display {session} {method} {}", without_session(input)) })
-            .ok();
+        let end = question.about == END;
+        let Question { about, method, input, .. } = question;
+        drawn.send(if end { END.into() } else { format!("display {about} {method} {}", without_session(input)) }).ok();
         std::future::ready(ControlFlow::Continue(()))
     });
-    let (inbox, display_inbox) = (channel().1, channel().1);
+    let setups = async_queue("setups", move |question: Question| {
+        let end = question.about == END;
+        set.send(if end { END.into() } else { format!("setups {} {}", question.about, question.method) }).ok();
+        std::future::ready(ControlFlow::Continue(()))
+    });
+    let (inbox, display_inbox, setups_inbox) = (channel().1, channel().1, channel().1);
     let calls = Box::new(move |call: Call| {
         called.send(call_words(&call.what)).ok();
     });
     let (calls_inbox, waker) = (channel().1, std::sync::Arc::new(|| {}));
-    opencode.attach(Link { reads, inbox, display, display_inbox, calls, calls_inbox, waker });
+    opencode.attach(Link { reads, inbox, display, display_inbox, setups, setups_inbox, calls, calls_inbox, waker });
     (opencode, Asked(asked))
 }
 
@@ -99,6 +103,9 @@ fn call_words(what: &What) -> String {
             format!("go on {}{model}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
+        What::File(files::What::StartTerminal { session, name, command }) => {
+            format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
+        }
         _ => "other call".to_owned(),
     }
 }
@@ -107,12 +114,14 @@ impl Asked {
     /// What was asked for since the last time, in order of the alphabet.
     pub fn take(&self, opencode: &Opencode) -> Vec<String> {
         opencode.read(Read::Worktrees { project: END.into(), root: String::new() });
-        let (session, method) = (END.to_owned(), String::new());
-        let question = Question { ticket: Ticket(0), session, directory: String::new(), method, input: json!({}) };
-        opencode.link().display.send(question).expect("the queue stopped");
+        for queue in [&opencode.link().display, &opencode.link().setups] {
+            let (about, method) = (END.to_owned(), String::new());
+            let question = Question { ticket: Ticket(0), about, directory: String::new(), method, input: json!({}) };
+            queue.send(question).expect("the queue stopped");
+        }
         let mut ends = 0;
         let mut all = Vec::new();
-        while ends < 2 {
+        while ends < 3 {
             let asked = self.0.recv().expect("the queue stopped");
             if asked == END { ends += 1 } else { all.push(asked) }
         }

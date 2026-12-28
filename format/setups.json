@@ -1,4 +1,5 @@
 {
+  "agents_token": "pass://agents/lighthouse/token",
   "general": {
     "tools": {
       "gh": "look_only",

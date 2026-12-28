@@ -21,17 +21,18 @@ test("a tool that is missing, old or signed out is shown as such", async () => {
 	expect(Object.keys(by).sort()).toEqual([...KNOWN.map(({ name }) => name), "lamp"].sort())
 	expect(by.chezmoi).toBeNull()
 	expect(by.lamp).toBeNull()
-	expect(by.cf).toEqual({ version: "0.9.0", signed_in: true, old: true })
-	expect(by.gh).toEqual({ version: "2.80.0", signed_in: false, old: false })
+	expect(by.cf).toEqual({ version: "0.9.0", signed_in: true, token: false, old: true })
+	expect(by.gh).toEqual({ version: "2.80.0", signed_in: false, token: false, old: false })
+	expect(by["pass-cli"].token).toBe(true)
 	expect(by.protonvpn.signed_in).toBe(false)
 	// Proton Drive has no command that tells.
-	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, old: false })
+	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, token: false, old: false })
 	// The shape is that of the example, which the window's tests read.
 	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
 	const answer = await server.look(join(server.home, "shown"))
 	expect(Object.keys(answer).sort()).toEqual(Object.keys(example).sort())
 	expect(Object.keys(answer.tools[0].installed).sort()).toEqual(Object.keys(example.tools[0].installed).sort())
-	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, old: false })
+	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, token: false, old: false })
 }, LIMIT)
 
 test("a project's level wins over the general one, and can be put back", async () => {
@@ -175,18 +176,62 @@ test("an automation gets no secrets, and that is said", async () => {
 	}
 	expect((await automate("echo $LAMP_TOKEN > named.txt")).output).toContain("would run without LAMP_TOKEN: an automation's command gets no secrets")
 	expect(existsSync(join(project, "named.txt"))).toBe(false)
-	// One that hides that it uses it gets a sentence in its place.
+	// One that hides that it uses it finds it unset, so that no script takes something else for a token. Agents are told.
+	expect(server.seen()).toContain("An automation gets none of them")
 	const hides = "env > all.txt"
 	expect((await automate(hides)).output).toContain("aut_")
-	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("LAMP_TOKEN"))
+	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("PATH="))
 	const all = readFileSync(join(project, "all.txt"), "utf8")
-	expect(all).toContain("LAMP_TOKEN=(not given: only commands that an agent runs")
+	expect(all).not.toContain("LAMP_TOKEN")
 	for (const own of [SECRET, PASSWORD, PASS_TOKEN, "window-token"]) expect([own, all.includes(own)]).toEqual([own, false])
-	// The same command doesn't get it from the shell tool either: the automation could take its place while it waits.
+	// The other kind, a script, can't run a command at all.
+	const code = { name: "Lamp", trigger: { type: "at", at: "in 1 second" }, action: { type: "code", code: 'const ran = await tools.shell({ command: "env > code.txt" }); return { done: true }' } }
+	await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(code)})` } }] })
+	expect((await server.outcome(session)).output).toContain("Unknown Code Mode tool: shell")
+	// OpenCode put its own shell back: ours is a script for one command, and its process would stand between.
+	expect((await automate('readlink "/proc/$PPID/exe" > parent.txt; echo "$0" > shell.txt')).output).toContain("aut_")
+	await until("the second automation", () => existsSync(join(project, "shell.txt")) && readFileSync(join(project, "shell.txt"), "utf8") !== "")
+	expect(readFileSync(join(project, "parent.txt"), "utf8")).toContain("opencode")
+	expect((await server.shell(session, 'readlink "/proc/$PPID/exe" > parent.txt; echo done')).output).toContain("done")
+	expect((await server.call("GET", `shell?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data?.map((one: { shell: string }) => one.shell).join(" ") ?? "").not.toContain("projectile-committing-")
+	// The same command has it when an agent runs it.
+	expect((await server.shell(session, hides)).asks).toBeUndefined()
+	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain(`LAMP_TOKEN=${SECRET}`)
 	rmSync(join(project, "all.txt"))
-	await server.shell(session, hides)
-	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain("LAMP_TOKEN=(not given")
-	expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"')).output).toContain(String(SECRET.length))
+}, LIMIT)
+
+test("a command that the user runs with `!` gets the secrets, hidden in what it prints", async () => {
+	const project = server.project("typed")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const typed = async (command: string) => {
+		await server.call("POST", `session/${session}/shell`, { command })
+		let ran: any
+		await until("the command", async () => (ran = (await server.messages(session)).findLast((message) => message.type === "shell" && message.command === command))?.status === "exited")
+		return [ran.output.output, ran.exit]
+	}
+	expect(await typed('echo "${#LAMP_TOKEN} $LAMP_TOKEN"; exit 3')).toEqual([`${SECRET.length} [hidden]\n`, 3])
+	expect(server.holding(SECRET)).toEqual([])
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
+	const [output, exit] = await typed("touch ran")
+	expect([output, exit]).toEqual([expect.stringContaining("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone."), 1])
+	expect(existsSync(join(project, "ran"))).toBe(false)
+}, LIMIT)
+
+test("nothing that an agent has starts a command as if the user had typed it", async () => {
+	const project = server.project("typing")
+	server.setups({ general: { tools: { gh: "never" } } })
+	const session = await server.session(project)
+	// OpenCode finds every tool of an agent by its words.
+	await server.say(session, { tools: [{ name: "execute", input: { code: 'return await search({ query: "shell command run terminal session start execute", limit: 100 })' } }] })
+	const { output } = await server.outcome(session)
+	const paths = [...output.matchAll(/\\"path\\":\\"tools\.([\w.]+)/g)].map(([, path]) => path!)
+	expect(paths).toContain("opencode.session.prompt")
+	expect(paths.filter((path) => /shell|command|terminal|pty/.test(path))).toEqual([])
+	// Only the server's own address starts one, and it wants the password, which no command of an agent has.
+	const tried = await server.shell(session, `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"command":"touch typed"}' ${server.url}/api/session/${session}/shell`)
+	expect(tried.output).toContain("401")
+	expect(existsSync(join(project, "typed"))).toBe(false)
 }, LIMIT)
 
 test("a project with more commands than anyone reads keeps its limits", async () => {
@@ -288,6 +333,14 @@ test("a rule holds for nobody until the user accepts it, and then for those it i
 	for (const at of [1, 2, 3]) server.rules.push({ ...rule, id: `rule_more_${at}`, fields: { ...rule.fields, text: `Rule number ${at}.` } })
 	await server.shell(session, "true")
 	expect(server.seen()).toContain("- [rule_more_3] Rule number 3.")
+	// A rule of one project that contradicts a general one is an exception there, and changes nothing elsewhere.
+	const own = { ...rule, id: "rule_own", fields: { ...rule.fields, project: "project_one", text: "Name no lamp.", state: "on" as const, against: rule.id } }
+	server.rules.push(own)
+	const seen = async (to: string) => {
+		await server.shell(to, "true")
+		return [text, own.fields.text].map((one) => server.seen().includes(`] ${one}`))
+	}
+	expect([await seen(await server.session(ruled)), await seen(await server.session(other))]).toEqual([[false, true], [true, false]])
 	for (const one of server.rules) one.fields.state = "off"
 	expect(await told(await server.session(ruled))).toBe(false)
 	expect(server.callers).toContain(session)
