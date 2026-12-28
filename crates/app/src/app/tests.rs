@@ -1058,14 +1058,14 @@ fn a_window_that_closes_keeps_all_three_that_are_on_their_way() {
     app.page = Page::Talk;
     app.tracker = Box::new(Told::new().0);
     let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
-    app.keep(display::PART, json!({"unsaved": unsaved, "pages": {}}));
+    app.keep(::display::PART, json!({"unsaved": unsaved, "pages": {}}));
     ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
     text_box::insert(&mut app, ROOT, host::Insert::Text("half a thought".into()), &mut Tx::default());
     app.save(a_reaction());
     app.quit();
     assert!(app.kept.part("text-box").unwrap().to_string().contains("half a thought"));
     assert_eq!(unsaved::kept(app.kept.part(UNSAVED).unwrap()).unwrap(), [a_reaction()]);
-    assert_eq!(app.kept.part(display::PART).unwrap()["unsaved"][0]["text"], "mine");
+    assert_eq!(app.kept.part(::display::PART).unwrap()["unsaved"][0]["text"], "mine");
 }
 
 #[test]
