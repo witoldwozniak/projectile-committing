@@ -2,6 +2,7 @@
 //! a terminal, run a command, write files, change its settings and hand out its sign-ins, and the phone needs none of them.
 
 use serde_json::{Value, json};
+use types::tracker::KINDS;
 
 /// What a call needs beyond being on the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +20,8 @@ pub enum Care {
     MakesWorktree,
 }
 
-/// The calls of OpenCode. `*` stands for one id, and `**` at the end for a path in the folder that the call names.
+/// The calls of OpenCode. `{ses}` stands for an id that begins with `ses_`, and so on, `{owner}` for a session or for what
+/// asks without one, and `**` at the end for a path in the folder that the call names.
 const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/event", Care::None),
     ("GET", "/api/project", Care::None),
@@ -37,28 +39,28 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/session", Care::None),
     ("POST", "/api/session", Care::MakesSession),
     ("GET", "/api/session/active", Care::None),
-    ("GET", "/api/session/*", Care::None),
-    ("GET", "/api/session/*/message", Care::None),
-    ("POST", "/api/session/*/prompt", Care::None),
-    ("POST", "/api/session/*/agent", Care::None),
-    ("POST", "/api/session/*/model", Care::None),
-    ("POST", "/api/session/*/interrupt", Care::None),
-    ("POST", "/api/session/*/view", Care::None),
-    ("POST", "/api/experimental/session/*/wait", Care::None),
-    ("GET", "/api/experimental/session/*/context/usage", Care::None),
+    ("GET", "/api/session/{ses}", Care::None),
+    ("GET", "/api/session/{ses}/message", Care::None),
+    ("POST", "/api/session/{ses}/prompt", Care::None),
+    ("POST", "/api/session/{ses}/agent", Care::None),
+    ("POST", "/api/session/{ses}/model", Care::None),
+    ("POST", "/api/session/{ses}/interrupt", Care::None),
+    ("POST", "/api/session/{ses}/view", Care::None),
+    ("POST", "/api/experimental/session/{ses}/wait", Care::None),
+    ("GET", "/api/experimental/session/{ses}/context/usage", Care::None),
     // What a message can do: wait in the queue, run a command of the user's, be told to an agent, go back, make a copy.
-    ("GET", "/api/session/*/inbox", Care::None),
-    ("PATCH", "/api/session/*/inbox/*", Care::None),
-    ("DELETE", "/api/session/*/inbox/*", Care::None),
-    ("POST", "/api/session/*/command", Care::None),
-    ("POST", "/api/session/*/synthetic", Care::None),
-    ("POST", "/api/session/*/revert/stage", Care::None),
-    ("POST", "/api/session/*/revert/commit", Care::None),
-    ("DELETE", "/api/session/*/revert", Care::None),
-    ("POST", "/api/session/*/fork", Care::None),
-    ("POST", "/api/session/*/compact", Care::None),
+    ("GET", "/api/session/{ses}/inbox", Care::None),
+    ("PATCH", "/api/session/{ses}/inbox/{msg}", Care::None),
+    ("DELETE", "/api/session/{ses}/inbox/{msg}", Care::None),
+    ("POST", "/api/session/{ses}/command", Care::None),
+    ("POST", "/api/session/{ses}/synthetic", Care::None),
+    ("POST", "/api/session/{ses}/revert/stage", Care::None),
+    ("POST", "/api/session/{ses}/revert/commit", Care::None),
+    ("DELETE", "/api/session/{ses}/revert", Care::None),
+    ("POST", "/api/session/{ses}/fork", Care::None),
+    ("POST", "/api/session/{ses}/compact", Care::None),
     // Its name, whether it is put away, what it may do without asking, and what the app notes on it.
-    ("PATCH", "/api/session/*", Care::None),
+    ("PATCH", "/api/session/{ses}", Care::None),
     ("POST", "/api/worktree", Care::MakesWorktree),
     // What the display shows: files and changes. They are only read.
     ("GET", "/api/fs/read/**", Care::InFolder),
@@ -70,11 +72,11 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/experimental/session/stats", Care::None),
     // What waits for the user.
     ("GET", "/api/form", Care::None),
-    ("GET", "/api/session/*/form", Care::None),
-    ("POST", "/api/session/*/form/*/reply", Care::None),
-    ("DELETE", "/api/session/*/form/*", Care::None),
-    ("GET", "/api/session/*/permission", Care::None),
-    ("POST", "/api/session/*/permission/*/reply", Care::None),
+    ("GET", "/api/session/{owner}/form", Care::None),
+    ("POST", "/api/session/{owner}/form/{frm}/reply", Care::None),
+    ("DELETE", "/api/session/{owner}/form/{frm}", Care::None),
+    ("GET", "/api/session/{ses}/permission", Care::None),
+    ("POST", "/api/session/{ses}/permission/{per}/reply", Care::None),
     // The display's plugin.
     ("POST", "/api/rpc/command-center.canvas/read", Care::None),
     ("POST", "/api/rpc/command-center.canvas/show", Care::None),
@@ -85,27 +87,40 @@ const OPENCODE: &[(&str, &str, Care)] = &[
 /// The calls of the tracker (format/README.md).
 const TRACKER: &[(&str, &str)] = &[
     ("GET", "/v1/records"),
-    ("GET", "/v1/records/*"),
-    ("PUT", "/v1/records/*"),
-    ("DELETE", "/v1/records/*"),
+    ("GET", "/v1/records/{record}"),
+    ("PUT", "/v1/records/{record}"),
+    ("DELETE", "/v1/records/{record}"),
     ("GET", "/v1/changes"),
 ];
 
-/// Whether `path` is `pattern`. An id has only plain letters and signs, so nothing in it can be read as another path by
-/// whoever gets it: no `%`, no `..`, no `\`.
-fn fits(pattern: &str, path: &str) -> bool {
-    let plain = |part: &str| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+/// Whether `part` is an id of the kind that `wanted` names. Its beginning is asked for too: OpenCode has words in the same
+/// place, such as `active`, and a later version can have others, which nobody has looked at. It has only letters and digits
+/// after that, so nothing in it can be read as another path by whoever gets it.
+fn is_id(wanted: &str, part: &str) -> bool {
+    let begins = |kind: &str| {
+        let rest = part.strip_prefix(kind).and_then(|rest| rest.strip_prefix('_'));
+        rest.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()))
     };
+    match wanted {
+        "owner" => part == "global" || begins("ses"),
+        "record" => KINDS.iter().any(|kind| begins(kind)),
+        kind => begins(kind),
+    }
+}
+
+/// Whether `path` is `pattern`.
+fn fits(pattern: &str, path: &str) -> bool {
     let (mut wanted, mut parts) = (pattern.split('/'), path.split('/'));
     loop {
-        match (wanted.next(), parts.next()) {
-            (None, None) => return true,
-            (Some("*"), Some(part)) if plain(part) => {}
-            (Some("**"), Some(first)) => return std::iter::once(first).chain(parts).all(is_name),
-            (Some(wanted), Some(part)) if wanted == part && wanted != "*" => {}
+        let (Some(wanted), Some(part)) = (wanted.next(), parts.next()) else {
+            // Both have to end here. The first `next` may have taken one from the longer.
+            return pattern.split('/').count() == path.split('/').count();
+        };
+        let kind = wanted.strip_prefix('{').and_then(|kind| kind.strip_suffix('}'));
+        match kind {
+            _ if wanted == "**" => return std::iter::once(part).chain(parts).all(is_name),
+            Some(kind) if is_id(kind, part) => {}
+            None if wanted == part => {}
             _ => return false,
         }
     }
@@ -264,13 +279,20 @@ mod tests {
             ("GET", "/api/fs/read/a%5c..%5cb"),
             ("GET", "/api/fs/read//etc/passwd"),
             ("GET", "/api/fs/read/"),
+            ("GET", "/api/session/{ses}"),
+            ("GET", "/api/session/ses_"),
+            ("GET", "/api/session/ses_1.."),
+            ("GET", "/api/session/global"),
+            ("GET", "/api/session/global/message"),
             ("GET", "/api/session/*/shell"),
             ("GET", "/api/session//message"),
             ("GET", ""),
         ] {
             assert_eq!(opencode(method, path), None, "{method} {path}");
         }
-        for (method, path) in [("POST", "/mcp"), ("GET", "/v1/records/../../mcp"), ("PUT", "/v1/records")] {
+        for (method, path) in
+            [("POST", "/mcp"), ("GET", "/v1/records/../../mcp"), ("PUT", "/v1/records"), ("GET", "/v1/records/new")]
+        {
             assert!(!tracker(method, path), "{method} {path}");
         }
     }
@@ -278,16 +300,35 @@ mod tests {
     /// The list says what is allowed, so a call that a later OpenCode adds is refused until somebody puts it there.
     #[test]
     fn a_call_that_is_new_is_refused() {
-        for (_, pattern, _) in OPENCODE {
-            let path = pattern.replace("**", "a/b").replace('*', "id_1");
-            for method in ["PUT", "OPTIONS", "TRACE", "CONNECT", "get", "NEW"] {
-                assert_eq!(opencode(method, &path), None, "{method} {path}");
+        let id = |part: &str| match part {
+            "**" => "a/b".to_owned(),
+            "{owner}" => "global".to_owned(),
+            part => part.strip_prefix('{').map_or(part.to_owned(), |kind| kind.replace('}', "_1a")),
+        };
+        for (method, pattern, care) in OPENCODE {
+            let parts: Vec<&str> = pattern.split('/').collect();
+            let path = parts.iter().map(|part| id(part)).collect::<Vec<_>>().join("/");
+            assert_eq!(opencode(method, &path), Some(*care), "{method} {path}");
+            for other in ["PUT", "OPTIONS", "TRACE", "CONNECT", "get", "NEW"] {
+                assert_eq!(opencode(other, &path), None, "{other} {path}");
             }
+            // Any word in place of an id, and anything behind the path.
+            let mut new: Vec<String> = (0..parts.len())
+                .filter(|at| parts[*at].starts_with('{'))
+                .map(|at| {
+                    let all = parts.iter().enumerate().map(|(i, part)| if i == at { "new".into() } else { id(part) });
+                    all.collect::<Vec<_>>().join("/")
+                })
+                .collect();
             if !pattern.ends_with("**") {
-                assert_eq!(opencode("POST", &format!("{path}/new")), None, "{path}/new");
-                assert_eq!(opencode("GET", &format!("{path}/new")), None, "{path}/new");
+                new.push(format!("{path}/new"));
             }
-            assert_eq!(opencode("GET", &path.replacen("/api/", "/api/v2/", 1)), None, "{path} in another version");
+            for path in new {
+                for method in ["GET", "POST", "PATCH", "DELETE"] {
+                    assert_eq!(opencode(method, &path), None, "{method} {path}");
+                }
+            }
+            assert_eq!(opencode(method, &path.replacen("/api/", "/api/v2/", 1)), None, "{path} in another version");
         }
         assert_eq!(opencode("POST", "/api/new"), None);
         assert_eq!(opencode("GET", "/api/experimental/new"), None);
