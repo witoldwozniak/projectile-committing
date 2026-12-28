@@ -43,7 +43,7 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 	await says(page, "it works")
 	await world.tell(session, "slow")
 	const lines = async () => (await words(page)).split("One more line").length
-	const first = await until("the beginning", async () => (await lines()) > 1 && (await lines()))
+	const first = await until("the beginning", async () => ((await lines()) > 1 ? await lines() : undefined))
 	await until("more of it", async () => (await lines()) > first + 1)
 	await touch(page, "button", "Stop")
 	const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
