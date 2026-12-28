@@ -4,16 +4,17 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::Server;
 use serde_json::{Value, json};
-use types::agents::{Place, Start};
+use types::agents::{PermissionMode, Place, Start, When};
 use types::recordings::Told;
 use types::{Agents, Command, Prompt, Store, Ticket, Update};
 
-use crate::Opencode;
 use crate::engine::now;
+use crate::{Computer, Opencode};
 
 /// How long a test waits for something before it fails.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -30,6 +31,43 @@ impl Drop for Running {
         // It may have ended by itself.
         self.0.kill().ok();
         self.0.wait().ok();
+    }
+}
+
+/// What Claude Code and Codex answer when they are asked for limits. The shapes are those of their own descriptions
+/// (`sdk.d.ts` of the Claude Agent SDK, `codex app-server generate-json-schema`), the numbers are made up.
+pub const CLAUDE: &str = include_str!("../usage/claude.jsonl");
+pub const CODEX: &str = include_str!("../usage/codex.jsonl");
+
+/// A computer with both programs, which say their recorded lines, and a memory of its own.
+#[derive(Default)]
+pub struct Recorded(Mutex<std::collections::HashMap<String, String>>);
+
+impl Computer for Recorded {
+    fn ask(
+        &self,
+        program: &str,
+        args: &[&str],
+        _: &str,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<String>, String> {
+        let lines = match (program, args) {
+            ("claude", ["--version"]) => "2.1.0 (Claude Code)",
+            ("claude", _) => CLAUDE,
+            ("codex", ["--version"]) => return Ok(None),
+            ("codex", _) => CODEX,
+            _ => return Ok(None),
+        };
+        Ok(lines.lines().find(|line| wanted(line)).map(str::to_owned))
+    }
+
+    fn recall(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().expect("nobody panics while holding it").get(name).cloned())
+    }
+
+    fn keep(&self, name: &str, text: &str) -> Result<(), String> {
+        self.0.lock().expect("nobody panics while holding it").insert(name.to_owned(), text.to_owned());
+        Ok(())
     }
 }
 
@@ -101,9 +139,13 @@ impl Live {
         std::fs::create_dir_all(&settings).expect("a folder for the settings");
         std::fs::write(settings.join("opencode.json"), config.to_string()).expect("the settings");
 
+        // For a server that runs as a service, which doesn't read its password from the environment.
+        let service = json!({"password": PASSWORD});
+        std::fs::write(settings.join("service.json"), service.to_string()).expect("the settings of the service");
+
         let port = free_port();
-        let server = serve(&home, &project, port);
-        let opencode = Opencode::new(address(port));
+        let server = serve(&home, &project, port, false);
+        let opencode = Opencode::new(address(port)).on_computer(Arc::new(Recorded::default()));
         let mut live = Live {
             opencode,
             store: Store::default(),
@@ -127,7 +169,40 @@ impl Live {
     }
 
     pub fn start_server(&mut self) {
-        self.server = Some(serve(&self.home, &self.project, self.port));
+        self.server = Some(serve(&self.home, &self.project, self.port, false));
+    }
+
+    /// Starts it as OpenCode's own app does. Such a server goes on with what was cut off by itself.
+    pub fn start_service(&mut self) {
+        self.server = Some(serve(&self.home, &self.project, self.port, true));
+    }
+
+    /// Closes the window and opens another.
+    pub fn new_window(&mut self) {
+        self.opencode = Opencode::new(address(self.port)).on_computer(Arc::new(Recorded::default()));
+        self.store = Store::default();
+        self.told.clear();
+        self.opencode.connect(Arc::new(|| {}));
+    }
+
+    /// Opens another window next to the one that is there. Its news are for whoever polls it.
+    pub fn another_window(&self) -> Opencode {
+        let mut window = Opencode::new(address(self.port)).on_computer(Arc::new(Recorded::default()));
+        window.connect(Arc::new(|| {}));
+        window
+    }
+
+    /// Asks the server itself, as another program would.
+    pub fn ask(&self, method: &str, path: &str, body: &Value) -> Value {
+        let mut curl = Program::new("curl");
+        curl.args(["--silent", "--show-error", "--noproxy", "*", "--user", &format!("opencode:{PASSWORD}")]);
+        curl.args(["--request", method, "--header", "content-type: application/json"]);
+        if !body.is_null() {
+            curl.args(["--data", &body.to_string()]);
+        }
+        let answer = curl.arg(format!("http://127.0.0.1:{}{path}", self.port)).output().expect("curl");
+        assert!(answer.status.success(), "{method} {path}: {}", String::from_utf8_lossy(&answer.stderr));
+        serde_json::from_slice(&answer.stdout).unwrap_or_default()
     }
 
     pub fn folder(&self) -> String {
@@ -140,12 +215,59 @@ impl Live {
 
     /// Starts a conversation in the project with `text`. Returns its id.
     pub fn say_first(&mut self, text: &str) -> String {
+        let (place, prompt) = (Place::Folder(self.folder()), self.prompt(text));
+        self.begin(place, None, None, prompt)
+    }
+
+    /// Starts a session and opens it. Returns its id.
+    pub fn begin(
+        &mut self,
+        place: Place,
+        parent: Option<String>,
+        permissions: Option<PermissionMode>,
+        prompt: Prompt,
+    ) -> String {
         let session = self.opencode.session_id();
         self.send(Command::Open { session: session.clone(), directory: self.folder() });
-        let prompt = Prompt { id: self.opencode.message_id(), text: text.into(), ..Prompt::default() };
-        let (place, parent, permissions) = (Place::Folder(self.folder()), None, None);
         self.send(Command::Start(Box::new(Start { session: session.clone(), place, parent, permissions, prompt })));
         session
+    }
+
+    pub fn prompt(&self, text: &str) -> Prompt {
+        Prompt { id: self.opencode.message_id(), text: text.into(), ..Prompt::default() }
+    }
+
+    /// Writes `text` to `session`. Returns the message's id.
+    pub fn say(&mut self, session: &str, text: &str, when: When) -> String {
+        let prompt = self.prompt(text);
+        let id = prompt.id.clone();
+        self.send(Command::Send { session: session.into(), prompt, when });
+        id
+    }
+
+    /// Sends `command` and listens until it is carried out. Panics when it's refused.
+    pub fn carry_out(&mut self, command: Command) {
+        let ticket = self.send(command);
+        let answer = self.answer(ticket);
+        assert_eq!(answer, Update::Done(ticket));
+    }
+
+    /// Listens for the update that answers the command `ticket`.
+    pub fn answer(&mut self, ticket: Ticket) -> Update {
+        let about = |update: &Update| match update {
+            Update::Done(about) => *about == ticket,
+            Update::Refused { ticket: about, .. }
+            | Update::Forked { ticket: about, .. }
+            | Update::Usage { ticket: about, .. }
+            | Update::Found { ticket: about, .. }
+            | Update::Listed { ticket: about, .. }
+            | Update::File { ticket: about, .. }
+            | Update::Written { ticket: about, .. }
+            | Update::Changes { ticket: about, .. } => *about == ticket,
+            _ => false,
+        };
+        self.until("an answer", |live| live.told.iter().any(|told| about(&told.update)));
+        self.told.iter().find(|told| about(&told.update)).expect("just found").update.clone()
     }
 
     /// Takes in what is new.
@@ -190,12 +312,13 @@ impl Drop for Live {
     }
 }
 
-fn serve(home: &Path, project: &Path, port: u16) -> Running {
+fn serve(home: &Path, project: &Path, port: u16, service: bool) -> Running {
     let program = repository().join("team/node_modules/@opencode/cli-linux-x64/bin/opencode");
     assert!(program.exists(), "run `bun install` in team/ first: there is no {}", program.display());
     let log = std::fs::File::create(home.join("server.log")).expect("a log file");
     let server = Program::new(program)
         .args(["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+        .args(service.then_some("--service"))
         .current_dir(project)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("a PATH"))

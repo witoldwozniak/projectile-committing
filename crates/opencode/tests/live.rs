@@ -26,7 +26,8 @@ fn replies<'a>(live: &'a Live, session: &str) -> Vec<&'a Reply> {
 #[test]
 fn a_first_message_starts_a_conversation_and_the_reply_streams_in() {
     let text = "A reply that comes in more than one piece, because it is long enough for that.";
-    let mut live = start(&turns("Hello", json!([{"think": "What to say?", "text": text}])));
+    // Pieces that are sent close together arrive as one on a busy computer.
+    let mut live = start(&turns("Hello", json!([{"think": "What to say?", "text": text, "pace": 300}])));
     let session = live.say_first("Hello");
     live.until_quiet(&session);
     assert_eq!(replies(&live, &session)[0].text(), text);
@@ -38,6 +39,32 @@ fn a_first_message_starts_a_conversation_and_the_reply_streams_in() {
     let until = info.idle.unwrap();
     live.send(Command::Viewed { session: session.clone(), until });
     live.until("the server's word that it was read", |live| !live.store.session(&session).unwrap().unread());
+}
+
+/// A phone that is unlocked opens a conversation in the middle of a reply, again and again.
+#[test]
+fn a_reply_that_is_opened_while_it_is_written_goes_on_growing() {
+    let words: Vec<String> = (0..60).map(|n| format!("Sentence number {n} of this long reply. ")).collect();
+    let text = words.concat();
+    let mut live = start(&turns("Hello", json!([{"text": text, "pace": 40}])));
+    let session = live.say_first("Hello");
+    until_text(&mut live, &session);
+    let shown = |live: &Live| replies(live, &session).last().map(|reply| reply.text()).unwrap_or_default();
+    for _ in 0..3 {
+        live.new_window();
+        let directory = live.folder();
+        live.send(Command::Open { session: session.clone(), directory });
+        live.until("the messages", |live| !shown(live).is_empty());
+        let mut last = shown(&live);
+        for _ in 0..4 {
+            live.until("more of the reply", |live| shown(live).len() > last.len());
+            last = shown(&live);
+            assert!(text.starts_with(&last), "{last}");
+            assert!(replies(&live, &session)[0].completed.is_none(), "it was over too soon to see it grow");
+        }
+    }
+    live.until_quiet(&session);
+    assert_eq!(shown(&live), text);
 }
 
 #[test]
@@ -78,7 +105,13 @@ fn an_approval_and_a_question_are_answered() {
     live.until("the approval", |live| !live.store.requests().is_empty());
     let approval = live.store.requests()[0].clone();
     assert_eq!(approval.session.as_ref(), Some(&session));
-    assert!(matches!(&approval.ask, Ask::Approval(asked) if asked.action == "shell"));
+    assert!(matches!(&approval.ask, Ask::Approval(asked) if asked.action == "shell" && !asked.always.is_empty()));
+    // A window that opens later reads the same.
+    live.new_window();
+    live.until("the approval again", |live| !live.store.requests().is_empty());
+    assert_eq!(live.store.requests()[0], approval);
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
     live.send(Command::Answer { request: approval.id, answer: Answer::Once });
 
     let asked = |live: &Live| live.store.requests().iter().any(|request| matches!(request.ask, Ask::Questions(_)));
@@ -107,6 +140,41 @@ fn a_run_can_be_stopped() {
     live.send(Command::Stop { session: session.clone() });
     live.until_quiet(&session);
     assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Stopped));
+}
+
+/// Whatever the moment, a stopped agent doesn't begin with the message after that, and the message isn't lost.
+#[test]
+fn a_stop_takes_back_a_message_on_its_way() {
+    let mut live = start(&answers(&[("Hello", json!({"text": "Hi."})), ("", slow(30))]));
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    for wait in [0, 2, 5, 10, 20, 40, 80] {
+        let text = format!("Work {wait}");
+        let message = live.say(&session, &text, When::Now);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+        while std::time::Instant::now() < until {
+            live.listen();
+        }
+        live.carry_out(Command::Stop { session: session.clone() });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        live.listen();
+        assert!(!live.store.works(&session), "{wait} ms: it works on");
+        let running = live.ask("GET", "/api/session/active", &Value::Null);
+        assert!(running["data"][&session].is_null(), "{wait} ms: {running}");
+        let came_back = live.told.iter().any(|told| match &told.update {
+            Update::NotSent { message: id, text: back, .. } => *id == message && *back == text,
+            _ => false,
+        });
+        let stands = said(&live, &session).contains(&text);
+        assert!(came_back != stands, "{wait} ms: came back: {came_back}, stands there: {stands}");
+        assert_eq!(waiting(&live, &session), [], "{wait} ms");
+    }
+    // A conversation that was to begin.
+    let session = live.say_first("Work");
+    live.carry_out(Command::Stop { session: session.clone() });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    live.listen();
+    assert!(live.ask("GET", "/api/session/active", &Value::Null)["data"][&session].is_null());
 }
 
 #[test]
@@ -193,11 +261,1026 @@ fn a_model_that_refuses_ends_the_run_with_its_reason() {
     assert!(failed, "{:#?}", live.store.talk(&session));
 }
 
+// Writing while an agent works
+
+/// Text that takes about `seconds`.
+fn slow(seconds: u64) -> Value {
+    json!({"text": "And so on. ".repeat(20), "pace": seconds * 1000 / 20})
+}
+
+fn waiting(live: &Live, session: &str) -> Vec<(String, When)> {
+    let waiting = live.store.talk(session).map(|talk| talk.waiting.as_slice()).unwrap_or_default();
+    waiting.iter().map(|waiting| (waiting.message.text.clone(), waiting.when)).collect()
+}
+
+/// What the person and the agent said, in order.
+fn said(live: &Live, session: &str) -> Vec<String> {
+    let messages = live.store.talk(session).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+    let texts = messages.iter().filter_map(|message| match message {
+        Message::User(message) => Some(message.text.clone()),
+        Message::Reply(reply) => Some(reply.text()),
+        Message::Notice(notice) if !notice.ends_turn => Some(notice.text.clone()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+fn until_text(live: &mut Live, session: &str) {
+    live.until("some text", |live| replies(live, session).last().is_some_and(|reply| !reply.text().is_empty()));
+}
+
+fn answers(rules: &[(&str, Value)]) -> Value {
+    let rule = |(said, turn): &(&str, Value)| json!({"said": said, "turns": [turn], "again": true});
+    json!({"title": "A chat", "rules": rules.iter().map(rule).collect::<Vec<_>>()})
+}
+
 #[test]
-fn what_the_adapter_can_not_do_yet_is_refused() {
-    let mut live = start(&json!({"rules": []}));
-    let ticket = live.send(Command::Fork { session: "ses_any".into(), before: None });
+fn messages_wait_can_be_changed_and_are_read_in_their_order_after_a_stop() {
+    let mut live = start(&answers(&[("Work", slow(30)), ("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let ids: Vec<String> = ["one", "two", "three"].map(|text| live.say(&session, text, When::Queued)).into();
+    let queue = |texts: &[&str]| texts.iter().map(|text| ((*text).to_owned(), When::Queued)).collect::<Vec<_>>();
+    assert_eq!(waiting(&live, &session), queue(&[]));
     live.listen();
-    let refused = |update: &Update| matches!(update, Update::Refused { ticket: about, why: Refusal::NotSupported(_) } if *about == ticket);
-    assert!(live.told.iter().any(|told| refused(&told.update)));
+    assert_eq!(waiting(&live, &session), queue(&["one", "two", "three"]), "they show at once");
+    live.until("the server", |live| live.told.iter().filter(|t| matches!(t.update, Update::Sent { .. })).count() == 4);
+    assert!(said(&live, &session).len() == 2, "what waits isn't among the messages");
+
+    let order = vec![ids[2].clone(), ids[0].clone(), ids[1].clone()];
+    live.carry_out(Command::Order { session: session.clone(), messages: order });
+    let (message, text) = (ids[0].clone(), "first".to_owned());
+    live.carry_out(Command::Rewrite { session: session.clone(), message, text });
+    live.carry_out(Command::Withdraw { session: session.clone(), message: ids[1].clone() });
+    live.until("the changed queue", |live| waiting(live, &session) == queue(&["three", "first"]));
+    let ticket = live.send(Command::Withdraw { session: session.clone(), message: ids[1].clone() });
+    assert!(matches!(live.answer(ticket), Update::Refused { why: Refusal::Changed(_), .. }));
+
+    live.carry_out(Command::Stop { session: session.clone() });
+    live.until_quiet(&session);
+    assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Stopped));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    live.listen();
+    assert_eq!(waiting(&live, &session), queue(&["three", "first"]), "the queue waits for the person");
+    assert!(!live.store.works(&session));
+    live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+    // The last text can still be coming in when its reply is there already.
+    let end = ["three", "Yes.", "first", "Yes."];
+    live.until("both answers", |live| said(live, &session).get(2..).is_some_and(|texts| texts == end));
+    assert_eq!(waiting(&live, &session), []);
+}
+
+#[test]
+fn a_message_reaches_the_running_turn() {
+    let step = json!({"tools": [{"name": "read", "input": {"path": "notes.md"}}], "text": "And so on and so on.", "pace": 1500});
+    let rules = json!({"rules": [
+        {"said": "Work", "turns": [step]},
+        {"said": "Faster", "turns": [{"text": "Faster it is."}]},
+        {"said": "Later", "turns": [{"text": "Now it is later."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    live.say(&session, "Later", When::Queued);
+    let message = live.say(&session, "Faster", When::Queued);
+    live.until("the server", |live| live.told.iter().filter(|t| matches!(t.update, Update::Sent { .. })).count() == 3);
+    live.carry_out(Command::Move { session: session.clone(), message, when: When::Now });
+    live.until("both answers", |live| replies(live, &session).len() == 3);
+    live.until_quiet(&session);
+    let texts = said(&live, &session);
+    assert_eq!(texts[2..], ["Faster", "Faster it is.", "Later", "Now it is later."], "{texts:?}");
+}
+
+// Changing conversations
+
+#[test]
+fn a_conversation_goes_back_with_and_without_its_files_and_forward_again() {
+    let write =
+        json!([{"tools": [{"name": "write", "input": {"path": "new.md", "content": "New\n"}}]}, {"text": "Written."}]);
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Write", "turns": write},
+        {"said": "Instead", "turns": [{"text": "All right."}]},
+    ]});
+    let mut live = start(&rules);
+    let file = live.project.join("new.md");
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let to = live.say(&session, "Write", When::Now);
+    live.until("the file", |live| said(live, &session).last().is_some_and(|text| text == "Written."));
+    live.until_quiet(&session);
+    assert!(file.exists());
+
+    let rewound = |live: &Live| live.store.session(&session).unwrap().rewound_to.clone();
+    for files in [true, false] {
+        live.carry_out(Command::Rewind { session: session.clone(), to: to.clone(), files, overwrite: false });
+        live.until("the step back", |live| rewound(live).as_ref() == Some(&to));
+        assert_eq!(file.exists(), !files);
+        live.carry_out(Command::UndoRewind { session: session.clone(), overwrite: false });
+        live.until("the step forward", |live| rewound(live).is_none());
+        assert!(file.exists());
+    }
+    live.carry_out(Command::Rewind { session: session.clone(), to, files: true, overwrite: false });
+    live.say(&session, "Instead", When::Now);
+    live.until("the new answer", |live| said(live, &session).last().is_some_and(|text| text == "All right."));
+    assert_eq!(said(&live, &session), ["Hello", "Hi.", "Instead", "All right."]);
+    live.until("no step back", |live| rewound(live).is_none());
+}
+
+#[test]
+fn going_back_does_not_overwrite_what_the_person_changed() {
+    let write =
+        |path: &str, text: &str| json!({"tools": [{"name": "write", "input": {"path": path, "content": text}}]});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [write("mine.md", "one\n"), write("other.md", "one\n"), {"text": "Done one."}]},
+        {"said": "Two", "turns": [write("mine.md", "two\n"), {"text": "Done two."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "One", When::Now);
+    until_said(&mut live, &session, "Done one.");
+    live.say(&session, "Two", When::Now);
+    until_said(&mut live, &session, "Done two.");
+    let file = live.project.join("mine.md");
+    let read = |file: &std::path::Path| std::fs::read_to_string(file).ok();
+    let back = |files, overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files, overwrite };
+    let forward = |overwrite| Command::UndoRewind { session: session.clone(), overwrite };
+    let refused = |live: &mut Live, command: Command| {
+        let ticket = live.send(command);
+        match live.answer(ticket) {
+            Update::Refused { why: Refusal::Overwrites { files, unclear, why }, .. } => {
+                assert!(files.iter().chain(&unclear).all(|file| why.contains(file)), "{why}");
+                assert!(unclear.is_empty(), "{why}");
+                files
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let rewound = |live: &Live| live.store.session(&session).unwrap().rewound_to.is_some();
+
+    std::fs::write(&file, "by hand\n").unwrap();
+    assert_eq!(refused(&mut live, back(true, false)), ["mine.md"]);
+    assert!(!rewound(&live));
+    assert_eq!(read(&file).as_deref(), Some("by hand\n"));
+    // Deleting it is a change too.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(refused(&mut live, back(true, false)), ["mine.md"]);
+    // Without the files nothing is overwritten, and what the agent wrote last may go.
+    live.carry_out(back(false, false));
+    live.until("the step back", rewound);
+    live.carry_out(forward(false));
+    live.until("the step forward", |live| !rewound(live));
+    std::fs::write(&file, "two\n").unwrap();
+    live.carry_out(back(true, false));
+    live.until("the step back", rewound);
+    assert_eq!(read(&file), None);
+
+    // What is written while the conversation is back.
+    std::fs::write(&file, "meanwhile\n").unwrap();
+    assert_eq!(refused(&mut live, forward(false)), ["mine.md"]);
+    assert_eq!(read(&file).as_deref(), Some("meanwhile\n"));
+    live.carry_out(forward(true));
+    live.until("the step forward", |live| !rewound(live));
+    assert_eq!(read(&file).as_deref(), Some("two\n"));
+
+    std::fs::write(&file, "by hand\n").unwrap();
+    live.carry_out(back(true, true));
+    live.until("the step back", rewound);
+    assert_eq!(read(&file), None);
+}
+
+/// Changes that are gone from view by now: between two turns, and while the agent worked.
+#[test]
+fn going_back_says_what_was_changed_in_the_meantime() {
+    let tool = |name: &str, input: Value| json!({"tools": [{"name": name, "input": input}]});
+    let edit = |path: &str, old: &str, new: &str| json!({"path": path, "oldString": old, "newString": new});
+    let command = "ln -s mine.md link; printf 'a\\r\\n' > crlf.txt; touch ready; sleep 2";
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [
+            tool("write", json!({"path": "mine.md", "content": "one\ntwo\n"})),
+            tool("write", json!({"path": "left.md", "content": "one\n"})),
+            tool("write", json!({"path": "crlf.md", "content": "one\r\n"})),
+            {"text": "Done one."},
+        ]},
+        {"said": "Two", "turns": [
+            tool("read", json!({"path": "mine.md"})), tool("edit", edit("mine.md", "two", "three")),
+            tool("shell", json!({"command": command, "description": "Wait"})), {"text": "Done two."},
+        ]},
+    ]});
+    let files = [(".gitattributes", "*.txt text eol=lf\ncrlf.md text eol=lf\n"), ("own.md", "own\n")];
+    let mut live = Live::start(&rules, "project", &files);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "One", When::Now);
+    until_said(&mut live, &session, "Done one.");
+    std::fs::write(live.project.join("mine.md"), "one\nby hand\ntwo\n").unwrap();
+    std::fs::write(live.project.join("left.md"), "by hand\n").unwrap();
+    live.say(&session, "Two", When::Now);
+    live.until("the command", |live| live.project.join("ready").exists());
+    std::fs::write(live.project.join("own.md"), "own, and more\n").unwrap();
+    until_said(&mut live, &session, "Done two.");
+
+    let ticket = live.send(Command::Rewind { session: session.clone(), to, files: true, overwrite: false });
+    let answer = live.answer(ticket);
+    let Update::Refused { why: Refusal::Overwrites { files, unclear, .. }, .. } = &answer else { panic!("{answer:?}") };
+    assert_eq!(files[..], ["left.md", "mine.md"], "{answer:?}");
+    assert_eq!(unclear[..], ["crlf.txt", "link", "own.md", "ready"], "{answer:?}");
+    assert_eq!(std::fs::read_to_string(live.project.join("own.md")).unwrap(), "own, and more\n");
+}
+
+#[test]
+fn a_copy_ends_before_the_message_that_was_named() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("One");
+    live.until_quiet(&session);
+    let before = live.say(&session, "Two", When::Now);
+    live.until("the second answer", |live| replies(live, &session).len() == 2);
+    live.until_quiet(&session);
+    for (before, texts) in [(Some(before), &["One", "Yes."][..]), (None, &["One", "Yes.", "Two", "Yes."])] {
+        let ticket = live.send(Command::Fork { session: session.clone(), before });
+        let Update::Forked { session: copy, .. } = live.answer(ticket) else { panic!("no copy") };
+        assert_eq!(live.store.session(&copy).unwrap().forked_from.as_ref(), Some(&session));
+        let directory = live.folder();
+        live.send(Command::Open { session: copy.clone(), directory });
+        live.until("its messages", |live| live.store.talk(&copy).is_some_and(|talk| talk.loaded));
+        assert_eq!(said(&live, &copy), texts);
+    }
+    let ticket = live.send(Command::Fork { session: "ses_no".into(), before: None });
+    assert!(matches!(live.answer(ticket), Update::Refused { why: Refusal::Failed(_), .. }));
+}
+
+#[test]
+fn a_long_conversation_loads_in_pages() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("0");
+    // Each turn has three entries: the message, its answer and the end.
+    for n in 1..60 {
+        live.until("the answer", |live| replies(live, &session).len() == n && !live.store.works(&session));
+        live.say(&session, &n.to_string(), When::Now);
+    }
+    live.until("the last answer", |live| replies(live, &session).len() == 60 && !live.store.works(&session));
+    live.new_window();
+    live.until("the conversation", |live| live.store.session(&session).is_some());
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    let mut lengths = Vec::new();
+    live.until("the newest messages", |live| live.store.talk(&session).is_some_and(|talk| talk.loaded));
+    loop {
+        let talk = live.store.talk(&session).unwrap();
+        lengths.push(talk.messages.len());
+        if !talk.older {
+            break;
+        }
+        let pages = lengths.len();
+        live.send(Command::Older { session: session.clone() });
+        let older = |live: &Live| live.told.iter().filter(|t| matches!(t.update, Update::Older { .. })).count();
+        live.until("older messages", |live| older(live) == pages);
+    }
+    assert_eq!(lengths, [80, 160, 180]);
+    let users = said(&live, &session).into_iter().filter(|text| text != "Yes.");
+    assert_eq!(users.collect::<Vec<_>>(), (0..60).map(|n| n.to_string()).collect::<Vec<_>>());
+}
+
+#[test]
+fn conversations_are_renamed_archived_shortened_and_deleted() {
+    // OpenCode takes a summary only with its headings.
+    let short = "## Objective\n- Talk\n\n## Work State\n### Completed\n- All\n\n## Next Move\n1. (none)\n";
+    let mut live = start(&answers(&[("Hello", json!({"text": "Yes."})), ("", json!({"text": short}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    live.carry_out(Command::Rename { session: session.clone(), title: "Lamps".into() });
+    live.until("its name", |live| live.store.session(&session).unwrap().title == "Lamps");
+    live.carry_out(Command::Compact { session: session.clone() });
+    let is_short = |message: &Message| matches!(message, Message::Compaction(short) if short.state == StepState::Done);
+    live.until("the summary", |live| live.store.talk(&session).unwrap().messages.iter().any(is_short));
+    live.until_quiet(&session);
+    for archived in [true, false] {
+        live.carry_out(Command::Archive { session: session.clone(), archived });
+        live.until("the archive", |live| live.store.session(&session).unwrap().archived.is_some() == archived);
+    }
+    live.carry_out(Command::Delete { session: session.clone() });
+    live.until("its end", |live| live.store.is_gone(&session));
+}
+
+// Starting
+
+#[test]
+fn each_permission_mode_asks_for_what_it_should() {
+    use types::agents::{PermissionMode, Place};
+    let edit = json!({"name": "write", "input": {"path": "new.md", "content": "New"}});
+    let steps = json!([
+        {"tools": [{"name": "read", "input": {"path": "notes.md"}}]},
+        {"tools": [edit]},
+        {"tools": [{"name": "shell", "input": {"command": "ls", "description": "List"}}]},
+        {"text": "Done."},
+    ]);
+    for (mode, asks) in [
+        (PermissionMode::AskFirst, &["read", "edit", "shell"][..]),
+        (PermissionMode::AcceptEdits, &["shell"]),
+        (PermissionMode::FullAccess, &[]),
+    ] {
+        let mut live = start(&turns("Go", steps.clone()));
+        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
+        let session = live.begin(place, None, Some(mode), prompt);
+        let mut asked = Vec::new();
+        loop {
+            let done = |live: &Live| said(live, &session).last().is_some_and(|text| text == "Done.");
+            live.until("an approval or the end", |live| !live.store.requests().is_empty() || done(live));
+            let Some(request) = live.store.requests().first().cloned() else { break };
+            let Ask::Approval(approval) = request.ask else { panic!("a question") };
+            asked.push(approval.action);
+            live.send(Command::Answer { request: request.id.clone(), answer: Answer::Once });
+            live.until("the answer", |live| live.store.request(&request.id).is_none());
+        }
+        assert_eq!(asked, asks, "{mode:?}");
+        live.until("the mode", |live| live.store.session(&session).unwrap().permissions == Some(mode));
+        let mut prompt = live.prompt("Go");
+        prompt.permissions = Some(PermissionMode::AskFirst);
+        live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+        let ask_first = Some(PermissionMode::AskFirst);
+        live.until("another mode", |live| live.store.session(&session).unwrap().permissions == ask_first);
+    }
+}
+
+/// What the settings and the agent forbid stays forbidden in every mode, also after a change of the mode and in a thread
+/// that an agent starts.
+#[test]
+fn what_is_denied_stays_denied_in_every_mode() {
+    use types::agents::{PermissionMode, Place};
+    let shell = |command: &str| json!({"name": "shell", "input": {"command": command, "description": "Try"}});
+    let edit = json!({"name": "write", "input": {"path": "locked.md", "content": "x"}});
+    let task =
+        json!({"name": "subagent", "input": {"agent": "general", "description": "Try", "prompt": "Try it there"}});
+    let settings = json!({
+        "permissions": [
+            {"action": "shell", "resource": "touch denied*", "effect": "deny"},
+            {"action": "shell", "resource": "touch denied-but-fine", "effect": "ask"},
+        ],
+        "agents": {
+            "build": {"permissions": [{"action": "edit", "resource": "locked.md", "effect": "deny"}]},
+            "general": {"permissions": [{"action": "shell", "resource": "touch general*", "effect": "deny"}]},
+        },
+    });
+    let files = [("notes.md", "# Notes\n"), ("opencode.json", &*settings.to_string())];
+    for mode in [PermissionMode::AskFirst, PermissionMode::AcceptEdits, PermissionMode::FullAccess] {
+        let rules = json!({"rules": [
+            {"said": "Go", "turns": [
+                {"tools": [shell("touch denied")]}, {"tools": [edit]},
+                {"tools": [shell("touch denied-but-fine")]}, {"text": "Done."},
+            ]},
+            {"said": "Again", "turns": [{"tools": [shell("touch denied")]}, {"tools": [edit]}, {"text": "Done again."}]},
+            {"said": "Send someone", "turns": [{"tools": [task]}, {"text": "Sent."}]},
+            {"said": "Try it there", "turns": [
+                {"tools": [shell("touch denied")]}, {"tools": [shell("touch general")]},
+                {"tools": [shell("touch allowed")]}, {"text": "Tried."},
+            ]},
+            {"said": "<background-result", "turns": [{"text": "Heard."}]},
+        ]});
+        let mut live = Live::start(&rules, "project", &files);
+        // Answers every approval with yes, until the agent said `end`.
+        let agree = |live: &mut Live, session: &str, end: &str| loop {
+            let done = |live: &Live| said(live, session).iter().any(|text| text == end);
+            live.until("an approval or the end", |live| !live.store.requests().is_empty() || done(live));
+            let Some(request) = live.store.requests().first().cloned() else { break };
+            live.send(Command::Answer { request: request.id.clone(), answer: Answer::Once });
+            live.until("the answer", |live| live.store.request(&request.id).is_none());
+        };
+        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
+        let session = live.begin(place, None, Some(mode), prompt);
+        agree(&mut live, &session, "Done.");
+        let there = |live: &Live| {
+            let files = ["denied", "locked.md", "general", "denied-but-fine", "allowed"];
+            files.into_iter().filter(|file| live.project.join(file).exists()).collect::<Vec<_>>()
+        };
+        assert_eq!(there(&live), ["denied-but-fine"], "{mode:?}");
+        live.until_quiet(&session);
+        // Another mode in the middle, and a thread that the agent starts under it.
+        let mut prompt = live.prompt("Again");
+        prompt.permissions = Some(PermissionMode::FullAccess);
+        live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+        agree(&mut live, &session, "Done again.");
+        live.until_quiet(&session);
+        assert_eq!(live.store.session(&session).unwrap().permissions, Some(PermissionMode::FullAccess));
+        assert_eq!(there(&live), ["denied-but-fine"], "{mode:?}, then full access");
+        live.say(&session, "Send someone", When::Now);
+        agree(&mut live, &session, "Heard.");
+        assert_eq!(there(&live), ["denied-but-fine", "allowed"], "{mode:?}, in a thread");
+    }
+}
+
+fn write(path: &str) -> Value {
+    json!({"tools": [{"name": "write", "input": {"path": path, "content": "x"}}]})
+}
+
+fn denies(path: &str) -> String {
+    json!({"permissions": [{"action": "edit", "resource": path, "effect": "deny"}]}).to_string()
+}
+
+fn begin(live: &mut Live, mode: types::agents::PermissionMode, text: &str) -> String {
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt(text));
+    live.begin(place, None, Some(mode), prompt)
+}
+
+fn until_said(live: &mut Live, session: &str, text: &str) {
+    live.until(text, |live| said(live, session).last().is_some_and(|last| last == text));
+    live.until_quiet(session);
+}
+
+/// OpenCode answers before it has read its settings, and then names agents without what is denied to them.
+#[test]
+fn what_one_agent_may_not_do_holds_right_after_the_server_started() {
+    use types::agents::PermissionMode::FullAccess;
+    let deny = |path: &str| json!([{"action": "edit", "resource": path, "effect": "deny"}]);
+    let settings = json!({"agents": {"build": {"permissions": deny("locked.md")}}}).to_string();
+    let markdown =
+        "---\nmode: primary\npermissions:\n  - action: edit\n    resource: closed.md\n    effect: deny\n---\nWork.\n";
+    let files = [("opencode.json", &*settings), (".opencode/agents/careful.md", markdown)];
+    let turns = |path: &str| json!([write(path), {"text": "Done."}]);
+    let rules = json!({"rules": [
+        {"said": "Go", "turns": turns("locked.md")}, {"said": "Carefully", "turns": turns("closed.md")},
+    ]});
+    let mut live = Live::start(&rules, "project", &files);
+    // The folder is new to this server too.
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    live.until("the connection", |live| live.store.offline.is_none());
+    let build = begin(&mut live, FullAccess, "Go");
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Carefully"));
+    let prompt = Prompt { agent: Some("careful".into()), ..prompt };
+    let careful = live.begin(place, None, Some(FullAccess), prompt);
+    until_said(&mut live, &build, "Done.");
+    until_said(&mut live, &careful, "Done.");
+    assert!(!live.project.join("locked.md").exists(), "denied in the settings");
+    assert!(!live.project.join("closed.md").exists(), "denied in the agent's file");
+}
+
+/// Another program can wake a session, and then the window doesn't write its rules first.
+#[test]
+fn a_session_that_rests_gets_what_is_denied_since() {
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]}, {"said": "Woken", "turns": [write("locked.md"), {"text": "Done."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    std::fs::write(live.project.join("opencode.json"), denies("locked.md")).unwrap();
+    let path = format!("/api/session/{session}");
+    let denied =
+        |live: &Live| live.ask("GET", &path, &Value::Null)["data"]["permissions"].to_string().contains("locked.md");
+    live.until("the new rules", denied);
+    live.ask("POST", &format!("{path}/prompt"), &json!({"text": "Woken"}));
+    until_said(&mut live, &session, "Done.");
+    assert!(!live.project.join("locked.md").exists());
+    // What the person took out goes again.
+    std::fs::write(live.project.join("opencode.json"), "{}").unwrap();
+    live.until("the rules without it", |live| !denied(live));
+}
+
+/// Another program changed the rules, so the denial is gone, and the next message brings no mode.
+#[test]
+fn every_message_puts_the_rules_right_first() {
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]}, {"said": "Go", "turns": [write("locked.md"), {"text": "Done."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &denies("locked.md"))]);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let free = json!({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]});
+    live.ask("PATCH", &format!("/api/session/{session}"), &free);
+    live.say(&session, "Go", When::Now);
+    until_said(&mut live, &session, "Done.");
+    assert!(!live.project.join("locked.md").exists());
+}
+
+/// It has the rules of who started it, and an agent of its own.
+#[test]
+fn a_thread_that_the_window_starts_keeps_to_what_its_agent_may_not_do() {
+    let markdown =
+        "---\nmode: all\npermissions:\n  - action: edit\n    resource: closed.md\n    effect: deny\n---\nWork.\n";
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Go", "turns": [write("closed.md"), {"text": "Done."}]},
+        {"said": "<background-result", "turns": [{"text": "Heard."}]},
+    ]});
+    let mut live = Live::start(&rules, "project", &[(".opencode/agents/careful.md", markdown)]);
+    let parent = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &parent, "Hi.");
+    let place = types::agents::Place::Folder(live.folder());
+    let prompt = Prompt { agent: Some("careful".into()), ..live.prompt("Go") };
+    let thread = live.begin(place, Some(parent.clone()), None, prompt);
+    until_said(&mut live, &thread, "Done.");
+    assert!(!live.project.join("closed.md").exists());
+    assert_eq!(live.store.session(&thread).unwrap().permissions, Some(types::agents::PermissionMode::FullAccess));
+}
+
+#[test]
+fn settings_that_cannot_be_read_keep_what_was_denied() {
+    use types::agents::PermissionMode::{AskFirst, FullAccess};
+    let again = |said: &str| json!({"said": said, "turns": [write("locked.md"), {"text": format!("Done {said}.")}]});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}], "again": true}, again("One"), again("Two"), again("Three"),
+    ]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &denies("locked.md"))]);
+    let session = begin(&mut live, FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let asks = begin(&mut live, AskFirst, "Hello again");
+    until_said(&mut live, &asks, "Hi.");
+    let file = live.project.join("opencode.json");
+    for (broken, text) in [("{\"permissions\": [", "One"), ("", "Two")] {
+        std::fs::write(&file, broken).unwrap();
+        let says = |live: &Live| live.store.trouble.iter().any(|why| why.contains(file.to_str().unwrap()));
+        live.until("the name of the file", says);
+        live.say(&session, text, When::Now);
+        until_said(&mut live, &session, &format!("Done {text}."));
+        assert!(!live.project.join("locked.md").exists(), "{broken:?}");
+        let refused = |live: &mut Live, id: &str| {
+            let not_sent = |update: &Update| match update {
+                Update::NotSent { message, why, .. } if message == id => Some(why.words().to_owned()),
+                _ => None,
+            };
+            live.until("a refusal", |live| live.told.iter().any(|told| not_sent(&told.update).is_some()));
+            let why = live.told.iter().find_map(|told| not_sent(&told.update)).unwrap();
+            assert!(why.contains(file.to_str().unwrap()), "{why}");
+        };
+        let mut prompt = live.prompt("Hello");
+        prompt.permissions = Some(FullAccess);
+        let id = prompt.id.clone();
+        live.send(Command::Send { session: asks.clone(), prompt, when: When::Now });
+        refused(&mut live, &id);
+        let prompt = live.prompt("Hello");
+        let id = prompt.id.clone();
+        let place = types::agents::Place::Folder(live.folder());
+        live.begin(place, None, Some(FullAccess), prompt);
+        refused(&mut live, &id);
+        std::fs::write(&file, denies("locked.md")).unwrap();
+        live.until("no complaint", |live| !says(live));
+    }
+    std::fs::write(&file, "{}").unwrap();
+    let path = format!("/api/session/{session}");
+    let denied =
+        |live: &Live| live.ask("GET", &path, &Value::Null)["data"]["permissions"].to_string().contains("locked.md");
+    live.until("the rules without it", |live| !denied(live));
+    live.say(&session, "Three", When::Now);
+    until_said(&mut live, &session, "Done Three.");
+    live.until("the file", |live| live.project.join("locked.md").exists());
+}
+
+#[test]
+fn full_access_says_when_nothing_holds_what_is_denied_without_a_window() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let says = |live: &Live| live.store.trouble.iter().any(|why| why.contains("full access"));
+    let session = begin(&mut live, types::agents::PermissionMode::AcceptEdits, "Hello");
+    until_said(&mut live, &session, "Yes.");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    live.listen();
+    assert!(!says(&live));
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello there");
+    live.until("the warning", says);
+    live.carry_out(Command::Archive { session, archived: true });
+    live.until("no warning", |live| !says(live));
+}
+
+#[test]
+fn a_thread_starts_in_a_worktree_of_its_own_and_reports() {
+    use types::agents::Place;
+    let rules = answers(&[("<background-result", json!({"text": "Heard."})), ("", json!({"text": "Yes."}))]);
+    let mut live = start(&rules);
+    let parent = live.say_first("Hello");
+    live.until_quiet(&parent);
+    let place = Place::NewWorktree { of: live.folder(), branch: None };
+    let prompt = live.prompt("Work");
+    let thread = live.begin(place, Some(parent.clone()), None, prompt);
+    live.until("the report", |live| said(live, &parent).last().is_some_and(|text| text == "Heard."));
+    let info = live.store.session(&thread).unwrap();
+    assert_eq!(info.parent.as_ref(), Some(&parent));
+    assert_ne!(info.directory, live.folder());
+    assert!(std::path::Path::new(&info.directory).join("notes.md").exists(), "{}", info.directory);
+    let texts = said(&live, &thread);
+    assert_eq!((texts.first().unwrap().as_str(), texts.last().unwrap().as_str()), ("Work", "Yes."));
+}
+
+#[test]
+fn a_message_brings_files_and_shortcuts() {
+    let mut live = Live::start(
+        &answers(&[("Say it of the sea", json!({"text": "The sea."})), ("", json!({"text": "Yes."}))]),
+        "project",
+        &[
+            ("notes.md", "# Notes\n"),
+            (".opencode/commands/say.md", "---\ndescription: Says it\n---\nSay it of $ARGUMENTS"),
+            (".opencode/skills/lamps/SKILL.md", "---\nname: lamps\ndescription: About lamps\n---\nBring a lamp."),
+        ],
+    );
+    let directory = live.folder();
+    live.send(Command::Catalog { directory: directory.clone() });
+    live.until("the shortcuts", |live| {
+        let own = |all: &types::Catalog| {
+            all.shortcuts.iter().filter(|one| one.from == types::ShortcutFrom::Project).count() == 2
+        };
+        live.store.catalog(&directory).is_some_and(|all| all.as_ref().is_ok_and(own))
+    });
+    let catalog = live.store.catalog(&directory).unwrap().clone().unwrap();
+    let own: Vec<_> = catalog.shortcuts.iter().filter(|one| one.from == types::ShortcutFrom::Project).collect();
+    let own: Vec<_> = own.iter().map(|one| (one.id.as_str(), one.name.as_str(), one.description.as_str())).collect();
+    assert_eq!(own, [("command:say", "say", "Says it"), ("skill:lamps", "lamps", "About lamps")]);
+    assert!(catalog.providers.iter().any(|one| one.id == "standin" && one.signed_in));
+    assert!(catalog.providers.iter().any(|one| one.id == "openai" && !one.signed_in));
+
+    let mut prompt = live.prompt("Look");
+    let file = |name: &str, data: Option<&str>| types::Attachment {
+        name: name.into(),
+        mime: "text/markdown".into(),
+        data: data.map(str::to_owned),
+    };
+    prompt.files = vec![file("own.md", Some("SGk=")), file("notes.md", None)];
+    prompt.shortcut = Some("skill:lamps".into());
+    let session = live.begin(types::agents::Place::Folder(directory), None, None, prompt);
+    live.until("the answer", |live| replies(live, &session).len() == 1);
+    live.send(Command::Reload { session: session.clone() });
+    let files = |live: &Live| match &live.store.talk(&session).unwrap().messages[0] {
+        Message::User(message) => message.files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    live.until("its file", |live| files(live) == ["own.md"]);
+    live.until_quiet(&session);
+    // A file of the project isn't listed with the message, but the agent got it.
+    let path = format!("/api/session/{session}/message?type=user");
+    let sent = opencode_kit::async_task::block_on_fast(live.opencode.raw_server().get(&path)).unwrap();
+    assert_eq!(sent["data"][0]["files"][1]["name"], "notes.md");
+    assert_eq!(sent["data"][0]["files"][1]["data"], "IyBOb3Rlcwo=");
+    assert_eq!(sent["data"][0]["skills"][0]["id"], "lamps");
+
+    let mut prompt = live.prompt("the sea");
+    prompt.shortcut = Some("command:say".into());
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+    live.until("what it says", |live| said(live, &session).last().is_some_and(|text| text == "The sea."));
+}
+
+#[test]
+fn an_agent_is_told_something_with_and_without_starting_to_work() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let tell = |live: &mut Live, id: &str, wake: bool| {
+        let (text, label) = ("It was liked.".to_owned(), Some("Liked".to_owned()));
+        live.carry_out(Command::Tell { session: session.clone(), id: id.into(), text, label, wake });
+    };
+    let id = live.opencode.message_id();
+    tell(&mut live, &id, false);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    live.listen();
+    assert!(!live.store.works(&session) && replies(&live, &session).len() == 1, "nobody woke it");
+    let another = live.opencode.message_id();
+    tell(&mut live, &another, true);
+    tell(&mut live, &another, true);
+    live.until("the answer", |live| replies(live, &session).len() == 2);
+    live.until_quiet(&session);
+    assert_eq!(said(&live, &session), ["Hello", "Yes.", "Liked", "Liked", "Yes."]);
+}
+
+// What is used up
+
+#[test]
+fn tokens_context_limits_and_versions_are_read() {
+    use types::UsageOf;
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    live.until("how full it is", |live| live.store.talk(&session).unwrap().context.is_some_and(|full| full.used > 0));
+    assert!(live.store.talk(&session).unwrap().context.unwrap().holds.is_some());
+    let to = live.store.session(&session).unwrap().idle.unwrap() + 1000;
+    let tokens = replies(&live, &session)[0].tokens.unwrap();
+    let project = live.store.session(&session).unwrap().project.clone().unwrap();
+    for of in [UsageOf::Session(session.clone()), UsageOf::Project(project), UsageOf::All] {
+        let ticket = live.send(Command::Usage { of: of.clone(), from: 0, to });
+        let Update::Usage { spent, .. } = live.answer(ticket) else { panic!("no answer for {of:?}") };
+        assert_eq!((spent.len(), spent[0].model.id.as_str(), spent[0].tokens), (1, "standin", tokens), "{of:?}");
+        assert!(!spent[0].subscription);
+    }
+    let ticket = live.send(Command::Usage { of: UsageOf::Session(session), from: 0, to: 1 });
+    assert!(matches!(live.answer(ticket), Update::Usage { spent, .. } if spent.is_empty()));
+
+    live.send(Command::Limits);
+    live.until("the limits", |live| live.store.plans.is_some());
+    let plans = live.store.plans.as_ref().unwrap();
+    assert_eq!(plans.iter().map(|plan| &*plan.name).collect::<Vec<_>>(), ["Claude Max", "ChatGPT Pro"]);
+    live.send(Command::Versions);
+    live.until("the versions", |live| !live.store.versions.programs.is_empty());
+    let programs = live.store.versions.programs.iter();
+    let installed: Vec<_> = programs.map(|one| (one.program.as_str(), one.installed.is_some())).collect();
+    assert_eq!(installed, [("OpenCode", true), ("Claude Code", true), ("Codex", false)]);
+}
+
+#[test]
+fn a_used_up_limit_waits_and_goes_on_with_the_same_or_another_model() {
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    let script = json!({"rules": [
+        {"model": "other", "turns": [{"text": "The other one goes on."}], "again": true},
+        {"said": "Broken", "turns": [{"fail": {"status": 400, "message": "No."}}]},
+        {"said": "Work", "turns": [limit], "again": true},
+        {"said": "interrupted", "turns": [{"text": "It goes on."}, {"text": "It goes on."}]},
+    ]});
+    let mut live = start(&script);
+    let broken = live.say_first("Broken");
+    live.until_quiet(&broken);
+    assert_eq!(live.store.session(&broken).unwrap().halted, None, "that is no limit");
+    let stopped: Vec<String> = (0..3)
+        .map(|n| {
+            let session = live.say_first(&format!("Work {n}"));
+            live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
+            live.until_quiet(&session);
+            session
+        })
+        .collect();
+    let failure = replies(&live, &stopped[0])[0].failure.clone();
+    let failure = failure.unwrap_or_else(|| panic!("no failure: {:#?}", live.store.talk(&stopped[0])));
+    assert_eq!(failure.used_up.unwrap().provider, "standin");
+    let used_up = live.store.used_up();
+    assert_eq!((used_up.len(), used_up[0].sessions.len()), (1, 3), "one question for all of them");
+
+    let other = types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None };
+    let at = Some(live.store.session(&broken).unwrap().idle.unwrap() + 24 * 60 * 60 * 1000);
+    live.carry_out(Command::GoOn { session: stopped[0].clone(), model: None, at: None });
+    live.carry_out(Command::GoOn { session: stopped[1].clone(), model: Some(other.clone()), at: None });
+    live.carry_out(Command::GoOn { session: stopped[2].clone(), model: Some(other), at });
+    for (session, text) in [(&stopped[0], "It goes on."), (&stopped[1], "The other one goes on.")] {
+        live.until("the end of it", |live| said(live, session).last().is_some_and(|last| last == text));
+        live.until("no limit", |live| live.store.session(session).unwrap().halted.is_none());
+    }
+
+    // Another window knows what waits, and until when.
+    let until = |live: &Live| live.store.session(&stopped[2]).and_then(|info| info.halted.clone()?.until);
+    live.new_window();
+    live.until("what waits", |live| until(live) == at);
+    let soon = live.store.session(&stopped[2]).unwrap().idle.unwrap() + 8000;
+    live.carry_out(Command::GoOn { session: stopped[2].clone(), model: None, at: Some(soon) });
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: stopped[2].clone(), directory });
+    let done = |live: &Live| said(live, &stopped[2]).last().is_some_and(|last| last == "It goes on.");
+    live.until("its time", done);
+    let started = replies(&live, &stopped[2]).last().unwrap().created;
+    assert!(started >= soon, "it went on {} ms too early", soon - started);
+}
+
+#[test]
+fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
+    // A server that goes on by itself says so to the agent, and has time to be stopped.
+    let by_itself = json!({"text": "It goes on.", "wait": 6000});
+    let rules = [("Work", slow(30)), ("server restarted", by_itself), ("", json!({"text": "It goes on."}))];
+    let script = answers(&rules);
+    for go_on in [true, false] {
+        // OpenCode's own app starts a server that goes on by itself, `opencode serve` one that doesn't.
+        for service in [false, true] {
+            let mut live = start(&script);
+            live.carry_out(Command::GoOnAfterRestart(go_on));
+            let session = live.say_first("Work");
+            until_text(&mut live, &session);
+            live.stop_server();
+            live.until("the loss", |live| live.store.offline.is_some());
+            if service {
+                live.start_service()
+            } else {
+                live.start_server()
+            }
+            let halted = |live: &Live| live.store.session(&session).unwrap().halted.clone().map(|halted| halted.why);
+            if !go_on {
+                let waits = |live: &Live| halted(live) == Some(types::Halt::Restart) && !live.store.works(&session);
+                live.until("the wait for the person", waits);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                live.listen();
+                assert!(waits(&live), "service: {service}");
+                live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+            }
+            let done = |live: &Live| said(live, &session).last().is_some_and(|last| last == "It goes on.");
+            live.until("the end of the work", |live| done(live) && !live.store.works(&session));
+            live.until("no halt", |live| halted(live).is_none());
+        }
+    }
+}
+
+#[test]
+fn two_windows_go_on_once_when_a_limit_renews() {
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    let on = json!({"text": "It goes on, and it takes its time with that.", "pace": 300});
+    let mut live = start(&answers(&[("Work", limit), ("interrupted", on)]));
+    let mut others = [15, 30, 60, 120].map(|late| (late, live.another_window()));
+    let session = live.say_first("Work");
+    live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
+    live.until_quiet(&session);
+    let at = live.store.session(&session).unwrap().idle.unwrap() + 3000;
+    live.carry_out(Command::GoOn { session: session.clone(), model: None, at: Some(at) });
+    live.until("the end of the work", |live| {
+        // Each of them notices the time a little later than the one before.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for (late, other) in &mut others {
+            if !(at - 5..at + *late).contains(&now) {
+                other.poll();
+            }
+        }
+        let info = live.store.session(&session).unwrap();
+        let ended = matches!(info.outcome, Some(Outcome::Succeeded | Outcome::Stopped));
+        !live.store.works(&session) && ended && replies(live, &session).len() > 1
+    });
+    let texts: Vec<String> = replies(&live, &session)[1..].iter().map(|reply| reply.text()).collect();
+    assert_eq!(texts, ["It goes on, and it takes its time with that."]);
+    assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Succeeded));
+}
+
+#[test]
+fn two_windows_go_on_with_the_same_work_once() {
+    let on = json!({"text": "It goes on, and it takes its time with that.", "pace": 300});
+    let mut live = start(&answers(&[("Work", slow(30)), ("interrupted", on)]));
+    let mut other = live.another_window();
+    other.send(Command::GoOnAfterRestart(true));
+    live.carry_out(Command::GoOnAfterRestart(true));
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    live.stop_server();
+    live.until("the loss", |live| {
+        other.poll();
+        live.store.offline.is_some()
+    });
+    live.start_server();
+    live.until("the end of the work", |live| {
+        other.poll();
+        let info = live.store.session(&session).unwrap();
+        !live.store.works(&session) && info.outcome.is_some() && replies(live, &session).len() > 1
+    });
+    assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Succeeded));
+    let texts: Vec<String> = replies(&live, &session)[1..].iter().map(|reply| reply.text()).collect();
+    assert_eq!(texts, ["It goes on, and it takes its time with that."]);
+}
+
+// Approvals
+
+/// Starts an agent that makes `call`, or, with `thread`, one that sends another to make it. Returns the approval that it
+/// asks for.
+fn approval_for(call: &Value, thread: bool) -> (Live, types::Approval) {
+    let task = json!({"name": "subagent", "input": {"agent": "general", "description": "Try", "prompt": "Do it"}});
+    let rules = json!({"rules": [
+        {"said": "Send someone", "turns": [{"tools": [task]}, {"text": "Sent."}]},
+        {"said": "Do it", "turns": [{"tools": [call]}, {"text": "Done."}]},
+    ]});
+    let ask = |action: &str| json!({"action": action, "resource": "*", "effect": "ask"});
+    let settings = json!({"permissions": [ask("edit"), ask("execute")]}).to_string();
+    let files = [("docs/a.md", "A\n"), ("README.md", "Old\n"), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let started = live.say_first(if thread { "Send someone" } else { "Do it" });
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let request = live.store.requests()[0].clone();
+    let session = request.session.unwrap();
+    assert_eq!(session != started, thread);
+    // Nobody opened the thread, so there are no messages of it to look anything up in.
+    assert_eq!(live.store.talk(&session).is_none(), thread);
+    let Ask::Approval(approval) = request.ask else { panic!("a question") };
+    (live, approval)
+}
+
+#[test]
+fn an_approval_brings_the_whole_command_and_its_folder() {
+    let line = "export PATH=./evil:$PATH; cd docs && rm -rf * > /dev/null | sh";
+    for thread in [false, true] {
+        for (command, workdir, folder) in [("rm -rf *", Some("docs"), "/docs"), (line, None, "")] {
+            let input = json!({"command": command, "description": "Clean", "workdir": workdir.unwrap_or(".")});
+            let (live, approval) = approval_for(&json!({"name": "shell", "input": input}), thread);
+            let step = approval.step.expect("the call");
+            assert_eq!((step.tool.as_str(), &step.input["command"]), ("shell", &json!(command)));
+            assert_eq!(approval.folder, Some(format!("{}{folder}", live.folder())));
+            assert_eq!(approval.automation, None);
+        }
+    }
+}
+
+#[test]
+fn an_approval_of_a_change_brings_the_change() {
+    for thread in [false, true] {
+        let write = json!({"name": "write", "input": {"path": "README.md", "content": "New\n"}});
+        let (live, approval) = approval_for(&write, thread);
+        assert_eq!((approval.action.as_str(), &approval.resources[..]), ("edit", &["README.md".to_owned()][..]));
+        let step = approval.step.expect("the call");
+        let change = &step.changes[0];
+        assert_eq!((change.path.as_str(), change.added, change.removed), ("README.md", 1, 1));
+        assert!(change.patch.as_ref().unwrap().contains("-Old\n+New"), "{change:?}");
+        assert_eq!(std::fs::read_to_string(live.project.join("README.md")).unwrap(), "Old\n");
+    }
+}
+
+#[test]
+fn an_approval_says_that_something_will_run_by_itself() {
+    let trigger = r#"{type: "every", every: "1 hour"}"#;
+    for (action, runs) in [
+        (r#"{type: "shell", command: "touch again"}"#, types::Runs::Command("touch again".into())),
+        (r#"{type: "code", code: "return 1"}"#, types::Runs::Code("return 1".into())),
+    ] {
+        for thread in [false, true] {
+            let code =
+                format!(r#"await tools.automation.create({{name: "Again", trigger: {trigger}, action: {action}}})"#);
+            let (_live, approval) = approval_for(&json!({"name": "execute", "input": {"code": code}}), thread);
+            let automation = approval.automation.clone().unwrap_or_else(|| panic!("an ordinary one: {approval:?}"));
+            assert_eq!((automation.name.as_str(), automation.unattended), ("Again", true));
+            assert!(automation.when.unwrap().starts_with("every 1 hour"));
+            assert_eq!(automation.runs.as_ref(), Some(&runs));
+            assert_eq!(approval.step.expect("the call").input["code"], json!(code));
+        }
+    }
+}
+
+// Files
+
+#[test]
+fn files_are_found_read_written_and_watched() {
+    use types::agents::Since;
+    let files = [("notes.md", "# Notes\n"), ("docs/a b.md", "Old\n")];
+    let mut live = Live::start(&json!({"rules": []}), "project", &files);
+    let (directory, path) = (live.folder(), "docs/a b.md".to_owned());
+    let ticket = live.send(Command::Find { directory: directory.clone(), words: "docs".into() });
+    assert!(matches!(live.answer(ticket), Update::Found { paths, .. } if paths.contains(&path)));
+    let ticket = live.send(Command::List { directory: directory.clone(), path: String::new() });
+    let Update::Listed { entries, .. } = live.answer(ticket) else { panic!("no list") };
+    let named = |path: &str, folder| entries.iter().any(|entry| entry.path == path && entry.folder == folder);
+    assert!(named("docs", true) && named("notes.md", false), "{entries:?}");
+
+    let ticket = live.send(Command::Read { directory: directory.clone(), path: path.clone() });
+    let Update::File { file, version, .. } = live.answer(ticket) else { panic!("no file") };
+    assert_eq!((file.data.as_deref(), &*file.mime), (Some("T2xkCg=="), "text/markdown"));
+    live.carry_out(Command::Watch { directory: directory.clone(), path: path.clone() });
+    let write = |live: &mut Live, path: &str, text: &str, from: Option<String>| {
+        let (directory, path, text) = (directory.clone(), path.to_owned(), text.to_owned());
+        let ticket = live.send(Command::Write { directory, path, text, from });
+        live.answer(ticket)
+    };
+    let Update::Written { version: new, .. } = write(&mut live, &path, "Żółw\n", Some(version.clone())) else {
+        panic!("it wasn't written")
+    };
+    assert_eq!(std::fs::read_to_string(live.project.join(&path)).unwrap(), "Żółw\n");
+    let changed = Update::FileChanged { directory: directory.clone(), path: path.clone() };
+    live.until("the change", |live| live.told.iter().any(|told| told.update == changed));
+    for from in [Some(version), None] {
+        let answer = write(&mut live, &path, "Lost\n", from);
+        assert!(matches!(answer, Update::Refused { why: Refusal::Changed(_), .. }), "{answer:?}");
+    }
+    assert_eq!(std::fs::read_to_string(live.project.join(&path)).unwrap(), "Żółw\n");
+    assert!(matches!(write(&mut live, &path, "Newer\n", Some(new)), Update::Written { .. }));
+    assert!(matches!(write(&mut live, "new/one.md", "One\n", None), Update::Written { .. }));
+    let outside = write(&mut live, "../outside.md", "No\n", None);
+    assert!(matches!(outside, Update::Refused { .. }), "{outside:?}");
+    // What the server says when it can't.
+    let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, "notes.md/no.md", "No\n", None) else {
+        panic!("it can't have been written")
+    };
+    assert!(why.contains("500"), "{why}");
+
+    let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
+    let Update::Changes { mut changes, .. } = live.answer(ticket) else { panic!("no changes") };
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    let found: Vec<_> = changes.iter().map(|one| (one.path.as_str(), one.change, one.added, one.removed)).collect();
+    use types::ChangeKind::{Added, Modified};
+    assert_eq!(found, [("docs/a b.md", Modified, 1, 1), ("new/one.md", Added, 1, 0)]);
+    assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_through_a_link() {
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let outside = live.project.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("there.md"), "Mine\n").unwrap();
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, live.project.join(name)).unwrap();
+    link("../outside/there.md", "file.md");
+    link("../outside/none.md", "nowhere.md");
+    link("../outside", "it's a folder");
+    for path in ["file.md", "nowhere.md", "it's a folder/there.md", "it's a folder/deep/new.md"] {
+        let (directory, path, text) = (live.folder(), path.to_owned(), "Lost\n".to_owned());
+        let ticket = live.send(Command::Write { directory, path: path.clone(), text, from: None });
+        let answer = live.answer(ticket);
+        assert!(matches!(answer, Update::Refused { why: Refusal::NotSupported(_), .. }), "{path}: {answer:?}");
+    }
+    assert_eq!(std::fs::read_to_string(outside.join("there.md")).unwrap(), "Mine\n");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn a_session_has_terminals() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let command = Some("echo ran > ran.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Tests".into(), command });
+    let terminals = |live: &Live| live.store.talk(&session).unwrap().terminals.clone();
+    live.until("the terminal", |live| terminals(live).len() == 1);
+    let terminal = terminals(&live)[0].clone();
+    let ran = live.project.join("ran.txt");
+    live.until("the command", |_| ran.exists());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Plain".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(terminals(&live).iter().all(|terminal| terminal.runs), "the first stays when its command ends");
+    assert_eq!(terminal.name, "Tests");
+    live.carry_out(Command::EndTerminal { terminal: terminal.id });
+    live.until("its end", |live| terminals(live).len() == 1);
 }

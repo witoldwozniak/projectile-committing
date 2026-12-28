@@ -538,9 +538,11 @@ pub fn saving<H: DisplayHost>(s: &H) -> bool {
 }
 
 /// What to keep as [`PART`] for the next window: what the user typed and no file has, and the addresses of their pages.
-pub fn to_keep<H: DisplayHost>(s: &H) -> serde_json::Value {
+/// `None`: what an earlier window kept wasn't taken in, so it has to stay as it is.
+pub fn to_keep<H: DisplayHost>(s: &H) -> Option<serde_json::Value> {
     let state = s.display();
-    serde_json::json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)})
+    let kept = serde_json::json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
+    state.restored.then_some(kept)
 }
 
 /// What [`to_keep`] made.
@@ -552,14 +554,18 @@ struct Kept {
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
 fn restore<H: DisplayHost>(s: &mut H) {
-    if std::mem::replace(&mut s.display_mut().restored, true) {
+    if s.display().restored {
         return;
     }
     let now = s.now();
-    let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else { return };
+    let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else {
+        s.display_mut().restored = true;
+        return;
+    };
     let read = serde_json::from_value::<Kept>(kept).map(|Kept { unsaved, pages }| {
         s.display_mut().files.restore(unsaved, now);
         s.display_mut().mine.0.extend(pages);
+        s.display_mut().restored = true;
     });
     if let Err(problem) = read {
         s.say(format!("What the last window kept of the display can't be read: {problem}"));
@@ -573,7 +579,10 @@ fn left<H: DisplayHost>(s: &mut H) {
     }
     s.display_mut().files.left = false;
     match s.display().files.stuck_names() {
-        names if names.is_empty() => s.keep(PART, to_keep(s)),
+        names if names.is_empty() => {
+            let kept = to_keep(s).expect("it was taken in");
+            s.keep(PART, kept);
+        }
         names => {
             s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
         }

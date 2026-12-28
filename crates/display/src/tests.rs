@@ -189,6 +189,48 @@ fn what_plus_opens_wraps_in_a_narrow_display() {
     assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
 }
 
+#[test]
+fn a_broken_connection_to_a_terminal_can_be_made_again_by_hand() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    term::break_off(&mut stage, "pty_1");
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("The connection to it broke: Terminal disconnected"));
+    drawn.state.done.clear();
+    click(&mut drawn, "terminal-again");
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("terminal-again").is_none(), "it is attached to again");
+    assert!(drawn.state.done.contains(&Done::Sent(Command::Terminals { session: ROOT.into() })));
+}
+
+#[test]
+fn the_address_of_a_pop_up_is_not_kept() {
+    let mut stage = shows(Look::dark(), &[]);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let kept = |stage: &Window| to_keep(stage).unwrap().to_string();
+    let mine = Item::Web { address: "https://example.org/mine".into(), profile: Profile::User };
+    show(&mut stage, ROOT, mine, Beside::Tab, &mut Tx::default());
+    web::opened(&mut stage, ROOT, "https://example.org/back?code=4711".into(), Profile::User);
+    // The answers aren't here yet, so nobody knows which tabs there are. That way, nothing else can be why it's gone.
+    stage.part.canvases.forget(ROOT);
+    assert!(kept(&stage).contains("https://example.org/mine"));
+    assert!(!kept(&stage).contains("4711"), "{}", kept(&stage));
+}
+
+#[test]
+fn a_window_that_never_had_a_connection_leaves_what_was_kept() {
+    let mut stage = shows(Look::dark(), &[]);
+    assert_eq!(to_keep(&stage), None);
+    // Neither does one that can't read it.
+    stage.keep(PART, json!({"unsaved": "odd"}));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("can't be read"))));
+    assert_eq!(to_keep(&stage), None);
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
@@ -391,7 +433,7 @@ fn a_link_in_a_page_of_this_app_goes_where_the_users_links_go() {
     for link in ["https://example.org/a", "mailto:keeper@example.org"] {
         assert_eq!(follows(link), [Done::Followed(link.to_owned(), false)]);
     }
-    for link in ["file:///etc/passwd", "vscode://file/x", "docs/a.md", own, "HTTP://127.0.0.1:4000/secret/other"] {
+    for link in ["file:///etc/passwd", "vscode://file/x", "docs/a.md", own, "HTTP://localhost:4000/secret/other"] {
         assert!(matches!(&follows(link)[..], [Done::Said(words)] if !words.contains("secret")), "{link}");
     }
 }
@@ -420,7 +462,9 @@ fn typed_text_stays_when_its_file_stops_being_text() {
 
 #[test]
 fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_again() {
-    let mut drawn = drawn(clash(Look::dark()), LONE);
+    let mut stage = clash(Look::dark());
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
     drawn.state.done.clear();
     click(&mut drawn, "close-0");
     let said = drawn.state.done.iter().find_map(|done| match done {
@@ -430,7 +474,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
 
     // The next window reads the file. An agent's line is still another one, so the user has to decide.
-    let kept = to_keep(&drawn.state);
+    let kept = to_keep(&drawn.state).expect("everything was taken in");
     let offers = |theirs: String| {
         let mut next = shows(Look::dark(), &[]);
         next.keep(PART, kept.clone());
@@ -449,7 +493,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     let says =
         |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
     assert!(next.done.iter().any(says), "{:?}", next.done);
-    assert_eq!(to_keep(&next)["unsaved"][0]["path"], "src/lamp.rs");
+    assert_eq!(to_keep(&next).unwrap()["unsaved"][0]["path"], "src/lamp.rs");
     // Without a change in the same line, it is saved by itself.
     let next = offers(LAMP.replace("lit: bool", "on: bool"));
     let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
@@ -476,7 +520,8 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
     let tab = json!({"id": "1", "item": mine, "by": "user", "shown": 1});
     let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
     hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
-    let kept = to_keep(&stage);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    let kept = to_keep(&stage).unwrap();
     let mut drawn = self::drawn(stage, LONE);
     assert!(drawn.find("web-allow").is_none());
     assert!(words(&mut drawn).contains("example.org"), "the user sees it");

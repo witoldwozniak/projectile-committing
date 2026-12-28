@@ -32,7 +32,7 @@ impl Terminals {
     /// The connection to the server was lost. Those that broke with it are attached to again, if they still run.
     pub fn gap(&mut self) {
         self.asked.clear();
-        self.open.retain(|_, open| matches!(open.session.status(), SessionStatus::Connected));
+        self.open.retain(|_, open| matches!(open.status(), SessionStatus::Connected));
     }
 }
 
@@ -42,6 +42,17 @@ struct Open {
     size: Cell<(u16, u16)>,
     /// The screen that was drawn last.
     drawn: u64,
+}
+
+impl Open {
+    fn status(&self) -> SessionStatus {
+        // A stand-in for a server that is gone, which a test can't take away.
+        #[cfg(test)]
+        if self.drawn == tests::BROKEN {
+            return SessionStatus::Failed("Terminal disconnected".into());
+        }
+        self.session.status()
+    }
 }
 
 fn style() -> TextStyle {
@@ -86,6 +97,12 @@ fn config(look: &Look) -> TerminalConfig {
 fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, bool)> {
     let found = s.store().talk(session)?.terminals.iter().find(|one| one.name == name)?;
     Some((found.id.clone(), found.runs))
+}
+
+/// Breaks the connection to the terminal `id`.
+#[cfg(test)]
+pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
+    s.display_mut().terminals.open.get_mut(id).expect("it is open").drawn = tests::BROKEN;
 }
 
 /// How many columns the terminal `id` has.
@@ -152,7 +169,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         return frame::note(look, &words, "").child(button);
     };
     let open = s.display().terminals.open.get(&id);
-    let status = open.map(|open| open.session.status());
+    let status = open.map(Open::status);
     let said = match &status {
         Some(SessionStatus::Exited { code: Some(code) }) => Some(format!("It ended with code {code}")),
         Some(SessionStatus::Exited { code: None }) => Some("It ended".to_owned()),
@@ -498,6 +515,9 @@ fn line(row: &TerminalRow, selected: Color) -> GridRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No screen has this number.
+    pub const BROKEN: u64 = u64::MAX;
     use rune::Mods;
 
     fn press(key: Key, mods: Mods) -> KeyInput {

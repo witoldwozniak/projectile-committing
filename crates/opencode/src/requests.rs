@@ -69,12 +69,10 @@ impl Requests {
         self.sent.insert(id.to_owned()).then_some(request)
     }
 
-    /// The answer to the request that `path` (the address it was sent to) names didn't get through: it can be answered
-    /// again. Returns the request.
-    pub fn failed(&mut self, path: &str) -> Option<Pending> {
-        let id = path.split(['/', '?']).find(|part| self.sent.contains(*part))?.to_owned();
-        self.sent.remove(&id);
-        self.get(&id).cloned()
+    /// The answer to the request `id` didn't get through: it can be given again. Returns the request, when it still waits.
+    pub fn failed(&mut self, id: &str) -> Option<Pending> {
+        self.sent.remove(id);
+        self.get(id).cloned()
     }
 
     pub fn get(&self, id: &str) -> Option<&Pending> {
@@ -195,8 +193,8 @@ mod tests {
         requests.arrived(approval("a", "s"));
         requests.arrived(approval("ab", "s"));
         requests.send("ab");
-        assert!(requests.failed("/api/session/s/permission/abc/reply").is_none());
-        let failed = requests.failed("/api/session/s/permission/ab/reply").expect("the request");
+        assert!(requests.failed("abc").is_none());
+        let failed = requests.failed("ab").expect("the request");
         assert_eq!(failed.id(), "ab");
         assert!(requests.send("ab").is_some());
     }

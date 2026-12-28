@@ -1,0 +1,135 @@
+//! What only the computer that the window runs on can tell: what its programs say, and what was kept there. A browser has
+//! none, so a phone leaves out what needs it.
+
+/// The programs of this computer, and a small memory.
+pub trait Computer: Send + Sync {
+    /// Runs `program` with `args`, writes `input` to it, and returns the first line of its output that `wanted` takes.
+    /// `None`: there is no such program here.
+    fn ask(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<String>, String>;
+
+    /// What was kept under `name`.
+    fn recall(&self, name: &str) -> Result<Option<String>, String>;
+
+    fn keep(&self, name: &str, text: &str) -> Result<(), String>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use here::ThisComputer;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod here {
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+
+    use super::Computer;
+
+    /// How long a program may take. They look something up on the internet.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    pub struct ThisComputer;
+
+    /// Ends with whoever holds it.
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            // It may have ended by itself.
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+
+    fn file(name: &str) -> Result<PathBuf, String> {
+        let set = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
+        let home = || std::env::home_dir().map(|home| home.join(".local/state"));
+        let folder = set.or_else(home).ok_or("This computer names no home folder.")?;
+        Ok(folder.join("projectile-committing").join(name))
+    }
+
+    impl Computer for ThisComputer {
+        fn ask(
+            &self,
+            program: &str,
+            args: &[&str],
+            input: &str,
+            wanted: &dyn Fn(&str) -> bool,
+        ) -> Result<Option<String>, String> {
+            // Away from any project, whose settings could make it do more than answer. Nobody else puts files there.
+            let alone = file("alone")?;
+            std::fs::create_dir_all(&alone).map_err(|e| format!("{}: {e}", alone.display()))?;
+            let started = Command::new(program)
+                .args(args)
+                .current_dir(alone)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let mut running = match started {
+                Ok(child) => Running(child),
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(format!("{program} didn't start: {e}")),
+            };
+            // Held open until the answer is here: some take its end for a goodbye.
+            let mut stdin = running.0.stdin.take().expect("piped");
+            match stdin.write_all(input.as_bytes()).and_then(|()| stdin.flush()) {
+                // It answered and left without reading.
+                Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(format!("{program} didn't listen: {e}")),
+                _ => {}
+            }
+            let output = BufReader::new(running.0.stdout.take().expect("piped"));
+            let (sender, lines) = channel();
+            std::thread::spawn(move || {
+                // Whoever asked may have heard enough.
+                output.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)).ok();
+            });
+            let end = Instant::now() + PATIENCE;
+            loop {
+                match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok(line) if wanted(&line) => return Ok(Some(line)),
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Timeout) => return Err(format!("{program} didn't answer in time.")),
+                    Err(RecvTimeoutError::Disconnected) => return Err(format!("{program} ended without an answer.")),
+                }
+            }
+        }
+
+        fn recall(&self, name: &str) -> Result<Option<String>, String> {
+            let file = file(name)?;
+            match std::fs::read_to_string(&file) {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("{}: {e}", file.display())),
+            }
+        }
+
+        fn keep(&self, name: &str, text: &str) -> Result<(), String> {
+            let file = file(name)?;
+            let folder = file.parent().expect("a file in a folder");
+            let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, text));
+            written.map_err(|e| format!("{}: {e}", file.display()))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_program_is_asked_and_one_that_is_missing_is_no_error() {
+            let ask =
+                |program: &str, wanted: &str| ThisComputer.ask(program, &[], "one\ntwo\n", &|line| line == wanted);
+            assert_eq!(ask("cat", "two"), Ok(Some("two".into())));
+            assert_eq!(ask("no-such-program-here", "two"), Ok(None));
+            assert!(ask("true", "two").is_err(), "it ended without an answer");
+        }
+    }
+}

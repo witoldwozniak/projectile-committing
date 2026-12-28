@@ -367,8 +367,7 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let profile = inherits(context);
         match opener {
             Some(Page::Tab(session, _)) => {
-                let item = Item::Web { address: popup.url, profile };
-                crate::put_there(s, &session, item, host::Beside::Tab, true);
+                opened(s, &session, popup.url, profile);
             }
             Some(Page::Own(address)) => own_link(s, &address, &popup.url, tx),
             Some(Page::File(_)) | None => {}
@@ -381,10 +380,15 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
 }
 
+/// Shows what a page opened. Its address may have a code for a sign-in in it, so the next window doesn't get it.
+pub fn opened<H: DisplayHost>(s: &mut H, session: &str, address: String, profile: Profile) {
+    crate::put_there(s, session, Item::Web { address, profile }, host::Beside::Tab, true);
+}
+
 /// Follows a link that the user clicked in a page of this app, which is at `address`. It goes where their links go.
 pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut Tx) {
     let Some(session) = s.here() else { return };
-    let server = |address: &str| address.split('/').take(3).map(str::to_lowercase).collect::<Vec<_>>();
+    let server = |address: &str| address.split('/').take(3).map(|part| part.to_lowercase().replace("localhost", "127.0.0.1")).collect::<Vec<_>>();
     let leads = crate::leads(link, None, "");
     // An address of this app has a secret in it, which isn't for another profile or browser.
     if !matches!(leads, crate::Leads::Web(_) | crate::Leads::Mail(_)) || server(link) == server(address) {

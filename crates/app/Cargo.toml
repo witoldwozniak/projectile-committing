@@ -26,7 +26,6 @@ rune-theme-opencode.workspace = true
 opencode-i18n.workspace = true
 opencode-kernel.workspace = true
 opencode-kit.workspace = true
-opencode-pickers.workspace = true
 opencode-ui.workspace = true
 project-icon.workspace = true
 session-view.workspace = true

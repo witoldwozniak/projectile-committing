@@ -36,7 +36,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(projects::taskbar(s, p))
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
         .children(session_view::overlays(s, p, cx))
-        .children(text_box::layer(s, p))
         .children(display::layer(s))
         .children(popup::view(s, p))
 }
