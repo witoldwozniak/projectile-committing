@@ -28,7 +28,7 @@ const LIMITS: &[&str] = &[
     "Agents can't use OpenCode's tools to read the threads of other projects, write to them or start one there. But OpenCode runs their commands as you, so a program could still read files of other projects.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
-    "An automation gets no secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later.",
+    "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. But a script in it that looks for them on purpose could get those of its own project. It is asked for once, when it is made, and goes on also when its tool is limited later.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
 

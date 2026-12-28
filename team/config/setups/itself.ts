@@ -73,6 +73,9 @@ function starts(words: Word[], more: boolean, real: (program: string) => string 
 	}
 	if (Object.hasOwn(FINDS, head)) return words.some(({ text }, at) => FINDS[head]!.test(text) && program(at + 1))
 	if (!LAUNCH.has(head)) return false
+	// `mise exec node -- …` names tools first, and they can be programs too.
+	const end = /^(mise|rtx)$/.test(head) ? words.findIndex(({ text }) => text === "--") : -1
+	if (end > 0) return program(end + 1)
 	for (let at = 1; at < words.length; at++) {
 		if (hit(at, PACKAGE)) return true
 		const { text, fixed } = words[at]!
