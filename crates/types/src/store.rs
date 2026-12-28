@@ -179,11 +179,11 @@ impl Store {
             Update::Terminals { session, terminals } => self.talks.entry(session).or_default().terminals = terminals,
             Update::Limits(plans) => self.plans = Some(plans),
             Update::Versions(versions) => self.versions = versions,
-            Update::Asked(request) => {
-                if self.request(&request.id).is_none() {
-                    self.requests.push(request);
-                }
-            }
+            // One that is known may have changed: the call that asks can be known only later.
+            Update::Asked(request) => match self.requests.iter_mut().find(|known| known.id == request.id) {
+                Some(known) => *known = request,
+                None => self.requests.push(request),
+            },
             Update::Answering { request, sent } => {
                 if sent {
                     self.answering.insert(request);

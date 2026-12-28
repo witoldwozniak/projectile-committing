@@ -100,6 +100,8 @@ pub(crate) fn project(look: Look) -> Window {
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
     poll(&mut stage, &mut Tx::default());
+    // What it says to the harness at its start.
+    stage.done.clear();
     assert!(stage.part.pictures.wait(), "a scene's picture can be read");
     // Now it counts as there, whether or not it was ready the first time.
     poll(&mut stage, &mut Tx::default());

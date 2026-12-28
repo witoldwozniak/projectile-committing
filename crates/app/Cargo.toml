@@ -27,7 +27,6 @@ opencode-feature-files.workspace = true
 opencode-i18n.workspace = true
 opencode-kernel.workspace = true
 opencode-kit.workspace = true
-opencode-pickers.workspace = true
 opencode-ui.workspace = true
 session-view.workspace = true
 

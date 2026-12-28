@@ -603,7 +603,7 @@ fn what_cannot_be_read_is_said_and_left_alone() {
     let broken = serde_json::json!({ "places": 5 });
     stage.kept.insert(kept::PART.into(), broken.clone());
     poll(&mut stage, &mut Tx::default());
-    assert!(matches!(stage.done.last(), Some(Done::Said(_))));
+    assert!(stage.done.iter().any(|done| matches!(done, Done::Said(_))));
     columns::swap(&mut stage, &mut Tx::default());
     assert_eq!(stage.kept[kept::PART], broken);
     assert!(stage.part.kept.swapped, "it holds until the window closes");
@@ -1198,4 +1198,54 @@ fn a_pointer_that_moved_and_ten_seconds_are_a_look() {
         });
         assert_eq!(drawn.state.part.kept.timeline.last != left, counts, "{moves} moves");
     }
+}
+
+#[test]
+fn the_harness_hears_at_the_start_whether_interrupted_work_goes_on() {
+    for go_on in [true, false] {
+        let mut stage = Window::new(State::default(), Look::dark(), &sample::told(), Place::Home);
+        stage.settings.go_on = go_on;
+        (0..3).for_each(|_| _ = poll(&mut stage, &mut Tx::default()));
+        let said = stage.done.iter().filter(|done| matches!(done, Done::Sent(Command::GoOnAfterRestart(_))));
+        assert_eq!(said.collect::<Vec<_>>(), [&Done::Sent(Command::GoOnAfterRestart(go_on))], "once");
+    }
+}
+
+#[test]
+fn limits_that_came_only_in_part_are_new_and_say_what_is_missing() {
+    let mut stage = project(Look::dark());
+    turn_to(&mut stage, Place::Usage);
+    stage.place = Place::Usage;
+    let limit = types::Limit { name: "Week".into(), percent: Some(64.0), ..Default::default() };
+    let plan = types::Plan { provider: "one".into(), name: "One".into(), limits: vec![limit], resets: None };
+    // The adapter first says what it could read, and then why the rest is missing.
+    let ticket = types::Ticket(1);
+    assert_eq!(stage.done[0], Done::Sent(Command::Limits));
+    let why = types::Refusal::Failed("The other program didn't answer.".into());
+    for update in [Update::Limits(vec![plan]), Update::Refused { ticket, why }] {
+        stage.hear(update.clone());
+        hear(&mut stage, &update, &mut Tx::default());
+    }
+    let said = words(&mut drawn(stage));
+    assert!(said.contains("Not all limits could be read: The other program didn't answer."), "{said}");
+    assert!(!said.contains("The limits are from"), "{said}");
+}
+
+#[test]
+fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
+    thread_local! {
+        static TALL: std::cell::Cell<[Option<f32>; 3]> = const { std::cell::Cell::new([None; 3]) };
+    }
+    fn measured(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+        let keys = ["project-/work/garden-news", "project-/work/lighthouse-bar", "project-/work/orchard-bar"];
+        TALL.set(keys.map(|key| cx.layout_size(key).map(|[_, tall]| tall)));
+        draw(s, cx)
+    }
+    let mut drawn = host::draw(project(Look::dark()), SIZE, measured);
+    for _ in 0..60 {
+        drawn.update(|s, _| s.now += 1);
+        drawn.frame(1.0 / 60.0);
+    }
+    let [news, open, quiet] = TALL.get().map(|tall| tall.expect("the mark is there"));
+    assert!((4.0..20.0).contains(&news) && open > 2.0 * news && quiet == 0.0, "{news}, {open}, {quiet}");
 }

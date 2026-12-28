@@ -19,23 +19,30 @@ What it does today:
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
   work from the conversation that started it, so it has no text box, but you can answer its requests there.
-- **Chat.** Messages stream in, a message can be sent while the agent works, and Escape stops it. What you typed stays
-  with its conversation while you look at another, and moves to a new one if the conversation is deleted.
+- **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
+  Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
+  new one if the conversation is deleted.
 - **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
   Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+- **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
+  the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
+  messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
+  dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
 - **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
   conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
   Alt+Up and Alt+Down go from channel to channel.
-- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the palette. The usage page
-  says "unknown" so far, because the app can't read limits, tokens and cost from OpenCode yet.
-- **Agent, model and effort** are picked under the text box. A new choice goes to the server with the next message.
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
+  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
+  What nobody tells is "unknown".
+- **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
+  favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
-  wasn't sent comes back into the text box.
+  wasn't sent comes back into the text box, or into a list above it while you write something else.
 
 A team of agents to use it with, a coordinator, a builder and a reviewer, is in [team/](team/README.md). It can be
 installed with an icon in the app menu, which starts the team and opens the window.
@@ -86,11 +93,14 @@ plugin's folder in the server's `opencode.json`:
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
-- Favorite models are forgotten when the window closes, and a new conversation starts with OpenCode's default model.
+- A new conversation starts with OpenCode's default model, unless the settings name another.
 - The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
   Markdown file show only their description.
 - A pane of code starts at its first line again after you looked at another conversation.
-- No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
+- The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
+  permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
+  text box, and a message that was refused comes back. `/task` and `/remind` wait for the tracker. OpenCode's own commands
+  and skills aren't in the list. They are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
   beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to

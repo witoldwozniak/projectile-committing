@@ -1,10 +1,18 @@
-use super::*;
-use host::{Place, Stage};
-use look::Look;
-use rune::{Cx, TextEdit, col, spacer};
-use types::recordings::{self, LIGHTHOUSE_COORDINATOR as SESSION};
+use std::sync::Arc;
 
-type Window = Stage<State>;
+use host::Stage;
+use rune::{Cx, TextEdit, spacer};
+use types::agents::PermissionMode;
+use types::recordings::{self, LIGHTHOUSE_COORDINATOR as SESSION};
+use types::{
+    Agent, Attachment, Catalog, Model, ModelChoice, Provider, Session, Settings, Shortcut, ShortcutFrom, ShortcutKind,
+};
+
+use super::*;
+use crate::dictation::{Ears, Heard};
+use crate::draft::Stands;
+
+pub(crate) type Window = Stage<State>;
 
 impl TextBoxHost for Window {
     fn text_box(&self) -> &State {
@@ -13,52 +21,316 @@ impl TextBoxHost for Window {
     fn text_box_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn waker(&self) -> Waker {
+        Arc::new(|| {})
+    }
 }
 
+/// The conversation in [`recordings::usage`], with messages that wait.
+pub(crate) const HARBOR: &str = "ses_harbor";
+const FOLDER: &str = "/work/lighthouse";
+const WIDE: (f32, f32) = (760.0, 460.0);
+
 pub fn scenes() -> Vec<Scene> {
+    let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
     vec![
-        Scene::new("text-box/empty", "The text box before anything is written", (760.0, 80.0), empty, draw),
-        Scene::new("text-box/written", "The text box with a draft in it", (760.0, 80.0), written, draw),
+        scene("text-box/empty", "Before anything is written", (760.0, 80.0), empty),
+        scene("text-box/written", "A draft in it", (760.0, 80.0), written),
+        scene(
+            "text-box/markdown",
+            "Markdown as it is written, with the caret in the bold word",
+            (760.0, 330.0),
+            marked,
+        ),
+        scene("text-box/chips", "Chips for a command, a file, a thread and a model, and files", (760.0, 140.0), chips),
+        scene("text-box/narrow", "The same in a narrow column", (340.0, 260.0), chips),
+        scene("text-box/commands", "What a / offers, with two of the same name", (760.0, 300.0), commands_shown),
+        scene("text-box/mentions", "What an @ offers: threads, files and models", WIDE, mentions),
+        scene(
+            "text-box/models",
+            "One model through two providers, a favorite, and one that is too small",
+            WIDE,
+            models,
+        ),
+        scene("text-box/permissions", "What the agent may do without asking", WIDE, permissions),
+        scene("text-box/queue", "Messages that wait while the agent works, and what Enter does", WIDE, queue),
+        scene("text-box/queue-narrow", "The same in a narrow column", (340.0, 260.0), queue),
+        scene("text-box/touch", "For fingers, in the width of a phone", (390.0, 420.0), |look| queue(look.for_touch())),
+        scene("text-box/touch-models", "The models for fingers", (390.0, 640.0), |look| models(look.for_touch())),
+        scene("text-box/queue-stopped", "The queue after the agent was stopped", WIDE, queue_stopped),
+        scene("text-box/queue-change", "A message that waits is being changed", WIDE, queue_change),
+        scene("text-box/unsent", "Messages that didn't arrive while another was being written", WIDE, unsent),
+        scene("text-box/unsent-touch", "The same for fingers", (390.0, 460.0), |look| unsent(look.for_touch())),
+        scene(
+            "text-box/unsent-asks",
+            "One asks before it goes out twice, one was thrown away",
+            (340.0, 420.0),
+            unsent_asks,
+        ),
+        scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
+        scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
+        scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
+        scene("text-box/dictation", "Words appear while the user speaks", (760.0, 110.0), speaks),
+        scene("text-box/no-hex", "The microphone without Hex", (760.0, 110.0), deaf),
     ]
 }
 
-fn empty(look: Look) -> Window {
-    let mut state = State::default();
-    state.insert(Draft::new(SESSION.into(), "/work/lighthouse".into()));
-    Stage::new(state, look, &recordings::lighthouse(), Place::Session(SESSION.into()))
+pub(crate) fn model(provider: &str, id: &str) -> ModelChoice {
+    ModelChoice { provider: provider.into(), id: id.into(), effort: None }
 }
 
-fn written(look: Look) -> Window {
-    let mut stage = empty(look);
-    stage.part.draft_mut(SESSION).expect("just made").edit = TextEdit::new("Is the lamp lit at dusk?");
+fn catalog() -> Catalog {
+    let provider = |id: &str, name: &str, signed_in, subscription| Provider {
+        id: id.into(),
+        name: name.into(),
+        signed_in,
+        subscription,
+    };
+    let model = |provider: &str, provider_name: &str, id: &str, efforts: &[&str], holds| Model {
+        provider: provider.into(),
+        provider_name: provider_name.into(),
+        id: id.into(),
+        name: choice::capital(id),
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+        holds: Some(holds),
+    };
+    let shortcut = |id: &str, name: &str, description: &str, kind, from| Shortcut {
+        id: id.into(),
+        name: name.into(),
+        description: description.into(),
+        kind,
+        from,
+    };
+    let agent = |id: &str, description: &str, for_people| Agent {
+        id: id.into(),
+        name: choice::capital(id),
+        description: description.into(),
+        for_people,
+    };
+    let (command, skill) = (ShortcutKind::Command, ShortcutKind::Skill);
+    let all = &["low", "medium", "high"];
+    Catalog {
+        agents: vec![agent("coordinator", "Hands out the work", true), agent("worker", "Does a task", false)],
+        providers: vec![
+            provider("harbor", "Harbor Max", true, true),
+            provider("garden", "Garden API", true, false),
+            provider("orchard", "Orchard", false, true),
+        ],
+        models: vec![
+            model("harbor", "Harbor Max", "large", all, 1_000_000),
+            model("harbor", "Harbor Max", "small", &[], 100_000),
+            model("garden", "Garden API", "large", all, 1_000_000),
+            model("garden", "Garden API", "wide", &["low", "high"], 200_000),
+        ],
+        default_model: Some(ModelChoice { effort: Some("high".into()), ..self::model("harbor", "large") }),
+        shortcuts: vec![
+            shortcut("command:review", "review", "Reviews the changes on this branch", command, ShortcutFrom::Project),
+            shortcut("skill:review", "review", "Reads a text and says what is unclear", skill, ShortcutFrom::User),
+            shortcut("command:init", "init", "Writes down how the project works", command, ShortcutFrom::Harness),
+        ],
+    }
+}
+
+/// A window on `session` with an empty text box, whose folder has a [`catalog`].
+pub(crate) fn window(look: Look, session: &str) -> Window {
+    let told = if session == HARBOR { recordings::usage() } else { recordings::lighthouse() };
+    let mut state = State::with_ears(Box::new(Script::default()));
+    let mut draft = Draft::new(session.into(), FOLDER.into());
+    draft.edit.focused = true;
+    state.insert(draft);
+    let mut stage = Stage::new(state, look, &told, Place::Session(session.into()));
+    stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog()) });
+    let runs = Session {
+        model: Some(ModelChoice { effort: Some("high".into()), ..model("harbor", "large") }),
+        permissions: Some(PermissionMode::AskFirst),
+        ..stage.store.session(session).expect("it is in the recording").clone()
+    };
+    stage.hear(Update::Session(Box::new(runs)));
     stage
 }
 
-fn draw(s: &Window, _: &mut Cx<Window>) -> El {
-    col().w_full().h_full().fill(s.look.chat).child(spacer()).child(view(s, SESSION))
+/// The same with `text` in it, as if it had been typed.
+pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
+    let mut stage = window(look, session);
+    let edit = &mut stage.part.draft_mut(session).expect("just made").edit;
+    *edit = TextEdit::new(text);
+    edit.focused = true;
+    stage
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn empty(look: Look) -> Window {
+    window(look, SESSION)
+}
 
-    #[test]
-    fn what_another_part_inserts_goes_behind_what_was_written() {
-        let mut stage = written(Look::dark());
-        let comment = Insert::Comment { path: "guide.md".into(), lines: (3, 4), text: "Which one?".into() };
-        insert(&mut stage, SESSION, comment, &mut Tx::default());
-        let wanted = "Is the lamp lit at dusk?\nguide.md:3-4: Which one?";
-        assert_eq!(stage.part.draft(SESSION).unwrap().edit.text, wanted);
+fn written(look: Look) -> Window {
+    with(look, SESSION, "Is the lamp lit at dusk?")
+}
+
+const MARKED: &str = "# The lamp\n\
+    It has to be **bright** and *steady*, see `lamp.rs` and [the guide](https://example.org).\n\
+    \n\
+    - [ ] Light it at dusk\n\
+    1. Not before\n\
+    > Said the ~~captain~~ keeper\n\
+    \n\
+    ```rust\n\
+    let lamp = Lamp::lit();\n\
+    ```";
+
+fn marked(look: Look) -> Window {
+    let mut stage = with(look, SESSION, MARKED);
+    let at = MARKED.find("bright").expect("it is above") + 3;
+    stage.part.draft_mut(SESSION).expect("just made").edit.set_caret(at);
+    stage
+}
+
+pub(crate) fn picture() -> Attachment {
+    Attachment { name: "harbor.png".into(), mime: "image/png".into(), data: Some("A".repeat(64_000)) }
+}
+
+fn chips(look: Look) -> Window {
+    let mut stage = window(look, SESSION);
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    let mut chip = |chip: Chip, label: &str, then: &str| {
+        draft.edit.insert_pill(chip.id(), label);
+        draft.edit.insert(then);
+    };
+    chip(Chip::Shortcut("command:review".into()), "/review", " that ");
+    chip(Chip::File("docs/guide.md".into()), "@guide.md", " fits what ");
+    chip(Chip::Thread("ses_first_room".into()), "#first-room", " made. Let ");
+    chip(Chip::Model(model("harbor", "small")), "@Small", " do the pictures.");
+    let notes = Attachment { name: "notes.txt".into(), mime: "text/plain".into(), data: Some("A".repeat(400)) };
+    draft.files = vec![picture().into(), notes.into()];
+    stage
+}
+
+fn commands_shown(look: Look) -> Window {
+    with(look, SESSION, "/re")
+}
+
+fn mentions(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "Ask @r");
+    let paths = vec!["docs/first-room.md".to_owned(), "src/harbor.rs".to_owned()];
+    stage.part.found = Found { directory: FOLDER.into(), words: "r".into(), paths, ..Found::default() };
+    stage
+}
+
+fn opened(mut stage: Window, session: &str, kind: Kind) -> Window {
+    let tx = &mut Tx::default();
+    open(&mut stage, session, kind, tx);
+    stage
+}
+
+fn models(look: Look) -> Window {
+    let mut stage = window(look, HARBOR);
+    let favorites = vec![model("garden", "wide")];
+    stage.settings = Settings { favorites, ..Settings::default() };
+    opened(stage, HARBOR, Kind::Model)
+}
+
+fn permissions(look: Look) -> Window {
+    opened(window(look, SESSION), SESSION, Kind::Permissions)
+}
+
+fn queue(look: Look) -> Window {
+    with(look, HARBOR, "And paint it red.")
+}
+
+pub(crate) fn queue_stopped(look: Look) -> Window {
+    let mut stage = window(look, HARBOR);
+    stage.hear(Update::Works { session: HARBOR.into(), works: false });
+    stage
+}
+
+fn queue_change(look: Look) -> Window {
+    let mut stage = with(look, HARBOR, "Half a thought");
+    submit::start_change(&mut stage, HARBOR, "msg_3", &mut Tx::default());
+    stage
+}
+
+fn unsent(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "And how many boats?");
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    draft.keep(Written::plain("Is the lamp lit at dusk?"), "Your message wasn't sent: no connection".into());
+    let files = vec![picture().into()];
+    let with_picture = Written { files, ..Written::plain("Look at the harbor") };
+    draft.keep(with_picture, "Your message wasn't sent: no connection".into());
+    let long = "Then look at the harbor wall, the crane and the two boats that came in with the last tide";
+    let sent = Written::plain(long);
+    draft.send("msg_maybe".into(), sent, Default::default(), None);
+    draft.give_back("msg_maybe", long, &types::Refusal::Unsure("no answer".into()));
+    stage
+}
+
+fn unsent_asks(look: Look) -> Window {
+    let mut stage = unsent(look);
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    let [_, picture, maybe] = [0, 1, 2].map(|at| draft.listed()[at].id);
+    draft.stand(picture, Stands::Thrown(None));
+    draft.stand(maybe, Stands::Asks);
+    stage
+}
+
+fn copied(look: Look) -> Window {
+    let mut stage = written(look);
+    stage.part.copy = Some("ses_copy".into());
+    stage
+}
+
+fn put_aside(look: Look) -> Window {
+    let mut stage = chips(look);
+    aside::put(&mut stage, SESSION);
+    for text in ["Ask the keeper about the **fog horn**", "Which boats come in winter?"] {
+        stage.part.draft_mut(SESSION).expect("it has one").edit.insert(text);
+        aside::put(&mut stage, SESSION);
     }
+    opened(stage, SESSION, Kind::Aside)
+}
 
-    #[test]
-    fn a_message_that_was_not_sent_is_drawn_again() {
-        let mut stage = written(Look::dark());
-        let text = stage.part.draft_mut(SESSION).unwrap().post("msg_1".into()).unwrap();
-        let why = types::Refusal::Failed("no connection".into());
-        let back = Update::NotSent { session: SESSION.into(), message: "msg_1".into(), text, why };
-        hear(&mut stage, &back, &mut Tx::default());
-        let mut drawn = host::draw(stage, (760.0, 80.0), draw);
-        assert!(host::words(&mut drawn).contains("Is the lamp lit at dusk?"));
+fn rewind(look: Look) -> Window {
+    opened(window(look, SESSION), SESSION, Kind::Rewind)
+}
+
+fn speaks(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "About the lamp:");
+    let said = [Heard::Ready, Heard::SoFar("light it when the sun is down".into())];
+    stage.part.ears = Box::new(Script(said.into()));
+    dictation::toggle(&mut stage, SESSION);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn deaf(look: Look) -> Window {
+    let mut stage = written(look);
+    let said = Heard::Failed("Hex isn't running. Start it to dictate.".into());
+    stage.part.ears = Box::new(Script(vec![said]));
+    dictation::toggle(&mut stage, SESSION);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Stands in for Hex: it hears what it is told to.
+#[derive(Default)]
+pub(crate) struct Script(pub Vec<Heard>);
+
+impl Ears for Script {
+    fn listen(&mut self, _: Waker) {}
+    fn finish(&mut self) {
+        self.0.push(Heard::All("Light it when the sun is down.".into()));
+    }
+    fn discard(&mut self) {
+        self.0.clear();
+    }
+    fn heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
+    let window = col().w_full().h_full().fill(s.look.chat).child(spacer());
+    // A command can lead elsewhere.
+    match &s.place {
+        Place::Session(session) => window.child(view(s, session)),
+        _ => window,
     }
 }
