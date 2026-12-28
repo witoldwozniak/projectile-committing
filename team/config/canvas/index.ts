@@ -147,6 +147,11 @@ const plugin: Plugin.Plugin = {
 				case "duel":
 					if (!/^duel_\w+$/.test(item.duel)) throw new Refusal(`${JSON.stringify(item.duel)} is no duel.`)
 					return { kind: "duel", duel: item.duel }
+				case "asked": {
+					const { request, path } = item
+					if (typeof request !== "string" || typeof path !== "string" || !request || !path) throw new Refusal("A change that was asked for needs its request and its path.")
+					return { kind: "asked", request, path }
+				}
 				case "changes":
 				case "terminal":
 					return item

@@ -14,6 +14,7 @@ use types::recordings::Told;
 use types::{Agents, Command, Prompt, Store, Ticket, Update};
 
 use crate::engine::now;
+use crate::testing::own::{free_port, own_folder};
 use crate::{Computer, Opencode};
 
 /// How long a test waits for something before it fails.
@@ -91,7 +92,7 @@ impl Live {
     /// Starts everything. `script` is what the model does (`Script` in dev/model.ts). The project is a Git repository
     /// called `project` with `files` in it.
     pub fn start(script: &Value, project: &str, files: &[(&str, &str)]) -> Live {
-        let home = std::env::temp_dir().join(format!("projectile-live-{}-{}", std::process::id(), free_port()));
+        let home = own_folder();
         let project = home.join(project);
         std::fs::create_dir_all(&project).expect("a temporary folder");
         for (path, text) in files {
@@ -338,9 +339,4 @@ const PASSWORD: &str = "test";
 
 fn address(port: u16) -> Server {
     Server::new(&format!("http://127.0.0.1:{port}")).with_password(PASSWORD)
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    listener.local_addr().expect("its address").port()
 }

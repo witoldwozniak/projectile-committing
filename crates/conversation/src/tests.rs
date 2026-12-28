@@ -1974,3 +1974,55 @@ fn a_new_row_arrives_and_one_that_is_scrolled_to_is_there() {
     poll(&mut s, &mut Tx::default());
     assert!(!s.part.room(ROOM).is_fresh("m03"));
 }
+
+/// The messages above a field that somebody writes in.
+fn over_a_field(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+    let field = rune::text("Written here").key("field").w_full().h(60.0).shrink_by(0.0);
+    rune::col().w_full().h_full().child(draw(s, cx).grow(1.0).shrink().min_h(0.0)).child(field)
+}
+
+/// A conversation of `count` messages that is scrolled up by `up`, in which `words` leave the field. Returns it as it is in the next frame.
+fn sent_from(count: i64, up: f32, words: &str) -> Runtime<Window> {
+    let messages = (0..count).map(|at| user(&format!("m{at:02}"), at, "The lamp turns.")).collect();
+    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), SIZE, over_a_field);
+    run(&mut drawn, 60);
+    drawn.wheel(300.0, 400.0, up);
+    run(&mut drawn, 60);
+    let message = Box::new(user("m99", 99, words));
+    drawn.update(|s, tx| {
+        // As after a key or a click. Rune shows at once what comes from anywhere else.
+        tx.animated();
+        crate::sent(s, ROOM, "m99", "field");
+        tell(s, Update::Message { session: ROOM.into(), message }, tx);
+    });
+    drawn.frame(FRAME);
+    drawn
+}
+
+/// The upper and the lower edge of the message that [`sent_from`] sends.
+fn edges(drawn: &Runtime<Window>) -> (f32, f32) {
+    let ([_, y, _, h], _) = drawn.presented("sent-m99").expect("it is drawn");
+    (y, y + h)
+}
+
+#[test]
+fn whoever_reads_a_little_further_up_sees_the_message_that_they_send() {
+    for up in [0.0, 20.0, 60.0, 200.0, 350.0, 900.0] {
+        let mut drawn = sent_from(40, up, "Light the harbor.");
+        run(&mut drawn, 180);
+        let (upper, lower) = edges(&drawn);
+        let field = drawn.presented("field").unwrap().0[1];
+        assert!(upper > field - 200.0 && lower <= field, "{up} up: from {upper} to {lower}, above {field}");
+    }
+}
+
+#[test]
+fn a_long_message_does_not_fly_over_the_field() {
+    let starts = |words: &str| edges(&sent_from(3, 0.0, words)).0;
+    let field = 840.0;
+    let short = starts("Light the harbor.");
+    assert!((short - field).abs() < 60.0, "a short one starts at the field, not at {short}");
+    for long in ["Light the harbor.\n".repeat(11), "Light the harbor. ".repeat(60)] {
+        assert!(starts(&long) < field - 300.0, "it starts at {}", starts(&long));
+    }
+}

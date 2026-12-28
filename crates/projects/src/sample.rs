@@ -272,6 +272,22 @@ pub fn night() -> Vec<Record> {
     records
 }
 
+/// The event that says what a task gives its agent, before the user starts it again. `at` counts the minutes from the end.
+pub fn gives(task: &str, at: Time, why: &str) -> Record {
+    let boss = Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    let event = Event {
+        project: format!("project_{}", PROJECTS[0].to_lowercase()),
+        task: Some(task.into()),
+        who: boss.clone(),
+        what: Happened::Asked,
+        text: "Start it like that?".into(),
+        why: Some(why.into()),
+        leads_to: None,
+        at: now() + at * MINUTE,
+    };
+    sample(&format!("event_gives_{at}"), boss, now() + at * MINUTE, Content::Event(event))
+}
+
 /// As much as a heavy user has: 30 projects with 500 threads and 400 models, 1,834 records and 5,000 messages.
 #[cfg(test)]
 pub fn heaps() -> (Vec<Update>, Vec<Record>) {

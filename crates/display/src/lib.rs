@@ -360,7 +360,7 @@ fn leads_to_the_web(address: &str) -> bool {
 /// itself can't be told either, and stays.
 #[cfg(not(target_arch = "wasm32"))]
 fn without_secrets(address: &str) -> Option<String> {
-    const NAMES: [&str; 21] = [
+    const NAMES: &[&str] = &[
         "code",
         "token",
         "secret",
@@ -382,6 +382,16 @@ fn without_secrets(address: &str) -> Option<String> {
         "magic",
         "passwd",
         "credential",
+        "credentials",
+        "sessionid",
+        "aspsessionid",
+        "clientsecret",
+        "passcode",
+        "pin",
+        "passphrase",
+        "verifier",
+        "invite",
+        "tokens",
     ];
     /// Longer than a name or a number of something.
     const LONG: usize = 32;
@@ -389,6 +399,11 @@ fn without_secrets(address: &str) -> Option<String> {
         let words = name.split(|letter: char| !letter.is_ascii_alphanumeric());
         words.into_iter().any(|word| NAMES.contains(&word) || word.ends_with("token") || word.ends_with("key"))
     };
+    // A name and a password before the site.
+    let (scheme, rest) = address.split_once("://")?;
+    let (site, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let site = site.rsplit_once('@').map_or(site, |(_, site)| site);
+    let address = &format!("{scheme}://{site}{rest}");
     let mut kept = String::new();
     for part in address.split_inclusive(['?', '#', '&', ';']) {
         let (part, end) = match part.char_indices().next_back() {
@@ -402,7 +417,7 @@ fn without_secrets(address: &str) -> Option<String> {
             return None;
         }
         let value = gate::decoded(value)?;
-        let leads_on = value.contains("://") && value.contains(['?', '#', ';']);
+        let leads_on = value.contains('=') || (value.contains("://") && value.contains(['?', '#', ';']));
         // A question without a name can be one long secret. Behind "#" it is a place on the page.
         let unnamed = !given && kept.ends_with(['?', '&', ';']) && part.len() > LONG;
         if !first && (value.len() > LONG || leads_on || unnamed) {
@@ -556,6 +571,17 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
+        Update::AskedChange { request, path, patch } => {
+            let folder = s.store().request(request).and_then(|asks| match &asks.session {
+                Some(session) => s.directory(session),
+                None => asks.directory.clone(),
+            });
+            let state = s.display_mut();
+            let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
+            // It names itself, and not its ticket.
+            state.asked.retain(|_, asked| *asked != about);
+            state.changes.arrived_asked(request, path, patch, folder.as_deref());
+        }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {
             let state = s.display_mut();
@@ -605,10 +631,19 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         match &seen.item {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Asked { .. } | Item::Duel { .. } => {}
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } => {}
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
+    let state = s.display_mut();
+    let over = state.over.as_ref().map(|(_, item)| item);
+    let items: Vec<&Item> =
+        state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();
+    state.changes.keep_asked(|id| {
+        let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
+        items.iter().any(is)
+    });
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);
