@@ -218,7 +218,7 @@ export class World {
 	static async start(options: object = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-tasks-")))
 		const world = new World(home, [])
-		for (const folder of ["bin", "config/plugins", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
+		for (const folder of ["bin", "tmp", "config/plugins", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
 		writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
 		// GitHub's address leads to a folder, but only when something is fetched or pushed.
 		const git = Bun.which("git")!
@@ -264,7 +264,8 @@ export class World {
 	}
 
 	get #env() {
-		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home }
+		// A server that is killed leaves its temporary files behind, so they are where the test clears up.
+		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home, TMPDIR: join(this.home, "tmp") }
 	}
 
 	async serve() {
