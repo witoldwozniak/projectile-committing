@@ -24,6 +24,8 @@ const words = (problem: unknown) => (problem instanceof Error ? problem.message 
 /** Marks a message that the user has to approve. */
 const ASKS = "projectile-committing-asks"
 
+const KINDS_OF_WORK = '"interface", "tests", "bug" or "documentation"'
+
 /** As many tasks are listed, the open ones first. */
 const LISTED = 60
 
@@ -85,7 +87,7 @@ const plugin: Plugin.Plugin = {
 						type: "array",
 						minItems: 1,
 						maxItems: 6,
-						description: "Who does it. Several start the same task once for each, at the same time, which uses up the limits that many times. Leave it out for the model that you have",
+						description: "Who does it. Leave it out for the model that you have. Several make a duel: the same task goes to each at once, and the user compares the results without knowing whose they are. That uses up the limits that many times, so nothing starts before the user says yes in the window",
 						items: {
 							type: "object",
 							properties: { provider: text("Its provider"), id: text("Its name there"), effort: text("One of the efforts that the model has") },
@@ -99,20 +101,27 @@ const plugin: Plugin.Plugin = {
 					branch: text("What a new worktree starts from. Leave it out for what is checked out in the project's folder"),
 					check: text("How it shows that the task is done, so that the Worker can check it itself"),
 					issue: text("The id of the issue that it belongs to", { pattern: "^issue_" }),
+					kind_of_work: text(`For a duel: what kind of work it is, in a word or two, such as ${KINDS_OF_WORK}. The user sees which model wins at which kind`, { maxLength: 40 }),
 					why,
 				},
 				["why"],
 				async (input, context) => {
-					const { goal, task, agent, models, permissions, where, folder, branch, check, issue } = input as { goal?: string; task?: string; agent?: string; models?: Choice[]; permissions?: Mode; where?: "worktree" | "folder"; folder?: string; branch?: string; check?: string; issue?: string }
+					const { goal, task, agent, models, permissions, where, folder, branch, check, issue, kind_of_work } = input as { goal?: string; task?: string; agent?: string; models?: Choice[]; permissions?: Mode; where?: "worktree" | "folder"; folder?: string; branch?: string; check?: string; issue?: string; kind_of_work?: string }
+					// Before the user may be asked: they shouldn't approve what is refused afterwards.
+					if (task !== undefined) await manager.mayGoOn(task)
 					const record = task === undefined ? undefined : (await manager.list(home)).tasks.find(({ id }) => id === task)
 					if (task !== undefined && !record) throw new Error(`This project has no task ${task}.`)
 					if (record && record.fields.state !== "next") throw new Error(`The task ${task} is "${record.fields.state}" already. To have its Worker go on, use \`task_go_on\`.`)
 					if (record && goal) throw new Error("The task has a goal already, in the user's words. Leave `goal` out, or start another task.")
 					if (!record && !goal) throw new Error("Say what the goal is, or name a task that is in the tracker.")
-					// Before the user may be asked: they shouldn't approve what is refused afterwards.
-					if (record) await manager.mayGoOn(record.id)
 					if (permissions) await manager.mode(context.sessionID, permissions)
 					await allowed("task_start", record?.fields.agent ?? agent ?? "builder", context)
+					if (models && models.length > 1) {
+						if (record) throw new Error("A duel starts with a goal, and not with a task that is there already.")
+						if (!kind_of_work) throw new Error("Several models at once are a duel. Say in `kind_of_work` what kind of work it is.")
+						await manager.suggest({ home, starter: context.sessionID, goal: goal!, models, kind_of_work, why: input.why, ...Object.fromEntries(Object.entries({ agent, permissions, where, folder, branch, check, issue }).filter(([, value]) => value !== undefined)) })
+						return "The user sees the suggestion on the home screen, with what it uses up, and starts it there or not. End your turn: you are told when they have chosen one of the results. Tell them in one sentence what you suggest and why."
+					}
 					const all = await manager.start({
 						home,
 						starter: context.sessionID,
@@ -131,10 +140,10 @@ const plugin: Plugin.Plugin = {
 				{ task: taskId, text: text("What to do now, with everything that the Worker doesn't know yet") },
 				["task", "text"],
 				async ({ task, text }, context) => {
-					const fields = (await manager.list(home)).tasks.find(({ id }) => id === task)?.fields
-					if (!fields) throw new Error(`This project has no task ${task}.`)
 					// Before the user may be asked.
 					await manager.mayGoOn(task)
+					const fields = (await manager.list(home)).tasks.find(({ id }) => id === task)?.fields
+					if (!fields) throw new Error(`This project has no task ${task}.`)
 					await allowed("task_start", fields.agent ?? "builder", context)
 					const worker = fields.session
 					const more = worker !== undefined && (await manager.outranks(context.sessionID, worker))
@@ -174,8 +183,8 @@ const plugin: Plugin.Plugin = {
 				"Shows the tasks of this project, with their Workers, and the latest messages that Workers settled among themselves.",
 				{},
 				[],
-				async () => {
-					const { tasks, settled } = await manager.list(home)
+				async (_, context) => {
+					const { tasks, settled } = await manager.list(home, context.sessionID)
 					const open = ["needs_user", "working", "next"]
 					const order = [...tasks].sort((a, b) => rank(a.fields.state) - rank(b.fields.state) || (open.includes(a.fields.state) ? a.fields.position - b.fields.position : b.changed.at - a.changed.at))
 					const lines = order.slice(0, LISTED).map(({ id, fields }) => {
@@ -224,6 +233,12 @@ const plugin: Plugin.Plugin = {
 					})
 				},
 			)
+		})
+
+		// Who takes part in a duel finds nobody else, and nobody looks at them.
+		await ctx.tool.hook("execute.before", async ({ tool, input, sessionID }) => {
+			const why = await manager.duels.refuses(tool, input, sessionID)
+			if (why) throw new Error(why)
 		})
 
 		// A button of the window, or typed: `/update-now`.

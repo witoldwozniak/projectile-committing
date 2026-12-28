@@ -1,0 +1,4 @@
+{
+	"about": "Words in the names of models that mean something else too. Alone they stay in a text of a duel, because they give nothing away. The plugin (names.ts) and the window (crates/types/src/blind.rs) both read this.",
+	"words": ["alpha", "auto", "base", "beta", "chat", "code", "coder", "coding", "default", "exp", "experimental", "fast", "flash", "free", "high", "instruct", "large", "latest", "light", "lite", "long", "low", "max", "medium", "micro", "mini", "model", "nano", "new", "next", "open", "other", "plus", "preview", "pro", "reasoning", "small", "stable", "standard", "stand", "super", "test", "think", "thinking", "tiny", "tools", "turbo", "ultra", "vision", "wide", "with"]
+}

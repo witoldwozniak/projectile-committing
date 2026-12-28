@@ -12,6 +12,7 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
+import { brief as briefForAttempt, Duels, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
@@ -104,6 +105,8 @@ interface Plan {
 	theirs?: boolean
 	directory?: string
 	prepared?: string
+	/** An attempt in a duel (duels.ts). The tracker doesn't say its model. */
+	attempt?: { letter: string; model: Choice; base?: string }
 }
 
 type Step =
@@ -111,7 +114,7 @@ type Step =
 	/** Changes a task, whatever else was changed in it. */
 	| { change: { as: string; task: string; session?: string; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
 	| { tell: { session: string; id: string; text: string; label: string; wake: boolean } }
-	| { keep: { key: string; value: string | Waiting } }
+	| { keep: { key: string; value: string | Waiting | { summary: string; check?: string; at: number } } }
 
 interface Job {
 	id: string
@@ -171,6 +174,7 @@ const words = (problem: unknown) => {
 export class Manager {
 	readonly tracker = new Tracker()
 	readonly harness = new Harness(() => this.#ctx())
+	readonly duels: Duels = new Duels(this.#forDuels())
 	readonly #contexts = new Set<Plugin.Context>()
 	readonly #locks = new Map<string, Promise<unknown>>()
 	/** What a session waits for the user with. */
@@ -229,6 +233,26 @@ export class Manager {
 		return this.#ctx().storage
 	}
 
+	#forDuels() {
+		const manager = this
+		return {
+			tracker: this.tracker,
+			harness: this.harness,
+			get policy() {
+				return manager.#policy
+			},
+			get storage() {
+				return manager.#storage
+			},
+			stored: <T>(prefix: string) => manager.#stored<T>(prefix),
+			one: <T>(key: string, work: () => Promise<T>) => manager.#one(key, work),
+			do: (about: string, steps: Step[]) => manager.#do(about, steps),
+			works,
+			message,
+			home: async (project: string) => (await manager.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory,
+		}
+	}
+
 	/** One after the other for the same key. */
 	async #one<T>(key: string, work: () => Promise<T>): Promise<T> {
 		const before = this.#locks.get(key) ?? Promise.resolve()
@@ -258,6 +282,34 @@ export class Manager {
 		const plans = await this.#plans(wish)
 		for (const plan of plans) await this.#storage.set(`start:${plan.task}`, plan as any)
 		return Promise.allSettled(plans.map((plan) => this.#one(`task:${plan.task}`, () => this.#carryOut(plan))))
+	}
+
+	/** Suggests a duel to the user: the same task for each of several models. It uses the limits that many times, so it starts
+	 * only by their click, and what starts then is their own word. */
+	async suggest(wish: Wish & { starter: string; models: Choice[]; kind_of_work: string }): Promise<string> {
+		const { home, starter, goal, models, kind_of_work, why } = wish
+		const { most } = this.#policy.duel
+		if (models.length > most) throw new Refused(`A duel is between ${most} models at most.`)
+		const project = await this.tracker.project(home)
+		const role = wish.agent ?? "builder"
+		await this.harness.agent(home, role)
+		const mode = await this.mode(starter, wish.permissions ?? this.#policy.ready[role]?.permissions)
+		const known = await this.harness.models(home)
+		for (const model of models) mustExist(model, known)
+		const place = await this.#place({ ...wish, where: wish.where ?? "worktree" }, await this.harness.project(home), models.length)
+		if ("folder" in place) throw new Refused("In a duel each attempt has a worktree of its own. Leave `where` and `folder` out.")
+		await this.#countStarts(starter, 1)
+		const last = Math.max(0, ...(await this.tracker.tasks()).filter(({ fields }) => fields.project === project.id).map(({ fields }) => fields.position))
+		const task: Task = { project: project.id, goal, agent: role, ...(mode && { permissions: mode }), ...(wish.issue && { issue: wish.issue }), place, check: wish.check ?? this.#policy.ready[role]?.check ?? "", state: "next", position: last + 1 }
+		const [given, duel, ...attempts] = [newId("task"), newId("duel"), ...models.map(() => newId("task"))] as [string, string, ...string[]]
+		// The duel comes first, because without it these would be tasks like any other.
+		await this.#do(duel, [
+			{ save: { as: starter, id: duel, fields: { project: project.id, task: given, attempts, kind_of_work } } },
+			{ save: { as: starter, id: given, fields: task } },
+			...models.map((model, at) => ({ save: { as: starter, id: attempts[at]!, fields: { ...task, model } } })),
+			event(starter, { project: project.id, task: given, who: starter, what: "asked", text: `Suggests a duel of ${models.length} models: ${line(goal)}`, why }, duel, "suggested"),
+		])
+		return duel
 	}
 
 	/** Checks everything that can be checked before anything is written down. */
@@ -302,13 +354,15 @@ export class Manager {
 		}
 
 		const place = await this.#place(wish, projectID, chosen.length)
+		const duel = record && (await this.duels.of(record.id))
+		if (duel && !duel.duel.models[record.id]) throw new Refused("An attempt in a duel names a model.")
 		if (starter) await this.#countStarts(starter, chosen.length)
 		const tasks = await this.tracker.tasks()
 		const last = Math.max(0, ...tasks.filter(({ fields }) => fields.project === project.id).map(({ fields }) => fields.position))
 		return chosen.map((model, at): Plan => {
 			const id = record?.id ?? newId("task")
-			const worker = `ses_${randomBytes(16).toString("hex")}`
-			const { session: _, ...before } = record?.fields ?? {}
+			const worker = `${duel ? DUEL : "ses_"}${randomBytes(16).toString("hex")}`
+			const { session: _, model: __, ...before } = record?.fields ?? {}
 			return {
 				task: id,
 				revision: record?.revision ?? 0,
@@ -319,7 +373,7 @@ export class Manager {
 					...before,
 					project: project.id,
 					agent: role,
-					...(model && { model }),
+					...(model && !duel && { model }),
 					...(mode && { permissions: mode }),
 					place,
 					check: record?.fields.check || wish.check || ready?.check || "",
@@ -334,6 +388,7 @@ export class Manager {
 				...(wish.why && { why: wish.why }),
 				...(wish.undo && { undo: wish.undo }),
 				...(theirs && !starter && { theirs }),
+				...(duel && { attempt: { letter: duel.letter, model: duel.duel.models[record.id]!, ...(duel.duel.base && { base: duel.duel.base }) } }),
 				at: Date.now(),
 			}
 		})
@@ -460,8 +515,8 @@ export class Manager {
 				id: session,
 				directory: plan.directory!,
 				agent: agent.id,
-				title: line(plan.fields.goal, 80),
-				...(plan.fields.model && { model: plan.fields.model }),
+				title: plan.attempt ? `Attempt ${plan.attempt.letter}: ${line(plan.fields.goal, 70)}` : line(plan.fields.goal, 80),
+				...((plan.attempt?.model ?? plan.fields.model) && { model: plan.attempt?.model ?? plan.fields.model }),
 				...(plan.mode && { mode: plan.mode, permissions: rules(plan.mode, agent.permissions) }),
 				...(plan.parent && { parent: plan.parent }),
 			})
@@ -472,14 +527,14 @@ export class Manager {
 			await this.#do(plan.task, [
 				{ change: { as: plan.as, task: plan.task, session, set: { state: "failed" } } },
 				event(plan.as, { project, task: plan.task, who: plan.as, what: "failed", text: `Couldn't start: ${line(plan.fields.goal)}`, why }, plan.task, session, "not started"),
-				...(plan.parent && !plan.starter ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: "A task couldn't be started", wake: true } }] : []),
+				...(plan.parent && !plan.starter && !plan.attempt ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: "A task couldn't be started", wake: true } }] : []),
 			])
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
 		}
 		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
 		await this.#storage.set(`worker:${session}`, worker as any)
-		const text = brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared })
+		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: plan.undo.of } }] : []),
 			event(plan.as, { project, task: plan.task, who: plan.starter ?? session, what: "started", text: `Started: ${line(plan.fields.goal)}`, why: plan.why ?? (plan.starter ? undefined : "The user started it"), leads_to: { session } }, plan.task, session, "started"),
@@ -507,7 +562,7 @@ export class Manager {
 		}
 		plan.making = true
 		await keep()
-		const directory = await this.harness.tree(project, of, name, branch)
+		const directory = await this.harness.tree(project, of, name, plan.attempt?.base ?? branch)
 		if (plan.undo) {
 			const own = `undo-${name.slice("task-".length)}`
 			const made = await undo(directory, plan.undo.look, own, line(plan.fields.goal, 60).split(":")[0]!, `Role: ${plan.fields.agent}\nSession: ${session}`)
@@ -574,6 +629,7 @@ export class Manager {
 			if (await this.harness.session(session)) await this.harness.tell(session, id, text, label, wake)
 		} else if ("save" in step) {
 			const { as, id, fields } = step.save
+			if (await this.duels.takes(id, fields)) return true
 			try {
 				await this.tracker.save(as, id, 0, fields)
 			} catch (problem) {
@@ -681,6 +737,7 @@ export class Manager {
 	}
 
 	async #parentOf(record: Kept<Task>): Promise<string | undefined> {
+		if (await this.duels.isSilent(record.id)) return undefined
 		const parent = (await this.harness.session(record.fields.session!))?.metadata?.["projectile-committing-parent"]
 		return typeof parent === "string" ? parent : undefined
 	}
@@ -704,6 +761,8 @@ export class Manager {
 			return {
 				steps: [
 					...(await this.#waitsNoMore(session)),
+					// The whole of it, for the comparison.
+					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${line(summary, 300)}`, why: check && line(check, 500), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
@@ -717,6 +776,7 @@ export class Manager {
 
 	/** Refuses when a Worker may not go on with this task. */
 	async mayGoOn(id: string) {
+		if (await this.duels.holds(id)) throw new Refused("This task belongs to a duel: several models do the same one, and the user compares them. Only the user starts it, and nobody else has an attempt go on. You are told when they have chosen.")
 		const record = await this.tracker.task(id)
 		if (record && (await this.#ended(record))) throw new Refused("This task was ended in the tracker, so it doesn't go on. Only the user can take it up again.")
 	}
@@ -724,6 +784,7 @@ export class Manager {
 	/** The Coordinator has a Worker go on with its task. */
 	async goOn(home: string, session: string, id: string, text: string, allowed?: string): Promise<string> {
 		const project = await this.tracker.project(home)
+		await this.mayGoOn(id)
 		const known = await this.tracker.task(id)
 		if (!known || known.fields.project !== project.id) throw new Refused(`This project has no task ${id}.`)
 		const worker = known.fields.session
@@ -989,11 +1050,13 @@ export class Manager {
 		const [projects, tasks, coordinator, sender] = await Promise.all([this.tracker.all<Project>("project"), this.tracker.tasks(), this.harness.coordinator(home), this.taskOf(session)])
 		const mine = sender && (await this.#parentOf(sender))
 		const target = to === "coordinator" ? (mine ?? coordinator?.id) : to
+		if (sender && (await this.duels.isSilent(sender.id))) throw new Refused("You work on this alone: others got the same task, and the user compares the results. So you write to nobody until they have chosen. When only the user can answer something, end your task with `needs_user`.")
 		if (!target) throw new Refused("This project has no Coordinator yet. The user starts one.")
 		if (target === session) throw new Refused("That is you.")
 		let other: Kept<Project> | undefined
 		const worker = tasks.findLast(({ fields }) => fields.session === target)
 		const isCoordinator = target === coordinator?.id || target === mine
+		if (worker && (await this.duels.isSilent(worker.id))) throw new Refused(`${target} works on an attempt in a duel, and nobody writes to it until the user has chosen.`)
 		if (!target.startsWith("ses")) {
 			const named = projects.filter(({ id, fields }) => id === target || fields.name === target || fields.directory === target)
 			if (named.length !== 1) throw new Refused(`${named.length === 0 ? "There is no" : "There is more than one"} project "${target}". Name it by its id: ${projects.map(({ id, fields }) => `${id} (${line(fields.name, 40)})`).join(", ")}.`)
@@ -1036,7 +1099,9 @@ export class Manager {
 
 	async decided(home: string, session: string, text: string, why: string, task: string | undefined, pull?: string) {
 		const project = await this.tracker.project(home)
-		const own = task ?? (await this.taskOf(session))?.id
+		const mine = (await this.taskOf(session))?.id
+		if (mine && (await this.duels.isSilent(mine))) throw new Refused("Your task is an attempt in a duel, so this doesn't go into the timeline now. Say it when you end your task: the user reads it there.")
+		const own = task ?? mine
 		if (task && (await this.tracker.task(task))?.fields.project !== project.id) throw new Refused(`This project has no task ${task}.`)
 		const id = newId("post")
 		await this.#do(id, [event(session, { project: project.id, ...(own && { task: own }), who: session, what: "decided", text: line(text, 500), why: line(why, 1000), leads_to: pull ? { pull_request: pull } : { session } }, id)])
@@ -1055,10 +1120,14 @@ export class Manager {
 		await this.harness.tell(coordinator.id, message(at, home, String(asked)), report(asked), asked ? "Update now" : "Time for a report", true)
 	}
 
-	async list(home: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {
+	async list(home: string, session?: string): Promise<{ tasks: Kept<Task>[]; settled: { at: number; from: string; text: string }[] }> {
 		const project = await this.tracker.project(home)
 		const [tasks, events] = await Promise.all([this.tracker.tasks(), this.tracker.all<{ project: string; what: What; who: { agent?: string }; text: string; at: number; leads_to?: { session?: string } }>("event")])
-		const ours = tasks.filter(({ fields }) => fields.project === project.id)
+		const own = session === undefined ? undefined : await this.duels.attemptOf(session)
+		const alone = own && tasks.findLast(({ fields }) => fields.session === own)
+		if (alone && (await this.duels.isSilent(alone.id))) return { tasks: [alone], settled: [] }
+		const hidden = await this.duels.hidden()
+		const ours = tasks.filter(({ id, fields }) => fields.project === project.id && !hidden.has(id))
 		const workers = new Set(ours.map(({ fields }) => fields.session).filter(Boolean))
 		const between = events.filter(({ fields }) => fields.project === project.id && fields.what === "wrote" && workers.has(fields.who.agent) && workers.has(fields.leads_to?.session))
 		return { tasks: ours, settled: between.slice(-20).map(({ fields }) => ({ at: fields.at, from: fields.who.agent!, text: fields.text })) }
@@ -1076,6 +1145,7 @@ export class Manager {
 			for (const session of new Set(sessions)) {
 				const worker = (await this.#storage.get(`worker:${session}`)) as unknown as Worker | undefined
 				if (!worker) continue
+				if (await this.duels.isSilent(worker.task)) throw new Refused(`The commit ${sha.slice(0, 7)} is from an attempt in a duel that the user didn't choose or hasn't chosen yet, so it isn't merged.`)
 				if (!logs.has(session)) logs.set(session, await madeIn(worker.directory))
 				if (!logs.get(session)!.has(sha) || !(worker.alone || (await this.#storage.get(`opened:${session}:${pull}`)))) continue
 				makers.add(session)
@@ -1169,12 +1239,14 @@ export class Manager {
 						const plan = (await this.#storage.get(`start:${task}`)) as unknown as Plan | undefined
 						if (plan) await this.#carryOut(plan)
 					}).catch((problem) => this.#say(problem))
+			await this.duels.look()
 			for (const record of await this.tracker.tasks()) await this.#look(record)
 			await this.#lookAtHeld()
 			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
 				await this.#check()
 				await this.#lookAtReports()
+				await this.duels.clear()
 				this.#checked = Date.now()
 			}
 			this.#said = ""
@@ -1202,7 +1274,7 @@ export class Manager {
 		if (session && (word?.stopped || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
 		// Nothing starts until they say so themselves, whoever changed it since.
 		if (word?.stopped) return this.#putRight(record, word)
-		if (!isUser(record.changed.by)) return
+		if (!isUser(record.changed.by) || (await this.duels.waits(record.id))) return
 		if (await this.#isTheirs(record)) {
 			const seen = this.#seenAs(record)
 			if (JSON.stringify(sorted(((await this.#storage.get(`theirs:${record.id}`)) ?? {}) as object)) !== JSON.stringify(sorted(seen))) await this.#storage.set(`theirs:${record.id}`, seen as any)
@@ -1342,7 +1414,8 @@ export class Manager {
 			if ((await this.tracker.task(record.id))?.revision !== record.revision) return
 			await this.#storage.set(`stop:${record.id}`, "")
 			await this.#do(record.id, [
-				{ change: { as, task: record.id, set: { state: "failed" } } },
+				// In a duel, nobody may read whose this attempt was to be.
+				{ change: { as, task: record.id, set: { state: "failed", ...((await this.duels.isSilent(record.id)) && { model: undefined }) } } },
 				event(as, { project: record.fields.project, task: record.id, who: as, what: "failed", text: `Couldn't start: ${line(record.fields.goal)}`, why: line(why, 1000) }, record.id, record.revision),
 			])
 		})

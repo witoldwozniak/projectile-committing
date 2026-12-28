@@ -10,7 +10,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
 import { testPort } from "../../test-port.ts"
-import type { Author, Kept, Task } from "./tracker.ts"
+import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
 
 const PASSWORD = "stand-in-password-of-the-server"
@@ -276,7 +276,7 @@ export class World {
 			name,
 			package: "@opencode/ai/providers/openai-compatible",
 			settings: { baseURL: this.#model.url, apiKey: "none" },
-			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" } },
+			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" } },
 		})
 		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(this.#port)], {
 			cwd: this.home,
@@ -385,6 +385,7 @@ export class World {
 		} else clearInterval(this.#delivery as ReturnType<typeof setInterval>)
 		this.#server?.kill()
 		await this.#server?.exited
+		if (process.env.KEEP_LOG) cpSync(join(this.home, "server.log"), process.env.KEEP_LOG)
 		await Promise.all([this.#model.stop(), this.tracker?.stop(), this.github.stop()])
 		rmSync(this.home, { recursive: true, force: true })
 	}
@@ -432,6 +433,23 @@ export class World {
 
 	async events(task?: string) {
 		return (await this.records("event")).filter(({ fields }) => !task || fields.task === task).map(({ fields }) => fields)
+	}
+
+	/** What the window saves when the user starts a duel, in its order: the duel, the task, and one for each model, the first
+	 * of which is A. */
+	async duel(project: string, folder: string, goal: string, models: { provider: string; id: string }[], more: object = {}) {
+		const ids = { duel: newId("duel"), task: newId("task"), attempts: models.map(() => newId("task")) }
+		const task = { project, goal, agent: "builder", check: "It is lit", place: { new_worktree: { of: folder } }, state: "working", position: 1, ...more }
+		await this.save(ids.duel, { project, task: ids.task, attempts: ids.attempts, kind_of_work: "tests" })
+		await this.save(ids.task, task)
+		for (const [at, model] of models.entries()) await this.save(ids.attempts[at]!, { ...task, model })
+		return ids
+	}
+
+	/** The user picks. */
+	async choose(duel: string, choice: "tie" | "none" | { winner: string }) {
+		const record = (await this.records("duel")).find(({ id }) => id === duel)!
+		return this.save(duel, { ...record.fields, choice }, record.revision)
 	}
 
 	// Sessions

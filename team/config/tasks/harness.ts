@@ -38,6 +38,7 @@ export interface Agent {
 export interface Model {
 	id: string
 	providerID: string
+	name?: string
 	variants?: { id: string }[]
 }
 
@@ -182,6 +183,22 @@ export class Harness {
 	/** Finds worktrees that OpenCode doesn't know, such as one that a kill left half made. */
 	async lookForTrees(projectID: string) {
 		await within("a look for worktrees", this.ctx().worktree.refresh({ projectID } as any))
+	}
+
+	/** Refuses when something in it isn't committed. */
+	async dropTree(projectID: string, directory: string) {
+		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory } as any))
+	}
+
+	/** The conversations in a folder, with their subagents. */
+	async sessionsIn(directory: string): Promise<Session[]> {
+		const all: Session[] = []
+		for (let cursor: string | undefined; ; ) {
+			const page = (await within("the conversations in a folder", this.ctx().session.list((cursor ? { cursor } : { directory, limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			all.push(...page.data)
+			cursor = page.cursor?.next ?? undefined
+			if (!cursor || page.data.length === 0) return all
+		}
 	}
 
 	async removeTree(projectID: string, directory: string) {
