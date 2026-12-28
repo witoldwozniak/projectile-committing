@@ -125,6 +125,7 @@ pub(crate) fn words<H: TextBoxHost>(s: &H, session: &str) -> Option<(String, boo
     if let Some(listening) = state.listening.as_ref().filter(|listening| listening.session == session) {
         let words = match (listening.ending, listening.ready) {
             (true, _) => "Writing down the last words…".to_owned(),
+            (_, true) if crate::for_touch(s.look()) => "Listening. Discard throws it away.".to_owned(),
             (_, true) => format!("Listening. {} stops, Escape throws it away.", keyboard::DICTATE.shown()),
             _ => "Starting the microphone…".to_owned(),
         };

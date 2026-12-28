@@ -873,6 +873,36 @@ fn everything_fits_a_narrow_column() {
     }
 }
 
+/// On the phone, whatever is touched is at least 44 units tall, and inside the window.
+#[test]
+fn a_finger_finds_everything() {
+    let look = Look::dark().for_touch();
+    let mut stage = with(look, HARBOR, "Hello");
+    stage.part.draft_mut(HARBOR).unwrap().files.push(picture());
+    let mut drawn = draw(stage, (390.0, 800.0), crate::scenes::draw);
+    let mut seen = 0;
+    for list in ["", "add", "model", "effort", "permissions", "full"] {
+        if !list.is_empty() {
+            click(&mut drawn, &format!("{list}-{HARBOR}"));
+            drawn.frame(1.0);
+        }
+        for (_, node) in drawn.accessibility_tree().nodes {
+            let role = format!("{:?}", node.role());
+            let touched = ["Button", "ListBoxOption"].contains(&&*role);
+            let Some(bounds) = node.bounds().filter(|_| touched) else { continue };
+            let named = node.label().unwrap_or_default();
+            seen += 1;
+            assert!(bounds.y1 - bounds.y0 >= 43.9, "{named} ({role}) is {} tall", bounds.y1 - bounds.y0);
+            assert!(bounds.x0 >= 0.0 && bounds.x1 <= 390.0, "{named} ({role}): {bounds:?}");
+        }
+        press(&mut drawn, Key::Escape);
+        drawn.frame(1.0);
+    }
+    assert!(seen > 30, "only {seen} were looked at");
+    let said = words(&mut drawn);
+    assert!(said.contains("Queue keeps the message") && !said.contains("Ctrl+Enter keeps"), "{said}");
+}
+
 #[test]
 fn nothing_is_drawn_once_all_is_still() {
     let mut drawn = on(window(Look::dark(), HARBOR));

@@ -7,7 +7,7 @@ use types::Command as Ask;
 use types::agents::{Waiting, When};
 
 use crate::menu::first_line;
-use crate::{TextBoxHost, pressable, small_button, submit};
+use crate::{TextBoxHost, for_touch, least, pressable, small_button, submit};
 
 /// `None` when nothing waits.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -24,7 +24,7 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     };
     let head = row()
         .w_full()
-        .h(24.0)
+        .min_h(24.0)
         .items_center()
         .px(space::S)
         .child(rune::text(words).font(text::SMALL).color(look.muted).truncate().shrink())
@@ -48,7 +48,7 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         .label("Messages that wait")
         .w_full()
         .shrink()
-        .max_h(4.5 * size::ROW)
+        .max_h(4.5 * row_height(look))
         .scroll(rune::ScrollSpec::default())
         .children(rows);
     Some(
@@ -64,6 +64,10 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     )
 }
 
+fn row_height(look: &Look) -> f32 {
+    if for_touch(look) { look.row + space::XL } else { look.row }
+}
+
 /// `can`: whether it can go up and down.
 fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool, bool), changing: bool) -> El {
     let id = &waits.message.id;
@@ -74,7 +78,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     let button = |what: &str, says: &str, glyph: El, does: fn(&mut H, &str, &str, &mut Tx)| {
         let (session, id) = (session.to_owned(), id.clone());
         pressable(look, &format!("{what}-{session}-{id}"))
-            .size(24.0, 24.0)
+            .size(least(look, 24.0), least(look, 24.0))
             .shrink_by(0.0)
             .center()
             .label(says.to_owned())
@@ -90,7 +94,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
         },
     );
     // The buttons of all rows stand below each other.
-    let place = || el().size(24.0, 24.0).shrink_by(0.0);
+    let place = || el().size(least(look, 24.0), least(look, 24.0)).shrink_by(0.0);
     let up = glyph(&icons::CHEVRON_DOWN).rotate(std::f32::consts::PI);
     let up = button("up", "Move it up", up, |s, session, id, _| step(s, session, id, true));
     let down = glyph(&icons::CHEVRON_DOWN);
@@ -103,36 +107,37 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
             .child(icon(&icons::FILE_DOCUMENT, 14.0).color(look.muted))
             .child(rune::text(files.to_string()).font(text::SMALL).color(look.muted))
     });
-    let row = row()
+    let note = if changing { "in the text box" } else { says };
+    let note = rune::text(note).font(text::SMALL).color(look.muted).truncate().shrink_by(1000.0).min_w(0.0);
+    let line = || row().w_full().items_center().gap(space::XS);
+    let words = rune::text(first_line(&waits.message.text)).font(text::BODY).color(look.text).truncate().shrink();
+    let words = [words].into_iter().chain(files).chain([note, rune::spacer()]);
+    let buttons = [
+        send,
+        button("change", "Change it", glyph(&icons::EDIT), submit::start_change),
+        if can.0 { up } else { place() },
+        if can.1 { down } else { place() },
+        button("back", "Take it back", glyph(&icons::CLOSE_SMALL), |s, session, id, _| {
+            s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
+        }),
+    ];
+    let row = col()
         .key(format!("waits-{session}-{id}"))
         .role("listitem")
         .w_full()
-        .h(size::ROW)
+        .h(row_height(look))
         .shrink_by(0.0)
-        .items_center()
-        .gap(space::XS)
+        .justify_center()
         .px(space::S)
         .radius(corner::ROW)
         .hover(look.hover)
-        .transition(look::motion::arrive())
-        .child(rune::text(first_line(&waits.message.text)).font(text::BODY).color(look.text).truncate().shrink())
-        .children(files)
-        .child(
-            rune::text(if changing { "in the text box" } else { says })
-                .font(text::SMALL)
-                .color(look.muted)
-                .truncate()
-                .shrink_by(1000.0)
-                .min_w(0.0),
-        )
-        .child(rune::spacer())
-        .child(send)
-        .child(button("change", "Change it", glyph(&icons::EDIT), submit::start_change))
-        .child(if can.0 { up } else { place() })
-        .child(if can.1 { down } else { place() })
-        .child(button("back", "Take it back", glyph(&icons::CLOSE_SMALL), |s, session, id, _| {
-            s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
-        }));
+        .transition(look::motion::arrive());
+    // Buttons for a finger leave no room for the words beside them.
+    let row = if for_touch(look) {
+        row.child(line().children(words)).child(line().justify_end().children(buttons))
+    } else {
+        row.child(line().children(words.chain(buttons)))
+    };
     if changing { row.fill(look.selected) } else { row }
 }
 

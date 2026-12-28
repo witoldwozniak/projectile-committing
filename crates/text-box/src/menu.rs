@@ -11,7 +11,7 @@ use types::{Command as Ask, Item, ModelChoice, Time};
 
 use crate::commands::{self, Own, What};
 use crate::written::{Chip, Written};
-use crate::{TextBoxHost, aside, choice, focus, submit};
+use crate::{TextBoxHost, aside, choice, focus, least, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,6 +473,7 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
             .on_edit_opt(|s: &mut H| s.text_box_mut().menu.as_mut().map(|open| &mut open.search))
             .on_change(|s: &mut H, _: &mut Tx| s.text_box_mut().menu.iter_mut().for_each(|open| open.at = 0))
             .build(&look.kit())
+            .min_h(look.row)
             .key(format!("menu-search-{session}"));
         el().w_full().px(space::S).pt(space::S).child(input)
     });
@@ -508,7 +509,7 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
         .label([&*row.title, &*row.says, &*row.tag].join(" ").trim().to_owned())
         .a11y_selected(chosen)
         .w_full()
-        .min_h(size::ROW)
+        .min_h(look.row)
         .items_center()
         .gap(space::S)
         .px(space::S)
@@ -535,7 +536,7 @@ fn draw_row<H: TextBoxHost>(look: &Look, session: &str, row: &Row, chosen: bool)
             .label(format!("{says}: {}", row.title))
             .help(says)
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(least(look, 24.0), least(look, 24.0))
             .shrink_by(0.0)
             .center()
             .radius(corner::ROW)

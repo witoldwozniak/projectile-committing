@@ -169,8 +169,19 @@ pub fn focus(session: &str, tx: &mut Tx) {
     tx.focus_in(format!("text-box-{session}"), PROMPT, false);
 }
 
-/// How high the line with the buttons is.
-const TOOLS: f32 = 36.0;
+/// How high a line of the text box is.
+fn line(look: &Look) -> f32 {
+    look.icon + space::S
+}
+
+/// How large something small is: `size` with a mouse, and what a finger needs on the phone.
+fn least(look: &Look, size: f32) -> f32 {
+    if for_touch(look) { look.icon } else { size }
+}
+
+fn for_touch(look: &Look) -> bool {
+    look.icon >= size::TOUCH
+}
 
 /// The key of the text area. It is the same in every text box, so it is only looked for inside `text-box-` and the
 /// session. OpenCode's approvals give the keyboard back to an element with this name.
@@ -249,7 +260,7 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
         .on_input_paste(move |s: &mut H, pasted: &ClipboardContent, _: &mut Tx| files::paste(s, &pastes, pasted))
         .build(&look.kit());
     // Below this width the buttons go to a line of their own.
-    area.key(PROMPT).grow(1000.0).flex_basis(220.0).min_w(0.0)
+    area.key(PROMPT).min_h(line(look)).justify_center().grow(1000.0).flex_basis(220.0).min_w(0.0)
 }
 
 fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
@@ -257,7 +268,7 @@ fn add_button<H: TextBoxHost>(look: &Look, session: &str) -> El {
     let add = look::icon_button(look, &format!("add-{session}"), "Add files or a draft", &icons::PLUS)
         .press_scale(look::motion::PRESSED)
         .on_press(move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Add, tx));
-    row().key(format!("add-line-{session}")).h(TOOLS).shrink_by(0.0).items_center().child(add)
+    row().key(format!("add-line-{session}")).h(line(look)).shrink_by(0.0).items_center().child(add)
 }
 
 /// The files that go out with the message.
@@ -271,7 +282,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
         let session = draft.session.clone();
         let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
-            .size(20.0, 20.0)
+            .size(least(look, 20.0), least(look, 20.0))
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 let draft = s.text_box_mut().draft_mut(&session).expect("it is drawn");
                 draft.files.remove(at);
@@ -280,7 +291,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         row()
             .key(format!("file-{}-{}", draft.session, file.name))
             .label(file.name.clone())
-            .h(28.0)
+            .h(look.icon)
             .max_w_full()
             .items_center()
             .gap(space::XS)
@@ -310,7 +321,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 
 /// The microphone, and the buttons to send or to stop.
 fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
-    group(format!("buttons-{}", draft.session))
+    group(s.look(), format!("buttons-{}", draft.session))
         .shrink_by(0.0)
         .child(microphone(s, &draft.session))
         .children(other_button(s, draft))
@@ -318,9 +329,9 @@ fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
 }
 
 /// Things that stay together at the end of a line of the text box.
-fn group(key: String) -> El {
+fn group(look: &Look, key: String) -> El {
     // Beside the text it takes what it needs, and alone on a line it fills it.
-    row().key(key).grow(1.0).max_w_full().justify_end().min_h(TOOLS).items_center().gap(2.0)
+    row().key(key).grow(1.0).max_w_full().justify_end().min_h(line(look)).items_center().gap(2.0)
 }
 
 /// Who answers, and how full the conversation is.
@@ -353,7 +364,7 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();
     let help = format!("What the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
-    group(format!("picked-{session}"))
+    group(look, format!("picked-{session}"))
         .children(agent)
         .child(model.shrink_by(1.0).min_w(0.0))
         .children(effort)
@@ -363,13 +374,13 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
 
 fn small_button(look: &Look, key: &str, words: &str) -> El {
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
-    pressable(look, key).h(24.0).px(space::XS).child(words)
+    pressable(look, key).h(least(look, 24.0)).px(space::XS).child(words)
 }
 
 fn glyph_button(look: &Look, key: &str, says: &str, glyph: &'static Icon, color: Color) -> El {
     let glyph = icon(glyph, 16.0).color(color);
     pressable(look, key)
-        .size(28.0, 28.0)
+        .size(look.icon, look.icon)
         .shrink_by(0.0)
         .center()
         .label(says.to_owned())
@@ -415,7 +426,7 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let says = fullness_words(s, session)?;
     let here = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(color).nowrap();
-    let button = pressable(look, &format!("full-{session}")).h(24.0).shrink_by(0.0).px(space::XS);
+    let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);
     let open = move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Full, tx);
     Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }
@@ -497,14 +508,21 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let (words, problem) = if let Some(words) = dictation::words(s, &draft.session) {
         words
     } else if draft.changing.is_some() {
-        ("Enter changes the message that waits. Escape leaves it as it was.".to_owned(), false)
+        let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
+        (format!("{enter} changes the message that waits. {escape} leaves it as it was."), false)
     } else if s.store().works(&draft.session) {
         let does = |when| match when {
             When::Now => "sends into the work that goes on",
             When::Queued => "keeps the message until the work is finished",
         };
         let [enter, ctrl] = [false, true].map(|other| does(submit::when(s, &draft.session, other)));
-        (format!("Enter {enter}. Ctrl+Enter {ctrl}."), false)
+        // On the phone there are only the buttons.
+        let (first, second) = match (for_touch(look), submit::when(s, &draft.session, true)) {
+            (false, _) => ("Enter", "Ctrl+Enter"),
+            (true, When::Queued) => ("The arrow", "Queue"),
+            (true, When::Now) => ("The arrow", "Steer"),
+        };
+        (format!("{first} {enter}. {second} {ctrl}."), false)
     } else {
         return None;
     };
