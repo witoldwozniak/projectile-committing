@@ -259,13 +259,14 @@ test("in a narrow display every button is there, and the slides can be turned", 
 });
 
 test("presenting goes through the slides with the arrow keys", async () => {
-  const { page, inside, shut } = await editor();
+  const { page, inside, calls, shut } = await editor();
   await page.click("[data-do=present]");
   expect(await page.isVisible("header")).toBe(false);
   await page.keyboard.press("ArrowRight");
   await inside.locator("h2").waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
   expect(await page.isVisible("header")).toBe(true);
+  expect(await calls("present")).toEqual([[true], [false]]);
   await shut();
 });
 

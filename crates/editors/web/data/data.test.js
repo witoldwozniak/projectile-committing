@@ -201,3 +201,36 @@ test("a table that takes a while says so", async () => {
   await expect(page.locator(".where")).toHaveText(/rows/);
   await shut();
 });
+
+test("what is typed reaches the picked cell, wherever the table was scrolled to", async () => {
+  const rows = [...Array(30_000)].map((_, at) => [{ text: `a${at}` }, { number: String(at === 29_999 ? 1_111_111 : at) }]);
+  const changes = [];
+  const answer = async (what) => {
+    const about = { stamp: "1", count: rows.length, columns: [{ name: "a", kind: "" }, { name: "n", kind: "" }], table: "", tables: [], changes: true };
+    if (what.ask === "open") return about;
+    if (what.ask === "rows") return { stamp: "1", rows: rows.slice(what.first, what.first + what.count) };
+    changes.push(what.change);
+    return about;
+  };
+  const { page, shut } = await open("data", undefined, { answer, size: { width: 500, height: 400 } });
+  await cell(page, 2, 0).click();
+  await page.keyboard.press("End");
+  await expect(cell(page, 2, 1)).toHaveClass(/picked/);
+  await page.keyboard.press("Home");
+  await expect(cell(page, 2, 0)).toHaveClass(/picked/);
+  // Far enough for its rows to be forgotten.
+  for (let at = 1; at <= 60; at++) {
+    await page.locator(".table").evaluate((table, at) => (table.scrollTop = at * 28 * 450), at);
+    await page.waitForTimeout(20);
+  }
+  await expect(cell(page, 2, 0)).toHaveCount(0);
+  await page.keyboard.type("Typed");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => changes.map(({ set }) => [set.row, set.to])).toEqual([[2, "Typed"]]);
+  // A number is never cut: there is room for the longest that was seen.
+  await page.keyboard.press("Control+End");
+  const last = cell(page, 29_999, 1);
+  await expect(last).toHaveText("1111111");
+  await expect.poll(() => last.evaluate((one) => one.scrollWidth <= one.clientWidth)).toBe(true);
+  await shut();
+});

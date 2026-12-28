@@ -141,10 +141,16 @@ export function slides(root, port) {
   }
 
   function present(on) {
+    if (on === root.classList.contains("presents")) return;
     sheet.unpick();
     root.classList.toggle("presents", on);
     fit();
+    port.present(on);
+    // The keys are for the slides then, and not for the button.
+    if (on) frame.focus();
   }
+  // A browser of the user's own ends it by itself, and says only this.
+  document.addEventListener("fullscreenchange", () => document.fullscreenElement || present(false));
 
   function key(event) {
     if (event.target.closest?.("textarea, input, [contenteditable]")) return;

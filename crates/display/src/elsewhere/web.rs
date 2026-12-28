@@ -48,6 +48,10 @@ pub fn view<H: DisplayHost>(s: &H, _: &str, _: &str, address: &str, profile: Pro
     note.child(open.on_press(move |s: &mut H, tx: &mut Tx| s.open_outside(&to, tx)))
 }
 
+pub fn own_key<H: DisplayHost>(_: &mut H, _: &str, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
+    false
+}
+
 pub fn own_page<H: DisplayHost>(s: &H, _: &str, title: &str) -> El {
     frame::note(s.look(), title, "It shows on the computer only.")
 }

@@ -96,7 +96,10 @@ export function data(root, port) {
     if (mine !== turn) return loading;
     open = answer;
     blocks = next;
-    if (!same) widths = [];
+    if (!same) {
+      widths = [];
+      held.clear();
+    }
     const tables = button("table");
     tables.hidden = open.tables.length < 2;
     tables.replaceChildren(...open.tables.map((one) => new Option(one, one, false, one === open.table)));
@@ -104,6 +107,7 @@ export function data(root, port) {
     for (const what of ["row", "column"]) button(what).hidden = !open.changes;
     button("remove").hidden = !open.changes;
     measure();
+    for (const { rows } of blocks.values()) if (rows) grow(rows);
     place();
     fillControls();
     if (!find(".chart").hidden) chart();
@@ -111,10 +115,29 @@ export function data(root, port) {
     if ([...blocks.values()].some(({ stamp }) => stamp && stamp !== open.stamp)) return load();
   }
 
-  function measure() {
-    const pen = document.createElement("canvas").getContext("2d");
+  const pen = document.createElement("canvas").getContext("2d");
+  function wide(text) {
     pen.font = getComputedStyle(root).font;
-    const wide = (text) => pen.measureText(text.slice(0, 60)).width + 22;
+    // The digits of a table are all as wide as a 0.
+    return pen.measureText(text.slice(0, 60).replace(/\d/g, "0")).width + 25;
+  }
+  /** The columns that the person gave a width. */
+  const held = new Set();
+
+  /** Makes room for longer numbers further down: half of one says something wrong. Returns whether a column grew. */
+  function grow(rows) {
+    let grew = false;
+    open.columns.forEach((_, at) => {
+      if (held.has(at)) return;
+      const long = rows.map((row) => row[at]).filter((cell) => kindOf(cell) === "number").map(wordsOf);
+      const longest = long.reduce((one, other) => (other.length > one.length ? other : one), "");
+      const width = Math.round(Math.min(320, longest ? wide(longest) : 0));
+      if (width > widths[at]) [widths[at], grew] = [width, true];
+    });
+    return grew;
+  }
+
+  function measure() {
     const first = blocks.get(0)?.rows ?? [];
     open.columns.forEach((column, at) => {
       const cells = first.slice(0, 50).map((row) => wide(wordsOf(row[at])));
@@ -138,7 +161,7 @@ export function data(root, port) {
       (answer) => {
         entry.rows = answer.rows;
         entry.stamp = answer.stamp;
-        if (from === blocks) paint();
+        if (from === blocks) (grow(answer.rows) ? place : paint)();
         // The file has changed since it was opened, and nobody said so yet.
         if (from === blocks && answer.stamp !== open.stamp) load();
       },
@@ -242,6 +265,11 @@ export function data(root, port) {
       column: Math.max(0, Math.min(open.columns.length - 1, column)),
     };
     sendComment();
+    bring();
+  }
+
+  /** Scrolls to the picked cell when it isn't on the screen. */
+  function bring() {
     if (picked.row >= 0) {
       const [start, room] = [first(), visible() / ROW];
       const to = picked.row < start ? picked.row : picked.row + 1 > start + room ? picked.row + 1 - room : start;
@@ -255,6 +283,26 @@ export function data(root, port) {
     const right = left + widths[picked.column] - table.clientWidth;
     if (right > table.scrollLeft) table.scrollLeft = right;
     paint();
+  }
+
+  /** What is typed for a cell whose row isn't here yet. */
+  let waits;
+  /** Opens the picked cell as [edit] does, wherever the table was scrolled to since. */
+  async function begin(typed) {
+    if (waits) {
+      waits.typed = (waits.typed ?? "") + (typed ?? "");
+      return;
+    }
+    if (picked.row < 0 || !shownAt(picked) || !cellAt(picked.row, picked.column)) bring();
+    if (picked.row >= 0 && cellAt(picked.row, picked.column) === undefined) {
+      const mine = (waits = { typed });
+      await rowsAt(Math.floor(picked.row / BLOCK));
+      waits = undefined;
+      if (field || !picked) return;
+      bring();
+      return edit(mine.typed);
+    }
+    edit(typed);
   }
 
   /**
@@ -370,6 +418,7 @@ export function data(root, port) {
     event.preventDefault();
     event.stopPropagation();
     const [start, width] = [event.clientX, widths[at]];
+    held.add(at);
     const grip = event.target;
     grip.setPointerCapture(event.pointerId);
     grip.onpointermove = (event) => {
@@ -536,10 +585,14 @@ export function data(root, port) {
       pick(picked.row + step[0], picked.column + step[1]);
     } else if (control && event.key === "Home") pick(0, 0);
     else if (control && event.key === "End") pick(open.count - 1, picked.column);
+    else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      pick(picked.row, event.key === "Home" ? 0 : open.columns.length - 1);
+    }
     else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(shownText());
     else if (event.key === "Enter" || event.key === "F2") {
       event.preventDefault();
-      edit();
+      begin();
     } else if (event.key === "Delete" || event.key === "Backspace") {
       const cell = picked.row >= 0 && cellAt(picked.row, picked.column);
       if (cell && open.changes && wordsOf(cell) !== "" && kindOf(cell) !== "odd") {
@@ -547,7 +600,7 @@ export function data(root, port) {
       }
     } else if (event.key.length === 1 && !control && !event.altKey) {
       event.preventDefault();
-      edit(event.key);
+      begin(event.key);
     }
   });
   const shownText = () =>

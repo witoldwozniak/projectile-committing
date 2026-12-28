@@ -11,8 +11,8 @@ use crate::app::{App, Page};
 
 mod editors;
 
-pub use display::{follow, forget, hear_tracker, ime, key, layer, read, trouble};
-pub use editors::shows_itself;
+pub use display::{follow, forget, hear_tracker, ime, layer, read, trouble};
+pub use editors::{presented, shows_itself};
 
 #[derive(Default)]
 pub struct Part {
@@ -84,6 +84,10 @@ impl PdfHost for App {
 /// The window is gone, and nobody can keep it open any more.
 pub fn end(s: &mut App) {
     s.display.pdfs.quit();
+}
+
+pub fn key(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    editors::key(s, pressed, tx) || display::key(s, pressed, tx)
 }
 
 pub fn view(s: &App) -> El {

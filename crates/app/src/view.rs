@@ -21,6 +21,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
     let p: &Pal = &pal(cx.system_dark());
+    if let Some(page) = display::presented(s) {
+        return row().key("window").w_full().h_full().child(page).children(closing::layer(s));
+    }
     let page = match s.page {
         // Nobody fills a place on the start screen yet.
         Page::Start => projects::home(s, p, ::projects::Places::default()),

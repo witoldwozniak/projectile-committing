@@ -20,6 +20,8 @@ export interface Port {
   ask(what: object): Promise<any>
   /** Prints `html`, a page of paper for each slide. Returns what to say about it. */
   pdf(html: string): Promise<string>
+  /** Has the page fill the screen, or no more. */
+  present(on: boolean): void
   /** Has the browser save `file`. In the window, the display asks where. */
   download(file: Blob, name: string): void
 }
@@ -44,6 +46,7 @@ export function port(kept: unknown): Omit<Port, "save" | "typing"> {
     ask,
     pdf: print,
     download,
+    present,
   }
 }
 
@@ -82,6 +85,13 @@ export function text(make: (root: HTMLElement, port: Port) => Shown, name: strin
       shown.show(text)
     },
   })
+}
+
+async function present(on: boolean) {
+  // The window does it for its own browser. Any other can by itself.
+  if (await tells({ present: on })) return
+  if (on) await document.documentElement.requestFullscreen?.().catch(() => {})
+  else if (document.fullscreenElement) await document.exitFullscreen()
 }
 
 function download(file: Blob, name: string) {
