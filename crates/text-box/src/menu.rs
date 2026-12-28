@@ -40,6 +40,8 @@ pub enum Kind {
         files: Vec<String>,
         unclear: Vec<String>,
     },
+    /// Whether a message goes to the agent now, although what was picked for it counts only from the next turn.
+    Steer,
     /// What to do with a draft that can't be read.
     Broken(Broken),
     /// Commands with this name, when what was typed fits several of them.
@@ -120,6 +122,8 @@ pub(crate) enum Does {
     /// To before this message, whether the files go back too, and whether those of the person may be overwritten.
     Rewind(String, bool, bool),
     ThrowAway(Broken),
+    /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
+    Steer(bool),
     /// Leaves everything as it is.
     Nothing,
 }
@@ -318,6 +322,14 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             rows.extend(list("yours", "You changed these since", files));
             rows.extend(list("unclear", "You or the agent changed these since", unclear));
             rows
+        }
+        Kind::Steer => {
+            let picked = choice::words(s, session, &choice::changed(s, session));
+            vec![
+                Row::new("later", "Keep it until this is done", format!("Then with {picked}"), Does::Steer(false)),
+                Row::new("now", "Send it now", "The agent goes on as it works now", Does::Steer(true)),
+                Row::new("leave", "Leave it in the text box", "", Does::Nothing),
+            ]
         }
         Kind::Broken(broken) => aside::broken_rows(s, broken),
         Kind::Which(name) => {
@@ -546,6 +558,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
             let ticket = s.send(Ask::Rewind { session: session.clone(), to: to.clone(), files, overwrite });
             s.text_box_mut().asked.insert(ticket, Asked::Rewind { session, to });
         }
+        Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
         Does::Nothing => {}
     }
@@ -568,6 +581,7 @@ fn title(kind: &Kind) -> &'static str {
         Kind::Rewind => "Go back to before",
         Kind::RewindFiles(_) => "What goes back",
         Kind::Overwrites { .. } => "Files would be overwritten",
+        Kind::Steer => "What you picked counts from the next turn",
         Kind::Broken(_) => "A draft that can't be read",
         Kind::Which(_) => "Several have this name",
     }

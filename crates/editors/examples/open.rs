@@ -5,7 +5,7 @@
 //! ```
 //!
 //! It reads and writes the files on disk as the adapter does on the server, and says one JSON object a line: where the
-//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` and
+//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` `save PATH` and
 //! `close PATH` are taken from its input. With `CLIPBOARD` in the environment, the pages use a clipboard of this program that
 //! holds that text, as they use the user's in the window.
 
@@ -137,6 +137,7 @@ fn main() {
                     println!("{}", json!({"said": why}));
                 }
             }
+            ("save", path) => s.part.file_mut(&directory, path).expect("it is open").save(),
             ("keep", rest) => {
                 let (keep, path) = rest.split_once(' ').expect("mine or theirs, and a path");
                 let keep = if keep == "mine" { Keep::Mine } else { Keep::Theirs };

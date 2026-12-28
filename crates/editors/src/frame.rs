@@ -230,6 +230,11 @@ impl File {
         self.stands != Stands::Reads && self.mine == self.base.0 && self.base.1.is_some()
     }
 
+    /// Whether it isn't on the disk, as far as is known. Nothing but its editor can show it then.
+    pub fn is_gone(&self) -> bool {
+        self.base.1.is_none()
+    }
+
     /// Whether the user has it in front of them.
     pub fn is_open(&self) -> bool {
         matches!(self.stands, Stands::Open | Stands::Unsaved(_) | Stands::Torn { .. })
@@ -1200,7 +1205,10 @@ mod tests {
         disk.typed("the cell\n");
         disk.file.heard_out();
         disk.run();
-        assert!(disk.file.is_closed());
+        assert!(!disk.file.is_closed() && disk.file.is_gone() && disk.text.is_none());
+        assert!(disk.file.comes_back().is_some(), "only the user can say what becomes of it");
+        disk.file.save();
+        disk.run();
         assert_eq!(disk.both().1, "the cell\n");
         // There was nothing in the cell, so the file stays deleted, also when the page took too long.
         let mut disk = deleted();

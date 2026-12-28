@@ -8,8 +8,9 @@ pub enum Problem {
     SignedOut
     NotAllowed { message: str }
     Unknown { message: str }
-    /// It was changed since. `None`: it was removed.
-    Conflict { message: str, record: Option<Record> }
+    /// It was changed since. Without a `record` there is none now, and `removed` is the number of its removal, if there
+    /// was one.
+    Conflict { message: str, record: Option<Record>, removed: Option<u64> }
     /// The tracker itself couldn't.
     Failed { message: str }
     /// It may be saved, but isn't known to be safe.
@@ -232,8 +233,10 @@ pub fn save(id: str, kind_name: str, fields: std.json.Value, from: u64, author: 
     if revision != from {
         let message = if there is .Some(_) { "$id was changed since." }
             else if from == 0 { "There was a record $id, and it was removed." }
+            else if found is .None { "There is no record $id." }
             else { "The record was removed." }
-        fail Problem.Conflict { message, record: there.clone() }
+        let removed: Option<u64> = if there is .None && found is .Some(entry) { .Some(entry.revision) } else { .None }
+        fail Problem.Conflict { message, record: there.clone(), removed }
     }
     let about = about(kind, fields)
     // What a record names is checked when it is named. It may go later, and the record can still be changed then.
@@ -267,7 +270,7 @@ pub fn remove(id: str, from: u64, author: Author) needs { Store } fails { Proble
         return
     }
     may_remove(record, author)?
-    if record.revision != from { fail Problem.Conflict { message: "$id was changed since.", record: .Some(record.clone()) } }
+    if record.revision != from { fail Problem.Conflict { message: "$id was changed since.", record: .Some(record.clone()), removed: .None } }
     let _ = Store.remove(id) catch { error => fail problem_of(error) }
 }
 

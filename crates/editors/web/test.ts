@@ -24,7 +24,9 @@ export async function open(name: string, text?: string, clipboard?: string) {
   const folder = mkdtempSync(join(tmpdir(), "editors-"))
   const path = join(folder, name)
   if (text !== undefined) writeFileSync(path, text)
-  const env = { ...process.env, ...(clipboard !== undefined && { CLIPBOARD: clipboard }) }
+  // What it keeps for itself goes with the folder.
+  const kept = { RUNE_DIRS_ROOT: join(folder, "kept") }
+  const env = { ...process.env, ...kept, ...(clipboard !== undefined && { CLIPBOARD: clipboard }) }
   const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"], env })
   let file: Stands = { stands: "reads" }
   let address: string | undefined

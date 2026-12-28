@@ -4,7 +4,8 @@
 //! it is also shut in, for the day when a document finds an error in the engine that runs its own code:
 //!
 //! - The files of the computer can't be read or changed, but for some, which can be read: libraries, everything in the folders for fonts,
-//!   and through links that are there, files that are named like fonts, and the names in folders ([`super::fonts`]). This is Landlock,
+//!   and behind links, also when such a folder is one itself, files that are named like fonts and the names in folders
+//!   ([`super::fonts`]). This is Landlock,
 //!   and a kernel that doesn't have it, or not enough of it, gets no PDFs at all: [`Problem::Unprotected`].
 //! - Only the calls to the system that reading a PDF needs are let through ([`linux::calls`]). There are no sockets, no
 //!   other processes, and no signals to them.

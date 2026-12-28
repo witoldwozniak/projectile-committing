@@ -45,7 +45,9 @@ impl EditorsHost for App {
         match found {
             Some(session) => {
                 let item = Item::File { path: path.to_owned(), lines: None };
-                display::show(self, &session, item, Beside::Tab, tx);
+                let gone = self.display.editors.state.file(directory, path).is_some_and(editors::File::is_gone);
+                // A tab can only have a file that is there. In the dialog the user decides what becomes of the rest.
+                display::show(self, &session, item, if gone { Beside::Over } else { Beside::Tab }, tx);
             }
             // Whoever made it is told where it is, and one that isn't saved has been spoken of.
             None if session.is_some() => self.say(format!("The new file is {path}, in {directory}.")),

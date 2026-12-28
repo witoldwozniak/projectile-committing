@@ -1,5 +1,5 @@
 {
-  "about": "The id was used by a record that was removed since, such as when a change is sent late. Nothing is saved.",
+  "about": "The id was used by a record that was removed since, such as when a change is sent late. Nothing is saved, and `removed` is the number of the removal.",
   "request": {
     "method": "PUT",
     "path": "/v1/records/reaction_2",
@@ -24,7 +24,8 @@
     "body": {
       "error": "conflict",
       "message": "There was a record reaction_2, and it was removed.",
-      "record": null
+      "record": null,
+      "removed": 18
     }
   }
 }
