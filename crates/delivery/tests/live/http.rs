@@ -1,5 +1,5 @@
-//! Plain HTTP to OpenCode on this computer, one call for each connection. It goes together with `tell.rs`. The tracker has
-//! a client of its own, `tracker::http`, because it has to prove who it is before it gets a token.
+//! Plain HTTP to OpenCode on this computer, one call for each connection: what the server says itself, not what the
+//! adapter makes of it.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -15,14 +15,6 @@ pub enum Broken {
     Unreached(String),
     /// It broke after that, so what was asked for may have been done.
     Lost(String),
-}
-
-impl Broken {
-    pub fn words(&self) -> &str {
-        match self {
-            Broken::Unreached(why) | Broken::Lost(why) => why,
-        }
-    }
 }
 
 pub struct Call<'a> {
