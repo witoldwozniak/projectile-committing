@@ -52,6 +52,7 @@ pub fn approval() -> crate::Request {
         action: "shell".into(),
         resources: vec!["git push origin lamp".into()],
         can_always: true,
+        always: vec!["git push *".into()],
         ..crate::Approval::default()
     };
     crate::Request {
