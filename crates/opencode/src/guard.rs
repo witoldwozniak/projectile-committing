@@ -395,7 +395,7 @@ pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &
 
 /// `session` has no mode. When an agent made it, out of one that has a mode, it gets the one that its rules are from. That
 /// is needed when nobody listened as it began. OpenCode names the maker with its first message.
-pub async fn adopt(server: &Server, shared: &Shared, session: &str) -> Result<(), WireError> {
+pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Instant) -> Result<(), Stopped> {
     let path = format!("/api/session/{session}");
     let info = server.get(&path).await?["data"].take();
     let Some(mode) = permissions::looks_inherited(&info) else { return Ok(()) };
@@ -404,12 +404,19 @@ pub async fn adopt(server: &Server, shared: &Shared, session: &str) -> Result<()
     let maker = match server.get(&format!("/api/session/{maker}")).await {
         Ok(maker) => maker,
         Err(error) if error.is_session_not_found() => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     if permissions::mode(&maker["data"]).is_none() {
         return Ok(());
     }
-    at_once(server, shared, session, &permissions::adopted(&info, mode)).await
+    // The mode and what its own agent may not do in one: whoever sees the mode may rely on both.
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let facts = facts(server, shared, directory, since).await?;
+    let agents = permissions::of_agent(&facts.agents, info["agent"].as_str()).map_err(Stopped::Rules)?;
+    let adopted = permissions::adopted(&info, mode);
+    let rules = permissions::replaced_beside(&adopted, mode, &agents);
+    server.write("PATCH", &path, Some(json!({"metadata": adopted["metadata"], "permissions": rules}))).await?;
+    Ok(())
 }
 
 /// Whether the plugin for tools and project setups (`team/config/setups`) runs in `directory`. It holds what is forbidden

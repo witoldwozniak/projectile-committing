@@ -450,13 +450,13 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Guard { session, since, begun } => {
             let begun = match begun {
-                Begun::Now(created) => guard::at_once(server, shared, &session, &created).await,
-                Begun::Unheard => guard::adopt(server, shared, &session).await,
+                Begun::Now(created) => guard::at_once(server, shared, &session, &created).await.map_err(Stopped::from),
+                Begun::Unheard => guard::adopt(server, shared, &session, since).await,
                 Begun::Known => Ok(()),
             };
             let looked = match begun {
                 Ok(()) => guard(server, shared, &session, None, None, since).await,
-                Err(error) => Err(error.into()),
+                Err(stopped) => Err(stopped),
             };
             let mut heard = Vec::new();
             let mut problem = None;
@@ -1240,6 +1240,10 @@ mod tests {
             // The maker's agent may not use the shell, and this one couldn't either until now.
             let keeps = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&denied));
             assert!(changes.first().is_none_or(keeps), "{changes:?}");
+            // Nor may it edit, which its own agent may not. That comes with the mode, not after it.
+            let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+            let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
+            assert!(changes.first().is_none_or(has), "{changes:?}");
         }
     }
 
