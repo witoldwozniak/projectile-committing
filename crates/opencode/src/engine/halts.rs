@@ -281,7 +281,15 @@ impl Opencode {
             let id = after_restart(&session, info.busy.get().unwrap_or(0));
             self.tell_to_go_on(
                 None,
-                GoOn { session, stop: false, id, model: None, waiting: None, why: Why::Restart(note), failed: 0 },
+                GoOn {
+                    session,
+                    stop: false,
+                    id,
+                    model: None,
+                    waiting: None,
+                    why: Why::Restart(note.into()),
+                    failed: 0,
+                },
             );
         }
     }

@@ -270,7 +270,7 @@ pub(crate) enum Why {
     /// Its time has come. It was tried since then.
     Later { tried: Time },
     /// A restart cut it off. The note is kept in it from now on.
-    Restart(Note),
+    Restart(Box<Note>),
 }
 
 /// What came back.
@@ -1113,7 +1113,7 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         }
         Ok(match (why, note) {
             (Why::Asked, _) => None,
-            (Why::Restart(new), _) => Some(new.clone()),
+            (Why::Restart(new), _) => Some(Note::clone(new)),
             (Why::Later { tried }, Some(mut note)) => {
                 let later = note.later.as_mut().filter(|later| later.tried.is_none());
                 later.map(|later| later.tried = Some(*tried)).map(|()| note)
