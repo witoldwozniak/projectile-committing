@@ -934,7 +934,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let mut polls = |app: &mut App, now: f64, news: Option<Update>| {
+    let polls = |app: &mut App, now: f64, news: Option<Update>| {
         told.borrow_mut().news.extend(news);
         app.poll(now, &mut Tx::default())
     };
