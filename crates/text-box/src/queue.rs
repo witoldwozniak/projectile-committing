@@ -8,7 +8,7 @@ use types::agents::{Waiting, When};
 
 use crate::draft::{Draft, NOT_SENT, Stands, Unsent};
 use crate::menu::first_line;
-use crate::{TextBoxHost, for_touch, least, pressable, small_button, submit};
+use crate::{TextBoxHost, choice, for_touch, least, pressable, small_button, submit};
 
 /// `None` when nothing waits.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -45,13 +45,14 @@ pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Vec<El> {
     let all = s.text_box().draft(session).map_or(&[][..], |draft| draft.listed());
     let (maybe, not): (Vec<&Unsent>, Vec<&Unsent>) = all.iter().partition(|unsent| unsent.maybe.is_some());
     let list = |name: &str, words: &str, list: Vec<&Unsent>| {
-        let rows: Vec<El> = list.into_iter().map(|unsent| didnt_arrive::<H>(look, session, unsent)).collect();
+        let rows: Vec<El> = list.into_iter().map(|unsent| didnt_arrive(s, session, unsent)).collect();
         (!rows.is_empty()).then(|| panel(look, name, session, words.into(), None, rows))
     };
     [list("unsent", "Not sent", not), list("maybe", "Maybe sent", maybe)].into_iter().flatten().collect()
 }
 
-fn didnt_arrive<H: TextBoxHost>(look: &Look, session: &str, unsent: &Unsent) -> El {
+fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
+    let look = s.look();
     let id = unsent.id;
     let button = |what: &str, words: &str, help: &str, does: fn(&mut H, &str, u64, &mut Tx)| {
         let here = session.to_owned();
@@ -97,7 +98,11 @@ fn didnt_arrive<H: TextBoxHost>(look: &Look, session: &str, unsent: &Unsent) -> 
     let words = if written.text.trim().is_empty() { "Files" } else { &written.text };
     // What is said about it has a line of its own: beside a long message there would be no room for it.
     let why = rune::text(why).font(text::SMALL).color(color).wrap().w_full().min_w(0.0).pb(space::XS);
-    entry(look, format!("unsent-{session}-{id}"), words, written.files.len(), None, Some(why), buttons)
+    let with = choice::words(s, session, &unsent.pick.within(choice::now(s, session).permissions));
+    let with = (!with.is_empty() && unsent.stands == Stands::Waits)
+        .then(|| rune::text(format!("Goes out with {with}")).font(text::SMALL).color(look.muted).wrap().w_full());
+    let below = col().w_full().child(why).children(with.map(|with| with.min_w(0.0).pb(space::XS)));
+    entry(look, format!("unsent-{session}-{id}"), words, written.files.len(), None, Some(below), buttons)
 }
 
 /// Whether a click on a row is meant for it. The rows may have moved since the person aimed.

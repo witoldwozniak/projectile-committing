@@ -10,6 +10,7 @@ use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
+use crate::closing;
 use crate::parts::{approvals, conversation, display, projects, text_box};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -38,6 +39,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(session_view::overlays(s, p, cx))
         .children(display::layer(s))
         .children(popup::view(s, p))
+        .children(closing::layer(s))
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is

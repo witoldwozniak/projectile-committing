@@ -1,6 +1,7 @@
 //! The "Text box" part in the window.
 
 use rune::{El, KeyEvent, Tx, Waker};
+use serde_json::{Map, Value};
 use session_view::composer;
 use text_box::{State, TextBoxHost};
 use types::{Command, Update, tracker};
@@ -23,6 +24,9 @@ impl TextBoxHost for App {
     }
     fn waker(&self) -> Waker {
         App::waker(self)
+    }
+    fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
+        self.kept.take(part, change)
     }
     fn sent(&mut self, session: &str, message: &str, tx: &mut Tx) {
         self.problem = None;
