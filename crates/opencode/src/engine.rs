@@ -116,6 +116,8 @@ struct Guards {
     unheard: HashSet<String>,
     /// Those of them that are looked at for the last time, unless that fails: by now their first message is there.
     last: HashSet<String>,
+    /// Those of them where a look failed, which was said.
+    failed: HashSet<String>,
 }
 
 /// An answer to an approval that can end others too.
@@ -486,10 +488,7 @@ impl Opencode {
                     let session = asks.session().to_owned();
                     self.call(Some(ticket), What::AskedChange { session, request, path });
                 }
-                None => {
-                    let why = "This was answered already, so its change can't be read any more.";
-                    self.refuse(ticket, Refusal::Failed(why.into()));
-                }
+                None => self.refuse(ticket, Refusal::Failed(approvals::GONE.into())),
             },
             Command::Read { directory, path } => self.file(ticket, files::What::Read { directory, path }),
             Command::Write { directory, path, text, from } => {
@@ -1153,7 +1152,13 @@ impl Opencode {
                     self.guards.unheard.remove(&session);
                 }
                 let lost = matches!(&problem, Some(Stopped::Wire(error)) if error.status().is_none());
-                if let Some(problem) = problem.filter(|_| !(lost && self.offline)) {
+                let is_unheard = self.guards.unheard.contains(&session);
+                if problem.is_none() {
+                    self.guards.failed.remove(&session);
+                }
+                // The next step tries it again, and that isn't said each time.
+                let news = problem.filter(|_| !(lost && self.offline));
+                if let Some(problem) = news.filter(|_| !is_unheard || self.guards.failed.insert(session.clone())) {
                     let title = self.sessions.get(&session).map(|info| info.title.to_string());
                     let title = title.filter(|title| !title.is_empty()).unwrap_or_else(|| "A conversation".into());
                     self.news.push(Update::Problem(problem.why_not_new(&title, self.runs.on(&session))));

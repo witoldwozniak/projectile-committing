@@ -532,7 +532,9 @@ pub enum Update {
         /// Names this content, for [`Command::Write`]. Two contents that differ never have the same.
         version: String,
     },
-    /// The whole change that `request` would make to `path`. It can be very large.
+    /// The whole change that `request` would make to `path`: every part of it, one diff after the other. It can be very
+    /// large. It stands here as the agent wrote it, also with control characters and signs that turn the direction of
+    /// writing around, so whoever shows it has to make them visible.
     AskedChange {
         request: String,
         path: String,

@@ -24,6 +24,9 @@ const TRY_LATER: Duration = Duration::from_secs(2);
 /// How many bytes of a change are shown. A window that draws more takes too long, and nobody reads that much.
 const SHOWN: usize = 200_000;
 
+/// Said when a change can't be read.
+pub const GONE: &str = "This request doesn't wait for an answer here, so its change can't be read.";
+
 /// What OpenCode's client leaves out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rest {
@@ -100,7 +103,7 @@ pub async fn change(server: &Server, session: &str, id: &str, path: &str) -> Res
     let no = |why: String| Refusal::Failed(why);
     let listed = server.get(&format!("/api/session/{session}/permission")).await.map_err(|e| refusal(&e))?;
     let row = listed["data"].as_array().into_iter().flatten().find(|row| row["id"] == *id);
-    let row = row.ok_or_else(|| no("This was answered already, so its change can't be read any more.".into()))?;
+    let row = row.ok_or_else(|| no(GONE.into()))?;
     let mut changes = changes(&row["metadata"]);
     if changes.is_empty()
         && let Some((message, call)) = source(row)
@@ -108,9 +111,19 @@ pub async fn change(server: &Server, session: &str, id: &str, path: &str) -> Res
         let found = server.get(&format!("/api/session/{session}/message/{message}")).await.map_err(|e| refusal(&e))?;
         changes = step(&found["data"], call, &row["metadata"]).map(|step| step.changes).unwrap_or_default();
     }
-    let change = changes.into_iter().find(|change| change.path == path);
-    let change = change.ok_or_else(|| no(format!("This request doesn't change {path}.")))?;
-    change.patch.ok_or_else(|| no(format!("OpenCode doesn't say what would change in {path}.")))
+    // OpenCode's `patch` lists a file once for each part of its patch.
+    let parts: Vec<Change> = changes.into_iter().filter(|change| change.path == path).collect();
+    if parts.is_empty() {
+        return Err(no(format!("This request doesn't change {path}.")));
+    }
+    let mut whole = String::new();
+    for part in parts {
+        whole += &part.patch.ok_or_else(|| no(format!("OpenCode doesn't say what would change in {path}.")))?;
+        if !whole.ends_with('\n') {
+            whole.push('\n');
+        }
+    }
+    Ok(whole)
 }
 
 /// The changes that the metadata `about` an approval name.
