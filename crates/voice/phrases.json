@@ -1,0 +1,32 @@
+{
+  "en": {
+    "on_screen": "The answer is on the screen.",
+    "more": "There is more of it on the screen.",
+    "check": "I was still speaking. Check your words on the screen before you send them.",
+    "approval": "I need your approval on the screen: {}",
+    "question": "I have a question. You can answer it on the screen: {}",
+    "doing": {
+      "running": "I'm running a command.",
+      "reading": "I'm reading the files.",
+      "changing": "I'm changing the files.",
+      "searching": "I'm looking something up.",
+      "delegating": "Another agent is working on it.",
+      "working": "I'm still working on it."
+    }
+  },
+  "pl": {
+    "on_screen": "Odpowiedź jest na ekranie.",
+    "more": "Reszta jest na ekranie.",
+    "check": "Jeszcze mówiłem. Sprawdź na ekranie swoje słowa, zanim je wyślesz.",
+    "approval": "Potrzebuję twojej zgody na ekranie: {}",
+    "question": "Mam pytanie. Możesz na nie odpowiedzieć na ekranie: {}",
+    "doing": {
+      "running": "Uruchamiam polecenie.",
+      "reading": "Czytam pliki.",
+      "changing": "Zmieniam pliki.",
+      "searching": "Szukam informacji.",
+      "delegating": "Pracuje nad tym inny agent.",
+      "working": "Nadal nad tym pracuję."
+    }
+  }
+}

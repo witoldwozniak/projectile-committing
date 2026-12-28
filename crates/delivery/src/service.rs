@@ -449,7 +449,7 @@ impl Service {
                         self.take_record(*record, now);
                     }
                     None => {
-                        self.records.apply(Written::Removed(id.clone()));
+                        self.records.apply(Written::Removed { id: id.clone(), revision });
                         self.forget(&id);
                         self.known().reminders.remove(&id);
                     }

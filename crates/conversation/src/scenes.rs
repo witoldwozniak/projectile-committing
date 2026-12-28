@@ -41,7 +41,7 @@ pub(crate) const TABS: &str = "tabs";
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 18] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 19] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
@@ -57,6 +57,9 @@ const PLAIN: [(&str, &str, (f32, f32), Make); 18] = [
     ("conversation/failed", "What failed on the way, broke off, or leads somewhere else", (760.0, 640.0), failed),
     ("conversation/leads", "Where a link leads, before it opens", (360.0, 560.0), leads),
     ("conversation/overwrites", "Going back would overwrite files", (760.0, 560.0), overwrites),
+    ("conversation/against", "A suggested rule that contradicts one that holds", (760.0, 440.0), |look| {
+        against(look, None)
+    }),
     ("conversation/meanwhile", "The user writes while a step runs", (760.0, 320.0), meanwhile),
     ("conversation/phone", "For fingers, after a tap on a message", (390.0, 844.0), phone),
     ("conversation/long", "5,000 messages", (760.0, 900.0), long),
@@ -443,6 +446,18 @@ pub(crate) fn rule(look: Look) -> Window {
         record("project_1", Author::User, Content::Project(project)),
     ];
     with(look, messages, records)
+}
+
+/// The suggestion contradicts the rule that holds, for all projects or for the one with this record.
+pub(crate) fn against(look: Look, project: Option<&str>) -> Window {
+    let mut s = rule(look);
+    for (id, against, project) in [("rule_1", Some("rule_2"), None), ("rule_2", None, project)] {
+        let mut record = s.store.records.get(id).cloned().expect("the scene has it");
+        let Content::Rule(rule) = &mut record.content else { unreachable!() };
+        (rule.against, rule.project) = (against.map(str::to_owned), project.map(str::to_owned));
+        s.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    s
 }
 
 pub(crate) fn overwrites(look: Look) -> Window {

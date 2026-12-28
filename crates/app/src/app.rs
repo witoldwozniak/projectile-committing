@@ -240,7 +240,7 @@ impl App {
         self.unsaved.waits()
     }
 
-    fn attach(&mut self, waker: Waker) {
+    pub fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
@@ -568,7 +568,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        approvals::moved(self);
         opencode_ui::popup::dismiss(self, tx);
         if self.page != Page::Talk || !self.writes() {
             tx.blur();
@@ -662,11 +661,6 @@ impl App {
         // The rest is heard before the next frame.
         self.waker.iter().for_each(|wake| wake());
         ticket
-    }
-
-    pub fn stop(&mut self, tx: &mut Tx) {
-        self.ask(Command::Stop { session: self.open.clone() });
-        tx.instant();
     }
 }
 

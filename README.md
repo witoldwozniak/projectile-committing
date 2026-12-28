@@ -104,7 +104,8 @@ plugin's folder in the server's `opencode.json`:
 - Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
   files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
-  the usual ones of the user, also through links there, but not in others that a file of fontconfig names.
+  the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
+  is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
@@ -115,8 +116,8 @@ plugin's folder in the server's `opencode.json`:
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
 - A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
   comes back.
-- "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
-  beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
+- "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
+  rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
 - An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried
