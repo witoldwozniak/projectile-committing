@@ -5,6 +5,7 @@ export type Item =
 	| { kind: "file"; path: string; lines?: [first: number, last: number] }
 	| { kind: "folder"; path: string }
 	| { kind: "changes"; since: "last_commit" | "main_branch" }
+	/** With `user`, the address is only a name for it, `page-…`: which page it is, the window alone knows. */
 	| { kind: "web"; address: string; profile?: "user" }
 	| { kind: "terminal"; name: string }
 	| { kind: "chat"; session: string }
@@ -134,7 +135,7 @@ function name(item: Item): string {
 		case "changes":
 			return item.since === "last_commit" ? "the changes since the last commit" : "the changes since the main branch"
 		case "web":
-			return item.address
+			return item.profile === "user" ? "a page of the user's" : item.address
 		case "terminal":
 			return `the terminal ${JSON.stringify(item.name)}`
 		case "chat":

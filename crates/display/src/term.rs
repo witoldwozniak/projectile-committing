@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use look::{Look, space, text};
-use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el};
+use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
     TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
@@ -24,6 +24,16 @@ pub struct Terminals {
     open: HashMap<String, Open>,
     /// Sessions whose terminals were asked for.
     asked: std::collections::HashSet<String>,
+    /// What the user pastes into which terminal, when they have to say yes first.
+    pasting: Option<(String, String)>,
+}
+
+impl Terminals {
+    /// The connection to the server was lost. Those that broke with it are attached to again, if they still run.
+    pub fn gap(&mut self) {
+        self.asked.clear();
+        self.open.retain(|_, open| matches!(open.session.status(), SessionStatus::Connected));
+    }
 }
 
 struct Open {
@@ -157,12 +167,21 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
             s.send(Command::EndTerminal { terminal: id.clone() });
         })
     };
+    let broken = matches!(status, Some(SessionStatus::Failed(_))).then(|| {
+        let id = id.clone();
+        look::button(look, "terminal-again", "Connect again").h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+            let terminals = &mut s.display_mut().terminals;
+            terminals.open.remove(&id);
+            terminals.asked.clear();
+        })
+    });
     let bar = frame::bar(look)
         .child(rune::text(said.unwrap_or_default()).font(text::SMALL).color(look.waits).truncate().grow(1.0).min_w(0.0))
+        .children(broken)
         .child(end);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
-    let (typed, dragged, wheeled, pasted) = (at(&id), at(&id), at(&id), at(&id));
+    let (typed, dragged, wheeled) = (at(&id), at(&id), at(&id));
     let area = el()
         .w_full()
         .grow(1.0)
@@ -174,10 +193,13 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         .focus_ring(1.0, -1.0, look.accent)
         .cursor(rune::Cursor::Text)
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            if pastes(ev) {
+                // Rune hands a paste only to fields for text and to the root of the window.
+                let id = typed.clone();
+                tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+                return true;
+            }
             with(s, &typed, |open| type_in(open, ev, tx)).unwrap_or(false)
-        })
-        .on_paste(move |s: &mut H, words: &str, _: &mut Tx| {
-            with(s, &pasted, |open| open.session.paste(words));
         })
         .on_drag(move |s: &mut H, drag: &mut Drag, _: &mut Tx| {
             with(s, &dragged, |open| select(open, drag));
@@ -188,7 +210,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
             true
         })
         .children(screen);
-    col().w_full().h_full().child(bar).child(crate::measured::<H>(area, key(&id)))
+    col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
 }
 
 fn with<H: DisplayHost, T>(s: &mut H, id: &str, act: impl FnOnce(&Open) -> T) -> Option<T> {
@@ -220,6 +242,73 @@ fn select(open: &Open, drag: &Drag) {
     open.session.select(what);
 }
 
+/// Whether the key means to paste, as in other terminals: Ctrl+Shift+V or Shift+Insert.
+fn pastes(ev: &KeyEvent) -> bool {
+    let mods = ev.mods;
+    (mods.ctrl && mods.shift && ev.is_command('v')) || (mods.shift && ev.key == Key::Insert)
+}
+
+/// Pastes `words`, or asks first.
+pub fn paste<H: DisplayHost>(s: &mut H, id: &str, words: &str) {
+    let Some(framed) = with(s, id, |open| open.session.snapshot().bracketed_paste) else { return };
+    match judge(words, framed) {
+        Some(words) => drop(with(s, id, |open| open.session.paste(words))),
+        None => s.display_mut().terminals.pasting = Some((id.to_owned(), words.to_owned())),
+    }
+}
+
+/// What of a paste goes to the program right away, or `None` when the user has to say yes. `framed`: the program can tell a
+/// paste from keys ("bracketed paste"). Otherwise every end of a line runs what stands before it.
+fn judge(words: &str, framed: bool) -> Option<&str> {
+    // The end of a frame inside of it: what follows would count as keys.
+    if words.contains("\u{1b}[201~") {
+        return None;
+    }
+    if framed {
+        return Some(words);
+    }
+    let line = one_line(words);
+    let runs = line.chars().any(|letter| letter.is_control() && letter != '\t');
+    (!runs).then_some(line)
+}
+
+/// `words` without the end of the last line.
+fn one_line(words: &str) -> &str {
+    words.strip_suffix("\r\n").or_else(|| words.strip_suffix(['\n', '\r'])).unwrap_or(words)
+}
+
+/// Asks before a paste that may run something.
+fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
+    let look: &Look = s.look();
+    let (_, words) = s.display().terminals.pasting.as_ref().filter(|(to, _)| to == id)?;
+    let count = one_line(words).lines().count();
+    let lines = if count == 1 { "1 line".to_owned() } else { format!("{count} lines") };
+    let says = rune::text(format!("Paste {lines}? The program may run them at once."));
+    // Letters that steer a terminal show as their pictures.
+    let shown = |letter: char| match letter {
+        '\n' | '\t' => letter,
+        '\u{7f}' => '\u{2421}',
+        letter if u32::from(letter) < 0x20 => char::from_u32(0x2400 + u32::from(letter)).unwrap_or('?'),
+        letter => letter,
+    };
+    let words: String = words.replace("\r\n", "\n").chars().map(shown).collect();
+    let words = rune::text(words).font(text::CODE).color(look.text).wrap();
+    let words = col().w_full().px(space::M).pb(space::S).child(words);
+    let words =
+        col().key("paste-words").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(words);
+    let no = look::button(look, "paste-no", "Cancel").h(look.icon);
+    let yes = look::button(look, "paste-yes", "Paste").h(look.icon).fill(look.selected);
+    let bar = row().w_full().items_center().gap(space::S).px(space::M).py(space::S).key("terminal-paste").role("alert");
+    let bar = bar
+        .child(says.font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0))
+        .child(no.on_press(|s: &mut H, _: &mut Tx| s.display_mut().terminals.pasting = None))
+        .child(yes.on_press(|s: &mut H, _: &mut Tx| {
+            let Some((id, words)) = s.display_mut().terminals.pasting.take() else { return };
+            with(s, &id, |open| open.session.paste(one_line(&words).replace("\u{1b}[201~", "")));
+        }));
+    Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(words))
+}
+
 /// Sends a key to the program. Ctrl+Shift+C and Ctrl+Shift+V copy and paste, and F6 leaves the terminal, so that the
 /// keyboard is never caught in it.
 fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -228,8 +317,7 @@ fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
         open.session.selected_text().into_iter().for_each(|words| tx.copy(words));
         return true;
     }
-    // Rune reads the clipboard for it, and it comes back as a paste.
-    if (mods.ctrl && mods.shift && ev.is_command('v')) || ev.key == Key::Function(6) {
+    if ev.key == Key::Function(6) {
         return false;
     }
     let page = open.size.get().1.max(2) as isize - 1;
@@ -424,5 +512,41 @@ mod tests {
         assert_eq!((big.key, big.text.as_deref(), big.shift), (GhosttyKey::A, Some("A"), true));
         let stop = press(Key::Command('c'), Mods { ctrl: true, ..Mods::NONE });
         assert_eq!((stop.key, stop.text, stop.ctrl, stop.unshifted_codepoint), (GhosttyKey::C, None, true, Some(99)));
+    }
+
+    #[test]
+    fn a_paste_that_may_run_something_asks_first() {
+        // A program that can tell a paste from keys gets all but what would end the paste early.
+        assert_eq!(judge("ls\ncat a\n", true), Some("ls\ncat a\n"));
+        assert_eq!(judge("ls\u{1b}[201~\nrm -r .", true), None);
+        // For any other, the end of a line is Enter.
+        assert_eq!(judge("ls -l\t.", false), Some("ls -l\t."));
+        for end in ["\n", "\r\n", "\r"] {
+            assert_eq!(judge(&format!("ls{end}"), false), Some("ls"), "it waits for the user's Enter");
+        }
+        for runs in ["ls\ncat a", "ls\rcat a", "ls\n\n", "ls\u{3}", "ls\u{1b}[201~"] {
+            assert_eq!(judge(runs, false), None, "{runs:?}");
+        }
+    }
+
+    #[test]
+    fn one_that_broke_is_let_go_of_and_attached_to_again() {
+        let attach = || {
+            let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
+            let (session, program) = made.unwrap();
+            (Open { session, size: Cell::new((0, 0)), drawn: 0 }, program)
+        };
+        let ((works, _keeps), (broke, program)) = (attach(), attach());
+        program.exit(None);
+        let start = std::time::Instant::now();
+        while broke.session.status() == SessionStatus::Connected {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::yield_now();
+        }
+        let open = HashMap::from([("pty_1".to_owned(), works), ("pty_2".to_owned(), broke)]);
+        let mut terminals = Terminals { open, asked: ["ses_root".to_owned()].into(), pasting: None };
+        terminals.gap();
+        assert_eq!(terminals.open.keys().collect::<Vec<_>>(), ["pty_1"]);
+        assert!(terminals.asked.is_empty());
     }
 }

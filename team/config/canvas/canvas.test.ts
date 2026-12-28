@@ -144,7 +144,7 @@ describe("typing", () => {
 	test("each tool that writes files is known by the files it is about to change", () => {
 		expect(targets("edit", { path: "a.md", oldString: "a", newString: "b" })).toEqual(["a.md"])
 		expect(targets("write", { path: "a.md", content: "" })).toEqual(["a.md"])
-		const patchText = "*** Begin Patch\n*** Update File: a.md\n*** Move to: b.md\n@@\n+*** Add File: no\n*** Delete File: c d.md\n*** End Patch"
+		const patchText = "*** Begin Patch\n  *** Update File: a.md\n\t*** Move to: b.md\n@@\n+*** Add File: no\n*** Delete File: c d.md\n*** End Patch"
 		expect(targets("patch", { patchText })).toEqual(["a.md", "b.md", "c d.md"])
 		expect(targets("read", { path: "a.md" })).toEqual([])
 	})

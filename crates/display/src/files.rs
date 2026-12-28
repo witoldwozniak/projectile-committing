@@ -14,7 +14,6 @@ use rune_kit::{
     TableState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use types::{Attachment, Command, Item, Refusal, Time};
 
 use crate::kind::{self, Kind};
@@ -155,20 +154,18 @@ impl Files {
         words.filter(|(_, shared)| shared.unsaved())
     }
 
-    /// The same for the next window, or `None` when all is saved.
-    pub fn to_keep(&self) -> Option<Value> {
+    /// The same for the next window.
+    pub fn to_keep(&self) -> Vec<Left> {
         let left = self.unsaved().map(|((directory, path), shared)| Left {
             directory: directory.clone(),
             path: path.clone(),
             unsaved: shared.to_keep().expect("it is unsaved"),
         });
-        let left: Vec<Left> = left.collect();
-        (!left.is_empty()).then(|| serde_json::to_value(left).expect("it has text keys only"))
+        left.collect()
     }
 
     /// Takes in what an earlier window kept. Each file is read and saved as if it had been typed now.
-    pub fn restore(&mut self, kept: &Value, now: Time) -> Result<(), String> {
-        let left: Vec<Left> = serde_json::from_value(kept.clone()).map_err(|problem| problem.to_string())?;
+    pub fn restore(&mut self, left: Vec<Left>, now: Time) {
         for Left { directory, path, unsaved } in left {
             let known = self.known.entry((directory, path.clone())).or_default();
             if known.content.is_some() {
@@ -181,7 +178,6 @@ impl Files {
             known.content = Some(Content { kind, text: Some(words), raw, picture: None, version: 0, from });
             self.left = true;
         }
-        Ok(())
     }
 
     /// The files that wait for the user.
@@ -277,7 +273,7 @@ impl File {
 
 /// What an earlier window left of a file.
 #[derive(Serialize, Deserialize)]
-struct Left {
+pub struct Left {
     directory: String,
     path: String,
     #[serde(flatten)]

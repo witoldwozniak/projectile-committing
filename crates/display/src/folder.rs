@@ -48,9 +48,18 @@ impl Folders {
 
     pub fn failed(&mut self, id: &Id, why: &str) {
         let folders = self.0.iter_mut().filter(|((of, _), folder)| *of == id.0 && folder.listed.contains_key(&id.1));
-        for (_, folder) in folders {
-            folder.listed.insert(id.1.clone(), Listed::Here);
-            folder.problem = Some(why.to_owned());
+        for ((_, root), folder) in folders {
+            folder.listed.remove(&id.1);
+            if id.1 == *root {
+                folder.listed.insert(id.1.clone(), Listed::Here);
+                folder.problem = Some(why.to_owned());
+                continue;
+            }
+            // One inside the tree, which somebody deleted most likely. The folder that it was in says so.
+            folder.tree.set_expanded(&id.1, false);
+            let above = id.1.rsplit_once('/').map_or("", |(above, _)| above);
+            let above = if folder.listed.contains_key(above) { above } else { root };
+            folder.listed.insert(above.to_owned(), Listed::Old);
         }
     }
 
@@ -186,5 +195,28 @@ mod tests {
         // An answer that nobody waits for changes nothing.
         folders.listed(&id, &[]);
         assert_eq!(paths(&folders).len(), 3);
+    }
+
+    /// One that was open is gone. It can't be listed, and the one above is read again.
+    #[test]
+    fn a_folder_that_was_deleted_goes_and_the_tree_stays() {
+        let id = |path: &str| ("/work".to_owned(), path.to_owned());
+        let entry = |path: &str, folder| Entry { path: path.into(), folder };
+        let tree = TreeModel::new();
+        let listed = HashMap::from([(String::new(), Listed::Asked)]);
+        let mut folders = Folders(HashMap::from([(id(""), Folder { tree, listed, problem: None })]));
+        folders.listed(&id(""), &[entry("docs", true), entry("src", true)]);
+        folders.open(&id(""), "docs");
+        folders.0.get_mut(&id("")).unwrap().listed.insert("docs".into(), Listed::Asked);
+        folders.listed(&id("docs"), &[entry("docs/a.md", false)]);
+
+        folders.gap();
+        folders.failed(&id("docs"), "There is no folder docs.");
+        let folder = &folders.0[&id("")];
+        assert_eq!((folder.problem.as_deref(), folder.listed.get("")), (None, Some(&Listed::Old)));
+        assert_eq!(folder.listed.get("docs"), None, "it isn't asked for again");
+        folders.0.get_mut(&id("")).unwrap().listed.insert(String::new(), Listed::Asked);
+        folders.listed(&id(""), &[entry("src", true)]);
+        assert_eq!(folders.0[&id("")].nodes(), [("src".to_owned(), true)]);
     }
 }

@@ -122,6 +122,73 @@ fn a_page_of_the_project_says_that_it_is_alone() {
     assert!(!words(&mut page).contains("Files beside"), "its source is whole");
 }
 
+#[test]
+fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    // The stand-in's program can't tell a paste from keys.
+    for (words, asks) in [("ls -l", false), ("ls\nrm door", true)] {
+        click(&mut drawn, "terminal-pty_1");
+        let mods = rune::Mods { ctrl: true, shift: true, ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: rune::Key::Command('v'), mods });
+        drawn.frame(1.0 / 60.0);
+        let asked = drawn.take_clipboard_read_requests();
+        assert_eq!(asked.len(), 1, "it asks for what was copied");
+        drawn.complete_clipboard_read(asked[0].id, rune::ClipboardContent::new(words));
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.find("terminal-paste").is_some(), asks, "{words}");
+    }
+    let says = words(&mut drawn);
+    assert!(says.contains("Paste 2 lines?") && says.contains("rm door"), "{says}");
+    click(&mut drawn, "paste-no");
+    assert!(drawn.find("terminal-paste").is_none());
+}
+
+#[test]
+fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    poll(&mut stage, &mut Tx::default());
+    let asks = Done::Sent(Command::Terminals { session: ROOT.into() });
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.done.contains(&asks));
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.done.contains(&asks));
+}
+
+#[test]
+fn the_open_tab_and_plus_stay_in_view_when_tabs_need_more_room() {
+    let paths: Vec<Item> = (0..9).map(|at| a(&format!("docs/a-long-name-{at}.md"))).collect();
+    let tabs: Vec<(Item, bool)> = paths.into_iter().enumerate().map(|(at, item)| (item, at == 8)).collect();
+    let mut drawn = drawn(shows(Look::dark(), &[&tabs]), (480.0, 700.0));
+    let inside = |drawn: &Runtime<Window>, key: &str| drawn.find(key).is_some_and(|(x, _)| x > 0.0 && x < 480.0);
+    for open in ["8", "0"] {
+        drawn.update(|s, tx| {
+            s.part.canvases.open(ROOT, open);
+            poll(s, tx);
+        });
+        for _ in 0..90 {
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(inside(&drawn, &format!("tab-{open}")), "{:?}", drawn.find(&format!("tab-{open}")));
+        assert!(inside(&drawn, "display-plus"));
+    }
+}
+
+#[test]
+fn what_plus_opens_wraps_in_a_narrow_display() {
+    let stage = shows(Look::dark(), &[]);
+    let Item::Chat { session } = thread(&stage) else { unreachable!() };
+    let thread = format!("open-chat-{session}");
+    let mut drawn = drawn(stage, (320.0, 700.0));
+    let at = |key: &str| drawn.find(key).expect("it is drawn");
+    assert!(at(&thread).0 < 320.0 && at(&thread).1 > at("open-files").1, "it is on a line below");
+    click(&mut drawn, &thread);
+    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["session"], session);
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
@@ -181,9 +248,10 @@ fn links_open_where_the_settings_say() {
         let stage = follows(page, web, FileLinks::Dialog, other);
         if inside {
             // The user clicked it, so it opens with the user's sign-ins.
-            let wanted =
-                json!({"session": ROOT, "beside": false, "item": {"kind": "web", "address": page, "profile": "user"}});
-            assert_eq!(asked(&stage), [("show".to_owned(), wanted)]);
+            let (method, input) = &asked(&stage)[0];
+            let name = input["item"]["address"].as_str().unwrap();
+            assert_eq!((&**method, &input["item"]["profile"]), ("show", &json!("user")));
+            assert_eq!(stage.part.mine.address(name), Some(page));
         } else {
             assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
         }
@@ -324,7 +392,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     assert!(said.is_some_and(|said| said.contains("What you typed in src/lamp.rs isn't saved")));
 
     // The next window reads the file. An agent's line is still another one, so the user has to decide.
-    let kept = unsaved(&drawn.state).expect("it is kept");
+    let kept = to_keep(&drawn.state);
     let offers = |theirs: String| {
         let mut next = shows(Look::dark(), &[]);
         next.keep(PART, kept.clone());
@@ -343,7 +411,7 @@ fn a_tab_that_closes_with_unsaved_text_says_so_and_the_next_window_offers_it_aga
     let says =
         |done: &Done| matches!(done, Done::Said(words) if words.contains("last time") && words.contains("src/lamp.rs"));
     assert!(next.done.iter().any(says), "{:?}", next.done);
-    assert_eq!(unsaved(&next).map(|_| ()), Some(()));
+    assert_eq!(to_keep(&next)["unsaved"][0]["path"], "src/lamp.rs");
     // Without a change in the same line, it is saved by itself.
     let next = offers(LAMP.replace("lit: bool", "on: bool"));
     let wanted = LAMP.replace("from_secs(12)", "from_secs(15)").replace("lit: bool", "on: bool");
@@ -360,14 +428,31 @@ fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
     poll(&mut drawn.state, &mut Tx::default());
     assert!(drawn.find("web-allow").is_some());
 
-    // The one that the user opens needs no second click.
+    // The one that the user opens needs no second click. Nobody else learns its address.
     let mut stage = shows(Look::dark(), &[]);
     show(&mut stage, ROOT, mine.clone(), Beside::Tab, &mut Tx::default());
+    let item = asked(&stage).last().unwrap().1["item"].clone();
+    assert!(!item.to_string().contains("example.org"), "{item}");
+    let mine: Item = serde_json::from_value(item).unwrap();
     let ticket = Some(Ticket(stage.done.len() as u64));
     let tab = json!({"id": "1", "item": mine, "by": "user", "shown": 1});
     let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
     hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
-    assert!(self::drawn(stage, LONE).find("web-allow").is_none());
+    let kept = to_keep(&stage);
+    let mut drawn = self::drawn(stage, LONE);
+    assert!(drawn.find("web-allow").is_none());
+    assert!(words(&mut drawn).contains("example.org"), "the user sees it");
+
+    // The next window knows it, and waits. One that never heard of it says so.
+    for (kept, says) in
+        [(kept, "https://example.org/ opens with your sign-ins"), (json!(null), "opened in another window")]
+    {
+        let mut next = shows(Look::dark(), &[&[(mine.clone(), true)]]);
+        next.keep(PART, kept);
+        hear(&mut next, &Update::Connected, &mut Tx::default());
+        let words = words(&mut self::drawn(next, LONE));
+        assert!(words.contains(says), "{words}");
+    }
 }
 
 #[test]

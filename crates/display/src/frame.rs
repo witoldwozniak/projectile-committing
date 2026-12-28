@@ -16,7 +16,7 @@ use crate::{DisplayHost, State, changes, files, folder, term, web};
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
 
-fn key(session: &str) -> String {
+pub fn key(session: &str) -> String {
     format!("display-{session}")
 }
 
@@ -102,6 +102,11 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
+/// The key of the tabs of a side.
+pub fn strip_key(session: &str, at: usize) -> String {
+    format!("tabs-{session}-{at}")
+}
+
 /// Tabs, and under them what is in front.
 fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
     let look: &Look = s.look();
@@ -138,6 +143,8 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
             },
         )
     });
+    // The tabs scroll when they need more room than there is, and what is beside them stays.
+    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().children(strip);
     let strip = row()
         .key("tabs")
         .role("tablist")
@@ -146,7 +153,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .shrink_by(0.0)
         .items_center()
         .fill(look.side)
-        .children(strip)
+        .child(scrolled)
         .child(row().shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
         .children(over.map(|over| row().shrink_by(0.0).pr(space::XS).child(over)));
@@ -198,6 +205,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .focusable(true)
         .focus_ring(2.0, -2.0, look.accent)
         .h_full()
+        .shrink_by(0.0)
         .max_w(200.0)
         .min_w(64.0)
         .fill(ground)
@@ -247,6 +255,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
         }
         Item::Web { address, .. } => {
+            let Some(address) = s.display().mine.address(address) else { return "A page of yours".to_owned() };
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
@@ -283,7 +292,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     });
     let buttons = row()
         .w_full()
-        .wrap()
+        .flex_wrap()
         .gap(space::XS)
         .child(opens("open-files", "Files", Item::Folder { path: String::new() }))
         .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))

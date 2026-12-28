@@ -185,10 +185,8 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
         }
-        let left = display::unsaved(self);
-        if (left.is_some() || self.kept.part(display::PART).is_some())
-            && let Err(problem) = self.kept.keep(display::PART, left.unwrap_or_default())
-        {
+        let left = display::to_keep(self);
+        if let Err(problem) = self.kept.keep(display::PART, left) {
             eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
         }
     }

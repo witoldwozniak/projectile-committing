@@ -8,6 +8,7 @@ use std::time::Duration;
 use host::{Beside, Host, Place, Scene};
 use rune::{El, KeyEvent, Tx, Waker};
 use rune_core::time::Instant;
+use serde::{Deserialize, Serialize};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
 mod canvas;
@@ -69,6 +70,10 @@ pub struct State {
     terminals: term::Terminals,
     /// When to ask again for a display that didn't load.
     again: Option<Instant>,
+    /// The addresses of the user's own pages.
+    mine: Pages,
+    /// The open tabs that were scrolled to, and in how much room.
+    revealed: Vec<(String, Option<[f32; 2]>)>,
     /// What an earlier window left was taken in.
     restored: bool,
     /// How wide and high things are, by their keys: the displays and the terminals.
@@ -197,6 +202,11 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
 
 /// Shows `item` for the user, on the display of `session` or in the dialog.
 pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
+    put_there(s, session, item, how, false);
+}
+
+/// `passing`: a page opened it, and not the user.
+fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, passing: bool) {
     let state = s.display_mut();
     if how == Beside::Over {
         state.over = Some((session.to_owned(), item));
@@ -208,9 +218,59 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _
     s.display_mut().plus.remove(session);
     s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
+    let item = match item {
+        Item::Web { address, profile: Profile::User } => {
+            let new = format!("{NAME}{}", s.message_id());
+            let page = Mine { session: session.to_owned(), address, passing };
+            Item::Web { address: s.display_mut().mine.name(page, new), profile: Profile::User }
+        }
+        item => item,
+    };
     let ticket = ask(s, session, Ask::Show { item, beside: how == Beside::Side });
     if mine {
         s.display_mut().asked.insert(ticket, Asked::Mine(session.to_owned()));
+    }
+}
+
+/// The plugin and the agents don't learn which pages the user opens with their own sign-ins. They get a name that means
+/// nothing, and only this window knows the address behind it.
+#[derive(Default)]
+struct Pages(HashMap<String, Mine>);
+
+/// A page of the user's.
+#[derive(Clone, Serialize, Deserialize)]
+struct Mine {
+    session: String,
+    address: String,
+    /// Another page opened it, maybe with a code for a sign-in in its address. The next window doesn't get that.
+    #[serde(skip)]
+    passing: bool,
+}
+
+/// How the names begin. No address of the web does.
+const NAME: &str = "page-";
+
+impl Pages {
+    /// The name for a page of the user's: the one it has in this session, or `new`.
+    fn name(&mut self, page: Mine, new: String) -> String {
+        let is = |known: &Mine| (&known.session, &known.address) == (&page.session, &page.address);
+        let name = self.0.iter().find(|(_, known)| is(known)).map_or(new, |(name, _)| name.clone());
+        self.0.entry(name.clone()).or_insert(page);
+        name
+    }
+
+    /// The address that `name` stands for, or itself when it is one. `None`: another window knows it.
+    fn address<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if name.starts_with(NAME) { self.0.get(name).map(|page| &*page.address) } else { Some(name) }
+    }
+
+    /// Those that the next window may still show.
+    fn to_keep(&self, canvases: &Canvases) -> HashMap<&String, &Mine> {
+        let there = |name: &str, page: &Mine| {
+            let is = |tab: &Tab| matches!(&tab.item, Item::Web { address, .. } if address == name);
+            canvases.get(&page.session).is_none_or(|canvas| canvas.tabs().any(is))
+        };
+        self.0.iter().filter(|(name, page)| !page.passing && there(name, page)).collect()
     }
 }
 
@@ -246,6 +306,7 @@ pub fn read<H: DisplayHost>(s: &mut H) {
 pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     let state = s.display_mut();
     state.canvases.forget(session);
+    state.mine.0.retain(|_, page| page.session != session);
     state.plus.remove(session);
     state.over.take_if(|(over, _)| over == session);
     state.comment.take_if(|comment| comment.session == session);
@@ -273,6 +334,8 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
+            #[cfg(not(target_arch = "wasm32"))]
+            state.terminals.gap();
             restore(s);
             read(s);
         }
@@ -363,9 +426,24 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
         }
     }
+    reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);
     files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+}
+
+/// Keeps the open tabs in view when their row is wider than the display.
+fn reveal<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) {
+    let state = s.display();
+    let tabs = seen.iter().filter_map(|seen| {
+        let room = state.rooms.get(&frame::key(&seen.session)).copied();
+        Some((format!("tab-{}", seen.tab.as_ref()?), room))
+    });
+    let tabs: Vec<_> = tabs.collect();
+    if state.revealed != tabs {
+        tabs.iter().for_each(|(tab, _)| tx.scroll_into_view(tab.clone()));
+        s.display_mut().revealed = tabs;
+    }
 }
 
 /// Asks for the open display again when it isn't here. Without the plugin there is nothing to read.
@@ -423,9 +501,17 @@ pub fn saving<H: DisplayHost>(s: &H) -> bool {
     s.display().files.saving()
 }
 
-/// What to keep as [`PART`] for the next window: what the user typed and no file has. `None` when there is nothing.
-pub fn unsaved<H: DisplayHost>(s: &H) -> Option<serde_json::Value> {
-    s.display().files.to_keep()
+/// What to keep as [`PART`] for the next window: what the user typed and no file has, and the addresses of their pages.
+pub fn to_keep<H: DisplayHost>(s: &H) -> serde_json::Value {
+    let state = s.display();
+    serde_json::json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)})
+}
+
+/// What [`to_keep`] made.
+#[derive(Deserialize)]
+struct Kept {
+    unsaved: Vec<files::Left>,
+    pages: HashMap<String, Mine>,
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
@@ -435,8 +521,12 @@ fn restore<H: DisplayHost>(s: &mut H) {
     }
     let now = s.now();
     let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else { return };
-    if let Err(problem) = s.display_mut().files.restore(&kept, now) {
-        s.say(format!("What you typed last time can't be read: {problem}"));
+    let read = serde_json::from_value::<Kept>(kept).map(|Kept { unsaved, pages }| {
+        s.display_mut().files.restore(unsaved, now);
+        s.display_mut().mine.0.extend(pages);
+    });
+    if let Err(problem) = read {
+        s.say(format!("What the last window kept of the display can't be read: {problem}"));
     }
 }
 
@@ -447,7 +537,7 @@ fn left<H: DisplayHost>(s: &mut H) {
     }
     s.display_mut().files.left = false;
     match s.display().files.stuck_names() {
-        names if names.is_empty() => s.keep(PART, serde_json::Value::Null),
+        names if names.is_empty() => s.keep(PART, to_keep(s)),
         names => {
             s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
         }

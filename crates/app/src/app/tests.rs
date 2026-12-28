@@ -714,7 +714,8 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     exists(&mut app);
     canvas_event(&mut app, 1, "a.md");
     app.page = Page::Talk;
-    let kept = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
+    let unsaved = json!([{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}]);
+    let kept = json!({"unsaved": unsaved, "pages": {}});
     app.keep(display::PART, kept);
     ::display::hear(&mut app, &Update::Connected, &mut Tx::default());
     asked.take(&app.agents);
@@ -722,5 +723,5 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     app.quit();
     assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
     let left = app.kept.part(display::PART).expect("nobody answered, so it is kept");
-    assert_eq!(left[0]["text"], "mine");
+    assert_eq!(left["unsaved"][0]["text"], "mine");
 }

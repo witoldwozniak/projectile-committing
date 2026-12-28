@@ -113,6 +113,14 @@ fn context(profile: Profile) -> ContextKind {
     }
 }
 
+/// The profile of a page that another one opened: the user's only when the other one certainly has it.
+fn inherits(opener: Option<&ContextKind>) -> Profile {
+    match opener {
+        Some(ContextKind::Default) => Profile::User,
+        _ => Profile::Agents,
+    }
+}
+
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
     let address = browser_pane::resolve_address(words);
@@ -130,7 +138,9 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
                 if *profile == Profile::User && !state.allowed.contains(&(seen.session.clone(), tab.clone())) {
                     continue;
                 }
-                visible.push((Page::Tab(seen.session.clone(), tab), Some((address.clone(), *profile))));
+                // Another window opened it, and knows its address.
+                let Some(address) = s.display().mine.address(address).map(str::to_owned) else { continue };
+                visible.push((Page::Tab(seen.session.clone(), tab), Some((address, *profile))));
             }
             Item::File { path, .. } => {
                 let id = (seen.directory.clone(), path.clone());
@@ -152,6 +162,20 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    // A page of the project whose file changed opens anew: the engine doesn't ask for one again that it has.
+    let changed_files = s.display().web.pages.iter().filter(|(page, open)| match page {
+        Page::File(id) => s.display().files.page(id).is_some_and(|(_, version)| version != open.version),
+        Page::Tab(..) => false,
+    });
+    for page in changed_files.map(|(page, _)| page.clone()).collect::<Vec<_>>() {
+        let web = &mut s.display_mut().web;
+        let before = web.pages.remove(&page).expect("listed from there");
+        web.host_mut().close_tab(before.id);
+        if visible.iter().any(|(one, _)| *one == page) {
+            open(s, &page, None, &waker);
+        }
+        changed = true;
+    }
     let gone = gone(s);
     let State { web, files, .. } = s.display_mut();
     let host = web.host.as_mut().expect("a page is open");
@@ -163,15 +187,6 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     let shown: Vec<u64> = visible.iter().filter_map(|(page, _)| web.pages.get(page)).map(|open| open.id).collect();
     if host.visible_tabs() != shown {
         host.set_visible_tabs(&shown);
-    }
-    // A page of the project whose file changed loads again.
-    for (page, open) in &mut web.pages {
-        let Page::File(id) = page else { continue };
-        let Some((_, version)) = files.page(id) else { continue };
-        if open.version != version {
-            open.version = version;
-            host.reload(open.id);
-        }
     }
     changed |= host.poll();
     web.failed = matches!(host.status(), EngineStatus::Failed(_) | EngineStatus::Unsupported);
@@ -333,14 +348,10 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let apps: Vec<_> = host.drain_app_links().collect();
     for popup in popups {
         let opener = web.pages.iter().find(|(_, open)| open.id == popup.opener_tab_id).map(|(page, _)| page.clone());
-        let isolated = web
-            .host
-            .as_ref()
-            .and_then(|host| host.tab(popup.opener_tab_id))
-            .is_none_or(|tab| tab.context.is_isolated());
+        let context = web.host.as_ref().and_then(|host| host.tab(popup.opener_tab_id)).map(|tab| &tab.context);
+        let profile = inherits(context);
         let Some(Page::Tab(session, _)) = opener else { continue };
-        let profile = if isolated { Profile::Agents } else { Profile::User };
-        crate::show(s, &session, Item::Web { address: popup.url, profile }, host::Beside::Tab, tx);
+        crate::put_there(s, &session, Item::Web { address: popup.url, profile }, host::Beside::Tab, true);
         return;
     }
     for (_, link) in apps {
@@ -367,6 +378,13 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let look: &Look = s.look();
     let web = &s.display().web;
     let page = Page::Tab(session.to_owned(), tab.to_owned());
+    let Some(address) = s.display().mine.address(address) else {
+        return frame::note(
+            look,
+            "A page of yours",
+            "It was opened in another window, and only that one knows its address.",
+        );
+    };
     if profile == Profile::User && !web.allowed.contains(&(session.to_owned(), tab.to_owned())) {
         let allowed = (session.to_owned(), tab.to_owned());
         let open = look::button(look, "web-allow", "Open the page").on_press(move |s: &mut H, _: &mut Tx| {
@@ -430,12 +448,30 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .h_full()
         .child(bar)
         .children(shown.and_then(|tab| dialog(s, tab)))
+        .children(shown.and_then(|tab| refused(look, tab)))
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
 }
 
 /// A page of the project.
 pub fn page<H: DisplayHost>(s: &H, id: &files::Id) -> El {
-    surface(s, &Page::File(id.clone()))
+    let page = Page::File(id.clone());
+    let refused = s.display().web.tab(&page).and_then(|tab| refused(s.look(), tab));
+    let area = col().w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
+    col().w_full().h_full().children(refused).child(area)
+}
+
+/// Whether there is a page to show, also when it wanted to go somewhere that isn't opened. The engine keeps it then.
+fn stands(tab: &BrowserTab) -> bool {
+    tab.preview.is_some() || !(tab.url.is_empty() || tab.url == "about:blank")
+}
+
+/// Says that the page wanted to go where it can't, such as to another app. It stays where it is.
+fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
+    tab.refusal.as_ref().filter(|_| stands(tab))?;
+    let words = "This page wanted to open another app or an address that isn't opened here. It was left alone.";
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate();
+    let line = row().key("web-refused").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.side);
+    Some(line.child(words))
 }
 
 /// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.
@@ -476,7 +512,7 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     };
     let id = open.id;
     let tab = host.tab(id);
-    if let Some(why) = tab.and_then(|tab| tab.refusal.as_ref()) {
+    if let Some(why) = tab.filter(|tab| !stands(tab)).and_then(|tab| tab.refusal.as_ref()) {
         return frame::note(look, "The browser doesn't open this page", why);
     }
     if let Some(why) = tab.and_then(|tab| tab.load_error.as_ref()) {
@@ -558,6 +594,15 @@ mod tests {
         assert!(address("example.org").is_some_and(|address| address.starts_with("http")));
         for odd in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "https://me:secret@example.org"] {
             assert!(address(odd).is_none_or(|address| !address.starts_with(odd)), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_pop_up_of_an_agents_page_never_gets_the_users_profile() {
+        assert_eq!(inherits(Some(&ContextKind::Default)), Profile::User);
+        let artifact = ContextKind::Artifact { artifact_id: "art_1".into() };
+        for other in [Some(&ContextKind::Private), Some(&artifact), None] {
+            assert_eq!(inherits(other), Profile::Agents, "{other:?}");
         }
     }
 }

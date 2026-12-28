@@ -42,7 +42,7 @@ export function targets(tool: string, input: unknown): string[] {
 	const { path, patchText } = (input ?? {}) as { path?: unknown; patchText?: unknown }
 	if (tool === "edit" || tool === "write") return typeof path === "string" ? [path] : []
 	if (tool === "patch" && typeof patchText === "string")
-		return [...patchText.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(([, file]) => file!.trim())
+		return [...patchText.matchAll(/^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):(.+)$/gm)].map(([, file]) => file!.trim())
 	return []
 }
 

@@ -117,10 +117,15 @@ const plugin: Plugin.Plugin = {
 				case "folder":
 					return { kind: "folder", path: await inside(directory, item.path, "folder") }
 				case "web": {
+					// The window keeps the addresses of the user's own pages to itself, and sends a name that means nothing.
+					if (item.profile === "user") {
+						if (!/^page-[\w-]+$/.test(item.address)) throw new Refusal("The address of a page with the user's sign-ins stays in the window.")
+						return { kind: "web", address: item.address, profile: "user" }
+					}
 					const address = URL.canParse(item.address) ? new URL(item.address) : undefined
 					if (!address || !["http:", "https:"].includes(address.protocol) || address.username || address.password)
 						throw new Refusal(`${JSON.stringify(item.address)} is no address of a web page. It starts with http:// or https:// and has no password in it.`)
-					return { kind: "web", address: address.href, ...(item.profile === "user" && { profile: "user" }) }
+					return { kind: "web", address: address.href }
 				}
 				case "chat":
 					if (!(await exists(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)

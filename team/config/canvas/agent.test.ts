@@ -80,9 +80,13 @@ test("an agent opens each kind of thing, a thread included", async () => {
 })
 
 test("an agent gets no page with the user's sign-ins, whatever it asks for", async () => {
-	const page = { kind: "web", address: "https://example.org/", profile: "user" } as const
+	const page = { kind: "web", address: "page-msg_1", profile: "user" } as const
 	await window("show", { item: page, beside: false })
-	await show({ web: "https://example.org/", profile: "user" })
+	// It hears that there is one, and the name in place of its address stays with the window.
+	const told = await show({ web: "https://example.org/", profile: "user" })
+	expect(told).toContain("tab 1 a page of the user's")
+	expect(told).not.toContain("page-msg_1")
+	await expect(window("show", { item: { ...page, address: "https://example.org/?code=1" }, beside: false })).rejects.toThrow("stays in the window")
 	expect(await shown()).toEqual([page, { kind: "web", address: "https://example.org/" }])
 	for (const web of ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "https://me:secret@example.org"])
 		await expect(show({ web })).rejects.toThrow("no address of a web page")
