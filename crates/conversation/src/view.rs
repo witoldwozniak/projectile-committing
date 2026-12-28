@@ -189,10 +189,13 @@ fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).leads_to = None;
     let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
     // The host decides whose page it is, so it stands alone and can't be pushed out of sight.
-    let host = links::host(address)
-        .map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
-    let seems = links::seems(address).map(|seems| {
-        let words = format!("Careful: it looks like {}, but other letters are in it.", links::end(&seems));
+    let host = links::host(address);
+    let seems = links::seems(address);
+    let host = host.map(|host| if seems.is_some() { links::real(&host) } else { host });
+    let host =
+        host.map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
+    let seems = seems.map(|seems| {
+        let words = format!("Careful: this isn't {}, it only looks like it.", links::end(&seems));
         line(words).font(text::BODY).color(look.waits)
     });
     let whole = line(address.to_owned()).font(text::SMALL).color(look.muted);

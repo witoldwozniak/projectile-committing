@@ -102,6 +102,66 @@ pub(crate) fn seems(address: &str) -> Option<String> {
     host.split('.').any(same).then(|| latin(&host))
 }
 
+/// A host as the internet knows it, such as `xn--bnk-6cd.example`: the parts with letters outside ASCII are written in
+/// ASCII, so that two hosts that look the same don't read the same.
+pub(crate) fn real(host: &str) -> String {
+    let part = |part: &str| if part.is_ascii() { part.to_owned() } else { format!("xn--{}", punycode(part)) };
+    let host = host.to_lowercase();
+    let (name, port) = host.split_at(host.find(':').unwrap_or(host.len()));
+    name.split('.').map(part).collect::<Vec<_>>().join(".") + port
+}
+
+/// Writes `words` in ASCII, as in section 6.3 of RFC 3492.
+fn punycode(words: &str) -> String {
+    const BASE: u64 = 36;
+    let digit = |d: u64| char::from(if d < 26 { b'a' + d as u8 } else { b'0' + (d - 26) as u8 });
+    // Where a digit ends the number, which adapts to how large the numbers are.
+    let threshold = |k: u64, bias: u64| k.saturating_sub(bias).clamp(1, 26);
+    let mut out: String = words.chars().filter(char::is_ascii).collect();
+    let plain = out.len() as u64;
+    let mut done = plain;
+    if plain > 0 {
+        out.push('-');
+    }
+    let mut others: Vec<u64> = words.chars().filter(|c| !c.is_ascii()).map(|c| u64::from(u32::from(c))).collect();
+    others.sort_unstable();
+    others.dedup();
+    let (mut from, mut delta, mut bias) = (128, 0, 72);
+    for next in others {
+        delta += (next - from) * (done + 1);
+        from = next;
+        for c in words.chars().map(|c| u64::from(u32::from(c))) {
+            if c < next {
+                delta += 1;
+            }
+            if c != next {
+                continue;
+            }
+            let (mut left, mut k) = (delta, BASE);
+            while left >= threshold(k, bias) {
+                let t = threshold(k, bias);
+                out.push(digit(t + (left - t) % (BASE - t)));
+                left = (left - t) / (BASE - t);
+                k += BASE;
+            }
+            out.push(digit(left));
+            let mut rest = if done == plain { delta / 700 } else { delta / 2 };
+            done += 1;
+            rest += rest / done;
+            bias = 0;
+            while rest > (BASE - 1) * 26 / 2 {
+                rest /= BASE - 1;
+                bias += BASE;
+            }
+            bias += BASE * rest / (rest + 38);
+            delta = 0;
+        }
+        delta += 1;
+        from += 1;
+    }
+    out
+}
+
 /// A host, or the end of a very long one, which says whose it is.
 pub(crate) fn end(host: &str) -> String {
     const LONGEST: usize = 80;
@@ -255,6 +315,21 @@ mod tests {
         for own in ["https://bank.example/\u{430}", "https://пример.рф", "https://żółw.example", "a\u{430}.md"]
         {
             assert_eq!(seems(own), None, "{own}");
+        }
+    }
+
+    #[test]
+    fn a_host_is_written_as_the_internet_knows_it() {
+        for (host, wanted) in [
+            ("bank.example", "bank.example"),
+            ("m\u{fc}nchen.example:80", "xn--mnchen-3ya.example:80"),
+            ("b\u{fc}cher.example", "xn--bcher-kva.example"),
+            ("b\u{430}nk.example", "xn--bnk-6cd.example"),
+            ("пример.рф", "xn--e1afmkfd.xn--p1ai"),
+            ("Пример.рф:80", "xn--e1afmkfd.xn--p1ai:80"),
+            ("例え.テスト", "xn--r8jz45g.xn--zckzah"),
+        ] {
+            assert_eq!(real(host), wanted);
         }
     }
 

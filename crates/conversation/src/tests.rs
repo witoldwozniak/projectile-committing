@@ -851,7 +851,9 @@ fn a_host_in_look_alike_letters_asks_first() {
     drawn.pointer_up(x, y);
     run(&mut drawn, 60);
     assert_eq!(drawn.state.done, []);
-    assert!(words(&mut drawn).contains("it looks like bank.example, but"), "{}", words(&mut drawn));
+    let shown = words(&mut drawn);
+    assert!(shown.lines().any(|line| line == "xn--bnk-6cd.example"), "its real name stands alone: {shown}");
+    assert!(shown.contains("this isn't bank.example, it only looks like it"), "{shown}");
 }
 
 // Long conversations
