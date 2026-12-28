@@ -7,8 +7,8 @@ use rune::{Cx, El, Tx, col, row};
 use serde_json::json;
 use types::tracker::{self, Author, Bookmark, Content, Edit, MessageRef, Reaction, Reply as Answers};
 use types::{
-    Attachment, Change, ChangeKind, Failure, Message, ModelChoice, Notice, Part, Reply, Session, Step, StepState, Time,
-    Update, UserMessage, recordings,
+    Attachment, Change, ChangeKind, Failure, Item, Message, ModelChoice, Notice, Part, Reply, Session, Step, StepState,
+    Time, Update, UserMessage, recordings,
 };
 
 use crate::actions::{On, begin_reply, open_all};
@@ -24,7 +24,19 @@ impl ConversationHost for Window {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn tab_name(&self, item: &Item) -> String {
+        format!("{item:?}")
+    }
+    fn has_tab(&self, _: &str, item: &Item) -> bool {
+        self.kept
+            .get(TABS)
+            .and_then(|tabs| tabs.as_array())
+            .is_some_and(|tabs| tabs.iter().any(|tab| tab.as_str() == Some(&*self.tab_name(item))))
+    }
 }
+
+/// Where the window of a scene keeps the names of its tabs.
+pub(crate) const TABS: &str = "tabs";
 
 type Make = fn(Look) -> Window;
 

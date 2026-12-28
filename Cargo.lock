@@ -1500,6 +1500,7 @@ dependencies = [
  "opencode",
  "opencode-kit",
  "opencode-ui",
+ "pdf",
  "projects",
  "rune",
  "rune-kit-core",
