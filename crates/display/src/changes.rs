@@ -32,12 +32,14 @@ struct Changes {
     /// Something may have changed since.
     old: bool,
     asked: bool,
+    /// A part of it isn't written like a change, so it may do more than it shows.
+    unread: bool,
 }
 
 impl All {
     pub fn arrived(&mut self, id: &Id, changes: &[Change]) {
         let entry = self.0.entry(id.clone()).or_default();
-        let files = changes.iter().flat_map(|change| parse(&patch(change))).collect();
+        let files = changes.iter().flat_map(|change| parse(&spelled(&patch(change)))).collect();
         match &mut entry.here {
             // Where the user reads stays.
             Some(state) => state.set_files(files),
@@ -50,7 +52,13 @@ impl All {
 
     /// The whole of what a request would change. It comes as a patch alone.
     pub fn arrived_asked(&mut self, request: &str, path: &str, patch: &str) {
-        self.arrived(&Id::Asked(request.to_owned(), path.to_owned()), &[of_patch(path, patch)]);
+        let id = Id::Asked(request.to_owned(), path.to_owned());
+        let (parts, all) = parts(patch);
+        // Something without lines is still a change.
+        let whole = [patch.to_owned()];
+        let parts = if parts.is_empty() { &whole } else { &parts[..] };
+        self.arrived(&id, &parts.iter().map(|part| of_patch(path, part)).collect::<Vec<_>>());
+        self.0.get_mut(&id).expect("it arrived").unread = !all;
     }
 
     pub fn failed(&mut self, id: &Id, why: &str) {
@@ -83,6 +91,86 @@ impl All {
     fn state_mut(&mut self, id: &Id) -> &mut DiffState {
         self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).expect("drawn only when it's here")
     }
+}
+
+/// The parts of a patch that changes one file, maybe several times over, each without its heading. And whether that is all of
+/// it. A line that looks like a heading can be content too, so what the hunks say of their length decides.
+fn parts(patch: &str) -> (Vec<String>, bool) {
+    const HEADING: [&str; 16] = [
+        "diff ",
+        "index ",
+        "Index: ",
+        "===",
+        "--- ",
+        "+++ ",
+        "new file ",
+        "deleted file ",
+        "old mode ",
+        "new mode ",
+        "similarity ",
+        "dissimilarity ",
+        "rename ",
+        "copy ",
+        "Binary files ",
+        "\\ ",
+    ];
+    let (mut parts, mut all): (Vec<String>, _) = (Vec::new(), true);
+    // How many lines of the old and the new file the hunk still has, and where the last one ended.
+    let (mut old, mut new, mut ended) = (0, 0, 0);
+    let mut begins = true;
+    for line in patch.split_inclusive('\n') {
+        if old > 0 || new > 0 {
+            let kind = line.chars().next().filter(|kind| " +-\\".contains(*kind));
+            // Some leave the space of an empty line away.
+            let kind = kind.or(line.trim_end_matches(['\r', '\n']).is_empty().then_some(' '));
+            let (from, to) = match kind {
+                Some(' ') => (1, 1),
+                Some('-') => (1, 0),
+                Some('+') => (0, 1),
+                Some(_) => (0, 0),
+                None => (old + 1, 0),
+            };
+            if from <= old && to <= new {
+                (old, new) = (old - from, new - to);
+                parts.last_mut().expect("a hunk began it").push_str(line);
+                continue;
+            }
+            // It is shorter than it says.
+            (old, new, all) = (0, 0, false);
+        }
+        if let Some((at, lines, more)) = heading(line) {
+            // One that doesn't go on behind the last was made from another state of the file.
+            if begins || at < ended {
+                parts.push(String::new());
+            }
+            (old, new, ended, begins) = (lines, more, at + lines, false);
+            parts.last_mut().expect("one was just made").push_str(line);
+        } else if line.starts_with("\\ ") && !begins {
+            parts.last_mut().expect("a hunk began it").push_str(line);
+        } else {
+            begins = true;
+            all &= line.trim().is_empty() || HEADING.iter().any(|heading| line.starts_with(heading));
+        }
+    }
+    (parts, all && old == 0 && new == 0)
+}
+
+/// Where a hunk begins in the old file, and how many lines it has of the old and of the new one: `@@ -4,7 +4,8 @@`.
+fn heading(line: &str) -> Option<(u32, u32, u32)> {
+    let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    let range = |range: &str| {
+        let (at, lines) = range.split_once(',').unwrap_or((range, "1"));
+        Some((at.parse().ok()?, lines.parse().ok()?))
+    };
+    let ((at, lines), (_, more)): ((u32, u32), (u32, u32)) = (range(old)?, range(new)?);
+    Some((at, lines, more))
+}
+
+/// A patch in which every character can be seen.
+fn spelled(patch: &str) -> String {
+    let lines = patch.split('\n').map(|line| kind::spelled(line.strip_suffix('\r').unwrap_or(line)));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// What a patch does to the file `path`.
@@ -228,6 +316,11 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
             frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))
+        .children(
+            changes
+                .filter(|changes| changes.unread)
+                .map(|_| frame::warning(look, "A part of this change can't be read here, so it isn't shown.")),
+        )
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, None))
 }
@@ -271,6 +364,43 @@ mod tests {
             assert_eq!((read.change, (read.added, read.removed)), (change, counts), "{patch}");
             assert_eq!(parse(&super::patch(&read)).len(), 1);
         }
+    }
+
+    #[test]
+    fn a_change_in_several_parts_keeps_them_all_and_in_order() {
+        let one = "@@ -1,2 +1,2 @@\n door\n--- a lamp\n+++ a big lamp\n";
+        let two = "@@ -9 +9,2 @@\n sea\n+@@ -1 +1 @@\n\\ No newline at end of file\n";
+        let head = "diff --git a/a.md b/a.md\nindex 1..2 100644\n--- a/a.md\n+++ b/a.md\n";
+        // Lines that look like headings are content where a hunk says so.
+        assert_eq!(parts(one), (vec![one.to_owned()], true));
+        assert_eq!(parts(&format!("{head}{one}{two}")), (vec![format!("{one}{two}")], true));
+        // The same file again, with a heading or without.
+        assert_eq!(parts(&format!("{one}{head}{two}")), (vec![one.to_owned(), two.to_owned()], true));
+        assert_eq!(parts(&format!("{two}{one}")), (vec![two.to_owned(), one.to_owned()], true));
+        // What can't be read is told.
+        for odd in [format!("{one}rm -rf docs\n"), format!("{one}+more\n"), "@@ -1,3 +1 @@\n door\n".into()] {
+            assert!(!parts(&odd).1, "{odd}");
+        }
+        assert_eq!(parts(""), (Vec::new(), true));
+
+        let mut all = All::default();
+        all.arrived_asked("per_1", "a.md", &format!("{one}{head}{two}"));
+        let id = Id::Asked("per_1".into(), "a.md".into());
+        let files = all.state(&id).files();
+        assert_eq!(files.iter().map(|file| file.hunks.len()).collect::<Vec<_>>(), [1, 1]);
+        assert!(files.iter().all(|file| file.new_path.as_deref() == Some("a.md")));
+        assert_eq!((all.counts(&id), all.0[&id].unread), (Some((2, 1)), false));
+    }
+
+    #[test]
+    fn characters_that_nobody_sees_are_spelled_out() {
+        assert_eq!(
+            spelled("+a\u{202e}b\u{1b}[31m\0\tc\r\n-ż👩\u{200d}🚀"),
+            "+a⟨U+202E⟩b⟨U+001B⟩[31m⟨U+0000⟩\tc\n-ż👩\u{200d}🚀"
+        );
+        let mut all = All::default();
+        all.arrived_asked("per_1", "a.md", "@@ -1 +1 @@\n-a\n+c\u{202e}d\n");
+        assert_eq!(all.0[&Id::Asked("per_1".into(), "a.md".into())].hidden, ["line 1 of a.md"]);
     }
 
     #[test]
