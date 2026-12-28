@@ -15,9 +15,11 @@ publish = false
 approvals = { path = "crates/approvals" }
 conversation = { path = "crates/conversation" }
 display = { path = "crates/display" }
+editors = { path = "crates/editors" }
 host = { path = "crates/host" }
 look = { path = "crates/look" }
 opencode = { path = "crates/opencode" }
+pdf = { path = "crates/pdf" }
 projects = { path = "crates/projects" }
 text-box = { path = "crates/text-box" }
 tracker = { path = "crates/tracker" }
@@ -31,7 +33,6 @@ types = { path = "crates/types" }
 # "Updating OpenCode and Rune". Which of our crates may use which of these is in crates/opencode-crates.json.
 browser-pane = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 hex-client = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
-opencode-feature-files = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-i18n = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-kernel = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
@@ -60,3 +61,15 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 debug = false
 [profile.dev.package."*"]
 opt-level = 1
+
+# Darkline, which crates/pdf reads PDFs with, only builds with its own changed versions of these libraries, and Cargo takes
+# such a list nowhere but here. They also keep a file made to do harm from using up the memory. Nothing else in the app
+# uses them, and the list goes when Darkline does.
+[patch.crates-io]
+hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }
+zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6" }

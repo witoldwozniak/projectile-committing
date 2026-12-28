@@ -1,0 +1,29 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #121212;
+}
+
+/* The library: nothing keeps it, and it leads to a page outside. */
+.excalidraw .default-sidebar-trigger,
+.excalidraw .sidebar-triggers,
+.excalidraw .layer-ui__library,
+.excalidraw .context-menu li[data-testid="addToLibrary"],
+/* It would copy the address of this page, which is a secret and leads nowhere for anybody else. */
+.excalidraw .context-menu li[data-testid="copyElementLink"] {
+  display: none !important;
+}
+
+.page-in-page {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 8px;
+  box-sizing: border-box;
+  background: #222327;
+  color: #94979f;
+  font: 14px/20px system-ui, sans-serif;
+  text-align: center;
+}
