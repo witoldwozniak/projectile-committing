@@ -30,12 +30,13 @@ task of the session that made the commits.
 
 There is no call for the window. It changes the task's record, and the plugin looks every two seconds:
 
-- **Start a task:** save it with the state `working` and no `session`. The session's id is there a moment later. When it
+- **Start a task:** save it with the state `working` and no `session`, and leave everything else as it is. The session's id is there a moment later. When it
   can't be started, the state becomes `failed`, and an event says why.
 - **Add a task without starting it:** save it as `next`. The Coordinator is told of it once.
 - **Stop a task:** save it as `failed` (or `done`). The Worker is stopped, and nothing an agent says afterwards changes that.
-- **"Update now":** run the command `update-now` in any conversation of the project (`POST /api/session/{id}/command`). The
-  Coordinator then saves a new report.
+- **"Update now":** run the command `update-now`, without text, in any conversation of the project
+  (`POST /api/session/{id}/command`). The Coordinator then saves a new `report`. It is under way until a report of the project is
+  there that was made after the click. Without a Coordinator the call fails.
 
 A Coordinator is started like any conversation, with the agent `coordinator`, in the folder of any project that the tracker
 knows. Only the user adds a project there.
@@ -61,6 +62,9 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - A task gets the permission mode of its Coordinator's conversation, or a stricter one. In a conversation without a mode, the
   settings hold, and the only mode that can be named is "ask first", because the others may allow more than the settings do.
 - Only a task that the user made and that no agent changed keeps the mode that stands in it.
+- When the user starts a task that an agent wrote or changed, its mode, role and folder count as the agent's word: they are held
+  to what the project's Coordinator may give.
+- Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
 - What the Worker's role may not do is denied in every mode, so a reviewer only reads, whoever starts it.
 - A Worker works in its project's folder or in a worktree of it, unless the user named another one.
 - Only the Coordinator starts tasks, and no more than 30 within an hour.

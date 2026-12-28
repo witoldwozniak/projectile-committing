@@ -4,7 +4,7 @@
 // With PROJECTILE_COMMITTING_TRACKER and PROJECTILE_COMMITTING_DELIVERY, which name the real programs, those two take the
 // place of their stand-ins (README.md, "Try it").
 
-import { createHmac } from "node:crypto"
+import { createHash, createHmac } from "node:crypto"
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -345,7 +345,8 @@ export class World {
 			this.git(folder, "remote", "add", "origin", "https://github.com/own/lamps.git")
 			this.git(folder, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
 		}
-		const id = `project_${name}`
+		// As the window makes it: from the whole path, so that two windows make the same one.
+		const id = `project_${createHash("sha256").update(folder).digest("hex").slice(0, 16)}`
 		await this.save(id, { name, directory: folder, state: "active" })
 		return { id, folder }
 	}

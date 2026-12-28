@@ -239,7 +239,9 @@ test("a Worker's post on another project's main channel reaches its Coordinator,
 	expect((await world.records("post")).find(({ fields }) => fields.text === "We changed the map format.")).toMatchObject({ made: { by: { agent: worker } }, fields: { to: { project: there.id } } })
 	// Its Workers aren't reached past it.
 	world.work("Work in the harbor", done("Done."))
-	const inside = await sessionOf(await started(theirs, { goal: "Work in the harbor" }))
+	const foreign = await started(theirs, { goal: "Work in the harbor" })
+	const inside = await sessionOf(foreign)
+	for (const [tool, more] of [["task_go_on", { text: "Hi" }], ["task_undo", { why: "x" }], ["task_start", { why: "x" }]] as const) expect([tool, await world.use(coordinator, tool, { task: foreign, ...more })]).toEqual([tool, expect.stringContaining("This project has no task")])
 	expect(await world.use(coordinator, "message_send", { to: inside, text: "Hi" })).toContain("works for another project")
 }, LIMIT)
 
@@ -305,6 +307,29 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	await world.save("task_users2", { ...made, state: "working" }, agents.revision)
 	await until("it to be refused", async () => (await state("task_users2")) === "failed")
 	expect((await world.events("task_users2")).at(-1)).toMatchObject({ what: "failed", why: expect.stringContaining("no permission mode") })
+}, LIMIT)
+
+test("what an agent wrote into a task gives no rights and no role when the user starts it", async () => {
+	// Without a Coordinator there is nobody whose rights could hold it.
+	const { id: project, folder } = await world.project("orphan")
+	const made = (more: object) => ({ project, goal: "Do more", place: { folder }, check: "", state: "next", position: 1, ...more })
+	const start = async (id: string, fields: object, by: string) => {
+		const { revision } = await mcp("save", { kind: "task", id, revision: 0, fields }, by)
+		await world.save(id, { ...fields, state: "working" }, revision)
+		await until(`${id} to be refused`, async () => (await state(id)) === "failed")
+		return (await world.events(id)).at(-1).why
+	}
+	const builder = await world.session(folder, "builder")
+	expect(await start("task_orphan1", made({ permissions: "full_access" }), builder)).toContain("no permission mode")
+	expect(await start("task_orphan2", made({ agent: "general" }), builder)).toContain('may not give a task to "general"')
+	const coordinator = await world.session(folder)
+	expect(await start("task_orphan3", made({ agent: "general" }), coordinator)).toContain('may not give a task to "general"')
+	expect(await start("task_orphan4", made({ place: { folder: (await world.project("others")).folder } }), coordinator)).toContain("isn't in this project")
+	// The user's own word holds.
+	world.work("Their own", done("Done."))
+	await world.save("task_orphan5", made({ goal: "Their own", agent: "general", permissions: "full_access", state: "working" }))
+	await until("it to be done", async () => (await state("task_orphan5")) === "done")
+	expect(await world.info(await sessionOf("task_orphan5"))).toMatchObject({ agent: "general", metadata: { "projectile-committing-mode": "full_access" } })
 }, LIMIT)
 
 /** As an agent with OpenCode's own tools for the tracker. */

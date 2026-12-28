@@ -11,6 +11,7 @@ import { basename, dirname, join, relative } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
+import { match } from "../setups/denied.ts"
 import { type Choice, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
@@ -216,9 +217,10 @@ export class Manager {
 		let mode: Mode | undefined
 		// What the user wrote into the task is their word, as long as no agent has touched it.
 		const theirs = record !== undefined && isUser(record.made.by) && isUser(record.changed.by) && !(await this.#storage.get(`touched:${record.id}`))
-		if (theirs && record.fields.permissions && !wish.permissions) mode = record.fields.permissions
-		else if (!starter && !parent) mode = asked
-		else mode = await this.mode(parent!.id, asked)
+		if (theirs && (record.fields.permissions && !wish.permissions || !parent)) mode = asked
+		else mode = await this.mode(parent?.id, asked)
+		// `task_start` asks OpenCode for whoever calls it. Here an agent wrote what the user started.
+		if (!starter && !theirs && !(await this.#mayStart(home, parent, role))) throw new Refused(`An agent wrote this task, and the project's Coordinator may not give a task to "${role}". Only the user can, with a task that they make themselves.`)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -264,9 +266,16 @@ export class Manager {
 		})
 	}
 
-	/** The mode that the agent of `session` can give a task when it wants `asked`. */
-	async mode(session: string, asked: Mode | undefined): Promise<Mode | undefined> {
-		const grant = granted(asked, await this.harness.mode(session))
+	/** Whether the settings let the Coordinator have a task done by `role`. */
+	async #mayStart(home: string, parent: Session | undefined, role: string): Promise<boolean> {
+		const { permissions } = await this.harness.agent(home, parent?.agent ?? "coordinator")
+		return permissions.findLast((rule) => match("task_start", rule.action) && match(role, rule.resource))?.effect === "allow"
+	}
+
+	/** The mode that the agent of `session` can give a task when it wants `asked`. Nobody can give what an agent without a
+	 * mode couldn't. */
+	async mode(session: string | undefined, asked: Mode | undefined): Promise<Mode | undefined> {
+		const grant = granted(asked, session === undefined ? undefined : await this.harness.mode(session))
 		if ("refused" in grant) throw new Refused(grant.refused)
 		return grant.mode
 	}
