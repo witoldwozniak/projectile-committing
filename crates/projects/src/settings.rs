@@ -1,0 +1,316 @@
+//! The page with everything that the user chooses for the whole app, and for each project.
+
+use std::collections::{HashMap, HashSet};
+
+use look::{corner, size, space, text};
+use rune::{El, HasPopup, Side, Tx, col, row};
+use types::agents::When;
+use types::{Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, WebLinks};
+
+use crate::menu::{self, Of};
+use crate::{ProjectsHost, bits, icons, work};
+
+const SOUNDS: [(Sound, &str); 5] = [
+    (Sound::Merge, "A merge"),
+    (Sound::Question, "A question"),
+    (Sound::Failure, "A failure"),
+    (Sound::Finished, "A finished task"),
+    (Sound::Message, "A message from an agent"),
+];
+
+fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
+    let mut settings = s.settings().clone();
+    change(&mut settings);
+    s.change_settings(settings);
+}
+
+/// A row with what is set, a word about it, and the control.
+fn line<H: ProjectsHost>(s: &H, words: &str, note: &str, control: El) -> El {
+    let look = s.look();
+    let note = (!note.is_empty()).then(|| bits::note(look, note).wrap());
+    let words = col().grow(1.0).min_w(0.0).child(bits::body(look, words)).children(note);
+    row().w_full().min_h(40.0).items_center().gap(space::L).child(words).child(control.shrink_by(0.0))
+}
+
+fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of: fn(&mut Settings) -> &mut bool) -> El {
+    let on = *of(&mut s.settings().clone());
+    let switch = bits::switch(s.look(), key, words, on).on_press(move |s: &mut H, _: &mut Tx| {
+        change(s, |settings| *of(settings) = !on);
+        if key == "go-on" {
+            s.send(Command::GoOnAfterRestart(!on));
+        }
+    });
+    line(s, words, note, switch)
+}
+
+pub fn view<H: ProjectsHost>(s: &H) -> El {
+    let look = s.look();
+    let is = s.settings();
+    let models = Models::of(s);
+    let section =
+        |words: &str, lines: Vec<El>| col().w_full().gap(space::XS).child(bits::title(look, words)).children(lines);
+    let looks = section(
+        "Look and motion",
+        vec![
+            line(
+                s,
+                "Colors",
+                "",
+                bits::choice(
+                    look,
+                    "colors",
+                    &[(Colors::Dark, "Dark"), (Colors::Lighter, "Lighter dark")],
+                    is.colors,
+                    |s: &mut H, colors, _| change(s, |settings| settings.colors = colors),
+                ),
+            ),
+            turns(s, "less-motion", "Less motion", "Things fade instead of moving.", |s| &mut s.less_motion),
+        ],
+    );
+    let writing = section(
+        "Writing and links",
+        vec![
+            line(
+                s,
+                "Enter, while an agent works",
+                "Ctrl+Enter does the other one.",
+                bits::choice(
+                    look,
+                    "enter",
+                    &[(When::Now, "Sends into its work"), (When::Queued, "Waits until it's done")],
+                    is.enter,
+                    |s: &mut H, enter, _| change(s, |settings| settings.enter = enter),
+                ),
+            ),
+            line(
+                s,
+                "Web links open",
+                "Ctrl and a click does the other one.",
+                bits::choice(
+                    look,
+                    "web-links",
+                    &[(WebLinks::Display, "On the display"), (WebLinks::Browser, "In my browser")],
+                    is.web_links,
+                    |s: &mut H, links, _| change(s, |settings| settings.web_links = links),
+                ),
+            ),
+            line(
+                s,
+                "File links open",
+                "",
+                bits::choice(
+                    look,
+                    "file-links",
+                    &[(FileLinks::Dialog, "Over the window"), (FileLinks::Display, "On the display")],
+                    is.file_links,
+                    |s: &mut H, links, _| change(s, |settings| settings.file_links = links),
+                ),
+            ),
+            line(s, "Model for new threads", "Each project can have its own, below.", model(s, &models, None)),
+        ],
+    );
+    let sounds = SOUNDS.iter().map(|(sound, words)| {
+        let on = !is.silent.contains(sound);
+        let switch = bits::switch(look, &format!("sound-{sound:?}"), words, on && is.sounds);
+        let switch = switch.on_press(move |s: &mut H, _: &mut Tx| {
+            change(s, |settings| {
+                if on {
+                    settings.silent.insert(*sound);
+                } else {
+                    settings.silent.remove(sound);
+                }
+            });
+        });
+        // Without any sounds, each of them has nothing to turn.
+        let switch = if is.sounds { switch } else { switch.disabled(true).opacity(0.4) };
+        row().w_full().pl(space::XL).child(line(s, words, "", switch))
+    });
+    let mut told = vec![
+        line(
+            s,
+            "Notifications",
+            "Approvals, questions and failures need you. Reminders come unless this is off.",
+            bits::choice(
+                look,
+                "notifications",
+                &[
+                    (Notifications::Off, "Off"),
+                    (Notifications::NeedsUser, "When a thread needs me"),
+                    (Notifications::Everything, "Everything"),
+                ],
+                is.notifications,
+                |s: &mut H, level, _| change(s, |settings| settings.notifications = level),
+            ),
+        ),
+        turns(
+            s,
+            "notes",
+            "Small notes in the window",
+            "While you use the window, they take the place of the system's notifications.",
+            |s| &mut s.notes_in_window,
+        ),
+        turns(s, "all-sounds", "Sounds", "", |s| &mut s.sounds),
+    ];
+    told.extend(sounds);
+    let told = section("Notifications and sounds", told);
+    let works = section(
+        "While agents work",
+        vec![
+            turns(
+                s,
+                "stay-awake",
+                "Keep the computer awake",
+                "While an agent works, and a minute longer. The screen may still turn off.",
+                |s| &mut s.stay_awake,
+            ),
+            turns(
+                s,
+                "go-on",
+                "Go on after a restart",
+                "Of the app, the server or the computer. A command that was running can run twice.",
+                |s| &mut s.go_on,
+            ),
+            turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),
+            turns(
+                s,
+                "rest",
+                "Rest while the screen is locked",
+                "Or while the computer saves power. Agents go on, and what can wait waits.",
+                |s| &mut s.rest_when_locked,
+            ),
+        ],
+    );
+    let projects = s.store().projects.order().iter().map(|home| {
+        let name = s.store().projects.name(home);
+        let muted = is.muted.contains(home);
+        let (folder, says) = (home.clone(), format!("Mute {name}"));
+        let mute = bits::switch(look, &format!("mute-{home}"), &says, muted)
+            .on_press(move |s: &mut H, _: &mut Tx| menu::mute(s, &folder, !muted));
+        let controls =
+            row().items_center().gap(space::S).child(model(s, &models, Some(home))).child(bits::note(look, "Mute"));
+        let words =
+            col().grow(1.0).min_w(0.0).child(bits::body(look, name)).child(bits::note(look, home.as_str()).truncate());
+        row()
+            .key(format!("settings-{home}"))
+            .w_full()
+            .min_h(44.0)
+            .items_center()
+            .gap(space::M)
+            .child(icons::icon(s, home, size::PROJECT))
+            .child(words)
+            .child(controls.shrink_by(0.0).child(mute))
+    });
+    let projects = section("Projects", projects.collect());
+    let mut all = vec![looks, writing, told, works, projects];
+    all.extend(versions(s, &models).map(|lines| section("Versions", lines)));
+    bits::page(look, "settings", all)
+}
+
+fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Option<Vec<El>> {
+    let look = s.look();
+    let versions = &s.store().versions;
+    if versions.programs.is_empty() && versions.models.is_empty() {
+        return None;
+    }
+    let programs = versions.programs.iter().map(|program| {
+        let (words, color) = match (&program.installed, &program.newest) {
+            (None, _) => ("not installed".to_owned(), look.muted),
+            (Some(installed), None) => (format!("{installed}, the newest is unknown"), look.muted),
+            (Some(installed), Some(newest)) if installed == newest => (format!("{installed}, up to date"), look.done),
+            (Some(installed), Some(newest)) => (format!("{installed}, {newest} is out"), look.waits),
+        };
+        line(s, &program.program, "", rune::text(words).font(text::BODY).color(color))
+    });
+    let models = (!versions.models.is_empty()).then(|| {
+        let names: Vec<String> = versions.models.iter().map(|choice| models.name(choice)).collect();
+        line(s, "New models", "", bits::body(look, names.join(", ")))
+    });
+    Some(programs.chain(models).collect())
+}
+
+// Models
+
+/// Everything that can be picked, in the order of the projects that offer it. It is read once for a page.
+struct Models<'a> {
+    all: Vec<&'a Model>,
+    by_id: HashMap<(&'a str, &'a str), &'a Model>,
+}
+
+impl Models<'_> {
+    fn of<H: ProjectsHost>(s: &H) -> Models<'_> {
+        let store = s.store();
+        // A worktree has a list of its own.
+        let folders = store.projects.order().iter().chain(store.sessions().map(|info| &info.directory));
+        let (mut seen, mut models) = (HashSet::new(), Models { all: Vec::new(), by_id: HashMap::new() });
+        for folder in folders.filter(|folder| seen.insert(folder.as_str())) {
+            let Some(Ok(catalog)) = store.catalog(folder) else { continue };
+            for model in &catalog.models {
+                work::did("model");
+                if models.by_id.insert((&model.provider, &model.id), model).is_none() {
+                    models.all.push(model);
+                }
+            }
+        }
+        models
+    }
+
+    fn name(&self, choice: &ModelChoice) -> String {
+        let model = self.by_id.get(&(choice.provider.as_str(), choice.id.as_str()));
+        let name = model.map_or_else(|| format!("{}/{}", choice.provider, choice.id), |model| model.name.clone());
+        match &choice.effort {
+            Some(effort) => format!("{name}, {effort}"),
+            None => name,
+        }
+    }
+}
+
+/// The button that says what new threads start with, and opens the list.
+fn model<H: ProjectsHost>(s: &H, models: &Models, home: Option<&String>) -> El {
+    let look = s.look();
+    let settings = s.settings();
+    let (key, choice, none) = match home {
+        Some(home) => (format!("model-{home}"), settings.project_models.get(home), "As for all"),
+        None => ("model".to_owned(), settings.model.as_ref(), "As the harness says"),
+    };
+    let words = choice.map_or_else(|| none.to_owned(), |choice| models.name(choice));
+    let button = bits::pressable(look, key.clone(), format!("Model: {words}"))
+        .h(look.row)
+        .px(space::M)
+        .gap(space::XS)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(bits::body(look, words).nowrap())
+        .child(bits::glyph(look, &bits::DOWN, 12.0));
+    let (of, from) = (Of::Model(home.cloned()), key);
+    button.has_popup(HasPopup::Menu).on_press(move |s: &mut H, tx: &mut Tx| {
+        menu::open(s, of.clone(), from.clone(), Side::Bottom, tx);
+    })
+}
+
+/// What the menu of [`Of::Model`] offers: every model with each of its efforts.
+pub fn offers<H: ProjectsHost>(s: &H, home: Option<&String>) -> Vec<(String, Option<ModelChoice>)> {
+    let none = if home.is_some() { "As for all" } else { "As the harness says" };
+    let mut all = vec![(none.to_owned(), None)];
+    for model in Models::of(s).all {
+        let efforts = std::iter::once(None).chain(model.efforts.iter().cloned().map(Some));
+        for effort in efforts {
+            let how = effort.as_ref().map(|effort| format!(", {effort}")).unwrap_or_default();
+            let choice = ModelChoice { provider: model.provider.clone(), id: model.id.clone(), effort };
+            all.push((format!("{}{how} ({})", model.name, model.provider_name), Some(choice)));
+        }
+    }
+    all
+}
+
+pub fn pick<H: ProjectsHost>(s: &mut H, home: Option<String>, choice: Option<ModelChoice>) {
+    change(s, |settings| match (home, choice) {
+        (None, choice) => settings.model = choice,
+        (Some(home), Some(choice)) => {
+            settings.project_models.insert(home, choice);
+        }
+        (Some(home), None) => {
+            settings.project_models.remove(&home);
+        }
+    });
+}
