@@ -29,6 +29,8 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 380.0), approval),
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
         scene("approvals/approval-unknown", "What it would always cover isn't known", (760.0, 280.0), unknown),
+        scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
+        scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
         scene("approvals/question-one", "A question with one answer", (760.0, 300.0), one_answer),
         scene("approvals/question-several", "A question with several answers", (760.0, 300.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
@@ -89,6 +91,26 @@ fn long(look: Look) -> Window {
         approval.resources = vec![script.join("\n")];
         approval.always = vec!["set *".into(), "cp *".into(), "rm *".into()];
     })
+}
+
+/// `stage` after it was laid out in a window of this size.
+fn laid_out(stage: Window, size: (f32, f32)) -> Window {
+    let mut drawn = host::draw(stage, size, draw);
+    for _ in 0..4 {
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn.frame(1.0 / 60.0);
+    }
+    drawn.state
+}
+
+fn low(look: Look) -> Window {
+    laid_out(long(look), (760.0, 240.0))
+}
+
+fn lowest(look: Look) -> Window {
+    laid_out(approval(look), (320.0, 160.0))
 }
 
 fn questions_as(look: Look, change: impl Fn(&mut Questions)) -> Window {

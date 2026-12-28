@@ -41,11 +41,34 @@ pub struct State {
     going: HashMap<Ticket, String>,
     /// The long texts that don't fit, by their key, and whether the end of each is on screen.
     ends: HashMap<String, bool>,
+    /// The room for what waits, by the session it stands in.
+    rooms: HashMap<String, Room>,
     /// Folders whose models were asked for.
     asked: HashSet<String>,
 }
 
+/// Where things were laid out, to find out whether the buttons are on screen. Usually what is above them scrolls when the
+/// window gets low. When not even a line of it fits any more, the whole card scrolls, from the command down to the buttons:
+/// so nobody gets to a button before the command.
+#[derive(Default)]
+struct Room {
+    /// The top and the height of the foot of the chat.
+    foot: Option<(f32, f32)>,
+    /// Where the buttons end.
+    buttons: Option<f32>,
+    /// The height that was too little, while the whole card scrolls.
+    low: Option<f32>,
+}
+
 impl State {
+    fn low(&self, session: &str) -> bool {
+        self.rooms.get(session).is_some_and(|room| room.low.is_some())
+    }
+
+    fn room(&mut self, session: &str) -> &mut Room {
+        self.rooms.entry(session.to_owned()).or_default()
+    }
+
     /// `request` stands there now, or `None`: the text box does. Returns whether that is new.
     pub fn shows(&mut self, request: Option<String>) -> bool {
         let new = request != self.shown;
@@ -161,10 +184,19 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
         row().w_full().shrink_by(0.0).gap(space::S).px(space::M).child(count).child(next)
     });
     // One card is higher than the next. The buttons must not glide from the one place to the other under the pointer.
-    let foot = col().key(format!("waits-in-{session}")).instant_changes().w_full().min_h(0.0);
-    // In a low window the messages above give way first, and then what scrolls in the card, but never its buttons.
-    let foot = foot.gap(space::XS).padding(space::S).shrink_by(0.001);
-    Some(foot.fill(look.chat).children(line).child(card))
+    let foot = col().key(format!("waits-in-{session}")).instant_changes().w_full().min_h(0.0).shrink().fill(look.chat);
+    let place = session.to_owned();
+    let foot = foot.on_layout(move |s: &mut H, [_, y, _, h]| s.approvals_mut().room(&place).foot = Some((y, h)));
+    if !s.approvals().low(session) {
+        return Some(foot.gap(space::XS).padding(space::S).children(line).child(card));
+    }
+    let key = format!("all-in-{session}");
+    let end = s.approvals().ends.get(&key).is_none_or(|end| *end);
+    let all = col().w_full().shrink_by(0.0).gap(space::XS).padding(space::S).children(line).child(card);
+    let area = col().key(key.clone()).w_full().min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = area.on_at_bottom(card::at_bottom::<H>(key)).child(all);
+    let more = card::more(look, end, if end { "The end" } else { "More below, the buttons are at the end" }, "");
+    Some(foot.child(area).child(row().w_full().shrink_by(0.0).px(space::M).child(more)))
 }
 
 /// Who asks, and for what kind of thing.
@@ -208,7 +240,7 @@ pub fn hear_tracker<H: ApprovalsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) -> bool {
-    let changed = fronts(s);
+    let changed = fronts(s) | rooms(s.approvals_mut());
     if changed {
         // So that a card that comes by itself fades in.
         tx.animated();
@@ -235,15 +267,42 @@ fn fronts<H: ApprovalsHost>(s: &mut H) -> bool {
         face(s, session, directory).map(|face| (session.to_owned(), face))
     };
     let now: HashMap<String, String> = places.into_iter().filter_map(front).collect();
-    let known = &mut s.approvals_mut().fronts;
+    let State { fronts: known, rooms, .. } = s.approvals_mut();
+    rooms.retain(|session, _| now.contains_key(session));
     let count = known.len();
     known.retain(|session, _| now.contains_key(session));
     let mut changed = known.len() != count;
     for (session, face) in now {
         if known.get(&session).is_none_or(|(known, _)| *known != face) {
+            // The next card may fit. The foot tells its place again only when that changes.
+            if let Some(room) = rooms.get_mut(&session) {
+                (room.low, room.buttons) = (None, None);
+            }
             known.insert(session, (face, Some(Instant::now())));
             changed = true;
         }
+    }
+    changed
+}
+
+/// Changes to a card that scrolls as a whole when its buttons didn't fit, and back when there is more room.
+fn rooms(state: &mut State) -> bool {
+    let State { rooms, fronts, ends, .. } = state;
+    let mut changed = false;
+    for (session, room) in rooms {
+        let Some((top, height)) = room.foot else { continue };
+        let low = match (room.low, room.buttons) {
+            (Some(little), _) if height > little + 1.0 => None,
+            (None, Some(buttons)) if buttons + card::UNDER > top + height + 1.0 => Some(height),
+            _ => continue,
+        };
+        (room.low, room.buttons) = (low, None);
+        ends.remove(&format!("all-in-{session}"));
+        // Something else is under the pointer now.
+        if let Some((_, since)) = fronts.get_mut(session) {
+            *since = Some(Instant::now());
+        }
+        changed = true;
     }
     changed
 }
@@ -269,9 +328,10 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
         }
     }
     state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
-    state.ends.retain(|key, _| {
+    let State { ends, fronts, .. } = state;
+    ends.retain(|key, _| {
         let of = |id: &String| key.strip_suffix(&**id).is_some_and(|rest| rest.ends_with('-'));
-        waits.iter().any(of) || limits.keys().any(of)
+        waits.iter().any(of) || limits.keys().any(of) || fronts.keys().any(of)
     });
 }
 

@@ -122,7 +122,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let known = s.store().plans.iter().flatten().find(|known| known.provider == used_up.provider);
     let of = known.map_or(&used_up.provider, |known| &known.name);
 
-    let mut card = Card::new(look, &id);
+    let mut card = Card::new(s, place, &id);
     let limit = used_up.limit.as_ref().map_or_else(|| "a limit".to_owned(), |limit| format!("the limit “{limit}”"));
     let head = card::title(look, format!("{of}: {limit} is used up"));
     card.add(row().shrink_by(0.0).items_center().gap(space::S).child(card::waits(look, &id)).child(head.shrink()));
@@ -181,7 +181,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     if count > 1 {
         let lines = std::iter::once(line(None)).chain(by.sessions.iter().map(|session| line(Some(session))));
         let lines = col().w_full().shrink_by(0.0).gap(2.0).children(lines);
-        card.add(card::long(s, format!("threads-{id}"), THREADS, &format!("{count} threads"), lines));
+        card.long(s, "threads", THREADS, &format!("{count} threads"), lines);
     }
 
     let picked = plan.picked.as_deref();
@@ -230,7 +230,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     }
     let about = format!("{} choices", choices.len());
     let choices = col().w_full().shrink_by(0.0).gap(2.0).children(choices);
-    card.add(card::long(s, format!("ways-{id}"), CHOICES, &about, choices));
+    card.long(s, "ways", CHOICES, &about, choices);
 
     // What the button does, in words.
     let ways: Vec<Option<Way>> = by.sessions.iter().map(|session| plan.way(&session.id, used_up)).collect();
@@ -257,7 +257,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     let (place, which) = (place.to_owned(), id.clone());
     let press = move |s: &mut H, _: &mut Tx| go_on(s, &place, &which);
     let button = card::button(look, format!("go-on-{id}"), "Confirm", (live && ready).then_some(press));
-    card.view(vec![card::main(look, button)])
+    card.view::<H>(vec![card::main(look, button)])
 }
 
 fn threads(count: usize, one: &str, more: &str) -> String {

@@ -84,8 +84,8 @@ plugin's folder in the server's `opencode.json`:
   Markdown file show only their description.
 - A pane of code starts at its first line again after you looked at another conversation.
 - No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
-- "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
-  beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
+- "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
+  rule, and doesn't offer it when OpenCode didn't say what it covers.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
 - An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried

@@ -110,40 +110,114 @@ fn a_long_name_of_a_tool_fits_a_narrow_column() {
     assert!(x < 320.0 && y < 700.0, "{x}, {y}");
 }
 
-#[test]
-fn a_low_window_keeps_the_buttons_on_screen() {
-    for make in [long, question, used_up] {
-        let mut stage = make(Look::dark());
-        stage.part.grow_old();
-        let request = stage.store.requests().first().map(|request| request.id.clone());
-        let key = request.map_or_else(
-            || format!("go-on-{LIMIT}"),
-            |id| match stage.store.requests()[0].ask {
-                Ask::Approval(_) => format!("once-{id}"),
-                Ask::Questions(_) => format!("dismiss-{id}"),
-            },
-        );
-        let mut drawn = host::draw(stage, (760.0, 330.0), draw);
+/// As in the window: messages that would fill it many times stand above, and [`poll`] runs before each frame.
+fn below_messages(s: &Window, _: &mut Cx<Window>) -> El {
+    let Place::Session(session) = &s.place else { unreachable!("the scenes open one") };
+    let messages = rune::el().w_full().h(3000.0).shrink_by(0.0);
+    let messages = col().key("messages").w_full().grow(1.0).shrink().min_h(0.0).child(messages);
+    let messages = messages.scroll(rune::ScrollSpec::default());
+    col().w_full().h_full().child(messages).children(view(s, session, FOLDER))
+}
+
+fn settle(drawn: &mut Runtime<Window>) {
+    for _ in 0..60 {
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
         drawn.frame(FRAME);
-        let (_, y) = drawn.find(&key).unwrap();
-        assert!(y + size::ROW / 2.0 <= 330.0, "{key} is at {y}");
-        assert!(host::words(&mut drawn).contains("More below"));
+    }
+    drawn.state.part.grow_old();
+}
+
+fn in_window(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = host::draw(stage, size, below_messages);
+    settle(&mut drawn);
+    drawn
+}
+
+/// The button that does it, and the first thing to judge it by.
+fn main_button(stage: &Window) -> (String, String) {
+    match stage.store.requests().first() {
+        None => (format!("go-on-{LIMIT}"), format!("threads-{LIMIT}")),
+        Some(Request { id, ask: Ask::Approval(_), .. }) => (format!("once-{id}"), format!("commands-{id}")),
+        Some(Request { id, .. }) => (format!("send-{id}"), format!("questions-{id}")),
+    }
+}
+
+/// How much of the element is in the window from `top` to `bottom`.
+fn visible(drawn: &Runtime<Window>, key: &str, bottom: f32) -> f32 {
+    let ([_, y, _, h], _) = drawn.presented(key).unwrap_or_else(|| panic!("no {key}"));
+    ((y + h).min(bottom) - y.max(0.0)).max(0.0)
+}
+
+#[test]
+fn in_a_low_window_the_buttons_stay_and_the_rest_scrolls() {
+    for (make, height) in [(long as fn(Look) -> Window, 300.0), (long, 240.0), (question, 240.0), (used_up, 330.0)] {
+        let mut drawn = in_window(make(Look::dark()), (760.0, height));
+        let (button, about) = main_button(&drawn.state);
+        assert!(visible(&drawn, &button, height) >= size::ROW, "{button} at {height}");
+        assert!(visible(&drawn, &about, height) >= 27.0, "{about} at {height}");
+        assert!(host::words(&mut drawn).contains("More below, scroll to read it"));
     }
 }
 
 #[test]
-fn no_button_stands_there_without_a_line_of_its_command() {
-    for height in [200.0, 260.0, 300.0, 340.0] {
-        for make in [approval, long] {
-            let mut stage = make(Look::dark());
-            stage.part.grow_old();
-            let request = first(&stage);
-            let mut drawn = host::draw(stage, (320.0, height), draw);
-            drawn.frame(FRAME);
-            let ([_, y, _, high], _) = drawn.presented(&format!("commands-{request}")).unwrap();
-            assert!(y >= 0.0 && high >= 27.0, "{high} of the command in a window of {height}");
+fn nothing_is_always_allowed_before_what_it_covers_was_on_screen() {
+    let mut drawn = in_window(long(Look::dark()), (760.0, 240.0));
+    let request = first(&drawn.state);
+    let always = format!("always-{request}");
+    host::click(&mut drawn, &always);
+    assert_eq!(answered(&drawn), []);
+    let (x, y) = drawn.find(&format!("covers-{request}")).unwrap();
+    drawn.wheel(x, y, -5000.0);
+    settle(&mut drawn);
+    host::click(&mut drawn, &always);
+    assert_eq!(answered(&drawn), [(request, Answer::Always)]);
+}
+
+#[test]
+fn no_button_can_be_seen_before_its_command() {
+    for make in [approval, long, question, used_up] {
+        for width in [320.0, 760.0] {
+            for height in (100..500).step_by(20).map(|height| height as f32) {
+                let mut drawn = in_window(make(Look::dark()), (width, height));
+                let (button, about) = main_button(&drawn.state);
+                let whole = visible(&drawn, &button, height) >= size::ROW;
+                let some = visible(&drawn, &button, height) > 0.0;
+                let judged = visible(&drawn, &about, height) >= 27.0;
+                assert!(judged || !some, "{button} without {about} at {width} x {height}");
+                let says = host::words(&mut drawn).contains("the buttons are at the end");
+                assert!(whole || says, "nothing says where {button} is at {width} x {height}");
+            }
         }
     }
+}
+
+#[test]
+fn a_card_that_fits_nowhere_scrolls_down_to_its_buttons() {
+    let mut drawn = in_window(approval(Look::dark()), (320.0, 160.0));
+    let (button, _) = main_button(&drawn.state);
+    assert_eq!(visible(&drawn, &button, 160.0), 0.0);
+    drawn.wheel(160.0, 80.0, -5000.0);
+    settle(&mut drawn);
+    assert!(visible(&drawn, &button, 160.0) >= size::ROW);
+    host::click(&mut drawn, &button);
+    assert_eq!(answered(&drawn).len(), 1);
+    // With more room it is as always.
+    drawn.set_viewport((320.0, 600.0), 1.0);
+    settle(&mut drawn);
+    assert!(visible(&drawn, &button, 600.0) >= size::ROW);
+    assert!(!host::words(&mut drawn).contains("the buttons are at the end"));
+}
+
+#[test]
+fn the_next_request_in_a_low_window_scrolls_too() {
+    let mut drawn = in_window(two(Look::dark()), (320.0, 160.0));
+    let request = first(&drawn.state);
+    drawn.update(|s, _| s.hear(Update::Answered(request)));
+    settle(&mut drawn);
+    assert_eq!(visible(&drawn, "once-per_thread", 160.0), 0.0);
+    assert!(host::words(&mut drawn).contains("the buttons are at the end"));
 }
 
 #[test]

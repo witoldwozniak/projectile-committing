@@ -113,7 +113,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     let answers = answers(questions, given);
     let count = questions.questions.len();
 
-    let mut card = Card::new(look, id);
+    let mut card = Card::new(s, session, id);
     card.add(asks(s, session, request, if count == 1 { "asks a question" } else { "asks questions" }, None));
     if count == 0 {
         card.add(card::words(look, "It asks for something that this app can't show. Answer it in OpenCode's own app."));
@@ -121,7 +121,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
         let all = questions.questions.iter().map(|question| one(s, id, question, given, live));
         let all = col().w_full().shrink_by(0.0).gap(space::L).children(all);
         let about = if count == 1 { "1 question".into() } else { format!("{count} questions") };
-        card.add(card::long(s, format!("questions-{id}"), QUESTIONS, &about, all));
+        card.long(s, "questions", QUESTIONS, &about, all);
         let says = match &answers {
             Ok(answers) if answers.len() < count => format!("{} of {count} questions are answered", answers.len()),
             Ok(_) => "Everything is answered".into(),
@@ -140,7 +140,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
         let send = answers.ok().filter(|_| live).map(|answers| answer(Answer::Answers(Value::Object(answers))));
         buttons.push(card::main(look, card::button(look, format!("send-{id}"), "Send answer", send)));
     }
-    card.view(buttons)
+    card.view::<H>(buttons)
 }
 
 /// How many answers a question takes, when that isn't plain.

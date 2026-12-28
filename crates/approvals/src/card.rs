@@ -13,12 +13,16 @@ pub struct Card<'a> {
     pub look: &'a Look,
     /// Names what waits, for the keys in it.
     pub id: &'a str,
+    /// The session it stands in.
+    pub place: &'a str,
+    /// The whole card scrolls: see [`crate::Room`].
+    pub low: bool,
     pub children: Vec<El>,
 }
 
 impl<'a> Card<'a> {
-    pub fn new(look: &'a Look, id: &'a str) -> Card<'a> {
-        Card { look, id, children: Vec::new() }
+    pub fn new<H: ApprovalsHost>(s: &'a H, place: &'a str, id: &'a str) -> Card<'a> {
+        Card { look: s.look(), id, place, low: s.approvals().low(place), children: Vec::new() }
     }
 
     pub fn add(&mut self, child: El) {
@@ -26,12 +30,15 @@ impl<'a> Card<'a> {
     }
 
     /// The whole of it. `buttons` stand at its bottom, on the right.
-    pub fn view(self, buttons: Vec<El>) -> El {
+    pub fn view<H: ApprovalsHost>(self, buttons: Vec<El>) -> El {
         let look = self.look;
+        let place = self.place.to_owned();
         // What waits is where the pointer goes, so it appears in its place: it fades in, and nothing slides.
         let appears = Transition::opacity();
         let buttons =
             row().w_full().shrink_by(0.0).flex_wrap().justify_end().gap(space::S).children(buttons).instant_changes();
+        let buttons =
+            buttons.on_layout(move |s: &mut H, [_, y, _, h]| s.approvals_mut().room(&place).buttons = Some(y + h));
         let inside = col()
             .grow(1.0)
             .min_w(0.0)
@@ -107,37 +114,50 @@ pub fn main(look: &Look, button: El) -> El {
     button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12))
 }
 
-/// A line of code in its box. In a low window what scrolls gets this low and no lower: buttons without the command that they
-/// are about are worse than a command whose buttons are off the screen.
+/// A line of code in its box: what scrolls gets this low and no lower.
 const LEAST: f32 = 27.0;
 
-/// Something that can be long, in a box of at most `most`. When it doesn't fit, a line under it says so, and how much there
-/// is in all: nobody may think that they read all of it. `about` is that amount, such as "84 lines".
-pub fn long<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: El) -> El {
+/// The room under the buttons, down to the end of the foot.
+pub const UNDER: f32 = space::M + size::LINE + space::S;
+
+impl Card<'_> {
+    /// Adds something that can be long, in a box of at most `most`. When it doesn't fit, a line under it says so, and how
+    /// much there is in all: nobody may think that they read all of it. `about` is that amount, such as "84 lines", or
+    /// empty.
+    pub fn long<H: ApprovalsHost>(&mut self, s: &H, name: &str, most: f32, about: &str, what: El) {
+        let key = format!("{name}-{}", self.id);
+        // When all of the card scrolls, nothing in it does by itself.
+        let what = if self.low { what.key(key) } else { scrolls(s, key, most, about, what) };
+        self.add(what);
+    }
+}
+
+fn scrolls<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: El) -> El {
     let look = s.look();
     let at_end = s.approvals().ends.get(&key).copied();
-    let heard = key.clone();
-    let area = col()
-        .key(key)
-        .w_full()
-        .max_h(most)
-        .min_h(LEAST)
-        .shrink()
-        .scroll(ScrollSpec::default())
-        .on_at_bottom(move |s: &mut H, end| {
-            let ends = &mut s.approvals_mut().ends;
-            // What fits is at its end from the start, and has no line under it.
-            if !end || ends.contains_key(&heard) {
-                ends.insert(heard.clone(), end);
-            }
-        })
-        .child(what);
-    let line = at_end.map(|end| {
-        let (says, color) = if end { ("The end", look.muted) } else { ("More below, scroll to read it", look.waits) };
-        rune::text(format!("{says} · {about} in all")).font(text::SMALL).color(color).shrink_by(0.0)
-    });
+    let area = col().key(key.clone()).w_full().max_h(most).min_h(LEAST).shrink().scroll(ScrollSpec::default());
+    let area = area.on_at_bottom(at_bottom::<H>(key)).child(what);
+    let line = at_end.map(|end| more(look, end, if end { "The end" } else { "More below, scroll to read it" }, about));
     let least = if line.is_some() { LEAST + space::XS + text::SMALL.line_px() } else { LEAST };
     col().w_full().min_h(least).shrink().gap(space::XS).child(area).children(line)
+}
+
+/// Notes whether the end of what has the key `key` is on screen.
+pub fn at_bottom<H: ApprovalsHost>(key: String) -> impl Fn(&mut H, bool) + 'static {
+    move |s: &mut H, end| {
+        let ends = &mut s.approvals_mut().ends;
+        // What fits is at its end from the start, and has no line under it.
+        if !end || ends.contains_key(&key) {
+            ends.insert(key.clone(), end);
+        }
+    }
+}
+
+/// The line under something that doesn't fit.
+pub fn more(look: &Look, end: bool, says: &str, about: &str) -> El {
+    let about = if about.is_empty() { String::new() } else { format!(" · {about} in all") };
+    let color = if end { look.muted } else { look.waits };
+    rune::text(format!("{says}{about}")).font(text::SMALL).color(color).nowrap().shrink_by(0.0)
 }
 
 /// How much there is of `text`.
