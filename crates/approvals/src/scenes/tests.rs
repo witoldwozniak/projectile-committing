@@ -1007,7 +1007,7 @@ fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
 fn a_banked_reset_is_mentioned() {
     let mut stage = used_up(Look::dark());
     let until = stage.now + 1_000_000_000;
-    stage.settings.resets.insert("claude".into(), vec![types::BankedReset { until }]);
+    stage.settings.resets.insert("claude".into(), vec![types::BankedReset { id: "kept".into(), until }]);
     assert!(host::words(&mut drawn(stage)).contains("You have a banked reset"));
 }
 

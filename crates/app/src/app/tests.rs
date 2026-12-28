@@ -560,6 +560,26 @@ fn an_error_the_person_has_seen_makes_room_for_news() {
 }
 
 #[test]
+fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
+    let mut app = app();
+    listen(&mut app);
+    app.problem = Some("The message wasn't sent.".into());
+    // The usage page asks for the tokens of everything, and says itself what came of it.
+    app.go(Place::Usage, &mut Tx::default());
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("The server is busy.".into()) };
+    let last = app.agents.send(types::Command::Limits);
+    let asked = (0..last.0).map(types::Ticket).filter(|ticket| projects::shows_itself(&app, &refused(*ticket)));
+    let asked: Vec<_> = asked.collect();
+    assert!(!asked.is_empty(), "the page asked for something");
+    for ticket in asked {
+        app.hear(&refused(ticket), &mut Tx::default());
+        assert_eq!(app.problem.as_deref(), Some("The message wasn't sent."));
+    }
+    app.hear(&refused(types::Ticket(last.0 + 1)), &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("The server is busy."), "what nobody shows is said");
+}
+
+#[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
     let mut done = session("ses_a", None, "/a", 1);

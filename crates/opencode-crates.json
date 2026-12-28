@@ -7,8 +7,7 @@
   { "crate": "text-box", "uses": "hex-client", "stays": "Behind a wrapper" },
   { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box"] },
   { "crate": "projectile-committing", "uses": "opencode-feature-files", "until": ["Display"] },
-  { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Projects, channels and home", "Conversation", "Text box", "Approvals and questions", "Display"] },
-  { "crate": "projectile-committing", "uses": "project-icon", "until": ["Projects, channels and home"] },
+  { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] },
   { "crate": "projectile-committing", "uses": "opencode-kernel", "until": ["Display"] },
   { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Display"] }
 ]
