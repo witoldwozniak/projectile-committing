@@ -21,7 +21,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H) {
     all.extend(store.requests().iter().map(|request| request.id.clone()));
     all.extend(store.used_up().iter().map(|by| by.used_up.provider.clone()));
     all.extend(store.records.iter().filter_map(|record| match &record.content {
-        Content::Task(task) if asks::can_start(s, record, task) => Some(format!("{} {}", record.id, record.revision)),
+        Content::Task(task) if asks::runs(task) || asks::can_start(s, record, task) => {
+            Some(format!("{} {}", record.id, record.revision))
+        }
         _ => None,
     }));
     let clock = s.clock();

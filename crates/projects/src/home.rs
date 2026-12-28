@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
-use types::tracker::{Change, Content, MessageRef, Record, Reminder, TaskState};
+use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
@@ -188,20 +188,34 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         TaskState::Next => Some((2, "next", look.muted)),
         TaskState::Done | TaskState::Failed => None,
     };
+    let words_of = asks::users_words(s);
+    let ended = |record: &Record, task: &Task| match asks::ended(s, record, task) {
+        true if words_of.get(&*record.id) == Some(&Happened::Failed) => Some((3, "stopped", look.muted)),
+        true => Some((3, "failed", look.failed)),
+        false => None,
+    };
     let mut found: Vec<_> = Vec::new();
     work::did("records");
     for record in s.store().records.iter() {
         if let Content::Task(task) = &record.content
-            && let Some((order, words, color)) = place(task.state)
+            && let Some((order, words, color)) = place(task.state).or_else(|| ended(record, task))
         {
             // The plugin for tasks puts the session in once an agent has it.
             let starts = task.state == TaskState::Working && task.session.is_none() || asks::starting(s, record);
+            let stops = asks::stopping(s, record, task);
             let words = match starts {
+                _ if stops => "is being stopped",
                 _ if asks::left(s, record, task) && !asks::starting(s, record) => "nobody started it",
                 true => "is being started",
                 false => words,
             };
-            found.push((order, task.position, record, &**task, words, color));
+            // One that was stopped just now stays where it was, and of those that ended the last one comes first.
+            let (order, place) = match order {
+                3 if stops => (1, task.position),
+                3 => (3, -record.changed.at as f64),
+                _ => (order, task.position),
+            };
+            found.push((order, place, record, &**task, words, color));
         }
     }
     if found.is_empty() {
@@ -219,12 +233,24 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(look::badge(look, project_of(s, record)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
-            // One that waits for the user's word has its button above, beside what it gives.
+            // One that waits for the user's word has its buttons above, beside what it gives.
+            .children(
+                asks::stop(s, record, task).filter(|_| task.state != TaskState::NeedsUser || task.session.is_some()),
+            )
             .children(asks::start(s, record, task).filter(|_| task.state != TaskState::NeedsUser));
-        match task.session.clone().filter(|id| s.store().session(id).is_some()) {
+        let row = match task.session.clone().filter(|id| s.store().session(id).is_some()) {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => row,
-        }
+        };
+        let below = |line: El| col().w_full().px(space::S).pb(space::XS).child(line);
+        let starts = asks::can_start(s, record, task) && task.state != TaskState::NeedsUser;
+        let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
+        col()
+            .key(format!("of-{}", record.id))
+            .w_full()
+            .child(row)
+            .children(starts.then(|| below(asks::gives_line(s, task))))
+            .children(leaves.map(|words| below(bits::note(look, words).wrap_anywhere())))
     });
     let more = (left > 0).then(|| bits::group(look, format!("and {left} more")));
     Some(card(look).padding(space::XS).children(rows).children(more))
