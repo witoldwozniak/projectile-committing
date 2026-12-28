@@ -1,7 +1,19 @@
-//! As much HTTP as the tracker needs, which is always on this computer: one call for each connection after the tracker has
-//! proved that it is the one, and an answer that
-//! is read as it comes. An idle limit for each read is what the libraries at hand don't offer for a stream of events.
+//! As much HTTP as the tracker needs, which is always on this computer: one call for each connection, after the tracker has
+//! proved that it is the one, and an answer that is read as it comes. An idle limit for each read is what the libraries at
+//! hand don't offer for a stream of events.
+//!
+//! It is the only code that sends a token to the tracker. Whoever calls names the token, and it goes out only on a
+//! connection that [`open`] gave back:
+//!
+//! ```no_run
+//! # fn list(access: &types::tracker::Access) -> Result<(), tracker::http::Broken> {
+//! let (line, _health) = tracker::http::open(access)?;
+//! let answer = line.call(&access.tokens.delivery, "GET", "/v1/records", "")?;
+//! # Ok(())
+//! # }
+//! ```
 
+use std::fmt;
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -33,6 +45,25 @@ pub enum Broken {
     Midway(io::Error),
 }
 
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Broken::Stranger { older } => {
+                f.write_str("Another program answers where the work tracker should be. It got nothing from this one.")?;
+                if *older {
+                    f.write_str(" It may be an older version of the tracker, which has to be updated.")?;
+                }
+                Ok(())
+            }
+            Broken::Nobody(e) => write!(f, "The work tracker can't be reached: {e}."),
+            Broken::Midway(e) => write!(f, "The connection to the work tracker broke: {e}."),
+        }
+    }
+}
+
+impl std::error::Error for Broken {}
+
+/// What the tracker answered. A status that isn't a success is an answer too.
 pub struct Answer {
     pub status: u16,
     body: Body,
@@ -78,17 +109,16 @@ enum Left {
     All,
 }
 
-/// A connection to the tracker, which has proved that it is the one. Each takes one more call.
-pub struct Line<'a> {
+/// A connection to the tracker, which has proved that it is the one. It takes one more call.
+pub struct Line {
     from: BufReader<Guarded>,
     address: SocketAddr,
-    token: &'a str,
 }
 
 /// Connects, and lets the tracker prove that it is the one. Another program can take the port of a tracker that crashed,
 /// so nobody gets a token before that, and the proof counts for this connection only. Gives back what
 /// `GET /v1/health` answered too.
-pub fn open(access: &Access) -> Result<(Line<'_>, String), Broken> {
+pub fn open(access: &Access) -> Result<(Line, String), Broken> {
     let address = access.url.strip_prefix("http://").and_then(|address| address.parse::<SocketAddr>().ok());
     let address = address.ok_or_else(|| Broken::Nobody(wrong(format!("{} is no address of a tracker", access.url))))?;
     let stream = TcpStream::connect_timeout(&address, CONNECT).map_err(Broken::Nobody)?;
@@ -109,7 +139,7 @@ pub fn open(access: &Access) -> Result<(Line<'_>, String), Broken> {
         let said: serde_json::Value = serde_json::from_str(&health).unwrap_or_default();
         return Err(Broken::Stranger { older: said["program"] == PROGRAM && said["proof"].is_null() });
     }
-    Ok((Line { from, address, token: &access.tokens.window }, health))
+    Ok((Line { from, address }, health))
 }
 
 /// Asks for the proof, and leaves the connection open for one more call.
@@ -134,10 +164,10 @@ fn proof(health: &str) -> Option<Vec<u8>> {
     proof.map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()).collect()
 }
 
-impl Line<'_> {
-    /// Sends the call that this connection was opened for.
-    pub fn call(self, method: &str, path: &str, body: &str) -> Result<Answer, Broken> {
-        let Line { mut from, address, token } = self;
+impl Line {
+    /// Sends the call that this connection was opened for, signed in with `token`. `body` is JSON, or empty.
+    pub fn call(self, token: &str, method: &str, path: &str, body: &str) -> Result<Answer, Broken> {
+        let Line { mut from, address } = self;
         from.get_mut().limit = None;
         from.get_ref().stream.set_read_timeout(Some(SILENCE)).map_err(Broken::Nobody)?;
         let request = format!(
@@ -196,6 +226,7 @@ impl Answer {
         Ok(text)
     }
 
+    /// Line by line as they come. When nothing comes for 30 seconds, the last one is an error.
     pub fn lines(self) -> io::Lines<impl io::BufRead> {
         BufReader::new(self.body).lines()
     }

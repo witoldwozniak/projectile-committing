@@ -269,10 +269,10 @@ fn a_stranger_cannot_take_for_ever() {
 fn a_tracker_from_before_the_proof_is_said_to_be_one() {
     let health = whole(200, &json!({"program": "projectile-committing-tracker", "format": 1}));
     let (broken, _) = asked_of(move |caller| caller.write_all(health.as_bytes()).unwrap());
-    assert!(super::broken(&broken).contains("older version"), "{broken:?}");
+    assert!(broken.to_string().contains("older version"), "{broken:?}");
     let other = whole(200, &json!({"program": "another"}));
     let (broken, _) = asked_of(move |caller| caller.write_all(other.as_bytes()).unwrap());
-    assert!(!super::broken(&broken).contains("older version"), "{broken:?}");
+    assert!(!broken.to_string().contains("older version"), "{broken:?}");
 }
 
 #[test]
