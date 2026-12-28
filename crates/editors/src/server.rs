@@ -97,6 +97,10 @@ pub struct Clip {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
+    /// Which copy this is: one that a page made has a name of its own, which the window puts on the clipboard too. Empty for
+    /// what somebody else copied.
+    #[serde(skip)]
+    pub mark: String,
     /// A picture, as PNG in Base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -145,6 +149,13 @@ impl Open {
 
 type Pages = Arc<Mutex<HashMap<String, Arc<Open>>>>;
 
+/// A name that nobody can guess, and that no two have.
+fn random() -> String {
+    let mut secret = [0; 24];
+    getrandom::fill(&mut secret).expect("the system has random numbers");
+    secret.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Runs until the window closes.
 pub struct Server {
     at: SocketAddr,
@@ -173,9 +184,7 @@ impl Server {
     /// A page for one file. It is there until it is dropped. `clipboard`: the window has the clipboard for it, and has to
     /// ask for [`Page::copied`] and [`Page::pastes`].
     pub fn page(&self, assets: &'static [Asset], turn: u64, text: &str, waker: Waker, clipboard: bool) -> Page {
-        let mut secret = [0; 24];
-        getrandom::fill(&mut secret).expect("the system has random numbers");
-        let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = random();
         let desk = Mutex::new(Desk { turn, text: text.to_owned(), ..Desk::default() });
         let last = self.last.clone();
         let open =
@@ -228,8 +237,9 @@ impl Page {
     /// `clip` is on the clipboard.
     pub fn pasted(&self, mut clip: Clip) {
         let last = self.open.last.lock().unwrap_or_else(PoisonError::into_inner);
-        // What comes back from the clipboard has lost what only an editor understands, such as the formulas of cells.
-        if !last.text.is_empty() && clip.text.replace("\r\n", "\n") == last.text.replace("\r\n", "\n") {
+        // What comes back from the clipboard has lost what only an editor understands, such as the formulas of cells. Only the
+        // mark says that it is the same copy: another program can have copied the same words.
+        if !clip.mark.is_empty() && clip.mark == last.mark {
             clip = last.clone();
         }
         let mut desk = self.open.desk();
@@ -506,7 +516,8 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             Reply::Json(answers.answer(ask).map_or_else(|why| json!({"error": why}), |ok| json!({"ok": ok})))
         }
         (true, "copy") if open.clipboard => {
-            let Ok(clip) = serde_json::from_slice::<Clip>(&asked.body) else { return ODD };
+            let Ok(mut clip) = serde_json::from_slice::<Clip>(&asked.body) else { return ODD };
+            clip.mark = random();
             let mut desk = open.desk();
             if desk.gone || number("viewer") != Some(desk.viewer) {
                 return GONE;
@@ -859,13 +870,16 @@ mod tests {
         }
         assert_eq!((to(&outside, "copy", r#"{"text": "a"}"#).0, to(&outside, "paste", "").0), (404, 404));
         assert_eq!(to(&inside, "copy", "{").0, 400);
-        let cells = Clip { text: "1\n2".into(), html: Some("<b>1</b>".into()), image: None };
+        let cells = Clip { text: "1\n2".into(), html: Some("<b>1</b>".into()), ..Clip::default() };
         assert_eq!(to(&inside, "copy", &json!(cells).to_string()).0, 204);
-        assert_eq!((inside.copied(), inside.copied(), second.copied()), (Some(cells.clone()), None, None));
+        let copied = inside.copied().unwrap();
+        assert_eq!(Clip { mark: String::new(), ..copied.clone() }, cells);
+        assert!(!copied.mark.is_empty() && inside.copied().is_none() && second.copied().is_none());
 
         // Another page gets what the first one copied as it was, and what somebody else copied as it is.
         let plain = |text: &str| Clip { text: text.into(), ..Clip::default() };
-        for (on_it, gets) in [(plain("1\r\n2"), cells), (plain("other"), plain("other"))] {
+        let back = Clip { mark: copied.mark, ..plain("1\r\n2") };
+        for (on_it, gets) in [(back, cells), (plain("1\n2"), plain("1\n2")), (plain("other"), plain("other"))] {
             let answer = std::thread::scope(|scope| {
                 let answer = scope.spawn(|| to(&second, "paste", ""));
                 while !second.pastes() {

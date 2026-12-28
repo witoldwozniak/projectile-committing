@@ -16,6 +16,10 @@ const LONGEST: f64 = 5.0;
 /// a slow computer, and browsers slow down pages that are out of sight.
 const LAST_WORDS: f64 = 5.0;
 
+/// When a file is so large that the user hears of it. The harness takes no more than 64 MB (`crates/opencode/src/files.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+const LARGE: [usize; 2] = [16 << 20, 48 << 20];
+
 /// One file that is open in an editor. It holds two versions of the text: the one on disk, as far as is known, and the
 /// one the user sees. When they differ, the user's is saved. When the one on disk changes, both are brought together.
 pub struct File {
@@ -54,6 +58,9 @@ pub struct File {
     page: Option<f64>,
     /// The user changed something since [`Self::typed`] was asked.
     typed: bool,
+    /// How many of `LARGE` the user was told of.
+    #[cfg(not(target_arch = "wasm32"))]
+    told_large: usize,
     /// It isn't a file of the project, so nothing is asked about it, whatever happens.
     outside: bool,
 }
@@ -132,6 +139,8 @@ impl File {
             closing: false,
             page: None,
             typed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            told_large: 0,
             outside: false,
         }
     }
@@ -183,6 +192,21 @@ impl File {
         std::mem::take(&mut self.typed)
     }
 
+    /// Says once for each of [`LARGE`] that the file has become that large by what the user did.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn grows(&mut self) -> Option<String> {
+        let size = |text: &str| LARGE.iter().filter(|large| text.len() >= **large).count();
+        let (now, before) = (size(&self.mine), size(&self.base.0).max(self.told_large));
+        self.told_large = now.max(self.told_large);
+        let mb = self.mine.len().div_ceil(1 << 20);
+        (now > before).then(|| {
+            format!(
+                "{} is {mb} MB now. Pictures make it large, and one that grows much further can't be saved.",
+                self.name()
+            )
+        })
+    }
+
     /// Whether the answer with this ticket is for this file. It says itself what went wrong.
     pub(crate) fn asked_for(&self, ticket: Ticket) -> bool {
         self.answers(ticket) || self.watch == Some(ticket)
@@ -203,6 +227,11 @@ impl File {
 
     pub fn editor(&self) -> &'static dyn Editor {
         self.editor
+    }
+
+    /// Its name without the folder.
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 
     pub fn stands(&self) -> &Stands {
@@ -401,7 +430,7 @@ impl File {
     pub(crate) fn close(&mut self, there: bool, now: f64) -> Result<(), String> {
         match &self.stands {
             Stands::Torn { why, .. } => Err(why.clone()),
-            Stands::Unsaved(why) if self.mine != self.base.0 => Err(format!("{} isn't saved: {why}", self.path)),
+            Stands::Unsaved(why) if self.mine != self.base.0 => Err(why.clone()),
             // It is gone, and nobody wants it back, unless something is still open in the page.
             Stands::Unsaved(_) => {
                 self.closing = true;
@@ -601,13 +630,16 @@ impl File {
     }
 }
 
+/// How wide words get that stand alone.
+const WORDS: f32 = 480.0;
+
 /// What stands above the editor, and in its place when the file isn't open.
 pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -> El) -> El {
     let look = s.look();
     let key = |what: &str| format!("{what}-{}/{}", file.directory, file.path);
     let all = col().key(key("editor")).w_full().h_full().fill(look.chat);
     let instead = |words: String| {
-        let words = rune::text(words).font(text::BODY).color(look.muted);
+        let words = rune::text(words).font(text::BODY).color(look.muted).wrap_anywhere().max_w(WORDS);
         col().w_full().h_full().center().padding(space::XL).child(words)
     };
     let button = |what: &str, words: &str, act: fn(&mut File)| {
@@ -618,14 +650,17 @@ pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -
         })
     };
     let bar = |what: &str, words: String, buttons: Vec<El>| {
-        let words = col().grow(1.0).min_w(0.0).child(rune::text(words).font(text::BODY).color(look.text));
-        let bar = row().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
-        let bar = bar.role("alert").child(words).children(buttons);
+        let words = rune::text(words).font(text::BODY).color(look.text).wrap_anywhere().w_full();
+        // Without room beside the words, the buttons go below them.
+        let words = col().grow(1.0).min_w(260.0).child(words);
+        let buttons = row().shrink_by(0.0).gap(space::S).children(buttons);
+        let bar = row().flex_wrap().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
+        let bar = bar.role("alert").child(words).child(buttons);
         col().key(key(what)).w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
     };
     let above = match file.stands() {
         Stands::Reads => return all.child(instead(format!("Reading {}…", file.path))),
-        Stands::Shut(why) => return all.child(instead(format!("{} can't be opened here: {why}", file.path))),
+        Stands::Shut(why) => return all.child(instead(format!("{} can't be opened here: {why}", file.name()))),
         Stands::Open => None,
         Stands::Unsaved(why) => {
             let discard = button("discard", "Discard", File::discard);
@@ -1456,5 +1491,24 @@ mod tests {
             disk.rest();
             assert_eq!(disk.both(), ("again\n", "again\n"));
         }
+    }
+
+    #[test]
+    fn a_file_that_grows_large_is_spoken_of_once() {
+        let mut disk = opened();
+        assert_eq!(disk.file.grows(), None);
+        disk.typed(&"x".repeat(LARGE[0]));
+        let said = disk.file.grows().unwrap();
+        assert!(said.starts_with("a.md is 16 MB now."), "{said}");
+        disk.rest();
+        disk.typed(&"y".repeat(LARGE[0] + 5));
+        assert_eq!(disk.file.grows(), None);
+        disk.typed(&"z".repeat(LARGE[1]));
+        assert!(disk.file.grows().is_some() && disk.file.grows().is_none());
+        // One that was large already is no news.
+        let mut disk = Disk::new(Some(&"x".repeat(LARGE[0])));
+        disk.run();
+        disk.typed("small now\n");
+        assert_eq!(disk.file.grows(), None);
     }
 }

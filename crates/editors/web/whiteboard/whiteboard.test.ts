@@ -129,6 +129,12 @@ test("undoing takes back what the user did and leaves what somebody else did", a
   await turned(board.page, 2)
   await board.page.keyboard.press("Control+z")
   await until(() => shape(board, "box")!.x === 0, "the box is back")
+  for (const key of ["Control+y", "Control+Shift+z"]) {
+    await board.page.keyboard.press(key)
+    await until(() => shape(board, "box")!.x === 60, `${key} moves it again`)
+    await board.page.keyboard.press("Control+z")
+    await until(() => shape(board, "box")!.x === 0, "the box is back again")
+  }
   await saved(board)
   expect(shape(board, "round")).toBeTruthy()
   await done(board)
@@ -291,6 +297,27 @@ for (const [where, clipboard] of [["a browser", undefined], ["the window", "from
     expect(boxes()[1]).toMatchObject({ width: 200, height: 100, backgroundColor: "#ffc9c9" })
     await done(board)
   })
+
+test("what is typed right behind a paste stays behind it, and no paste is lost", async () => {
+  const board = await open("board.excalidraw", JSON.stringify(written), "[paste]")
+  await turned(board.page, 1)
+  const { x, y } = await box(board)
+  await board.page.keyboard.press("t")
+  await board.page.mouse.click(x, y - 200)
+  await board.page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement)
+  // Without waiting for the page between two keys.
+  const line = await board.page.context().newCDPSession(board.page)
+  const key = (key: string, paste = false) => {
+    const says = { key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers: paste ? 2 : 0 }
+    const text = paste ? {} : { text: key }
+    return [line.send("Input.dispatchKeyEvent", { type: "keyDown", ...says, ...text }), line.send("Input.dispatchKeyEvent", { type: "keyUp", ...says })]
+  }
+  await Promise.all([..."a^b^^^c^d"].flatMap((one) => (one === "^" ? key("v", true) : key(one))))
+  await board.page.waitForFunction(() => (document.activeElement as HTMLTextAreaElement).value.endsWith("d"))
+  const value = await board.page.evaluate(() => (document.activeElement as HTMLTextAreaElement).value)
+  expect(value).toBe("a[paste]b[paste][paste][paste]c[paste]d")
+  await done(board)
+})
 
 test("what another program copied is pasted onto the board, and into and out of a text", async () => {
   const board = await open("board.excalidraw", JSON.stringify(written), "from elsewhere")

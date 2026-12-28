@@ -50,6 +50,9 @@ impl DisplayHost for App {
     fn editor(&self, session: &str, file: &Id, over: bool) -> El {
         editors::view(self, session, file, over)
     }
+    fn left(&self, directory: &str) -> Vec<String> {
+        editors::left(self, directory)
+    }
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)
     }

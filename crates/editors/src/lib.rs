@@ -232,6 +232,10 @@ impl State {
     }
 }
 
+/// How the kind of clipboard content begins that names a copy of ours ([`Clip::mark`]).
+#[cfg(not(target_arch = "wasm32"))]
+const MARK: &str = "application/x-projectile-committing-";
+
 /// The window, as this part sees it.
 pub trait EditorsHost: Host {
     fn editors(&self) -> &State;
@@ -258,7 +262,7 @@ pub trait EditorsHost: Host {
         if let Some(image) = png.and_then(rune::ClipboardImage::from_png) {
             content = content.with_image(image);
         }
-        tx.copy_rich(content);
+        tx.copy_rich(content.with_type(format!("{MARK}{}", clip.mark), b"copied".as_slice()));
     }
 
     /// Reads the clipboard for the page of the file at `place`, and hands it to [`pasted`].
@@ -267,7 +271,9 @@ pub trait EditorsHost: Host {
         tx.read_clipboard(move |s: &mut Self, content, _| {
             use base64::Engine;
             let image = content.image().map(|image| base64::engine::general_purpose::STANDARD.encode(image.png()));
-            let clip = Clip { text: content.text().to_owned(), html: content.html().map(str::to_owned), image };
+            let mark = content.offered_types().iter().find_map(|kind| kind.strip_prefix(MARK)).unwrap_or_default();
+            let (text, html) = (content.text().to_owned(), content.html().map(str::to_owned));
+            let clip = Clip { text, html, mark: mark.to_owned(), image };
             pasted(s.editors(), &place, clip);
         });
     }
@@ -619,6 +625,7 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
             }
             changed = true;
         }
+        problems.extend(file.grows());
         pages.get(place).into_iter().for_each(|page| file.seen(page.oldest()));
         if finished && file.last_words().is_some()
             || file.last_words().is_some_and(|until| now >= until && !file.is_busy())

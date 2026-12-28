@@ -22,6 +22,7 @@ tools.workspace = true
 tracker.workspace = true
 types.workspace = true
 rune.workspace = true
+rune-core.workspace = true
 rune-kit.workspace = true
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true

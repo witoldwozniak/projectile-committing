@@ -66,6 +66,26 @@ export async function kept(): Promise<any> {
   return answer?.ok ? answer.json() : null
 }
 
+/** Redoing has two keys, and people know one of them. An editor that hears only `heard` gets it for the other one too. */
+export function redoWithBoth(heard: "y" | "shift+z") {
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const { ctrlKey, metaKey, altKey, shiftKey } = event
+      const pressed = (shiftKey ? "shift+" : "") + event.key.toLowerCase()
+      const other = heard === "y" ? "shift+z" : "y"
+      if (!(ctrlKey || metaKey) || altKey || pressed !== other) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const y = heard === "y"
+      const [key, code, keyCode] = y ? ["y", "KeyY", 89] : ["Z", "KeyZ", 90]
+      const says = { key, code, keyCode, which: keyCode, ctrlKey, metaKey, shiftKey: !y, bubbles: true, cancelable: true }
+      event.target?.dispatchEvent(new KeyboardEvent("keydown", says as KeyboardEventInit))
+    },
+    true,
+  )
+}
+
 /** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
  * file goes through `follow`. */
 export function stay() {
@@ -166,7 +186,7 @@ export function connect(editor: Editor): () => void {
     if (!viewer) {
       const open = await answered(post("open", ""))
       viewer = open.viewer
-      if (open.clipboard) useWindowsClipboard((path, body) => post(`${path}?viewer=${viewer}`, body))
+      if (open.clipboard) useWindowsClipboard((what) => `${what}?viewer=${viewer}`)
     }
     opened(viewer)
     while (!over) {

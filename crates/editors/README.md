@@ -33,14 +33,26 @@ same folder.
 **The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
 text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and
 the events for copying and pasting work in the page as everywhere, so an editor from outside needs no change. A page can
-read the clipboard at any time, not only when the user presses Ctrl+V, so nothing that an agent wrote may ever run in one.
+read the clipboard at any time, not only when the user presses Ctrl+V, so nothing that an agent wrote may ever run in one. A page stands still while
+the window answers, so what is typed right behind a paste stays there. The window marks each copy, and only a paste of that
+very copy gets all of it back, such as formulas.
+
+A worktree takes the folder with it when it is removed. So the app refuses to remove one that holds such files unless the
+user says so, and an agent that runs `git worktree remove` has to ask then (`team/config/setups/made.ts`). Deleting the
+folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
+
+**A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
+waits under "+", first in the list, until the user picks "Try again" or "Discard".
+
+**A large file:** 64 MB is the most that is read, so nothing larger is written either (`crates/opencode/src/files.rs`). The
+user hears of it when a file passes 16 and 48 MB.
 
 **What agents are told** is `about` and `blank` of each editor, in `team/config/canvas/kinds.json`. `canvas_look` says it
 when an agent asks for a kind. A test fails when the file is out of date, and writes it with
 `KINDS=write cargo test -p editors agents_are_told`.
 
 **When the window closes**, it waits for what is on its way, and for pages to finish. What no file has then goes into
-`window.json` under `editors-unsaved`, and the next window brings it together with the file, or asks. That is only so for
+`window.json` under `editors-unsaved`, a long text in a file of its own beside it, and the next window brings it together with the file, or asks. That is only so for
 files that are read whole.
 
 ## Two ways to a file

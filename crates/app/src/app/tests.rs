@@ -1452,14 +1452,14 @@ fn shows(file: &str) -> (App, Asked) {
 }
 
 /// Answers whatever was asked: whoever didn't ask it leaves it alone.
-fn answer(app: &mut App, update: impl Fn(Ticket) -> Update) {
+fn answer_all(app: &mut App, update: impl Fn(Ticket) -> Update) {
     // Backwards, so that what is asked meanwhile gets no answer yet.
     (1..200).rev().for_each(|ticket| display::hear(app, &update(Ticket(ticket)), &mut Tx::default()));
 }
 
 fn arrives(app: &mut App, data: &str) {
     let file = types::Attachment { data: Some(data.into()), ..Default::default() };
-    answer(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+    answer_all(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
 }
 
 fn edited<'a>(app: &'a mut App, file: &str) -> &'a mut ::editors::File {
@@ -1488,7 +1488,7 @@ fn a_file_on_screen_is_opened_by_its_editor_and_closed_with_its_tab() {
     canvas_event(&mut app, 2, "b.rs");
     app.poll(0.2, &mut Tx::default());
     assert!(is_open(&app, "a.md"), "what was typed is on its way");
-    answer(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
+    answer_all(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
     app.poll(0.3, &mut Tx::default());
     assert!(!is_open(&app, "a.md") && !is_open(&app, "b.rs"));
 }
@@ -1502,7 +1502,7 @@ fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
     app.poll(0.0, &mut Tx::default());
     asked.take(&app.agents);
     let full = types::Refusal::Failed("the disk is full".into());
-    answer(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
     assert!(app.problem.take().unwrap().contains("a.md was closed and couldn't be saved: the disk is full"));
     for _ in 0..3 {
         app.poll(0.1, &mut Tx::default());
@@ -1517,24 +1517,31 @@ fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
 }
 
 #[test]
-fn what_was_typed_in_a_deleted_file_comes_back_in_the_dialog() {
+fn what_was_typed_in_a_deleted_file_waits_under_plus() {
     let (mut app, asked) = shows("a.md");
     arrives(&mut app, "b25lCg==");
     let changed = Update::FileChanged { directory: "/work".into(), path: "a.md".into() };
     display::hear(&mut app, &changed, &mut Tx::default());
     let gone = types::Refusal::NoFile { why: "There is no file a.md.".into(), path: "a.md".into() };
-    answer(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
     app.problem = None;
     edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
     canvas_event(&mut app, 2, "b.rs");
     asked.take(&app.agents);
     let tx = &mut Tx::default();
     app.poll(9.0, tx);
-    assert!(app.problem.take().unwrap().contains("isn't saved"));
-    assert!(display::layer(&app).is_some(), "it is in the dialog");
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("isn't saved") && said.ends_with("It waits under \"+\" on the display."), "{said}");
+    assert!(display::layer(&app).is_none(), "nothing pops up by itself");
     app.poll(9.1, tx);
     assert_eq!(app.problem, None, "it is said once");
     assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    assert_eq!(::display::DisplayHost::left(&app, "/work"), ["a.md"]);
+    assert!(::display::DisplayHost::left(&app, "/other").is_empty());
+    let item = Item::File { path: "a.md".into(), lines: None };
+    display::show(&mut app, item, Beside::Over, tx);
+    app.poll(9.15, tx);
+    assert!(display::layer(&app).is_some() && ::display::DisplayHost::left(&app, "/work").is_empty());
     let asks = asked.take(&app.agents);
     assert!(!asks.iter().any(|ask| ask.starts_with("display ses_root show")), "no tab can have it: {asks:?}");
     edited(&mut app, "a.md").discard();
@@ -1566,7 +1573,7 @@ fn a_window_that_closes_waits_for_an_editor_and_the_next_one_has_what_was_left()
     next.poll(0.0, tx);
     assert_eq!(edited(&mut next, "a.md").text(), "two\n");
     arrives(&mut next, "b25lCg==");
-    answer(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
     next.poll(0.0, tx);
     assert!(!is_open(&next, "a.md"), "nobody has it on a display, and it is saved");
     assert_eq!(next.kept.part(::editors::UNSAVED), Some(&json!([])));

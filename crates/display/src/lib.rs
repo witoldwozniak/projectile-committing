@@ -174,6 +174,12 @@ pub trait DisplayHost: Host {
         unreachable!("no part edits {}", file.1)
     }
 
+    /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
+    /// ones. "+" lists them, and opens them in the dialog.
+    fn left(&self, _directory: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
     /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
     fn own_pages(&self) -> Vec<OwnPage> {

@@ -4,6 +4,7 @@
 
 import { realpath } from "node:fs/promises"
 import type { Plugin } from "@opencode/plugin"
+import { made, names } from "./made.ts"
 import { type Env, type Ran, run } from "./run.ts"
 import { Problem } from "./setup.ts"
 
@@ -34,6 +35,8 @@ export function worktrees(around: Around): Definition {
 		async remove({ directory, force }, { signal }) {
 			const common = await git(directory, signal, "rev-parse", "--path-format=absolute", "--git-common-dir")
 			// Looked at first: the commands of one that stays would have run for nothing.
+			const left = force ? [] : made(directory)
+			if (left.length > 0) throw new Problem(`${directory} holds what the user made on the display and hasn't kept yet: ${names(left)}`)
 			if (!force && (await git(directory, signal, "status", "--porcelain")) !== "") throw new Problem(`${directory} holds changes that aren't committed.`)
 			try {
 				await all("removed", directory, signal)

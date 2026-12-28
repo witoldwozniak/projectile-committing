@@ -187,6 +187,12 @@ test(`cells are copied and pasted, and undone, in ${where}`, async () => {
   expect(cell(sheet, 2, 2).f).toBe("=SUM(C1:C2)")
   await press(sheet, "Control+z")
   await until(() => !cell(sheet, 2, 2)?.f, "it is undone")
+  for (const key of ["Control+y", "Control+Shift+z"]) {
+    await press(sheet, key)
+    await until(() => cell(sheet, 2, 2)?.f, `${key} brings it back`)
+    await press(sheet, "Control+z")
+    await until(() => !cell(sheet, 2, 2)?.f, "it is undone again")
+  }
   await done(sheet)
 })
 

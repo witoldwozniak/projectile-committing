@@ -2010,6 +2010,7 @@ dependencies = [
  "pdf",
  "projects",
  "rune",
+ "rune-core",
  "rune-kit-core",
  "rune-knobs",
  "rune-theme-opencode",
