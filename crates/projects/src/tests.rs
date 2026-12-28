@@ -1351,13 +1351,12 @@ fn what_a_look_for_versions_found_lasts_into_the_next_window() {
     assert!(said.contains("1.0.9, 1.0.10 is out") && said.contains("Looked 1 h ago"), "{said}");
     assert!(said.contains("9.1.0, higher than 2.1.358") && !said.contains("2.1.358 is out"), "{said}");
     assert!(said.contains("p/a/new"), "{said}");
-    // It stays while the user looks, and is no news after that.
-    assert!(shown(&mut second).contains("p/a/new"));
+    // Whoever opens the page for something else may not have seen it, so it stays.
     second.place = Place::Home;
     poll(&mut second, tx);
-    assert!(!shown(&mut next_window(&second, bits::HOUR)).contains("p/a/new"));
+    assert!(shown(&mut next_window(&second, bits::HOUR)).contains("p/a/new"));
     assert!(looked(&next_window(&second, bits::DAY)), "a day later it looks again");
-    // Whoever never opens the page isn't told of it for ever.
+    // After a week it is no news any more.
     assert!(shown(&mut next_window(&first, 6 * bits::DAY)).contains("p/a/new"));
     assert!(!shown(&mut next_window(&first, 8 * bits::DAY)).contains("p/a/new"));
     // A clock that was wrong once must not keep the app from looking.
@@ -1441,20 +1440,17 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
 fn versions_that_somebody_else_looks_for_are_no_news_twice() {
     let tx = &mut Tx::default();
     let new = types::ModelChoice { provider: "p".into(), id: "new".into(), effort: None };
-    let found = types::Versions { programs: Vec::new(), models: vec![new] };
+    let one = types::Version { program: "One".into(), installed: Some("1.0".into()), newest: Some("1.0".into()) };
+    let found = types::Versions { programs: vec![one], models: vec![new] };
     let mut stage = project(Look::dark());
     delivers(&mut stage, true);
     hear(&mut stage, &Update::Connected, tx);
     poll(&mut stage, tx);
     assert!(!stage.done.contains(&Done::Sent(Command::Versions)), "the other program asks");
-    let fresh = |s: &Window| s.part.kept.updates.models.values().filter(|new| !new.seen).count();
+    let fresh = |s: &Window| s.part.kept.updates.models.values().filter(|at| s.now - **at < bits::DAY).count();
     delivered_versions(&mut stage, found.clone(), true);
     poll(&mut stage, tx);
     assert_eq!(fresh(&stage), 1);
-    for place in [Place::Settings, Place::Home] {
-        stage.place = place;
-        poll(&mut stage, tx);
-    }
     let looked = stage.part.kept.updates.at;
     // Each window that starts is told the same, for as long as that program runs.
     stage.now += 30 * bits::DAY;
@@ -1469,4 +1465,29 @@ fn versions_that_somebody_else_looks_for_are_no_news_twice() {
     rest(&mut stage, false);
     poll(&mut stage, tx);
     assert!(stage.done.contains(&Done::Sent(Command::Versions)));
+}
+
+#[test]
+fn a_look_without_a_network_counts_for_nothing_and_is_made_again_soon() {
+    let tx = &mut Tx::default();
+    let told = |newest: Option<&str>| {
+        let (program, installed, newest) = ("One".into(), Some("1.0".into()), newest.map(str::to_owned));
+        Update::Versions(types::Versions {
+            programs: vec![types::Version { program, installed, newest }],
+            models: Vec::new(),
+        })
+    };
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Versions)).count();
+    let mut stage = project(Look::dark());
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    for (answer, wait, times) in [(Some("1.1"), bits::DAY, 2), (None, bits::HOUR, 3), (Some("1.2"), bits::HOUR, 3)] {
+        hear(&mut stage, &told(answer), tx);
+        poll(&mut stage, tx);
+        let known = stage.part.kept.updates.programs["One"].newest.clone();
+        assert_eq!(known.as_deref(), answer.or(Some("1.1")), "what was known stays");
+        stage.now += wait;
+        poll(&mut stage, tx);
+        assert_eq!(asked(&stage), times, "after {answer:?}");
+    }
 }

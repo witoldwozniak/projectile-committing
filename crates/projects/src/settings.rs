@@ -1,8 +1,7 @@
 //! The page with everything that the user chooses for the whole app, and for each project.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
-use host::Place;
 use look::{corner, size, space, text};
 use rune::{El, HasPopup, Side, Tx, col, row};
 use types::agents::When;
@@ -10,7 +9,7 @@ use types::{
     Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, Ticket, Time, Update, WebLinks,
 };
 
-use crate::kept::{New, Program};
+use crate::kept::Program;
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
@@ -62,15 +61,17 @@ pub struct Versions {
     delivers: bool,
     /// Nothing that can wait is looked for: the screen is locked, or the computer saves power.
     rests: bool,
+    /// The last look found no newest version of anything, as without a network.
+    empty: bool,
     /// Why the last look failed.
     refused: Option<String>,
-    /// The new models that the user sees on the page. Once they leave it, these aren't news any more.
-    seen: BTreeSet<String>,
 }
 
 /// How often the app looks for updates by itself.
 const LOOKS: Time = bits::DAY;
-/// How long a new model is news to a user who doesn't open the page.
+/// The same after a look that found nothing or failed.
+const SOONER: Time = bits::HOUR;
+/// How long a new model is news. Opening the page doesn't end that: it stands at the very bottom.
 const NEWS: Time = 7 * bits::DAY;
 
 impl Versions {
@@ -124,8 +125,10 @@ pub fn rests<H: ProjectsHost>(s: &H) -> bool {
 /// When to look next. A time that is still to come, from a clock that was wrong, counts for nothing.
 fn due<H: ProjectsHost>(s: &H) -> Time {
     let (now, versions) = (s.now(), &s.projects().versions);
-    let last = [Some(s.projects().kept().updates.at), versions.tried].into_iter().flatten().filter(|at| *at <= now);
-    last.max().unwrap_or(0) + LOOKS
+    let past = |at: Time| if at <= now { at } else { 0 };
+    let again = if versions.empty || versions.refused.is_some() { SOONER } else { LOOKS };
+    let tried = versions.tried.map_or(0, |at| past(at) + again);
+    tried.max(past(s.projects().kept().updates.at) + LOOKS)
 }
 
 /// Keeps what was found, and looks for updates once a day, when the user wants that and is at the window. Returns whether
@@ -135,35 +138,28 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let came = s.projects_mut().versions.came.take();
     let changed = came.is_some();
     if let Some((found, just_now)) = came {
+        let empty = found.programs.iter().all(|one| one.newest.is_none());
+        s.projects_mut().versions.empty = empty;
         keep(s, |kept| {
             let updates = &mut kept.updates;
-            // Nobody says when an older one was found.
-            if just_now || updates.at == 0 {
+            // Nobody says when an older one was found, and one that found nothing doesn't count.
+            if !empty && (just_now || updates.at == 0) {
                 updates.at = now;
             }
-            let programs = found.programs.into_iter();
-            updates.programs =
-                programs.map(|one| (one.program, Program { installed: one.installed, newest: one.newest })).collect();
+            let before = std::mem::take(&mut updates.programs);
+            let programs = found.programs.into_iter().map(|one| {
+                // Without a network the newest that was known still is.
+                let newest = one.newest.or_else(|| before.get(&one.program)?.newest.clone());
+                (one.program, Program { installed: one.installed, newest })
+            });
+            updates.programs = programs.collect();
             // One that is told again stays as it is, so that it isn't news twice.
             let told: Vec<String> =
                 found.models.iter().map(|model| format!("{}/{}", model.provider, model.id)).collect();
-            updates.models.retain(|model, new| told.contains(model) || now - new.at < NEWS);
+            updates.models.retain(|model, at| told.contains(model) || now - *at < NEWS);
             for model in told {
-                updates.models.entry(model).or_insert(New { at: now, seen: false });
+                updates.models.entry(model).or_insert(now);
             }
-        });
-    }
-    if s.place() == Place::Settings {
-        if s.focused() {
-            let new = s.projects().kept().updates.models.iter().filter(|(_, new)| !new.seen);
-            let shown: Vec<String> = new.map(|(model, _)| model.clone()).collect();
-            s.projects_mut().versions.seen.extend(shown);
-        }
-    } else if !s.projects().versions.seen.is_empty() {
-        let seen = std::mem::take(&mut s.projects_mut().versions.seen);
-        keep(s, |kept| {
-            let models = kept.updates.models.iter_mut().filter(|(model, _)| seen.contains(*model));
-            models.for_each(|(_, new)| new.seen = true);
         });
     }
     let versions = &s.projects().versions;
@@ -405,7 +401,7 @@ fn versions<H: ProjectsHost>(s: &H, models: &Models) -> Vec<El> {
         };
         line(s, name, "", rune::text(words).font(text::BODY).color(color))
     });
-    let fresh = updates.models.iter().filter(|(_, new)| !new.seen && s.now() - new.at < NEWS);
+    let fresh = updates.models.iter().filter(|(_, at)| s.now() - **at < NEWS);
     let names: Vec<String> = fresh.map(|(model, _)| models.name(&choice_of(model))).collect();
     let models = (!names.is_empty()).then(|| line(s, "New models", "", bits::body(look, names.join(", ")).wrap()));
     std::iter::once(asks).chain(refused).chain(programs).chain(models).collect()

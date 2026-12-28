@@ -60,18 +60,8 @@ pub struct Updates {
     /// When it was.
     pub at: Time,
     pub programs: BTreeMap<String, Program>,
-    /// New models, as `provider/id`.
-    pub models: BTreeMap<String, New>,
-}
-
-/// A model that wasn't there before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct New {
-    /// When it was found.
-    pub at: Time,
-    /// The user has seen it on the settings page, so it is no news any more.
-    pub seen: bool,
+    /// New models, as `provider/id`, by when they were found.
+    pub models: BTreeMap<String, Time>,
 }
 
 /// The versions of a program. `None`: it isn't installed, or nobody could tell.
