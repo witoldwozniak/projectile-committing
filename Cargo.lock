@@ -790,17 +790,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "project-icon"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-kit",
- "rune",
- "rune-jpeg",
- "serde_json",
-]
-
-[[package]]
 name = "projectile-committing"
 version = "0.1.0"
 dependencies = [
@@ -815,7 +804,6 @@ dependencies = [
  "opencode-kernel",
  "opencode-kit",
  "opencode-ui",
- "project-icon",
  "projects",
  "rune",
  "rune-kit-core",
@@ -833,9 +821,12 @@ dependencies = [
 name = "projects"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "host",
  "look",
  "rune",
+ "serde",
+ "serde_json",
  "types",
 ]
 
@@ -2066,6 +2057,9 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
+ "serde",
+ "serde_json",
  "types",
 ]
 

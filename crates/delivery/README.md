@@ -29,7 +29,7 @@ What goes wrong is written to standard error and said to every open window.
 | `harness.rs` | OpenCode through the adapter, also before its server is there |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
 | `windows.rs` | The socket for windows, and `Connection` for their end of it |
-| `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages and the rules |
+| `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages, the rules, and the tracker's own tools |
 
 ## How each thing arrives once
 
@@ -91,6 +91,10 @@ After a crash somebody else can sit at that address. So every connection of this
 tracker can answer, and the call with the token follows on the same one (`tracker::http`, which the window uses too). A `tracker.json` from before that gets the secret it
 needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
 
+`team/start.ts` starts this program before the server, and the server when the tracker answers. The plugin then tells
+OpenCode where the tracker is, so agents have its tools `tracker_list`, `tracker_save` and `tracker_remove`. The token isn't in
+the server's variables, because every command of an agent would inherit those.
+
 ## What an agent reads
 
 - A letter begins with a line that says from whom it is: the user, or an agent by its id. It says what was done to which
@@ -139,5 +143,4 @@ The second uses a stand-in for the tracker (`tests/tracker.ts`), or the program 
 such as the real one. Two of its tests kill the program: again and again at odd moments, and at the two that matter the most,
 right before a letter arrives and right after.
 
-Three things are asked of the adapter that it doesn't do yet, and are tested only with a stand-in for it: limits, new
-versions, and going on after a restart.
+What is asked of the adapter about limits, new versions and going on after a restart is tested only with a stand-in for it.

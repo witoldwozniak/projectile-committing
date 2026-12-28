@@ -1,5 +1,6 @@
 //! Limits and banked resets.
 
+use delivery::service::Heard;
 use types::{BankedReset, Command, Halt, Halted, Limit, Notifications, Plan, Session, Settings, Sound, Update, UsedUp};
 
 use crate::world::{Did, START, World, session};
@@ -48,7 +49,7 @@ fn stopped(id: &str) -> Session {
 #[test]
 fn a_limit_that_is_used_up_asks_once_for_all_threads() {
     let mut world = World::new(Settings::default());
-    let reset = BankedReset { until: START + 60 * DAY };
+    let reset = BankedReset::new(START + 60 * DAY);
     world.agents(vec![plan(100.0, true, Some(vec![reset]))]);
     assert_eq!(texts(&mut world), []);
     let all = ["ses_a", "ses_b", "ses_c"].map(|id| Update::Session(Box::new(stopped(id))));
@@ -90,7 +91,7 @@ fn days(world: &mut World, days: i64) -> Vec<(i64, String)> {
 #[test]
 fn a_banked_reset_is_announced_a_week_and_a_day_before_it_ends_and_never_used() {
     for told in [true, false] {
-        let resets = vec![BankedReset { until: START + 10 * DAY }];
+        let resets = vec![BankedReset::new(START + 10 * DAY)];
         let mut settings = Settings::default();
         if !told {
             settings.resets.insert("standin".into(), resets.clone());
@@ -137,15 +138,15 @@ fn a_banked_reset_is_announced_a_week_and_a_day_before_it_ends_and_never_used() 
 fn only_what_is_left_to_say_of_a_banked_reset_is_said() {
     // Half a day before its end the week is long over.
     let mut settings = Settings::default();
-    settings.resets.insert("anthropic".into(), vec![BankedReset { until: START + 12 * HOUR }]);
+    settings.resets.insert("anthropic".into(), vec![BankedReset::new(START + 12 * HOUR)]);
     let mut world = World::silent(settings.clone());
     let said = days(&mut world, 2);
     let words = "anthropic: a banked reset ends soon. 12 hours left to use it. The app never uses one by itself.";
     assert!(said.len() == 1 && said[0].1.starts_with(&words[..36]), "{said:?}");
 
     // Two at once are one announcement each time, and two that end on other days are their own.
-    let both = [BankedReset { until: START + 8 * DAY }, BankedReset { until: START + 8 * DAY }];
-    let other = BankedReset { until: START + 20 * DAY };
+    let both = [BankedReset::new(START + 8 * DAY), BankedReset::new(START + 8 * DAY)];
+    let other = BankedReset::new(START + 20 * DAY);
     settings.resets.insert("anthropic".into(), both.into_iter().chain([other]).collect());
     let mut world = World::silent(settings.clone());
     let said = days(&mut world, 21);
@@ -154,4 +155,32 @@ fn only_what_is_left_to_say_of_a_banked_reset_is_said() {
 
     let mut world = World::silent(Settings { notifications: Notifications::Off, ..settings });
     assert_eq!(days(&mut world, 21), []);
+}
+
+#[test]
+fn resets_that_end_together_are_counted_each_and_another_id_is_no_other_reset() {
+    let until = START + 8 * DAY;
+    // Those that the user entered have ids. The adapter's have none.
+    let entered = || vec![BankedReset::new(until), BankedReset::new(until)];
+    let told = || vec![BankedReset { id: String::new(), until }; 2];
+    for by_adapter in [false, true] {
+        let mut world = World::silent(Settings::default());
+        let mut said = Vec::new();
+        for _ in 0..8 {
+            // Every day the program starts anew, and the ids are others.
+            world.arrive(vec![]);
+            let resets = if by_adapter { told() } else { entered() };
+            world.agents(vec![plan(10.0, false, by_adapter.then(|| resets.clone()))]);
+            if !by_adapter {
+                let resets = [("standin".to_owned(), resets)].into();
+                world.hear(Heard::Settings(Ok(Settings { resets, ..Settings::default() })));
+            }
+            world.pass(DAY);
+            said.extend(texts(&mut world));
+            world.kill();
+        }
+        let left: Vec<&str> = said.iter().map(|(_, text)| text.split(" left").next().unwrap()).collect();
+        assert_eq!(left, ["7 days", "24 hours"], "by the adapter: {by_adapter}");
+        assert!(said.iter().all(|(title, _)| title.ends_with(": 2 banked resets end soon")), "{said:?}");
+    }
 }

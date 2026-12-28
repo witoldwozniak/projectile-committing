@@ -12,8 +12,9 @@ OpenCode runs the agents. This folder only holds their instructions, their tools
 
 On the computer where you'll use it, Linux with an x64 processor:
 
-1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, `git`, `gh`
-   and `pass-cli`. In this folder, run `bun install`.
+1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, `git`, `gh`,
+   `pass-cli`, and Blood, which builds the work tracker ([tracker/README.md](../tracker/README.md) says how to install
+   it). In this folder, run `bun install`.
 2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
    only, with these permissions and no others (GitHub adds *Metadata* by itself):
 
@@ -34,7 +35,7 @@ On the computer where you'll use it, Linux with an x64 processor:
      `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, which takes several minutes the first time, and puts
+4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the tracker, which takes several minutes the first time, and puts
    **Projectile Committing** in the app menu.
 
 ## Use it
@@ -55,8 +56,9 @@ The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pu
 `~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
 `~/.local/share/icons/hicolor/scalable/apps`.
 
-To run this folder as it is instead, install the window with `cargo install --path ../crates/app --locked` and start the team in a
-terminal:
+To run this folder as it is instead, install the window and the program that delivers to agents with
+`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker
+([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh
 bun start          # the start screen, with the team's project in the taskbar
@@ -69,7 +71,8 @@ subscription shows as 0. Enter opens the window again, Ctrl+C stops the team. On
 start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
-OpenCode's sign-ins, and the server's log in `server.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
+`delivery.log` and `tracker.log`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
@@ -106,7 +109,7 @@ change the tests' workflow file.
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have |
-| `start.ts` | Starts the server and the window |
+| `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `control.ts` | How a second start reaches the team that runs |
 | `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |

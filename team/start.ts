@@ -13,9 +13,9 @@ import { REPOSITORY } from "./repository.ts"
 const TOKEN = "pass://Agents/command-center-github/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
-/** They hold `review_pull` and `merge_pull`, the canvas, and what agents do with messages and the tracker. OpenCode keeps
- * what the first two store under these names, so they have the program's old one. */
-const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.messages"]
+/** They hold `review_pull` and `merge_pull`, the canvas, the projects' setups, and what agents do with messages and the tracker.
+ * OpenCode keeps what the first two store under these names, so they have the program's old one. */
+const PLUGINS = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.messages"]
 const ROLES = ["coordinator", "builder", "reviewer"]
 /** What Ctrl+C, signing out and closing the terminal send. */
 const ENDS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"]
