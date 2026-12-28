@@ -1,108 +1,83 @@
-//! The canvas of each conversation and thread: files side by side, which the agent chooses. The server keeps it, in a
-//! plugin (team/config/canvas/), so it stays when the window closes.
+//! What each conversation and thread shows on its display, which the format calls its canvas: tabs, on one side or on two
+//! beside each other. The server keeps it, in a plugin (team/config/canvas/), so it stays when the window closes.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune_core::time::Instant;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use types::agents::DisplayRefusal;
-use types::{Command, Ticket};
+use types::{Command, Item, Ticket, Time};
 
 /// The plugin takes no share outside these.
 const SHARES: (f32, f32) = (0.05, 0.95);
 /// A divider that rested this long is where the person wants it.
 const REST: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Along {
-    Row,
-    Column,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pane {
+/// Something on the display.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Tab {
     pub id: String,
-    /// The path in the conversation's folder.
-    pub file: String,
-    /// The lines to look at.
-    pub lines: Option<(u32, u32)>,
-    /// Grows when the agent shows it again.
+    pub item: Item,
+    pub by: By,
+    /// Grows when it is shown again.
     pub shown: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Split {
-    pub id: String,
-    pub along: Along,
-    /// The share of the first part.
-    pub ratio: f32,
-    pub first: Part,
-    pub second: Part,
+/// Who opened something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Agent,
+    User,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Part {
-    Pane(Pane),
-    Split(Box<Split>),
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Side {
+    /// The id of the tab in front.
+    pub open: String,
+    pub tabs: Vec<Tab>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl Side {
+    pub fn front(&self) -> &Tab {
+        self.tabs.iter().find(|tab| tab.id == self.open).expect("checked when it was read")
+    }
+}
+
+/// What one session shows.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Canvas {
     revision: u64,
-    pub root: Option<Part>,
+    /// None, one, or two beside each other.
+    pub sides: Vec<Side>,
+    /// The side where something was opened last.
+    pub front: usize,
+    /// The share of the first side.
+    pub ratio: f32,
 }
 
 impl Canvas {
     fn parse(canvas: &Value) -> Result<Canvas, String> {
-        let odd = || format!("the canvas has a shape this app doesn't know: {canvas}");
-        let revision = canvas["revision"].as_u64().ok_or_else(odd)?;
-        let root = match &canvas["root"] {
-            Value::Null => None,
-            root => Some(Part::parse(root).ok_or_else(odd)?),
-        };
-        Ok(Canvas { revision, root })
-    }
-
-    /// From left to right and top to bottom.
-    pub fn panes(&self) -> Vec<&Pane> {
-        fn collect<'a>(part: &'a Part, into: &mut Vec<&'a Pane>) {
-            match part {
-                Part::Pane(pane) => into.push(pane),
-                Part::Split(split) => {
-                    collect(&split.first, into);
-                    collect(&split.second, into);
-                }
-            }
+        let odd = |why: String| format!("the display has a shape this app doesn't know ({why}): {canvas}");
+        let read: Canvas = serde_json::from_value(canvas.clone()).map_err(|e| odd(e.to_string()))?;
+        let has_front = |side: &Side| side.tabs.iter().any(|tab| tab.id == side.open);
+        if read.sides.len() > 2 || read.front > read.sides.len().saturating_sub(1) || !read.sides.iter().all(has_front)
+        {
+            return Err(odd("the sides and what is in front don't fit".to_owned()));
         }
-        let mut panes = Vec::new();
-        self.root.iter().for_each(|root| collect(root, &mut panes));
-        panes
+        Ok(read)
     }
-}
 
-impl Part {
-    fn parse(part: &Value) -> Option<Part> {
-        let id = part["id"].as_str()?.to_owned();
-        match part["kind"].as_str()? {
-            "pane" => {
-                let line = |at: usize| u32::try_from(part["lines"][at].as_u64()?).ok();
-                let lines = if part["lines"].is_null() { None } else { Some((line(0)?, line(1)?)) };
-                let file = part["file"].as_str()?.to_owned();
-                Some(Part::Pane(Pane { id, file, lines, shown: part["shown"].as_u64()? }))
-            }
-            "split" => {
-                let along = match part["along"].as_str()? {
-                    "row" => Along::Row,
-                    "column" => Along::Column,
-                    _ => return None,
-                };
-                let ratio = part["ratio"].as_f64()? as f32;
-                let (first, second) = (Part::parse(&part["first"])?, Part::parse(&part["second"])?);
-                Some(Part::Split(Box::new(Split { id, along, ratio, first, second })))
-            }
-            _ => None,
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.sides.iter().flat_map(|side| &side.tabs)
+    }
+
+    fn open(&mut self, id: &str) {
+        if let Some(at) = self.sides.iter().position(|side| side.tabs.iter().any(|tab| tab.id == id)) {
+            (self.front, self.sides[at].open) = (at, id.to_owned());
         }
     }
 }
@@ -119,9 +94,25 @@ pub enum Missing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Read,
-    Show { file: String },
-    Close { pane: String },
-    Resize { split: String, ratio: f32 },
+    /// Puts it in front, as a tab or on the other side.
+    Show {
+        item: Item,
+        beside: bool,
+    },
+    Open {
+        tab: String,
+    },
+    Close {
+        tab: String,
+    },
+    Resize {
+        ratio: f32,
+    },
+    /// The user types in this file: agents wait until then.
+    Typing {
+        path: String,
+        until: Time,
+    },
 }
 
 /// A question about the canvas of one session. Send [`Self::command`], then tell [`Canvases::asked`].
@@ -137,20 +128,21 @@ impl Question {
         let session = &self.session;
         let (method, input) = match &self.ask {
             Ask::Read => ("read", json!({"session": session})),
-            Ask::Show { file } => ("show", json!({"session": session, "file": file})),
-            Ask::Close { pane } => ("close", json!({"session": session, "pane": pane})),
-            Ask::Resize { split, ratio } => ("resize", json!({"session": session, "split": split, "ratio": ratio})),
+            Ask::Show { item, beside } => ("show", json!({"session": session, "item": item, "beside": beside})),
+            Ask::Open { tab } => ("open", json!({"session": session, "tab": tab})),
+            Ask::Close { tab } => ("close", json!({"session": session, "tab": tab})),
+            Ask::Resize { ratio } => ("resize", json!({"session": session, "ratio": ratio})),
+            Ask::Typing { path, until } => ("typing", json!({"session": session, "path": path, "until": until})),
         };
         let (session, directory, method) = (session.clone(), self.directory.clone(), method.to_owned());
         Command::Display { session, directory, method, input }
     }
 }
 
-/// A divider that the person moved.
+/// The divider that the person moved.
 struct Moved {
     session: String,
     directory: String,
-    split: String,
     ratio: f32,
     at: Instant,
     /// The server was told, and hasn't answered.
@@ -178,10 +170,15 @@ impl Canvases {
         self.missing.get(session)
     }
 
-    /// The share of the first part of `split` as it's drawn: a divider follows the pointer before the server knows.
-    pub fn ratio(&self, session: &str, split: &Split) -> f32 {
-        let moved = self.moved.as_ref().filter(|moved| moved.session == session && moved.split == split.id);
-        moved.map_or(split.ratio, |moved| moved.ratio)
+    /// The share of the first side as it's drawn: the divider follows the pointer before the server knows.
+    pub fn ratio(&self, session: &str) -> f32 {
+        let moved = self.moved.as_ref().filter(|moved| moved.session == session).map(|moved| moved.ratio);
+        moved.or(self.get(session).map(|canvas| canvas.ratio)).unwrap_or(0.5)
+    }
+
+    /// Brings a tab forward before the server knows. Its answer decides.
+    pub fn open(&mut self, session: &str, tab: &str) {
+        self.known.get_mut(session).into_iter().for_each(|canvas| canvas.open(tab));
     }
 
     /// The question that brings the canvas of `session`, unless it's here or on its way.
@@ -231,9 +228,9 @@ impl Canvases {
     pub fn answered(&mut self, ticket: Ticket, answer: &Result<Value, DisplayRefusal>) -> Option<String> {
         // One from before a break in the connection was asked again.
         let Question { session, ask, .. } = self.asked.remove(&ticket)?;
-        if let Ask::Resize { split, .. } = &ask {
+        if let Ask::Resize { .. } = &ask {
             // Unless it moved again in the meantime.
-            self.moved.take_if(|moved| moved.sent && moved.session == session && moved.split == *split);
+            self.moved.take_if(|moved| moved.sent && moved.session == session);
         }
         let words = match answer.as_ref().map(Canvas::parse) {
             Ok(Ok(canvas)) => {
@@ -272,20 +269,13 @@ impl Canvases {
         self.moved.take_if(|moved| moved.session == session);
     }
 
-    /// The person drags a divider. Returns the question for another one that they dragged right before.
-    pub fn move_divider(
-        &mut self,
-        session: &str,
-        directory: &str,
-        split: &str,
-        ratio: f32,
-        at: Instant,
-    ) -> Option<Question> {
-        let other = |moved: &mut Moved| !moved.sent && (moved.session != session || moved.split != split);
+    /// The person drags the divider. Returns the question for one of another session that they dragged right before.
+    pub fn move_divider(&mut self, session: &str, directory: &str, ratio: f32, at: Instant) -> Option<Question> {
+        let other = |moved: &mut Moved| !moved.sent && moved.session != session;
         let before = self.moved.take_if(other).map(|moved| self.tell(&moved));
         let ratio = ratio.clamp(SHARES.0, SHARES.1);
-        let (session, directory, split) = (session.to_owned(), directory.to_owned(), split.to_owned());
-        self.moved = Some(Moved { session, directory, split, ratio, at, sent: false });
+        let (session, directory) = (session.to_owned(), directory.to_owned());
+        self.moved = Some(Moved { session, directory, ratio, at, sent: false });
         before
     }
 
@@ -300,7 +290,7 @@ impl Canvases {
     }
 
     fn tell(&self, moved: &Moved) -> Question {
-        self.ask(&moved.session, &moved.directory, Ask::Resize { split: moved.split.clone(), ratio: moved.ratio })
+        self.ask(&moved.session, &moved.directory, Ask::Resize { ratio: moved.ratio })
     }
 }
 
@@ -310,17 +300,21 @@ mod tests {
 
     const ID: &str = "ses_root";
 
-    fn pane(id: &str, file: &str) -> Value {
-        json!({"kind": "pane", "id": id, "shown": 1, "file": file})
+    fn file(path: &str) -> Item {
+        Item::File { path: path.into(), lines: None }
     }
 
-    fn split(ratio: f32) -> Value {
-        let (first, second) = (pane("1", "a.md"), pane("2", "b.rs"));
-        json!({"kind": "split", "id": "3", "along": "row", "ratio": ratio, "first": first, "second": second})
+    /// Each path is a file on a side of its own.
+    fn sides(ratio: f32, paths: &[&str]) -> Value {
+        let side = |(at, path): (usize, &&str)| {
+            let id = (at + 1).to_string();
+            json!({"open": id, "tabs": [{"id": id, "item": file(path), "by": "agent", "shown": 1}]})
+        };
+        json!({"sides": paths.iter().enumerate().map(side).collect::<Vec<_>>(), "ratio": ratio})
     }
 
-    fn canvas(revision: u64, root: Value) -> Value {
-        json!({"revision": revision, "next": 9, "root": root})
+    fn canvas(revision: u64, sides: Value) -> Value {
+        json!({"revision": revision, "next": 9, "sides": sides["sides"], "front": 0, "ratio": sides["ratio"]})
     }
 
     fn event(canvases: &mut Canvases, canvas: Value) {
@@ -341,39 +335,35 @@ mod tests {
     }
 
     fn files(canvases: &Canvases) -> Vec<&str> {
-        canvases.get(ID).unwrap().panes().into_iter().map(|pane| &*pane.file).collect()
+        let tabs = canvases.get(ID).unwrap().tabs();
+        let path = tabs.map(|tab| match &tab.item {
+            Item::File { path, .. } => &**path,
+            other => panic!("{other:?} is no file"),
+        });
+        path.collect()
     }
 
     fn drawn(canvases: &Canvases) -> f32 {
-        let Some(Part::Split(split)) = &canvases.get(ID).unwrap().root else { panic!("not split") };
-        canvases.ratio(ID, split)
-    }
-
-    #[test]
-    fn reads_a_canvas() {
-        let mut root = split(0.25);
-        root["second"]["lines"] = json!([40, 52]);
-        let read = Canvas::parse(&canvas(4, root)).unwrap();
-        let panes = read.panes();
-        assert_eq!(
-            panes.iter().map(|pane| (&*pane.id, &*pane.file)).collect::<Vec<_>>(),
-            [("1", "a.md"), ("2", "b.rs")]
-        );
-        assert_eq!((panes[0].lines, panes[1].lines), (None, Some((40, 52))));
-        assert_eq!(Canvas::parse(&canvas(0, Value::Null)).unwrap().root, None);
+        canvases.ratio(ID)
     }
 
     /// The same files are tried on the plugin itself (`team/config/canvas/format.test.ts`).
     #[test]
     fn the_examples_of_the_format_are_what_the_window_says_and_reads() {
+        let show = |item: Item, beside| Ask::Show { item, beside };
+        let rooms = Item::File { path: "docs/rooms.md".into(), lines: Some((2, 3)) };
+        let web = Item::Web { address: "https://example.org/lamps".into(), profile: Default::default() };
         let asks = [
-            ("read", Ask::Read, 0),
-            ("show", Ask::Show { file: "docs/guide.md".into() }, 1),
-            ("show-beside", Ask::Show { file: "docs/rooms.md".into() }, 2),
-            ("resize", Ask::Resize { split: "3".into(), ratio: 0.25 }, 2),
-            ("close", Ask::Close { pane: "1".into() }, 1),
+            ("read", Ask::Read, vec![]),
+            ("show", show(file("docs/guide.md"), false), vec!["1"]),
+            ("show-tab", show(rooms, false), vec!["2"]),
+            ("show-beside", show(web, true), vec!["2", "3"]),
+            ("resize", Ask::Resize { ratio: 0.25 }, vec!["2", "3"]),
+            ("open", Ask::Open { tab: "1".into() }, vec!["1", "3"]),
+            ("typing", Ask::Typing { path: "docs/guide.md".into(), until: 4_102_444_800_000 }, vec!["1", "3"]),
+            ("close", Ask::Close { tab: "3".into() }, vec!["1"]),
         ];
-        for (name, ask, panes) in asks {
+        for (name, ask, front) in asks {
             let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
             let example: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             let question = Canvases::default().ask("ses_lighthouse", "/work/lighthouse", ask);
@@ -381,22 +371,37 @@ mod tests {
             assert_eq!(input, example["request"]["body"]["input"], "{name}");
             assert!(example["request"]["path"].as_str().unwrap().contains(&format!("canvas/{method}?")), "{name}");
             let canvas = Canvas::parse(&example["response"]["body"]["output"]).unwrap();
-            assert_eq!(canvas.panes().len(), panes, "{name}");
+            assert_eq!(canvas.sides.iter().map(|side| &*side.front().id).collect::<Vec<_>>(), front, "{name}");
         }
     }
 
     #[test]
     fn says_so_when_a_canvas_has_an_unknown_shape() {
-        let mut sideways = split(0.5);
-        sideways["along"] = json!("diagonal");
-        let mut line = pane("1", "a.md");
-        line["lines"] = json!([1]);
-        let mut deep = split(0.5);
-        deep["second"] = json!({"kind": "terminal", "id": "2"});
-        for root in [sideways, line, deep, json!({"kind": "pane", "id": "1"}), json!("a.md")] {
-            assert!(Canvas::parse(&canvas(1, root.clone())).is_err(), "{root}");
+        let good = canvas(1, sides(0.5, &["a.md", "b.rs"]));
+        assert!(Canvas::parse(&good).is_ok());
+        for (place, odd) in [
+            ("/sides/0/open", json!("7")),
+            ("/sides/0/tabs", json!([])),
+            ("/sides/1/tabs/0/item", json!({"kind": "tv"})),
+            ("/sides/1/tabs/0/by", json!("nobody")),
+            ("/front", json!(2)),
+            ("/sides", json!(null)),
+        ] {
+            let mut canvas = good.clone();
+            *canvas.pointer_mut(place).unwrap() = odd;
+            assert!(Canvas::parse(&canvas).is_err(), "{place}");
         }
-        assert!(Canvas::parse(&json!({"root": null})).is_err());
+        assert!(Canvas::parse(&json!({"revision": 1, "next": 1, "root": null})).is_err(), "the plugin is an older one");
+    }
+
+    #[test]
+    fn a_tab_comes_forward_before_the_server_knows() {
+        let mut canvases = Canvases::default();
+        event(&mut canvases, canvas(1, sides(0.5, &["a.md", "b.rs"])));
+        canvases.open(ID, "2");
+        assert_eq!(canvases.get(ID).unwrap().front, 1);
+        event(&mut canvases, canvas(2, sides(0.5, &["a.md", "b.rs"])));
+        assert_eq!(canvases.get(ID).unwrap().front, 0, "the server decides");
     }
 
     #[test]
@@ -404,57 +409,57 @@ mod tests {
         let mut canvases = Canvases::default();
         let read = put_read(&mut canvases);
         assert!(canvases.read(ID, "/work").is_none(), "asked twice");
-        event(&mut canvases, canvas(2, pane("2", "new.md")));
-        assert_eq!(canvases.answered(read, &Ok(canvas(1, pane("1", "old.md")))), None);
+        event(&mut canvases, canvas(2, sides(0.5, &["new.md"])));
+        assert_eq!(canvases.answered(read, &Ok(canvas(1, sides(0.5, &["old.md"])))), None);
         assert_eq!(files(&canvases), ["new.md"]);
     }
 
     #[test]
     fn reads_again_after_a_gap_and_believes_the_answer() {
         let mut canvases = Canvases::default();
-        event(&mut canvases, canvas(7, pane("1", "a.md")));
+        event(&mut canvases, canvas(7, sides(0.5, &["a.md"])));
         assert!(canvases.read(ID, "/work").is_none());
         canvases.gap();
         assert_eq!(files(&canvases), ["a.md"], "stays on screen meanwhile");
         let read = put_read(&mut canvases);
         // A server that lost its data counts from the start again.
-        canvases.answered(read, &Ok(canvas(1, pane("1", "b.md"))));
+        canvases.answered(read, &Ok(canvas(1, sides(0.5, &["b.md"]))));
         assert_eq!(files(&canvases), ["b.md"]);
     }
 
     #[test]
     fn a_divider_follows_the_pointer_until_the_server_knows() {
         let mut canvases = Canvases::default();
-        event(&mut canvases, canvas(1, split(0.5)));
+        event(&mut canvases, canvas(1, sides(0.5, &["a.md", "b.rs"])));
         let start = Instant::now();
-        assert!(canvases.move_divider(ID, "/work", "3", 0.6, start).is_none());
-        assert!(canvases.move_divider(ID, "/work", "3", 0.99, start + REST / 2).is_none());
+        assert!(canvases.move_divider(ID, "/work", 0.6, start).is_none());
+        assert!(canvases.move_divider(ID, "/work", 0.99, start + REST / 2).is_none());
         assert_eq!(drawn(&canvases), SHARES.1, "no pane disappears");
         assert_eq!(canvases.rested(start + REST).err(), Some(REST / 2), "still moving");
         let told = canvases.rested(start + 2 * REST).unwrap().unwrap();
-        assert_eq!(told.ask, Ask::Resize { split: "3".into(), ratio: SHARES.1 });
+        assert_eq!(told.ask, Ask::Resize { ratio: SHARES.1 });
         assert!(canvases.rested(start + 3 * REST).unwrap().is_none(), "told once");
         assert_eq!(drawn(&canvases), SHARES.1);
 
         // It moves again before the answer, which is about the place before.
-        canvases.move_divider(ID, "/work", "3", 0.2, start + 3 * REST);
+        canvases.move_divider(ID, "/work", 0.2, start + 3 * REST);
         let resize = put(&mut canvases, told);
-        canvases.answered(resize, &Ok(canvas(2, split(SHARES.1))));
+        canvases.answered(resize, &Ok(canvas(2, sides(SHARES.1, &["a.md", "b.rs"]))));
         assert_eq!(drawn(&canvases), 0.2);
         let told = canvases.rested(start + 5 * REST).unwrap().unwrap();
         let resize = put(&mut canvases, told);
-        canvases.answered(resize, &Ok(canvas(3, split(0.2))));
-        event(&mut canvases, canvas(4, split(0.7)));
+        canvases.answered(resize, &Ok(canvas(3, sides(0.2, &["a.md", "b.rs"]))));
+        event(&mut canvases, canvas(4, sides(0.7, &["a.md", "b.rs"])));
         assert_eq!(drawn(&canvases), 0.7, "the server decides again");
     }
 
     #[test]
-    fn a_second_divider_does_not_swallow_the_first() {
+    fn the_divider_of_another_session_does_not_swallow_the_first() {
         let mut canvases = Canvases::default();
         let start = Instant::now();
-        canvases.move_divider(ID, "/work", "3", 0.6, start);
-        let first = canvases.move_divider(ID, "/work", "5", 0.3, start).unwrap();
-        assert_eq!(first.ask, Ask::Resize { split: "3".into(), ratio: 0.6 });
+        canvases.move_divider(ID, "/work", 0.6, start);
+        let first = canvases.move_divider("ses_other", "/work", 0.3, start).unwrap();
+        assert_eq!(first.ask, Ask::Resize { ratio: 0.6 });
     }
 
     #[test]
@@ -474,8 +479,8 @@ mod tests {
     #[test]
     fn says_why_the_plugin_refused() {
         let mut canvases = Canvases::default();
-        event(&mut canvases, canvas(1, pane("1", "a.md")));
-        let show = canvases.ask(ID, "/work", Ask::Show { file: "gone.md".into() });
+        event(&mut canvases, canvas(1, sides(0.5, &["a.md"])));
+        let show = canvases.ask(ID, "/work", Ask::Show { item: file("gone.md"), beside: false });
         let show = put(&mut canvases, show);
         let no = Err(DisplayRefusal::Refused("There is no file gone.md.".into()));
         assert_eq!(canvases.answered(show, &no).as_deref(), Some("There is no file gone.md."));

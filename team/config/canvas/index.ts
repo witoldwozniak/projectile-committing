@@ -1,11 +1,13 @@
-// The OpenCode plugin behind the canvas: the space beside the chat in the window. An agent changes the
-// canvas of its own conversation or thread with the tools below. The window reads it, and changes it for the person, over
-// the RPC. How a canvas is laid out is in layout.ts, and which files it shows in files.ts.
+// The OpenCode plugin behind the display: the space beside the chat in the window, which agents know as their canvas. An
+// agent changes that of its own conversation or thread with the tools below. The window reads it, and changes it for the
+// user, over the RPC. How it is laid out is in layout.ts, which files it shows in files.ts, and which ones the user types in
+// in typing.ts.
 
 import type { Plugin } from "@opencode/plugin"
 import { inside } from "./files.ts"
-import { type Canvas, close, describe, PLACES, type Place, Refusal, resize, show } from "./layout.ts"
+import { type Canvas, close, describe, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
+import { Typing } from "./typing.ts"
 
 const text = { type: "string", minLength: 1 } as const
 const layout = { type: "object" } as const
@@ -19,13 +21,15 @@ const RPC = {
 	id: ID,
 	methods: {
 		read: { input: object({ session: text }), output: layout },
-		show: { input: object({ session: text, file: text }), output: layout, errors: refused },
-		close: { input: object({ session: text, pane: text }), output: layout, errors: refused },
+		show: { input: object({ session: text, item: layout, beside: { type: "boolean" } }), output: layout, errors: refused },
+		open: { input: object({ session: text, tab: text }), output: layout, errors: refused },
+		close: { input: object({ session: text, tab: text }), output: layout, errors: refused },
 		resize: {
-			input: object({ session: text, split: text, ratio: { type: "number", minimum: 0.05, maximum: 0.95 } }),
+			input: object({ session: text, ratio: { type: "number", minimum: 0.05, maximum: 0.95 } }),
 			output: layout,
 			errors: refused,
 		},
+		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
 } as const
@@ -34,23 +38,32 @@ function object<P extends Record<string, unknown>>(properties: P) {
 	return { type: "object", properties, required: Object.keys(properties), additionalProperties: false } as const
 }
 
-const PANE = { type: "string", description: "Number of a pane" } as const
+const TAB = { type: "string", description: "Number of a tab" } as const
 
+/** What an agent can show, one at a time. */
 interface ShowInput {
-	file: string
+	file?: string
 	line?: number
 	end_line?: number
-	place?: Place
-	pane?: string
+	folder?: string
+	changes?: "last_commit" | "main_branch"
+	web?: string
+	terminal?: string
+	thread?: string
+	beside?: boolean
 }
+
+/** The items by the name of the field that asks for them. */
+const KINDS = ["file", "folder", "changes", "web", "terminal", "thread"] as const
 
 const plugin: Plugin.Plugin = {
 	id: ID,
 	async setup(ctx) {
 		const limit = ctx.options.panes
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)
-			throw new Error('canvas: the option "panes" is required, the number of panes that fit on a canvas')
+			throw new Error('canvas: the option "panes" is required, the number of tabs that agents may open on a canvas')
 		const directory = ctx.location.directory
+		const typing = new Typing()
 
 		// A caller hears why it was refused. Anything else is a defect here, and OpenCode logs it.
 		type Failures = { error: (type: "refused", message: string, data: object) => unknown }
@@ -62,68 +75,131 @@ const plugin: Plugin.Plugin = {
 				throw problem
 			}
 		}
+		const user = { by: "user" } as const
 		const rpc = await ctx.rpc.register(RPC, {
 			read: async (input) => store.read((input as { session: string }).session),
 			show: (input, failures) => {
-				const { session, file } = input as { session: string; file: string }
-				return told(add(session, { file, place: "right" }), failures)
+				const { session, item, beside } = input as unknown as { session: string; item: Item; beside: boolean }
+				return told(
+					checked(item).then((item) => store.change(session, (canvas) => show(canvas, item, beside, user))),
+					failures,
+				)
+			},
+			open: (input, failures) => {
+				const { session, tab } = input as { session: string; tab: string }
+				return told(store.change(session, (canvas) => open(canvas, tab)), failures)
 			},
 			close: (input, failures) => {
-				const { session, pane } = input as { session: string; pane: string }
-				return told(store.change(session, (canvas) => close(canvas, pane)), failures)
+				const { session, tab } = input as { session: string; tab: string }
+				return told(store.change(session, (canvas) => close(canvas, tab, user)), failures)
 			},
 			resize: (input, failures) => {
-				const { session, split, ratio } = input as { session: string; split: string; ratio: number }
-				return told(store.change(session, (canvas) => resize(canvas, split, ratio)), failures)
+				const { session, ratio } = input as { session: string; ratio: number }
+				return told(store.change(session, (canvas) => resize(canvas, ratio)), failures)
+			},
+			typing: (input, failures) => {
+				const { session, path, until } = input as { session: string; path: string; until: number }
+				return told(
+					typing.set(directory, path, until).then(() => store.read(session)),
+					failures,
+				)
 			},
 		})
 		const store: Store = new Store(ctx.storage, (session, canvas) => rpc.events.emit("changed", { session, canvas }))
 
-		const add = async (session: string, input: ShowInput) => {
-			const file = await inside(directory, input.file)
-			const { line, end_line: last } = input
-			if (last !== undefined && (line === undefined || last < line)) throw new Refusal("`end_line` needs a `line` before it.")
-			const lines: [number, number] | undefined = line === undefined ? undefined : [line, last ?? line]
-			return store.change(session, (canvas) => show(canvas, { file, ...(lines && { lines }) }, input.place, input.pane, limit))
+		/** The item with nothing in it that isn't so, or the reason why it can't be shown. */
+		const checked = async (item: Item): Promise<Item> => {
+			switch (item.kind) {
+				case "file": {
+					const { path, lines } = item
+					return { kind: "file", path: await inside(directory, path), ...(lines && { lines }) }
+				}
+				case "folder":
+					return { kind: "folder", path: await inside(directory, item.path, "folder") }
+				case "web": {
+					const address = URL.canParse(item.address) ? new URL(item.address) : undefined
+					if (!address || !["http:", "https:"].includes(address.protocol) || address.username || address.password)
+						throw new Refusal(`${JSON.stringify(item.address)} is no address of a web page. It starts with http:// or https:// and has no password in it.`)
+					return { kind: "web", address: address.href, ...(item.profile === "user" && { profile: "user" }) }
+				}
+				case "chat":
+					if (!(await exists(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
+					return { kind: "chat", session: item.session }
+				case "changes":
+				case "terminal":
+					return item
+				default:
+					throw new Refusal(`The canvas doesn't know ${JSON.stringify((item as { kind: unknown }).kind)}.`)
+			}
 		}
+
+		/** What an agent asks for. A web page is always in the agents' own profile, never in the user's. */
+		const asked = (input: ShowInput): Item => {
+			const kinds = KINDS.filter((kind) => input[kind] !== undefined)
+			if (kinds.length !== 1) throw new Refusal(`Name one thing to show: ${KINDS.map((kind) => `\`${kind}\``).join(", ")}.`)
+			const { line, end_line: last } = input
+			if (line !== undefined && kinds[0] !== "file") throw new Refusal("`line` needs a `file`.")
+			if (last !== undefined && (line === undefined || last < line)) throw new Refusal("`end_line` needs a `line` before it.")
+			if (input.file !== undefined) return { kind: "file", path: input.file, ...(line !== undefined && { lines: [line, last ?? line] }) }
+			if (input.folder !== undefined) return { kind: "folder", path: input.folder }
+			if (input.changes !== undefined) return { kind: "changes", since: input.changes }
+			if (input.web !== undefined) return { kind: "web", address: input.web }
+			if (input.terminal !== undefined) return { kind: "terminal", name: input.terminal }
+			return { kind: "chat", session: input.thread! }
+		}
+
+		/** Changes the canvas for an agent, which leaves alone what the user types in. */
+		const change = async (session: string, how: (canvas: Canvas, agent: { by: "agent"; typed: ReadonlySet<string>; limit: number }) => Canvas) => {
+			const typed = new Set<string>()
+			for (const { id, item } of tabs(await store.read(session)))
+				if (item.kind === "file" && (await typing.has(directory, item.path))) typed.add(id)
+			const canvas = await store.change(session, (canvas) => how(canvas, { by: "agent", typed, limit }))
+			const waits = typed.size > 0 ? ` The user types in tab ${[...typed].join(" and ")}, which stays in front until they're done.` : ""
+			return describe(canvas) + waits
+		}
+
+		await ctx.tool.hook("execute.before", ({ tool, input }) => typing.check(directory, tool, input))
 
 		await ctx.tool.transform((tools) => {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person a file of the project on your canvas, the space beside this conversation in their window: a document, code, a picture or a table. The canvas follows the file, so changes to it appear by themselves. Without a place the file fills the canvas, or stays where it is when it's already there.",
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. A file that the person types in stays in front, and you can't change it until they're done.",
 				options: { codemode: false },
 				input: {
 					type: "object",
 					properties: {
-						file: { ...text, description: "Path of the file" },
-						line: { type: "integer", minimum: 1, description: "First line to look at" },
+						file: { ...text, description: "Path of a file" },
+						line: { type: "integer", minimum: 1, description: "First line of the file to look at" },
 						end_line: { type: "integer", minimum: 1, description: "Last line to look at" },
-						place: {
-							enum: [...PLACES],
-							description:
-								"whole: replaces everything on the canvas. instead: replaces one pane. The others put it beside a pane, or beside all of them when you name none.",
-						},
-						pane: { ...PANE, description: "Number of the pane that `place` is about" },
+						folder: { type: "string", description: "Path of a folder, `.` for the whole project" },
+						changes: { enum: ["last_commit", "main_branch"], description: "What changed in the code since then" },
+						web: { ...text, description: "Address of a web page. It opens without the person's sign-ins" },
+						terminal: { ...text, description: 'Name of a terminal that the person started, such as "Terminal 1"' },
+						thread: { ...text, description: "ID of another session, such as that of a subagent" },
+						beside: { type: "boolean", description: "Puts it beside what is in front, in a window with room for both" },
 					},
-					required: ["file"],
 					additionalProperties: false,
 				},
-				execute: async (input, context) => ({ content: describe(await add(context.sessionID, input as ShowInput)) }),
+				execute: async (input, context) => {
+					const item = await checked(asked(input as ShowInput))
+					const beside = (input as ShowInput).beside ?? false
+					return { content: await change(context.sessionID, (canvas, agent) => show(canvas, item, beside, agent)) }
+				},
 			})
 			tools.add({
 				name: "canvas_close",
-				description: "Takes a pane off your canvas, or all of them when you name none. The file stays.",
+				description: "Closes a tab of your canvas, or all of them when you name none. What it showed stays.",
 				options: { codemode: false },
-				input: { type: "object", properties: { pane: PANE }, additionalProperties: false },
+				input: { type: "object", properties: { tab: TAB }, additionalProperties: false },
 				execute: async (input, context) => {
-					const { pane } = input as { pane?: string }
-					return { content: describe(await store.change(context.sessionID, (canvas) => close(canvas, pane))) }
+					const { tab } = input as { tab?: string }
+					return { content: await change(context.sessionID, (canvas, agent) => close(canvas, tab, agent)) }
 				},
 			})
 			tools.add({
 				name: "canvas_look",
-				description: "Says what is on your canvas now. The person can close panes too.",
+				description: "Says what is on your canvas now. The person can open and close tabs too.",
 				options: { codemode: false },
 				input: { type: "object", properties: {}, additionalProperties: false },
 				execute: async (_, context) => ({ content: describe(await store.read(context.sessionID)) }),

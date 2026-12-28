@@ -95,7 +95,7 @@ async function converse(folder: string) {
 		const { time, title } = (await call("GET", `session/${id}`)).data
 		return time.idle !== undefined && title !== undefined
 	})
-	await until("the canvas", () => canvas("show", folder, { session: id, file: "guide.md" }).then(() => true, () => false))
+	await until("the canvas", () => canvas("show", folder, { session: id, item: { kind: "file", path: "guide.md" }, beside: false }).then(() => true, () => false))
 	return id as string
 }
 
@@ -135,7 +135,7 @@ async function expectAll({ sessions, messages }: Awaited<ReturnType<typeof work>
 		expect(await call("GET", `session/${id}/message`)).toEqual(messages[at])
 		let shown: any
 		await until("the canvas", () => canvas("read", folder, { session: id }).then((answer) => Boolean((shown = answer.output)), () => false))
-		expect(shown.root.file).toBe("guide.md")
+		expect(shown.sides[0].tabs[0].item.path).toBe("guide.md")
 	}
 	// The window finds a project by this folder.
 	expect((await call("GET", "project")).map((project: any) => project.canonical)).toEqual([folders[0]])

@@ -1,0 +1,472 @@
+//! Files of the project: Markdown, tables, pictures and pages formatted, and any text as an editor that saves by itself. A
+//! file that changes on disk changes on screen, and what the user types meanwhile stays (`shared.rs`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use look::{Look, space, text};
+use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
+use rune_kit::markdown::Markdown;
+use rune_kit::syntax::lang_for_path;
+use rune_kit::{
+    Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
+    TableState,
+};
+use types::{Attachment, Command, Item, Refusal};
+
+use crate::kind::{self, Kind};
+use crate::merge::{self, Keep};
+use crate::shared::{Next, Shared};
+use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
+
+/// The session's folder, and the path of the file in it.
+pub type Id = (String, String);
+
+#[derive(Default)]
+pub struct Files {
+    known: HashMap<Id, File>,
+    /// Reads pictures in the background.
+    pictures: Option<ImageCache>,
+}
+
+#[derive(Default)]
+struct File {
+    /// It is asked for and wasn't answered.
+    asked: bool,
+    watched: bool,
+    /// It has to be read again.
+    old: bool,
+    problem: Option<String>,
+    content: Option<Content>,
+    /// The user chose the text of something that has a formatted view.
+    source: bool,
+    /// Where the view of the text stands.
+    layout: CodeLayoutHandle,
+    /// The lines that somebody named, and the [`Seen::shown`] they were scrolled to for.
+    lines: Option<(u32, u32)>,
+    aimed: Option<u64>,
+}
+
+struct Content {
+    kind: Kind,
+    /// `None`: it isn't text.
+    text: Option<Words>,
+    picture: Option<Image>,
+    /// Grows with each content, for what draws it from a copy.
+    version: u64,
+}
+
+/// A file with text, which the user can change.
+struct Words {
+    shared: Shared,
+    edit: TextEdit,
+    rows: Vec<Vec<String>>,
+    table: TableState,
+}
+
+impl Files {
+    pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, waker: Waker) {
+        let known = self.known.entry(id.clone()).or_default();
+        (known.asked, known.problem) = (false, None);
+        let Some(bytes) = kind::bytes(file) else {
+            known.problem = Some("Its content didn't come along.".to_owned());
+            return;
+        };
+        let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
+        let kind = kind::of(&id.1, text.as_deref());
+        let picture = (kind == Kind::Picture).then(|| {
+            let cache = self.pictures.get_or_insert_with(|| ImageCache::new(waker));
+            cache.load(bytes)
+        });
+        let before = known.content.take();
+        let number = before.as_ref().map_or(0, |content| content.version + 1);
+        let before = before.and_then(|content| content.text);
+        let text = match (before, text) {
+            (Some(mut words), Some(text)) => {
+                if words.shared.arrived(text, version.to_owned()) {
+                    words.show(kind);
+                }
+                Some(words)
+            }
+            (None, Some(text)) => {
+                let mut words = Words {
+                    edit: TextEdit::default(),
+                    shared: Shared::new(text, version.to_owned()),
+                    rows: Vec::new(),
+                    table: TableState::new().key(format!("table-{}", id.1)),
+                };
+                words.show(kind);
+                words.edit.set_caret(0);
+                Some(words)
+            }
+            (_, None) => None,
+        };
+        known.content = Some(Content { kind, text, picture, version: number });
+    }
+
+    pub fn unread(&mut self, id: &Id, why: &str) {
+        let known = self.known.entry(id.clone()).or_default();
+        known.asked = false;
+        let kept = known.words_mut().is_some_and(|words| words.shared.gone());
+        if !kept {
+            (known.problem, known.content) = (Some(why.to_owned()), None);
+        }
+    }
+
+    pub fn changed(&mut self, id: &Id) {
+        let Some(known) = self.known.get_mut(id) else { return };
+        match known.words_mut() {
+            Some(words) => words.shared.changed(),
+            None => known.old = true,
+        }
+    }
+
+    pub fn written(&mut self, id: &Id, version: &str) {
+        self.words_mut(id).into_iter().for_each(|words| words.shared.written(version.to_owned()));
+    }
+
+    pub fn unwritten(&mut self, id: &Id, why: &Refusal) {
+        let Some(words) = self.words_mut(id) else { return };
+        match why {
+            Refusal::Changed(_) => words.shared.refused(),
+            why => words.shared.not_written(why.words().to_owned()),
+        }
+    }
+
+    /// Changes and answers may have been missed.
+    pub fn gap(&mut self) {
+        for known in self.known.values_mut() {
+            (known.asked, known.watched) = (false, false);
+            match known.words_mut() {
+                Some(words) => words.shared.lost(),
+                None => known.old = true,
+            }
+        }
+    }
+
+    /// The content of a page, for the browser. `None` until it's here.
+    pub fn page(&self, id: &Id) -> Option<(&str, u64)> {
+        let content = self.known.get(id)?.content.as_ref()?;
+        Some((content.text.as_ref()?.shared.text(), content.version))
+    }
+
+    /// Whether the formatted view of `id` is on screen when the file is.
+    pub fn formatted(&self, id: &Id) -> Option<Kind> {
+        let known = self.known.get(id).filter(|known| !known.source)?;
+        known.content.as_ref().map(|content| content.kind).filter(|kind| kind.formats())
+    }
+
+    /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
+    pub fn wait(&self) {
+        let pictures = self.known.values().filter_map(|known| known.content.as_ref()?.picture.as_ref());
+        #[cfg(not(target_arch = "wasm32"))]
+        pictures.for_each(|picture| {
+            let _ = picture.wait();
+        });
+        #[cfg(target_arch = "wasm32")]
+        drop(pictures);
+    }
+
+    fn words(&self, id: &Id) -> &Words {
+        let content = self.known.get(id).and_then(|known| known.content.as_ref());
+        content.and_then(|content| content.text.as_ref()).expect("drawn only when it's here")
+    }
+
+    fn words_mut(&mut self, id: &Id) -> Option<&mut Words> {
+        self.known.get_mut(id)?.words_mut()
+    }
+}
+
+impl File {
+    fn words_mut(&mut self) -> Option<&mut Words> {
+        self.content.as_mut()?.text.as_mut()
+    }
+}
+
+impl Words {
+    /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
+    fn show(&mut self, kind: Kind) {
+        let text = self.shared.text();
+        let caret = merge::moved(&self.edit.text, text, self.edit.range().1);
+        self.edit.replace_text_recorded(text);
+        self.edit.set_caret(caret);
+        self.format(kind);
+    }
+
+    fn format(&mut self, kind: Kind) {
+        if let Kind::Table(between) = kind {
+            self.rows = kind::rows(self.shared.text(), between);
+        }
+    }
+}
+
+/// Asks for a file that is on screen when it isn't here or is old.
+pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
+    let known = s.display_mut().files.known.entry(id.clone()).or_default();
+    let watch = !std::mem::replace(&mut known.watched, true);
+    let read = !known.asked && (known.old || (known.content.is_none() && known.problem.is_none()));
+    if read {
+        (known.asked, known.old) = (true, false);
+    }
+    let (directory, path) = id.clone();
+    if watch {
+        s.send(Command::Watch { directory: directory.clone(), path: path.clone() });
+    }
+    if read {
+        request(s, Command::Read { directory, path }, Asked::Read(id.clone()));
+    }
+}
+
+/// Saves what the user typed, brings changes together, and tells the plugin whose files agents leave alone.
+pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let now = s.now();
+    let ids: Vec<Id> =
+        s.display().files.known.iter().filter(|(_, known)| known.content.is_some()).map(|(id, _)| id.clone()).collect();
+    for id in ids {
+        while let Some(next) = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.next(now)) {
+            let (directory, path) = id.clone();
+            match next {
+                Next::Read => request(s, Command::Read { directory, path }, Asked::Read(id.clone())),
+                Next::Write { text, from } => {
+                    request(s, Command::Write { directory, path, text, from }, Asked::Write(id.clone()));
+                }
+                Next::Typing { until } => {
+                    // The plugin knows files by their folder, whichever session of it is open.
+                    let Some(session) = s.here() else { continue };
+                    let question = s.display().canvases.ask(&session, &directory, Ask::Typing { path, until });
+                    crate::put(s, question);
+                }
+            }
+        }
+        let wake = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.wake());
+        wake.into_iter().for_each(|at| wake_at(now, at, tx));
+    }
+}
+
+/// Scrolls to the lines that somebody named, once the text is drawn.
+pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
+    let mut changed = false;
+    for seen in seen {
+        let Item::File { path, lines } = &seen.item else { continue };
+        let key = key(seen.tab.as_deref(), path);
+        let Some(known) = s.display_mut().files.known.get_mut(&(seen.directory.clone(), path.clone())) else {
+            continue;
+        };
+        if known.aimed == Some(seen.shown) || known.content.is_none() {
+            continue;
+        }
+        if known.lines != *lines || (lines.is_some() && !known.source) {
+            // Formatted text has no lines, so the source comes when somebody named some.
+            (known.lines, known.source) = (*lines, lines.is_some() || known.source);
+            changed = true;
+        }
+        let Some((first, _)) = lines else {
+            known.aimed = Some(seen.shown);
+            continue;
+        };
+        // A little above it, to see where it stands. The layout is there after the first frame.
+        let anchor = SourceAnchor::new((*first as usize).saturating_sub(4), 0, 0, 0.0);
+        if known.layout.text_rect().is_some()
+            && known.layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some()
+        {
+            known.aimed = Some(seen.shown);
+        } else {
+            changed = true;
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
+    }
+    changed
+}
+
+/// The key of the view of a file. The same one can be in a tab and in the dialog.
+fn key(tab: Option<&str>, path: &str) -> String {
+    format!("file-{}-{path}", tab.unwrap_or("over"))
+}
+
+pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) -> El {
+    let look: &Look = s.look();
+    let files = &s.display().files;
+    let Some(known) = files.known.get(id) else { return col() };
+    let key = key(tab, &id.1);
+    let content = match (&known.problem, &known.content) {
+        (Some(why), _) => frame::note(look, "The file didn't load", why),
+        (None, None) => frame::note(look, "Reading the file…", ""),
+        (None, Some(content)) => match (files.formatted(id), &content.text) {
+            (Some(Kind::Picture), _) => picture(look, content),
+            (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
+            (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
+            (Some(Kind::Page), Some(_)) => web::page(s, id),
+            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words),
+            (_, None) => {
+                frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")
+            }
+        },
+    };
+    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let words = known.content.as_ref().and_then(|content| content.text.as_ref());
+    let toggle = known.content.as_ref().filter(|content| content.kind.formats() && content.text.is_some()).map(|_| {
+        let (id, words) = (id.clone(), if known.source { "Formatted" } else { "Source" });
+        look::button(look, &format!("{key}-source"), words).h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+            let known = s.display_mut().files.known.get_mut(&id).expect("it is drawn");
+            known.source = !known.source;
+        })
+    });
+    let bar = frame::bar(look)
+        .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
+        .children(words.and_then(|words| state(s, words)))
+        .children(toggle);
+    col()
+        .key(key)
+        .w_full()
+        .h_full()
+        .child(bar)
+        .children(words.and_then(|words| question::<H>(look, id, words)))
+        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .children(comment::bar(s, session, Some(&id.1)))
+}
+
+/// Whether what the user typed is saved, and whether agents wait.
+fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
+    let look = s.look();
+    let (said, color) = match &words.shared {
+        shared if shared.failed().is_some() => {
+            (format!("Not saved: {}", shared.failed().unwrap_or_default()), look.failed)
+        }
+        shared if shared.clash().is_some() => ("Not saved yet".to_owned(), look.waits),
+        shared if shared.typing(s.now()) => ("You're typing. Agents wait.".to_owned(), look.waits),
+        _ => return None,
+    };
+    Some(rune::text(said).key("file-state").font(text::SMALL).color(color).truncate().min_w(0.0))
+}
+
+/// Asks what becomes of lines that both changed.
+fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
+    let places = words.shared.clash()?.places();
+    let words = if places == 1 {
+        "An agent changed the same lines as you.".to_owned()
+    } else {
+        format!("An agent changed the same lines as you, in {places} places.")
+    };
+    let choice = |key: &str, words: &str, keep: Keep| {
+        let id = id.clone();
+        look::button(look, key, words).h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.now();
+            let Some(known) = s.display_mut().files.known.get_mut(&id).and_then(|known| known.content.as_mut()) else {
+                return;
+            };
+            let kind = known.kind;
+            if let Some(words) = &mut known.text {
+                words.shared.choose(keep, now);
+                words.show(kind);
+            }
+        })
+    };
+    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    let bar = bar
+        .key("file-question")
+        .role("alert")
+        .child(rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0));
+    Some(
+        bar.child(choice("keep-both", "Keep both", Keep::Both))
+            .child(choice("keep-mine", "Keep mine", Keep::Mine))
+            .child(choice("keep-theirs", "Take the agent's", Keep::Theirs)),
+    )
+}
+
+fn picture(look: &Look, content: &Content) -> El {
+    let Some(picture) = &content.picture else { return col() };
+    if let Some(why) = picture.error() {
+        return frame::note(look, "The picture can't be read", &why.to_string());
+    }
+    let side = |side: f32| if side > 0.0 { side } else { 1.0 };
+    // No larger than it is.
+    let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
+    let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
+    col().w_full().h_full().center().padding(space::L).child(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit))
+}
+
+fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
+    let (session, file) = (session.to_owned(), id.1.clone());
+    let words = Markdown::new(words.shared.text())
+        .key(format!("{key}-markdown"))
+        .on_link_tx(move |s: &mut H, link, tx: &mut Tx| {
+            let other = tx.mods().ctrl || tx.mods().cmd;
+            crate::follow(s, &session, link, Some(&file), other, tx);
+        })
+        .on_link_key((id, "display"))
+        .build(&look.kit());
+    let page = col().w_full().max_w(760.0).padding(space::XL).child(words);
+    scrolled(key, page)
+}
+
+fn scrolled(key: &str, content: El) -> El {
+    col().key(format!("{key}-scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false }).child(content)
+}
+
+fn table<H: DisplayHost>(s: &H, look: &Look, key: &str, id: &Id, words: &Words) -> El {
+    let Some(names) = words.rows.first() else { return frame::note(look, "This table is empty", "") };
+    let (get, get_mut, count, cell): (Rc<Id>, Rc<Id>, Rc<Id>, Rc<Id>) =
+        (id.clone().into(), id.clone().into(), id.clone().into(), id.clone().into());
+    let table = Table::new(
+        move |s: &H| &s.display().files.words(&get).table,
+        move |s: &mut H| &mut s.display_mut().files.words_mut(&get_mut).expect("it is drawn").table,
+        move |s: &H| s.display().files.words(&count).rows.len().saturating_sub(1),
+        |_: &H, row| row.to_string().into(),
+    )
+    .key(format!("{key}-table"))
+    .cell(move |s: &H, row, column: &str| {
+        let row = &s.display().files.words(&cell).rows[row + 1];
+        let text = column.parse::<usize>().ok().and_then(|column| row.get(column)).cloned().unwrap_or_default();
+        Cell::text(text)
+    });
+    let column = |(at, name): (usize, &String)| TableColumn::new(at.to_string(), name.clone()).flex(1.0).min(90.0);
+    let table = names.iter().enumerate().map(column).fold(table, Table::column);
+    col().w_full().h_full().child(table.build(s, &look.kit()).w_full().h_full())
+}
+
+/// Takes in what the editor has now.
+fn took<H: DisplayHost>(s: &mut H, id: &Id) {
+    let now = s.now();
+    let content = s.display_mut().files.known.get_mut(id).and_then(|known| known.content.as_mut());
+    let Some(Content { kind, text: Some(words), .. }) = content else { return };
+    let text = words.edit.text.clone();
+    if text != words.shared.text() {
+        words.shared.type_in(text, now);
+        words.format(*kind);
+    }
+}
+
+/// Puts `text` into the editor as if the user had typed it, for scenes and tests.
+pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
+    if let Some(words) = s.display_mut().files.words_mut(id) {
+        words.edit.replace_text_recorded(text);
+        took(s, id);
+    }
+}
+
+fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
+    let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
+    let fill = known.lines.map(|(first, last)| {
+        GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
+            .bg(look.accent.alpha(0.45))
+    });
+    let editor = CodeEditor::new(&words.edit)
+        .key(key.to_owned())
+        .language_opt(lang_for_path(&id.1).map(str::to_owned))
+        .style(text::CODE)
+        .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
+        .layout_handle(&known.layout)
+        .gutter_line_fills(fill)
+        .on_edit(move |s: &mut H| &mut s.display_mut().files.words_mut(&edited).expect("it is drawn").edit)
+        .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))
+        // The numbers of the lines are for comments: a click for one line, and a drag for several.
+        .on_gutter_press(move |s: &mut H, ev: GutterEvent, tx: &mut Tx| {
+            if ev.phase == GutterPhase::Up {
+                let line = |line: usize| u32::try_from(line).unwrap_or(u32::MAX);
+                let lines = (line(ev.anchor_line_number()), line(ev.line_number()));
+                comment::begin(s, &commented.0, &commented.1, lines, tx);
+            }
+            true
+        });
+    editor.build(&look.kit()).w_full().h_full()
+}

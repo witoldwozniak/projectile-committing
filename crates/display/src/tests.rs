@@ -1,0 +1,265 @@
+use super::*;
+use host::{Done, Insert, click, words};
+use rune::Runtime;
+use types::{FileLinks, WebLinks};
+
+const LONE: (f32, f32) = (740.0, 860.0);
+
+fn drawn(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = host::draw(stage, size, draw);
+    drawn.frame(1.0 / 60.0);
+    drawn
+}
+
+/// The names of the plugin's methods that were called, with what they got.
+fn asked(stage: &Window) -> Vec<(String, serde_json::Value)> {
+    let calls = stage.done.iter().filter_map(|done| match done {
+        Done::Sent(Command::Display { method, input, .. }) => Some((method.clone(), input.clone())),
+        _ => None,
+    });
+    calls.collect()
+}
+
+fn id(path: &str) -> files::Id {
+    ("/work/lighthouse".to_owned(), path.to_owned())
+}
+
+#[test]
+fn each_kind_of_thing_is_drawn() {
+    let thread = thread(&guide(Look::dark()));
+    for (item, says) in [
+        (a("docs/guide.md"), "Stand close to the window, and the harbor comes into view."),
+        (a("docs/rooms.csv"), "oak, with a bell"),
+        (Item::Folder { path: String::new() }, "Cargo.toml"),
+        (changes(), "src/lamp.rs"),
+        (thread.clone(), "will be here"),
+    ] {
+        let words = words(&mut drawn(one(Look::dark(), item.clone()), LONE));
+        assert!(words.contains(says), "{item:?} says: {words}");
+    }
+    let mut code = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    assert!(words(&mut code).contains("const TURN"));
+}
+
+#[test]
+fn what_is_not_there_is_said() {
+    let mut drawn = drawn(one(Look::dark(), a("gone.md")), LONE);
+    assert!(words(&mut drawn).contains("There is no file gone.md."));
+}
+
+#[test]
+fn a_split_folds_into_tabs_without_room_and_comes_back() {
+    let sides = |width: f32| {
+        let drawn = drawn(split(Look::dark()), (width, 700.0));
+        let tabs = (0..4).filter(|at| drawn.find(&format!("tab-{at}")).is_some()).count();
+        assert_eq!(tabs, 4, "all tabs are there at {width}");
+        drawn.find("side-1").is_some()
+    };
+    let both = 2.0 * look::size::BESIDE + 1.0;
+    assert!(sides(both + 1.0) && !sides(both - 1.0));
+    // What was opened last is in front.
+    let mut narrow = drawn(split(Look::dark()), (both - 1.0, 700.0));
+    assert!(words(&mut narrow).contains("const TURN"));
+    let seen = |s: &Window| super::super::seen(s).len();
+    narrow.state.part.rooms.insert(format!("display-{ROOT}"), [both - 1.0, 700.0]);
+    assert_eq!(seen(&narrow.state), 1);
+    narrow.state.part.rooms.insert(format!("display-{ROOT}"), [both, 700.0]);
+    assert_eq!(seen(&narrow.state), 2);
+}
+
+#[test]
+fn a_tab_answers_while_another_still_comes() {
+    for less in [false, true] {
+        let mut drawn = drawn(guide(Look::dark()), LONE);
+        drawn.set_system_reduced_motion(less);
+        let next = json!({"id": "9", "item": a("src/lamp.rs"), "by": "agent", "shown": 2});
+        let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 1});
+        let tabs = json!([tab("0", a("docs/guide.md")), tab("2", changes()), next]);
+        let canvas =
+            json!({"revision": 2, "next": 10, "front": 0, "ratio": 0.5, "sides": [{"open": "9", "tabs": tabs}]});
+        drawn.update(|s, _| s.part.canvases.changed(ROOT, &canvas).unwrap());
+        for _ in 0..4 {
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(drawn.find("tab-9").is_some(), "it is on its way");
+        click(&mut drawn, "tab-2");
+        assert_eq!(drawn.state.part.canvases.get(ROOT).unwrap().sides[0].open, "2", "with less motion: {less}");
+        assert_eq!(asked(&drawn.state).last().unwrap().0, "open");
+        let busy = (0..600).take_while(|_| drawn.frame(1.0 / 60.0)).count();
+        assert!(busy < 300, "it comes to rest");
+    }
+}
+
+/// Where `link` in the guide leads with these settings.
+fn follows(link: &str, web: WebLinks, file: FileLinks, other: bool) -> Window {
+    let mut stage = guide(Look::dark());
+    (stage.settings.web_links, stage.settings.file_links) = (web, file);
+    stage.done.clear();
+    follow(&mut stage, ROOT, link, Some("docs/guide.md"), other, &mut Tx::default());
+    stage
+}
+
+#[test]
+fn links_open_where_the_settings_say() {
+    let page = "https://example.org/lamps";
+    // In the built-in browser, or in the user's own. Ctrl does the other once.
+    for (web, other, inside) in [
+        (WebLinks::Display, false, true),
+        (WebLinks::Display, true, false),
+        (WebLinks::Browser, false, false),
+        (WebLinks::Browser, true, true),
+    ] {
+        let stage = follows(page, web, FileLinks::Dialog, other);
+        if inside {
+            // The user clicked it, so it opens with the user's sign-ins.
+            let wanted =
+                json!({"session": ROOT, "beside": false, "item": {"kind": "web", "address": page, "profile": "user"}});
+            assert_eq!(asked(&stage), [("show".to_owned(), wanted)]);
+        } else {
+            assert_eq!(stage.done, [Done::Followed(page.to_owned(), true)]);
+        }
+    }
+    let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
+    assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);
+    // A file over the window, so the display stays as it is, or as a tab.
+    let rooms = Item::File { path: "docs/rooms.csv".into(), lines: Some((2, 2)) };
+    let over = follows("rooms.csv:2", WebLinks::Display, FileLinks::Dialog, false);
+    assert_eq!((over.part.over.as_ref().map(|(_, item)| item), over.done.len()), (Some(&rooms), 0));
+    let tab = follows("rooms.csv:2", WebLinks::Display, FileLinks::Display, false);
+    assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+    // Anywhere else is refused, and said.
+    let out = follows("file:///etc/passwd", WebLinks::Display, FileLinks::Dialog, false);
+    assert!(matches!(&out.done[..], [Done::Said(why)] if why.contains("/etc/passwd")));
+}
+
+#[test]
+fn the_dialog_hands_its_file_to_the_display() {
+    let mut drawn = drawn(dialog(Look::dark()), (1240.0, 760.0));
+    assert!(drawn.find("over").is_some());
+    click(&mut drawn, "over-move");
+    assert!(drawn.state.part.over.is_none());
+    let (method, input) = asked(&drawn.state).pop().unwrap();
+    assert_eq!((&*method, &input["item"]["path"]), ("show", &json!("docs/rooms.csv")));
+
+    drawn.update(|s, tx| show(s, ROOT, a("docs/rooms.csv"), Beside::Over, tx));
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "over-close");
+    assert!(drawn.state.part.over.is_none());
+}
+
+#[test]
+fn comments_collect_in_the_text_box_and_nothing_is_sent() {
+    let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    drawn.state.done.clear();
+    for (lines, words) in [((6, 6), "Make it 15."), ((20, 16), "Is this needed?")] {
+        drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", lines, tx));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "comment-words");
+        drawn.key(KeyEvent { key: rune::Key::Text(words.to_owned()), mods: rune::Mods::NONE });
+        click(&mut drawn, "comment-add");
+    }
+    let comment = |lines, text: &str| {
+        Done::Inserted(ROOT.into(), Insert::Comment { path: "src/lamp.rs".into(), lines, text: text.into() })
+    };
+    assert_eq!(drawn.state.done, [comment((6, 6), "Make it 15."), comment((16, 20), "Is this needed?")]);
+}
+
+#[test]
+fn what_the_user_types_is_written_over_the_version_it_came_from() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let text = LAMP.replace("from_secs(12)", "from_secs(15)");
+    files::typed(&mut stage, &id("src/lamp.rs"), &text);
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    let (method, input) = &asked(&stage)[0];
+    assert_eq!((&**method, input["until"].as_i64()), ("typing", Some(stage.now + QUIET)), "agents wait at once");
+    stage.now += 1_000;
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    let write = Command::Write {
+        directory: "/work/lighthouse".into(),
+        path: "src/lamp.rs".into(),
+        text: text.clone(),
+        from: Some("1".into()),
+    };
+    assert_eq!(stage.done, [Done::Sent(write)]);
+
+    // An agent was faster, and changed another line.
+    let ticket = Ticket(stage.done.len() as u64);
+    let refused = Update::Refused { ticket, why: Refusal::Changed("Somebody changed it.".into()) };
+    hear(&mut stage, &refused, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    let theirs = kind::base64(LAMP.replace("lit: bool", "on: bool").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    let arrived = Update::File { ticket: Ticket(stage.done.len() as u64), file, version: "2".into() };
+    hear(&mut stage, &arrived, &mut Tx::default());
+    stage.now += 1_000;
+    poll(&mut stage, &mut Tx::default());
+    let both = text.replace("lit: bool", "on: bool");
+    let last = stage.done.iter().rev().find_map(|done| match done {
+        Done::Sent(Command::Write { text, from, .. }) => Some((text.clone(), from.clone())),
+        _ => None,
+    });
+    assert_eq!(last, Some((both, Some("2".into()))));
+}
+
+#[test]
+fn the_user_is_asked_about_a_line_that_both_changed() {
+    let mut drawn = drawn(clash(Look::dark()), LONE);
+    assert!(words(&mut drawn).contains("An agent changed the same lines as you."));
+    click(&mut drawn, "keep-both");
+    let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
+    assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
+    assert!(drawn.find("file-question").is_none());
+}
+
+#[test]
+fn a_page_with_the_users_sign_ins_waits_unless_the_user_opened_it() {
+    let mine = Item::Web { address: "https://example.org/".into(), profile: Profile::User };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(mine.clone(), true)]]), LONE);
+    // Whoever put it there, nothing was loaded.
+    assert!(words(&mut drawn).contains("opens with your sign-ins, so it waits for you"));
+    poll(&mut drawn.state, &mut Tx::default());
+    assert!(drawn.find("web-allow").is_some());
+
+    // The one that the user opens needs no second click.
+    let mut stage = shows(Look::dark(), &[]);
+    show(&mut stage, ROOT, mine.clone(), Beside::Tab, &mut Tx::default());
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    let tab = json!({"id": "1", "item": mine, "by": "user", "shown": 1});
+    let canvas = json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "1", "tabs": [tab]}]});
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    assert!(self::drawn(stage, LONE).find("web-allow").is_none());
+}
+
+#[test]
+fn a_terminal_shows_what_its_program_printed() {
+    let mut drawn = drawn(one(Look::dark(), Item::Terminal { name: "Terminal 1".into() }), LONE);
+    let words = words(&mut drawn);
+    assert!(words.contains("test result") || words.contains("running 3 tests"), "{words}");
+    assert!(words.contains("żółta łódź"));
+    click(&mut drawn, "terminal-end");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Sent(Command::EndTerminal { terminal: "pty_1".into() })));
+}
+
+#[test]
+fn a_new_terminal_gets_a_name_that_is_free() {
+    let mut stage = shows(Look::dark(), &[]);
+    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    stage.done.clear();
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, "open-terminal");
+    let started = Command::StartTerminal { session: ROOT.into(), name: "Terminal 2".into() };
+    assert_eq!(drawn.state.done[0], Done::Sent(started));
+}
+
+#[test]
+fn a_display_with_an_unknown_shape_is_said() {
+    let mut stage = guide(Look::dark());
+    let tv = json!({"revision": 1, "root": {"kind": "tv"}});
+    let odd = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(tv) };
+    stage.done.clear();
+    hear(&mut stage, &odd, &mut Tx::default());
+    assert!(matches!(&stage.done[..], [Done::Said(words)] if words.starts_with("The display didn't change")));
+}

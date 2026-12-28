@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { TestServer } from "../test-server.ts"
 
 let server: TestServer
+const plan = { kind: "file", path: "plan.md" }
 
 beforeAll(async () => {
 	server = await TestServer.start()
@@ -21,23 +22,28 @@ async function rpc(method: string, input: unknown, directory = server.home) {
 
 test("the window reads and changes a canvas", async () => {
 	const session = "ses_window"
-	expect(await rpc("read", { session })).toEqual({ status: 200, body: { output: { revision: 0, next: 1, root: null } } })
-	await rpc("show", { session, file: "plan.md" })
-	const both = await rpc("show", { session, file: "notes.md" })
-	const [first, second] = [{ kind: "pane", id: "1", shown: 1, file: "plan.md" }, { kind: "pane", id: "2", shown: 2, file: "notes.md" }]
-	expect(both.body.output).toEqual({ revision: 2, next: 4, root: { kind: "split", id: "3", along: "row", ratio: 0.5, first, second } })
-	expect((await rpc("resize", { session, split: "3", ratio: 0.3 })).body.output.root.ratio).toBe(0.3)
-	expect((await rpc("close", { session, pane: "1" })).body.output.root).toEqual(second)
+	expect(await rpc("read", { session })).toEqual({ status: 200, body: { output: { revision: 0, next: 1, sides: [], front: 0, ratio: 0.5 } } })
+	await rpc("show", { session, item: plan, beside: false })
+	const both = await rpc("show", { session, item: { kind: "file", path: "notes.md" }, beside: true })
+	const [first, second] = [{ id: "1", shown: 1, by: "user", item: plan }, { id: "2", shown: 2, by: "user", item: { kind: "file", path: "notes.md" } }]
+	const sides = [{ open: "1", tabs: [first] }, { open: "2", tabs: [second] }]
+	expect(both.body.output).toEqual({ revision: 2, next: 3, sides, front: 1, ratio: 0.5 })
+	expect((await rpc("resize", { session, ratio: 0.3 })).body.output.ratio).toBe(0.3)
+	expect((await rpc("close", { session, tab: "1" })).body.output.sides).toEqual([sides[1]])
 	expect((await rpc("read", { session })).body.output.revision).toBe(4)
 })
 
 test("what can't be done is refused with its reason", async () => {
 	const session = "ses_refused"
-	const outside = await rpc("show", { session, file: "/etc/hostname" })
+	const outside = await rpc("show", { session, item: { kind: "file", path: "/etc/hostname" }, beside: false })
 	expect([outside.status, outside.body.type]).toEqual([400, "refused"])
 	expect(outside.body.message).toContain("outside the project")
-	expect((await rpc("close", { session, pane: "1" })).body.message).toBe("There is no pane 1: the canvas is empty.")
-	expect((await rpc("resize", { session, split: "1", ratio: 2 })).body.type).toBe("rpc.invalid_input")
+	expect((await rpc("close", { session, tab: "1" })).body.message).toBe("There is no tab 1: the canvas is empty.")
+	expect((await rpc("resize", { session, ratio: 2 })).body.type).toBe("rpc.invalid_input")
+	for (const address of ["file:///etc/hostname", "javascript:alert(1)", "https://me:secret@example.org", "example"])
+		expect((await rpc("show", { session, item: { kind: "web", address }, beside: false })).body.message).toContain("no address of a web page")
+	expect((await rpc("show", { session, item: { kind: "chat", session: "ses_none" }, beside: false })).body.message).toContain("There is no session")
+	expect((await rpc("show", { session, item: { kind: "tv" }, beside: false })).body.message).toContain("doesn't know")
 })
 
 test("each change is announced with the whole canvas", async () => {
@@ -51,19 +57,19 @@ test("each change is announced with the whole canvas", async () => {
 			if (line) return JSON.parse(line.replace(/^data: /, ""))
 		}
 	})()
-	await rpc("show", { session: "ses_heard", file: "plan.md" })
+	await rpc("show", { session: "ses_heard", item: plan, beside: false })
 	const { type, data } = await heard
 	stop.abort()
 	expect(type).toBe("rpc.command-center.canvas.changed")
-	expect(data).toEqual({ session: "ses_heard", canvas: { revision: 1, next: 2, root: { kind: "pane", id: "1", shown: 1, file: "plan.md" } } })
+	expect(data).toEqual({ session: "ses_heard", canvas: { revision: 1, next: 2, sides: [{ open: "1", tabs: [{ id: "1", shown: 1, by: "user", item: plan }] }], front: 0, ratio: 0.5 } })
 })
 
 test("the canvas of a deleted conversation is forgotten", async () => {
 	const made = await server.call("POST", "session", { location: { directory: server.home } })
 	const session = ((await made.json()) as { data: { id: string } }).data.id
-	await rpc("show", { session, file: "plan.md" })
+	await rpc("show", { session, item: plan, beside: false })
 	await server.call("DELETE", `session/${session}`)
-	for (let tries = 0; (await rpc("read", { session })).body.output.root; tries++) {
+	for (let tries = 0; (await rpc("read", { session })).body.output.sides.length; tries++) {
 		if (tries > 50) throw new Error("It's still there")
 		await Bun.sleep(20)
 	}
@@ -72,14 +78,14 @@ test("the canvas of a deleted conversation is forgotten", async () => {
 test("the canvas of a conversation deleted earlier is forgotten when the next project loads", async () => {
 	const made = await server.call("POST", "session", { location: { directory: server.home } })
 	const session = ((await made.json()) as { data: { id: string } }).data.id
-	await rpc("show", { session, file: "plan.md" })
+	await rpc("show", { session, item: plan, beside: false })
 	// Nobody has a conversation like this one, as if it had been deleted while no project was loaded.
-	await rpc("show", { session: "ses_gone", file: "plan.md" })
+	await rpc("show", { session: "ses_gone", item: plan, beside: false })
 	const other = join(server.home, "other")
 	mkdirSync(other)
-	for (let tries = 0; (await rpc("read", { session: "ses_gone" }, other)).body.output?.root !== null; tries++) {
+	for (let tries = 0; (await rpc("read", { session: "ses_gone" }, other)).body.output?.sides.length !== 0; tries++) {
 		if (tries > 50) throw new Error("It's still there")
 		await Bun.sleep(100)
 	}
-	expect((await rpc("read", { session })).body.output.root.file).toBe("plan.md")
+	expect((await rpc("read", { session })).body.output.sides[0].tabs[0].item).toEqual(plan)
 })

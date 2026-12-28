@@ -1,0 +1,379 @@
+//! The frame of the display: tabs, two sides beside each other when there is room, the sheet with what can be opened, and
+//! the dialog over the window.
+
+use look::{Look, corner, motion, size, space, text};
+use rune::memo::layout_size;
+use rune::{El, Tx, col, row};
+use rune_core::time::Instant;
+use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
+use rune_theme_opencode::icons;
+use types::agents::Since;
+use types::{Command, Item};
+
+use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
+use crate::{DisplayHost, State, changes, files, folder, term, web};
+
+/// The least width in which two things stand beside each other.
+const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
+
+fn key(session: &str) -> String {
+    format!("display-{session}")
+}
+
+/// The tabs that are on screen: the one in front of each side, or without room only where something was opened last.
+pub fn fronts<'a>(state: &State, canvas: &'a Canvas, session: &str) -> Vec<&'a Tab> {
+    if state.rooms.get(&key(session)).is_some_and(|[width, _]| *width >= BOTH) {
+        return canvas.sides.iter().map(Side::front).collect();
+    }
+    canvas.sides.get(canvas.front).map(Side::front).into_iter().collect()
+}
+
+/// What `session` shows.
+pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
+    let look: &Look = s.look();
+    let canvases = &s.display().canvases;
+    let content = match (canvases.get(session), canvases.missing(session)) {
+        (_, Some(Missing::NoPlugin)) => note(
+            look,
+            "This server has no display",
+            "Agents show things here with a plugin for OpenCode. README.md of this app says how to add it.",
+        ),
+        (None, Some(Missing::Failed(why))) => note(look, "The display didn't load. It tries again by itself.", why),
+        (None, None) => col(),
+        (Some(canvas), _) => sides(s, session, canvas),
+    };
+    let display = col().role("region").label("Display").w_full().h_full().fill(look.chat).child(content);
+    crate::measured::<H>(display, key(session))
+}
+
+fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
+    let look: &Look = s.look();
+    let (Some(first), second) = (canvas.sides.first(), canvas.sides.get(1)) else {
+        return side(s, session, &[], None, false);
+    };
+    let Some(second) = second else {
+        return side(s, session, &first.tabs.iter().collect::<Vec<_>>(), Some(&first.open), false);
+    };
+    let Some([width, height]) = layout_size(&key(session)).filter(|[width, _]| *width >= BOTH) else {
+        // Folded into one: all tabs, and in front what was opened last.
+        let all: Vec<&Tab> = canvas.tabs().collect();
+        return side(s, session, &all, Some(&canvas.sides[canvas.front].open), false);
+    };
+    let least = size::BESIDE / width;
+    let ratio = s.display().canvases.ratio(session).clamp(least, 1.0 - least);
+    let left = ((width - size::LINE) * ratio).round();
+    let part = |at: &Side| side(s, session, &at.tabs.iter().collect::<Vec<_>>(), Some(&at.open), true);
+    let moved = |ratio: Option<f32>| {
+        let session = session.to_owned();
+        move |s: &mut H, to: f32, tx: &mut Tx| {
+            let directory = s.directory(&session).unwrap_or_default();
+            let ratio = ratio.unwrap_or(to);
+            let before = s.display_mut().canvases.move_divider(&session, &directory, ratio, Instant::now());
+            if let Some(before) = before {
+                crate::put(s, before);
+            }
+            tx.instant();
+        }
+    };
+    let (dragged, centered) = (moved(None), moved(Some(0.5)));
+    // The sides stand beside each other in one parent and the divider lies above them, so neither is made anew when the
+    // other comes or goes, and both keep where the user was.
+    let divider = SplitPane::new(SplitAxis::Horizontal, ratio, col(), col())
+        .key(format!("divider-{session}"))
+        .min_sizes(size::BESIDE, size::BESIDE)
+        .min_applies(MinApplies::Changes)
+        .divider_width(size::LINE)
+        .tab_stop(true)
+        .divider_color(look.line)
+        .on_change_tx(move |s: &mut H, to, tx| dragged(s, to, tx))
+        .on_double_press_tx(move |s: &mut H, tx| centered(s, 0.5, tx))
+        .build(&look.kit());
+    let place = |part: El, x: f32, width: f32| part.pin(Some(x), Some(0.0), None, None).w(width).h(height);
+    let right = place(part(second).key("side-1"), left + size::LINE, width - left - size::LINE);
+    col()
+        .w_full()
+        .h_full()
+        .child(place(part(first).key("side-0"), 0.0, left))
+        .child(right.transition(motion::arrive()))
+        .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+}
+
+/// Tabs, and under them what is in front.
+fn side<H: DisplayHost>(s: &H, session: &str, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
+    let look: &Look = s.look();
+    let strip = tabs.iter().map(|tab| self::tab(s, session, tab, Some(&*tab.id) == open));
+    let plus = look::icon_button(look, "display-plus", "Open something", &icons::PLUS_SMALL).on_press({
+        let session = session.to_owned();
+        move |s: &mut H, _: &mut Tx| {
+            let plus = &mut s.display_mut().plus;
+            if !plus.remove(&session) {
+                plus.insert(session.clone());
+            }
+        }
+    });
+    let front = tabs.iter().find(|tab| Some(&*tab.id) == open);
+    let over = front.filter(|_| tabs.len() > 1 || split).map(|tab| {
+        let words = if split { "Move to the other side" } else { "Show beside the others" };
+        let (session, item) = (session.to_owned(), tab.item.clone());
+        look::icon_button(look, "display-beside", words, &icons::LAYOUT_RIGHT).on_press(
+            move |s: &mut H, tx: &mut Tx| {
+                crate::show(s, &session, item.clone(), host::Beside::Side, tx);
+            },
+        )
+    });
+    let strip = row()
+        .key("tabs")
+        .role("tablist")
+        .w_full()
+        .h(size::HEADING)
+        .shrink_by(0.0)
+        .items_center()
+        .fill(look.side)
+        .children(strip)
+        .child(row().shrink_by(0.0).px(space::XS).child(plus))
+        .child(rune::spacer())
+        .children(over.map(|over| row().shrink_by(0.0).pr(space::XS).child(over)));
+    let empty = tabs.is_empty();
+    let sheet = (empty || s.display().plus.contains(session)).then(|| sheet(s, session));
+    let content = match front {
+        Some(tab) => content(s, session, Some(&tab.id), &tab.item),
+        None => note(look, "Nothing here yet", "You and the agent can open files, pages and more here while you talk."),
+    };
+    col()
+        .w_full()
+        .h_full()
+        .child(strip)
+        .child(look::line_across(look))
+        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .children(sheet)
+}
+
+fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
+    let look: &Look = s.look();
+    let (color, line, ground) =
+        if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
+    let name = title(s, session, &tab.item);
+    let close = {
+        let (session, id) = (session.to_owned(), tab.id.clone());
+        let close =
+            look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
+        close.size(20.0, 20.0).on_press(move |s: &mut H, _: &mut Tx| {
+            crate::ask(s, &session, Ask::Close { tab: id.clone() });
+        })
+    };
+    let label = row()
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .items_center()
+        .gap(space::XS)
+        .pl(space::M)
+        .pr(space::XS)
+        .child(rune::text(name.clone()).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0))
+        .child(close);
+    let (session, id) = (session.to_owned(), tab.id.clone());
+    row()
+        .key(format!("tab-{}", tab.id))
+        .role("tab")
+        .label(name)
+        .a11y_selected(open)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, look.accent)
+        .h_full()
+        .max_w(200.0)
+        .min_w(64.0)
+        .fill(ground)
+        .hover(if open { look.chat } else { look.selected })
+        .matched(name_of(&tab.item))
+        .matched_motion(motion::TURN)
+        .transition(motion::arrive())
+        .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
+        .child(look::line_down(look))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            s.display_mut().canvases.open(&session, &id);
+            crate::ask(s, &session, Ask::Open { tab: id.clone() });
+        })
+}
+
+/// What a card in the chat and the tab of the same thing share, so that one turns into the other (`El::matched`).
+pub fn name_of(item: &Item) -> String {
+    match item {
+        // At whatever lines.
+        Item::File { path, .. } => format!("item-file-{path}"),
+        item => format!("item-{}", serde_json::to_string(item).expect("an item has text keys only")),
+    }
+}
+
+/// What a tab, or the dialog without one, shows.
+fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item) -> El {
+    let directory = s.directory(session).unwrap_or_default();
+    match item {
+        Item::File { path, .. } => files::view(s, session, tab, &(directory, path.clone())),
+        Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
+        Item::Changes { since } => changes::view(s, session, &(directory, *since)),
+        Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
+        Item::Terminal { name } => term::view(s, session, name),
+        Item::Chat { session } => s.chat(session),
+    }
+}
+
+/// What stands on the tab of `item`.
+fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
+    let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    match item {
+        Item::File { path, .. } => last(path),
+        Item::Folder { path } if path.is_empty() => "Files".to_owned(),
+        Item::Folder { path } => last(path),
+        Item::Changes { since } => {
+            let counts = s.display().changes.counts(&(s.directory(session).unwrap_or_default(), *since));
+            counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
+        }
+        Item::Web { address, .. } => {
+            let host = address.split("://").last().unwrap_or(address);
+            host.trim_end_matches('/').to_owned()
+        }
+        Item::Terminal { name } => name.clone(),
+        Item::Chat { session } => format!("# {}", s.name(session)),
+    }
+}
+
+/// What the user can open. An editor adds a button here that makes a new file and shows it.
+fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
+    let look: &Look = s.look();
+    let opens = |key: &str, words: &str, item: Item| {
+        let session = session.to_owned();
+        look::button(look, key, words).on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
+        })
+    };
+    let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
+    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
+    let new = {
+        let (session, name) = (session.to_owned(), next.expect("there is always a next number"));
+        look::button(look, "open-terminal", "New terminal").on_press(move |s: &mut H, tx: &mut Tx| {
+            s.send(Command::StartTerminal { session: session.clone(), name: name.clone() });
+            crate::show(s, &session, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
+        })
+    };
+    let running = terminals
+        .iter()
+        .map(|one| opens(&format!("open-terminal-{}", one.id), &one.name, Item::Terminal { name: one.name.clone() }));
+    let threads = s.store().threads(session);
+    let threads = threads.iter().map(|thread| {
+        let words = format!("# {}", s.name(&thread.id));
+        opens(&format!("open-chat-{}", thread.id), &words, Item::Chat { session: thread.id.clone() })
+    });
+    let buttons = row()
+        .w_full()
+        .wrap()
+        .gap(space::XS)
+        .child(opens("open-files", "Files", Item::Folder { path: String::new() }))
+        .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
+        .children(running)
+        .child(new)
+        .children(threads);
+    let address = {
+        let session = session.to_owned();
+        TextInput::new(&s.display().address)
+            .placeholder("Address of a web page")
+            .on_edit(|s: &mut H| &mut s.display_mut().address)
+            .on_submit(move |s: &mut H, tx: &mut Tx| {
+                let words = std::mem::take(&mut s.display_mut().address).text.clone();
+                let Some(address) = web::address(&words) else { return };
+                let page = Item::Web { address, profile: types::Profile::User };
+                crate::show(s, &session, page, host::Beside::Tab, tx);
+            })
+            .build(&look.kit())
+            .key("display-address")
+    };
+    col()
+        .key("display-sheet")
+        .w_full()
+        .shrink_by(0.0)
+        .padding(space::M)
+        .gap(space::S)
+        .fill(look.side)
+        .child(rune::text("Open").font(text::SMALL).color(look.muted))
+        .child(buttons)
+        .child(row().w_full().max_w(420.0).child(address.w_full()))
+        .transition(motion::arrive())
+}
+
+/// The dialog over the window, with a file that a link led to. The window draws it above everything else.
+pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
+    let look: &Look = s.look();
+    let (session, item) = s.display().over.as_ref()?;
+    let move_there = {
+        let (session, item) = (session.clone(), item.clone());
+        look::button(look, "over-move", "Show on the display").on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
+        })
+    };
+    let close = look::icon_button(look, "over-close", "Close", &icons::CLOSE_SMALL);
+    let heading = row()
+        .w_full()
+        .h(size::HEADING)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::S)
+        .pl(space::L)
+        .pr(space::S)
+        .fill(look.side)
+        .child(rune::text(title(s, session, item)).font(text::HEADING).color(look.text).truncate().grow(1.0).min_w(0.0))
+        .child(move_there)
+        .child(close.on_press(|s: &mut H, _: &mut Tx| s.display_mut().over = None));
+    let dialog = col()
+        .key("over")
+        .role("dialog")
+        .label(title(s, session, item))
+        .modal(true, |s: &mut H| {
+            crate::close_over(s);
+        })
+        .w_full()
+        .h_full()
+        .max_w(920.0)
+        .max_h(820.0)
+        .fill(look.chat)
+        .radius(corner::MENU)
+        .clip_rounded(corner::MENU)
+        .border(size::LINE, look.line)
+        .transition(motion::arrive())
+        .child(heading)
+        .child(look::line_across(look))
+        .child(col().w_full().grow(1.0).min_h(0.0).child(content(s, session, None, item)));
+    let ground = col()
+        .key("over-ground")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .padding(space::XL)
+        .fill(rune::Color::BLACK.alpha(0.6))
+        .transition(rune::Transition::opacity());
+    Some(ground.child(dialog))
+}
+
+/// The thin line of buttons above something.
+pub fn bar(look: &Look) -> El {
+    row()
+        .w_full()
+        .h(size::ROW + space::XS)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::S)
+        .px(space::M)
+        .border_sides([0.0, 0.0, size::LINE, 0.0], look.line)
+}
+
+/// What stands where there is nothing to show, and why.
+pub fn note(look: &Look, title: &str, words: &str) -> El {
+    let words = (!words.is_empty()).then(|| {
+        rune::text(words.to_owned()).font(text::BODY).color(look.muted).wrap().max_w(380.0).align(rune::Align::Center)
+    });
+    col()
+        .w_full()
+        .h_full()
+        .center()
+        .gap(space::S)
+        .px(space::XL)
+        .child(rune::text(title.to_owned()).font(text::NAME).color(look.muted).wrap().align(rune::Align::Center))
+        .children(words)
+}

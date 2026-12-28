@@ -1,145 +1,186 @@
-// What a canvas holds and how it changes. Nothing here knows about OpenCode or files on a disk.
+// What a display holds and how it changes. Nothing here knows about OpenCode or files on a disk.
 
-/** A file of the conversation's project, by its path in there, and the lines to look at. */
-export interface Shown {
-	file: string
-	lines?: [first: number, last: number]
-}
+/** Something to show, with the names that the window has in crates/types/src/item.rs. */
+export type Item =
+	| { kind: "file"; path: string; lines?: [first: number, last: number] }
+	| { kind: "folder"; path: string }
+	| { kind: "changes"; since: "last_commit" | "main_branch" }
+	| { kind: "web"; address: string; profile?: "user" }
+	| { kind: "terminal"; name: string }
+	| { kind: "chat"; session: string }
 
-export interface Pane extends Shown {
-	kind: "pane"
+export type Who = "agent" | "user"
+
+export interface Tab {
 	id: string
+	item: Item
+	/** Who opened it. */
+	by: Who
 	/** The revision that last showed it. The window goes to the lines again when this grows. */
 	shown: number
 }
 
-/** Two parts beside each other: `row` from left to right, `column` from top to bottom. */
-export interface Split {
-	kind: "split"
-	id: string
-	along: "row" | "column"
-	/** The share of the first part. */
-	ratio: number
-	first: Part
-	second: Part
+export interface Side {
+	/** The tab in front. */
+	open: string
+	/** At least one. */
+	tabs: Tab[]
 }
-
-export type Part = Pane | Split
 
 export interface Canvas {
 	/** Grows with every change, so a reader can tell which of two it got is the later one. */
 	revision: number
-	/** The number of the next pane or split. None is used twice, so an old number never means something new. */
+	/** The number of the next tab. None is used twice, so an old number never means something new. */
 	next: number
-	root: Part | null
+	/** None, one, or two beside each other, from left to right. */
+	sides: Side[]
+	/** Where something was opened last. A window without room for both shows the open tab of this one. */
+	front: number
+	/** The share of the first side. */
+	ratio: number
 }
 
-export const EMPTY: Canvas = { revision: 0, next: 1, root: null }
-
-export const PLACES = ["whole", "instead", "right", "below", "left", "above"] as const
-export type Place = (typeof PLACES)[number]
+export const EMPTY: Canvas = { revision: 0, next: 1, sides: [], front: 0, ratio: 0.5 }
 
 /** Something that the one who asked can put right. */
 export class Refusal extends Error {}
 
-export function panes(part: Part | null): Pane[] {
-	if (!part) return []
-	return part.kind === "pane" ? [part] : [...panes(part.first), ...panes(part.second)]
+/** Who changes the display, and which tabs the user types in. An agent leaves those alone. */
+export type Change = { by: "user" } | { by: "agent"; typed: ReadonlySet<string>; limit: number }
+
+export function tabs(canvas: Canvas): Tab[] {
+	return canvas.sides.flatMap((side) => side.tabs)
+}
+
+/** Whether two items are the same thing, at other lines maybe. */
+function same(a: Item, b: Item): boolean {
+	const name = (item: Item) => JSON.stringify(item.kind === "file" ? [item.kind, item.path] : [item.kind, Object.entries(item).sort()])
+	return name(a) === name(b)
 }
 
 /**
- * Puts a file on the canvas. A file is there once at most: showing it again moves its pane, or only changes the lines when
- * no place is asked for.
+ * Puts an item in front, as a tab. It's there once at most, so one that is already open comes forward. `beside` puts it on
+ * the other side of what is in front.
  */
-export function show(canvas: Canvas, shown: Shown, place: Place | undefined, beside: string | undefined, limit: number): Canvas {
-	const all = panes(canvas.root)
-	const target = beside === undefined ? undefined : find(all, beside)
-	const there = all.find((pane) => pane.file === shown.file)
-	const pane: Pane = { kind: "pane", id: there?.id ?? String(canvas.next), shown: canvas.revision + 1, ...shown }
+export function show(canvas: Canvas, item: Item, beside: boolean, change: Change): Canvas {
+	const there = tabs(canvas).find((tab) => same(tab.item, item))
+	if (!there && change.by === "agent" && tabs(canvas).filter((tab) => tab.by === "agent").length >= change.limit)
+		throw new Refusal(`You have ${change.limit} tabs open, and that is the most. Close one first. ${describe(canvas)}`)
+	const revision = canvas.revision + 1
+	const tab: Tab = { id: there?.id ?? String(canvas.next), item, by: there?.by ?? change.by, shown: revision }
+	const from = canvas.sides.findIndex((side) => side.tabs.some(({ id }) => id === tab.id))
+	// An agent doesn't move the tab either.
+	const stays = from >= 0 && (!beside || (change.by === "agent" && change.typed.has(tab.id)))
+	const to = stays ? from : beside && canvas.sides.length > 0 ? 1 - (from >= 0 ? from : canvas.front) : canvas.front
+	const typed = (side: Side | undefined) => side !== undefined && change.by === "agent" && change.typed.has(side.open)
+	// Nothing covers what the user types in: it stays in front, and in front of the other side in a narrow window.
+	const keeps = typed(canvas.sides[canvas.front])
+
+	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
+	if (from === to) {
+		const side = sides[from]!
+		side.tabs = side.tabs.map((old) => (old.id === tab.id ? tab : old))
+		if (!typed(side)) side.open = tab.id
+	} else {
+		if (from >= 0) remove(sides[from]!, tab.id)
+		const side = sides[to]
+		if (!side) sides[to] = { open: tab.id, tabs: [tab] }
+		else {
+			side.tabs.push(tab)
+			if (!typed(canvas.sides[to])) side.open = tab.id
+		}
+	}
 	const next = there ? canvas.next : canvas.next + 1
-	const done = (root: Part, used = next): Canvas => ({ revision: canvas.revision + 1, next: used, root })
-
-	if (there && (place === undefined || target?.id === there.id)) return done(swap(canvas.root!, there.id, pane)!)
-	const where = place ?? (target ? "instead" : "whole")
-	if (where === "whole") {
-		if (target) throw new Refusal("The place `whole` takes no pane: it replaces all of them.")
-		return done(pane)
-	}
-	if (where === "instead") {
-		const old = target ?? (all.length === 1 ? all[0] : undefined)
-		if (all.length === 0) return done(pane)
-		if (!old) throw new Refusal(`Say which pane to replace. ${describe(canvas)}`)
-		const rest = there && there.id !== old.id ? swap(canvas.root!, there.id, null)! : canvas.root!
-		return done(swap(rest, old.id, pane)!)
-	}
-	const rest = there ? swap(canvas.root!, there.id, null) : canvas.root
-	if (!rest) return done(pane)
-	if (panes(rest).length >= limit)
-		throw new Refusal(`The canvas holds ${limit} panes at most. Close one first, or show the file instead of another. ${describe(canvas)}`)
-	const along = where === "left" || where === "right" ? "row" : "column"
-	const before = where === "left" || where === "above"
-	const split = (part: Part): Split => {
-		// The new pane gets as much room as each of those already in line with it.
-		const share = 1 / (inLine(part, along) + 1)
-		return {
-			kind: "split",
-			id: String(next),
-			along,
-			ratio: before ? share : 1 - share,
-			first: before ? pane : part,
-			second: before ? part : pane,
-		}
-	}
-	return done(target ? swap(rest, target.id, split(target))! : split(rest), next + 1)
+	return tidy({ ...canvas, revision, next, sides, front: keeps ? canvas.front : to })
 }
 
-/** Takes a pane away, or all of them. Its neighbor gets the room. */
-export function close(canvas: Canvas, id: string | undefined): Canvas {
-	if (id !== undefined) find(panes(canvas.root), id)
-	const root = id === undefined || !canvas.root ? null : swap(canvas.root, id, null)
-	return { ...canvas, revision: canvas.revision + 1, root }
+/** Brings a tab forward. */
+export function open(canvas: Canvas, id: string): Canvas {
+	const front = sideOf(canvas, id)
+	const sides = canvas.sides.map((side, at) => (at === front ? { ...side, open: id } : side))
+	return { ...canvas, revision: canvas.revision + 1, sides, front }
 }
 
-export function resize(canvas: Canvas, id: string, ratio: number): Canvas {
-	let found = false
-	const walk = (part: Part): Part => {
-		if (part.kind === "pane") return part
-		if (part.id === id) {
-			found = true
-			return { ...part, ratio }
-		}
-		return { ...part, first: walk(part.first), second: walk(part.second) }
-	}
-	const root = canvas.root && walk(canvas.root)
-	if (!found) throw new Refusal(`There is no split ${id} on this canvas any more.`)
-	return { ...canvas, revision: canvas.revision + 1, root }
+/** Takes a tab away, or all of them. */
+export function close(canvas: Canvas, id: string | undefined, change: Change): Canvas {
+	const typed = change.by === "agent" ? change.typed : new Set<string>()
+	if (id !== undefined && typed.has(id)) throw new Refusal(`The user types in tab ${id}. Leave it open.`)
+	if (id !== undefined) sideOf(canvas, id)
+	const goes = tabs(canvas).filter((tab) => (id === undefined ? !typed.has(tab.id) : tab.id === id))
+	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
+	for (const tab of goes) for (const side of sides) remove(side, tab.id)
+	return tidy({ ...canvas, revision: canvas.revision + 1, sides })
 }
 
-/** What is on the canvas, for the agent. */
+export function resize(canvas: Canvas, ratio: number): Canvas {
+	if (canvas.sides.length < 2) throw new Refusal("Nothing stands side by side on this display any more.")
+	return { ...canvas, revision: canvas.revision + 1, ratio }
+}
+
+/** What is on the display, for the agent. */
 export function describe(canvas: Canvas): string {
-	const words = (part: Part): string => {
-		if (part.kind === "pane") return `pane ${part.id} ${JSON.stringify(part.file)}`
-		const parts = `${words(part.first)}, ${words(part.second)}`
-		return part.along === "row" ? `from left to right (${parts})` : `from top to bottom (${parts})`
+	const words = (side: Side) =>
+		side.tabs.map((tab) => `tab ${tab.id} ${name(tab.item)}${tab.id === side.open ? " (in front)" : ""}`).join(", ")
+	if (canvas.sides.length === 0) return "Your canvas is empty."
+	return `On your canvas: ${canvas.sides.map(words).join("; beside it ")}.`
+}
+
+function name(item: Item): string {
+	switch (item.kind) {
+		case "file":
+			return JSON.stringify(item.path)
+		case "folder":
+			return item.path ? `the folder ${JSON.stringify(item.path)}` : "the files of the project"
+		case "changes":
+			return item.since === "last_commit" ? "the changes since the last commit" : "the changes since the main branch"
+		case "web":
+			return item.address
+		case "terminal":
+			return `the terminal ${JSON.stringify(item.name)}`
+		case "chat":
+			return `the chat of ${item.session}`
 	}
-	return canvas.root ? `On your canvas: ${words(canvas.root)}.` : "Your canvas is empty."
 }
 
-function find(all: Pane[], id: string): Pane {
-	const pane = all.find((pane) => pane.id === id)
-	if (pane) return pane
-	const known = all.map((pane) => pane.id).join(", ")
-	throw new Refusal(`There is no pane ${id}${known ? `, only ${known}` : ": the canvas is empty"}.`)
+function sideOf(canvas: Canvas, id: string): number {
+	const at = canvas.sides.findIndex((side) => side.tabs.some((tab) => tab.id === id))
+	if (at >= 0) return at
+	const known = tabs(canvas).map((tab) => tab.id).join(", ")
+	throw new Refusal(`There is no tab ${id}${known ? `, only ${known}` : ": the canvas is empty"}.`)
 }
 
-/** `part` with the pane `id` replaced. With `null` the pane goes, and so does the split it was in. */
-function swap(part: Part, id: string, by: Part | null): Part | null {
-	if (part.kind === "pane") return part.id === id ? by : part
-	const first = swap(part.first, id, by)
-	const second = swap(part.second, id, by)
-	return first && second ? { ...part, first, second } : (first ?? second)
+/** Its neighbor comes forward when it was in front. */
+function remove(side: Side, id: string) {
+	const at = side.tabs.findIndex((tab) => tab.id === id)
+	if (at < 0) return
+	side.tabs.splice(at, 1)
+	if (side.open === id) side.open = (side.tabs[at] ?? side.tabs[at - 1])?.id ?? ""
 }
 
-function inLine(part: Part, along: Split["along"]): number {
-	return part.kind === "split" && part.along === along ? inLine(part.first, along) + inLine(part.second, along) : 1
+/** Takes away a side without tabs. */
+function tidy(canvas: Canvas): Canvas {
+	const sides = canvas.sides.filter((side) => side.tabs.length > 0)
+	return { ...canvas, sides, front: sides.length === canvas.sides.length ? canvas.front : 0 }
+}
+
+/** What was stored before the display had tabs: files side by side, in a tree of splits. */
+interface Old {
+	revision: number
+	next: number
+	root: OldPart | null
+}
+type OldPart = { kind: "pane"; id: string; shown: number; file: string; lines?: [number, number] } | { kind: "split"; first: OldPart; second: OldPart }
+
+/** A stored display as it is now. Each pane of an old one becomes a tab. */
+export function current(stored: Canvas | Old): Canvas {
+	if (!("root" in stored)) return stored
+	const panes = (part: OldPart | null): Tab[] => {
+		if (!part) return []
+		if (part.kind === "split") return [...panes(part.first), ...panes(part.second)]
+		const { id, shown, file: path, lines } = part
+		return [{ id, shown, by: "agent", item: { kind: "file", path, ...(lines && { lines }) } }]
+	}
+	const all = panes(stored.root)
+	const last = all.toSorted((a, b) => b.shown - a.shown)[0]
+	return { ...EMPTY, revision: stored.revision, next: stored.next, sides: last ? [{ open: last.id, tabs: all }] : [] }
 }
