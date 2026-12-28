@@ -86,8 +86,8 @@ The style follows Discord. The picture shows it.
 - **Tokens and cost:** for each project, thread, task and model, over a day, a week, a month or three. With a subscription the cost is what the same work would have cost through the API, and it says so.
 - **How full a thread's context is,** beside the model in the text box.
 - The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
-- A notification comes when a limit is nearly used up, and when agents wait for it to renew.
-- When a limit is used up, work waits until it renews and then goes on by itself. The app never switches to another provider on its own, because an API key costs money. The user can switch a thread by hand.
+- A notification comes when a limit is nearly used up, and when one is used up and the app asks what to do.
+- When a limit is used up, the app asks the user once for all threads that hit it: wait until it renews, with the time, or go on with another provider and model, which can be chosen for all of them or thread by thread. It says when a choice costs money. Until there is an answer the threads wait, and they go on by themselves once the limit renews. The app never switches on its own.
 
 ### What the tracker holds
 
@@ -238,7 +238,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **OpenCode adapter**
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
-- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, and survive a server restart.
+- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, and survive a server restart.
 - Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
 - Pointers: `opencode-kit`'s `client/wire.rs`, `src/runs.rs`, `src/requests.rs`, `src/flights.rs`, `team/config/test-server.ts`.
 - Carries out: OpenCode Server runs the agents.
@@ -268,7 +268,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Approvals and questions**
 
 - Problem: approvals and questions are drawn by OpenCode Desktop's code.
-- Check: scenes for an approval, a question with one and with several answers, and two that wait at once; the existing test that a click right after an approval appears is ignored still passes.
+- Check: scenes for an approval, a question with one and with several answers, two that wait at once, and the question about a used-up limit with three threads behind it; the existing test that a click right after an approval appears is ignored still passes.
 - Scope: in the conversation and in its threads. The home screen only links to them.
 - Pointers: `src/hosts.rs`, `src/family.rs`. `src/requests.rs`, which keeps the list of what waits, belongs to the adapter.
 - Carries out: work never waits for the user, except where a permission mode says so.
