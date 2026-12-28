@@ -1382,6 +1382,29 @@ mod tests {
         }
     }
 
+    /// The server doesn't show files outside the session's folder, and says nothing of what would change in some others.
+    #[test]
+    fn a_file_that_can_not_be_compared_is_named_and_does_not_hold_the_answer_up() {
+        let file = |path: &str, patch: Value| json!({"file": path, "patch": patch});
+        let files = json!([file("/etc/hosts", "@@ -1 +1 @@\n-a\n+b\n".into()), file("a.md", Value::Null)]);
+        let row = json!([{"id": "p", "action": "edit", "metadata": {"files": files}}]);
+        let (server, asked) = played(move |_, words| match words {
+            "GET /api/session/s/permission" => Some((200, json!({"data": row}))),
+            _ => careful(words),
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into() } });
+        let Heard::Approval { rest, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
+        assert_eq!(rest.uncompared, ["/etc/hosts", "a.md"]);
+        let (session, request, answer) = ("s".into(), "p".into(), Answer::Once);
+        calls(Call { ticket: None, what: What::Answer { session, request, directory: None, answer, changes: true } });
+        assert!(matches!(
+            heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Heard::Answered { taken: Some(true), .. }
+        ));
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "POST /api/session/s/permission/p/reply");
+    }
+
     /// Somebody waits for the answer to it, so it goes out after a while whether there is a model or not.
     #[test]
     fn a_message_waits_a_moment_for_a_model_and_is_sent_all_the_same() {
