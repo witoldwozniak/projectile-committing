@@ -167,6 +167,11 @@ impl Opencode {
         self.rests_asked.values_mut().for_each(|asked| *asked = long_ago);
     }
 
+    /// The number that the next list of requests is asked for with.
+    pub fn requests_read(&mut self) -> u64 {
+        self.requests.next_read()
+    }
+
     /// Whether the server still owes an answer, or gave none.
     pub fn owes(&self) -> bool {
         self.outstanding()
