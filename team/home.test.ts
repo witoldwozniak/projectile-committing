@@ -151,7 +151,8 @@ test("nothing is lost: files, conversations, canvases and worktrees are there un
 	const changed = [...had].filter(([path, content]) => has.get(path) !== content).map(([path]) => path)
 	// Git's two notes of where the worktree is.
 	expect(changed.sort()).toEqual(["project/.git/worktrees/lamp/gitdir", "trees/lamp/.git"])
-	expect(git(join(home, "project"), "worktree", "list")).toContain(join(home, "trees/lamp"))
+	// With `-z`, Git writes the ó in the path as it is.
+	expect(git(join(home, "project"), "worktree", "list", "--porcelain", "-z").split("\0")).toContain(`worktree ${join(home, "trees/lamp")}`)
 	expect(git(join(home, "trees/lamp"), "status", "--short")).toBe("")
 	// Paths of the old folder still lead there.
 	expect(lstatSync(old).isSymbolicLink()).toBe(true)
