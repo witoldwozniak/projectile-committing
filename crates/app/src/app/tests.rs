@@ -755,3 +755,13 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     let left = app.kept.part(display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
 }
+
+#[test]
+fn a_window_that_closes_before_its_first_connection_keeps_what_the_last_one_left() {
+    let mut app = app();
+    let left = json!({"unsaved": [{"directory": "/work", "path": "a.md", "text": "mine", "base": "", "version": null}],
+        "pages": {}});
+    app.keep(display::PART, left.clone());
+    app.quit();
+    assert_eq!(app.kept.part(display::PART), Some(&left));
+}

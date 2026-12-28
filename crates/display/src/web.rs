@@ -351,7 +351,7 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let context = web.host.as_ref().and_then(|host| host.tab(popup.opener_tab_id)).map(|tab| &tab.context);
         let profile = inherits(context);
         let Some(Page::Tab(session, _)) = opener else { continue };
-        crate::put_there(s, &session, Item::Web { address: popup.url, profile }, host::Beside::Tab, true);
+        opened(s, &session, popup.url, profile);
         return;
     }
     for (_, link) in apps {
@@ -359,6 +359,11 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
             s.open_outside(&link, tx);
         }
     }
+}
+
+/// Shows what a page opened. Its address may have a code for a sign-in in it, so the next window doesn't get it.
+pub fn opened<H: DisplayHost>(s: &mut H, session: &str, address: String, profile: Profile) {
+    crate::put_there(s, session, Item::Web { address, profile }, host::Beside::Tab, true);
 }
 
 /// The address fields follow their pages.
