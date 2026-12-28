@@ -2,7 +2,6 @@
 
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use session_view::composer;
 use text_box::{State, TextBoxHost};
 use types::{Command, Update, tracker};
 
@@ -28,13 +27,13 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
-    fn sent(&mut self, session: &str, message: &str, from_field: bool, tx: &mut Tx) {
+    fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.
         if from_field {
             self.problem = None;
             // The message flies to its place, and the messages scroll to their end.
-            composer::land(self, session, message, &format!("text-box-{session}/prompt"), tx);
+            super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
         }
     }
 }
