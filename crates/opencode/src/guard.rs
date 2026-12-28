@@ -17,6 +17,7 @@ use types::agents::{PermissionMode, Refusal};
 use crate::calls::refusal;
 use crate::display;
 use crate::engine::plain;
+use crate::going_back::Lost;
 use crate::permissions;
 use crate::server::encode;
 
@@ -102,6 +103,9 @@ pub struct Shared {
     known: Mutex<HashMap<Place, Vec<Value>>>,
     /// Messages on their way that the person stopped.
     stopped: Mutex<HashSet<String>>,
+    /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
+    /// to. None for a step forward.
+    named: Mutex<HashMap<String, (Option<String>, Lost)>>,
     /// How many looks at something were begun.
     looks: AtomicU64,
 }
@@ -114,6 +118,23 @@ impl Shared {
     /// The number of a look that begins now. What a later one brings is newer: every change is followed by another look.
     pub fn look(&self) -> u64 {
         self.looks.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether the step may be done although it overwrites `lost`. When not, the person is told of `lost`, and a later
+    /// `overwrite` covers that and nothing else.
+    pub fn may_overwrite(&self, session: &str, to: Option<&str>, overwrite: bool, lost: &Lost) -> bool {
+        let mut named = hold(&self.named);
+        let told = named.get(session).filter(|(step, _)| step.as_deref() == to).map(|(_, told)| told);
+        if lost.is_empty() || overwrite && told.is_some_and(|told| lost.is_known(told)) {
+            return true;
+        }
+        named.insert(session.to_owned(), (to.map(str::to_owned), lost.clone()));
+        false
+    }
+
+    /// The step was done, so the next one is asked about anew.
+    pub fn went(&self, session: &str) {
+        hold(&self.named).remove(session);
     }
 
     pub fn stop(&self, message: &str) {
@@ -332,7 +353,8 @@ pub async fn guard(
         }
         permissions::replaced_beside(&info, mode, &now)
     };
-    let (rules, metadata) = (Value::from(rules), permissions::keep(&info, mode));
+    let metadata = permissions::keep(&info, mode, &rules);
+    let rules = Value::from(rules);
     if rules != info["permissions"] || metadata != info["metadata"] {
         server.write("PATCH", &path, Some(json!({"permissions": rules, "metadata": metadata}))).await?;
     }
@@ -347,13 +369,14 @@ pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &
     let directory = created["location"]["directory"].as_str().unwrap_or_default();
     let place = (directory.to_owned(), created["agent"].as_str().map(str::to_owned));
     let known = hold(&shared.known).get(&place).cloned();
-    let rules = known.map(|known| Value::from(permissions::replaced_beside(created, mode, &known)));
+    let rules = known.map(|known| permissions::replaced_beside(created, mode, &known));
     let mut change = json!({});
-    if let Some(rules) = rules.filter(|rules| *rules != created["permissions"]) {
-        change["permissions"] = rules;
-    }
     if permissions::is_adopted(created) {
         change["metadata"] = created["metadata"].clone();
+    }
+    if let Some(rules) = rules.filter(|rules| created["permissions"].as_array() != Some(rules)) {
+        change["metadata"] = permissions::keep(created, mode, &rules);
+        change["permissions"] = rules.into();
     }
     if change != json!({}) {
         server.write("PATCH", &format!("/api/session/{session}"), Some(change)).await?;
