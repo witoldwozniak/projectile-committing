@@ -94,9 +94,9 @@ impl App {
         let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
-        let id = match launch.conversation {
-            Conversation::Open(id) => id,
-            Conversation::New => agents.session_id(),
+        let (id, begun) = match launch.conversation {
+            Conversation::Open(id) => (id, true),
+            Conversation::New(id) => (id, false),
         };
         agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
         let mut app = App {
@@ -126,10 +126,16 @@ impl App {
             waker: None,
             closing: None,
         };
-        let mut draft = Draft::new(id, launch.directory);
-        draft.edit.focused = page == Page::Talk;
-        app.text_box.state.insert(draft);
+        // First, because in a conversation that is open already a draft brings no picks along.
         text_box::restore(&mut app);
+        if app.text_box.state.draft(&id).is_none() {
+            app.text_box.state.insert(Draft::new(id, launch.directory));
+        }
+        let draft = app.writing_mut();
+        draft.edit.focused = page == Page::Talk;
+        if begun {
+            draft.begin();
+        }
         app.take_in();
         app
     }
@@ -166,6 +172,15 @@ impl App {
         };
         if let Some(told) = told {
             self.problem = Some(told);
+        }
+    }
+
+    /// The person comes to the window, or leaves it.
+    pub fn looks(&mut self, focused: bool) {
+        self.focused = focused;
+        if focused {
+            // They may come from another one that they closed.
+            text_box::restore(self);
         }
     }
 
@@ -290,8 +305,9 @@ impl App {
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
-            // What a page shows in its place isn't said twice, and doesn't push out what is said already.
-            Update::Refused { .. } if projects::shows_itself(self, update) => {}
+            // What a part shows in its place isn't said twice, and doesn't push out what is said already.
+            Update::Refused { .. }
+                if projects::shows_itself(self, update) || conversation::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -361,7 +377,8 @@ impl App {
                 });
                 return;
             };
-            let draft = Draft::new(session.to_owned(), info.directory.clone());
+            let mut draft = Draft::new(session.to_owned(), info.directory.clone());
+            draft.begin();
             self.text_box.state.insert(draft);
         }
         self.bring(session.to_owned(), tx);

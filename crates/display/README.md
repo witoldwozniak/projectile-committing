@@ -155,6 +155,12 @@ cargo run -p gallery -- display/moves --script crates/display/scripts/moves.json
 # the same with --prefer reduce-motion
 ```
 
+Whether something longer than its room can be scrolled shows only when somebody does it:
+
+```sh
+cargo run -p gallery -- display/long --script crates/display/scripts/scroll.json --at 1.5 --snap long.png
+```
+
 ## Try it on a real desktop
 
 These need a screen, a keyboard and the clipboard, which the tests don't have. They take about ten minutes after the build.

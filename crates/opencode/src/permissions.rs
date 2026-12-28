@@ -12,6 +12,9 @@ const BROWSER: &str = "browser";
 /// always say which mode they were made from.
 const MODE: &str = "projectile-committing-mode";
 
+/// Where the denials stand that this app wrote into a session. All others are somebody else's, and stay.
+const WROTE: &str = "projectile-committing-denied";
+
 /// Marks what [`adopted`] made.
 const ADOPTED: &str = "adopted";
 
@@ -117,7 +120,9 @@ pub fn inherited(created: &Value, modes: &[PermissionMode]) -> Option<Permission
 /// The session `created` with `mode` as its own. Its metadata isn't on the server yet.
 pub fn adopted(created: &Value, mode: PermissionMode) -> Value {
     let mut adopted = created.clone();
-    adopted["metadata"] = keep(created, mode);
+    // Its rules are the maker's.
+    let rules = created["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+    adopted["metadata"] = keep(created, mode, rules);
     adopted[ADOPTED] = true.into();
     adopted
 }
@@ -163,7 +168,17 @@ pub fn replaced(info: &Value, mode: PermissionMode, agents: &[Value]) -> Vec<Val
     // Only what the browser was lent. That it's denied otherwise comes with the agent's rules each time.
     let lent = |rule: &&Value| is_browser(rule) && rule["effect"] != "deny";
     let lent = info["permissions"].as_array().into_iter().flatten().rfind(lent).cloned();
-    rules(mode, agents).into_iter().chain(lent).collect()
+    let mut all = rules(mode, agents);
+    let more: Vec<Value> = others(info).into_iter().filter(|rule| !all.contains(rule)).collect();
+    all.extend(more.into_iter().chain(lent));
+    all
+}
+
+/// The denials in the session `info` that somebody else added, such as another program that holds it tighter.
+fn others(info: &Value) -> Vec<Value> {
+    let Some(wrote) = info["metadata"][WROTE].as_array() else { return Vec::new() };
+    let denied = denied_in(info).into_iter().filter(|rule| rule["effect"] == "deny");
+    denied.filter(|rule| !wrote.contains(rule)).collect()
 }
 
 /// The mode of the session `info`. `None` for one that this app never gave any. When it can't be read, it's the one that
@@ -173,10 +188,13 @@ pub fn mode(info: &Value) -> Option<PermissionMode> {
     (!kept.is_null()).then(|| serde_json::from_value(kept.clone()).unwrap_or(PermissionMode::AskFirst))
 }
 
-/// The metadata of the session `info` with `mode` in it.
-pub fn keep(info: &Value, mode: PermissionMode) -> Value {
+/// The metadata of the session `info` with `mode` in it, and with what `rules`, its new ones, deny for this app.
+pub fn keep(info: &Value, mode: PermissionMode, rules: &[Value]) -> Value {
     let mut metadata = if info["metadata"].is_object() { info["metadata"].clone() } else { json!({}) };
     metadata[MODE] = serde_json::to_value(mode).expect("a mode is a word");
+    let others = others(info);
+    let ours = rules.iter().filter(|rule| rule["effect"] == "deny" && !is_browser(rule) && !others.contains(rule));
+    metadata[WROTE] = ours.cloned().collect();
     metadata
 }
 
@@ -190,7 +208,7 @@ mod tests {
             let mut info = json!({"permissions": [rule(BROWSER, ALL, "allow"), rule("shell", ALL, "deny")]});
             let agents = [rule("*", "*", "allow"), rule("shell", "rm *", "deny")];
             info["permissions"] = replaced(&info, mode, &agents).into();
-            info["metadata"] = keep(&json!({"metadata": {"theirs": 1}}), mode);
+            info["metadata"] = keep(&json!({"metadata": {"theirs": 1}}), mode, &[]);
             assert_eq!((super::mode(&info), &info["metadata"]["theirs"]), (Some(mode), &json!(1)));
             assert!(info["permissions"].as_array().unwrap().iter().any(is_browser), "the browser stays lent");
         }
@@ -268,7 +286,7 @@ mod tests {
         let more = [&agents[..], &[rule("edit", "locked", "deny")]].concat();
         for (mode, _) in MODES {
             let mut info = json!({"permissions": [rule(BROWSER, ALL, "allow")]});
-            info["metadata"] = keep(&info, mode);
+            info["metadata"] = keep(&info, mode, &rules(mode, &more));
             info["permissions"] = replaced(&info, mode, &more).into();
             let before = info["permissions"].clone();
             for _ in 0..5 {
@@ -279,6 +297,42 @@ mod tests {
                 assert_eq!(decide(rules, "edit", "locked"), "deny");
                 assert_eq!(decide(rules, "shell", "ls"), decide(before.as_array().unwrap(), "shell", "ls"));
                 assert_eq!(decide(rules, BROWSER, "x"), "allow");
+            }
+        }
+    }
+
+    /// Another program holds the session tighter, over and over, whatever the settings say meanwhile.
+    #[test]
+    fn what_somebody_else_denied_stays_and_what_the_settings_no_longer_deny_goes() {
+        let (locked, theirs) = (rule("edit", "locked", "deny"), rule("shell", ALL, "deny"));
+        let write = |info: &mut Value, mode, agents: &[Value]| {
+            let rules = replaced(info, mode, agents);
+            info["metadata"] = keep(info, mode, &rules);
+            info["permissions"] = rules.into();
+        };
+        for (mode, _) in MODES {
+            // It adds to the rules, or puts its own in their place.
+            for whole in [false, true] {
+                let mut info = json!({});
+                write(&mut info, mode, std::slice::from_ref(&locked));
+                if whole {
+                    info["permissions"] = json!([rule(ALL, ALL, "ask"), theirs]);
+                } else {
+                    info["permissions"].as_array_mut().unwrap().push(theirs.clone());
+                }
+                for (next, _) in MODES {
+                    write(&mut info, next, std::slice::from_ref(&locked));
+                    let rules = info["permissions"].as_array().unwrap();
+                    assert_eq!(
+                        (decide(rules, "shell", "ls"), decide(rules, "edit", "locked")),
+                        ("deny".into(), "deny".into())
+                    );
+                }
+                write(&mut info, mode, &[]);
+                let rules = info["permissions"].as_array().unwrap();
+                assert_eq!(decide(rules, "shell", "ls"), "deny", "{mode:?}");
+                assert_ne!(decide(rules, "edit", "locked"), "deny", "{mode:?}: the person took it out");
+                assert_eq!(rules.len(), own(mode).len() + 1);
             }
         }
     }
