@@ -257,7 +257,13 @@ const plugin: Plugin.Plugin = {
 				for (const name of Object.keys(event.env)) if (!(name in env)) delete event.env[name]
 				Object.assign(event.env, env)
 				// These variables hold what is hidden, so only that shell may get them, which takes them away again.
-				if (!hides) return
+				if (!hides) {
+					// For a command that the user runs with `!`. OpenCode puts an automation's own shell back, and one that names a
+					// secret was refused when it was made.
+					const named = secret.filter((name) => new RegExp(`\\b${name}\\b`).test(event.command))
+					if (named.length > 0) event.shell = shims.saying(event.shell, `${named.join(" and ")} ${named.length > 1 ? "aren't" : "isn't"} set here: only commands that an agent runs with its shell tool get the project's secrets.`)
+					return
+				}
 				const more = hiding().filter((value) => !value.includes("\n"))
 				if (secret.length === 0 && more.length === 0) return
 				event.env.PROJECTILE_COMMITTING_SHELL = Bun.which(event.shell) ?? event.shell

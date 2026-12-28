@@ -17,6 +17,11 @@ export class Shims {
 		return this.#write("shell", basename(shell), `BUN_BE_BUN=1 exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
 	}
 
+	/** The path of a shell that behaves like `shell` and first says something, beside the command's own output. */
+	saying(shell: string, says: string) {
+		return this.#write(`says-${Bun.hash(`${shell}\n${says}`).toString(36)}`, basename(shell), `echo ${quoted(says)} >&2\nexec ${quoted(Bun.which(shell) ?? shell)} "$@"`)
+	}
+
 	/** A folder for the front of `PATH`, with a program in place of each of these tools that only says no. */
 	refusing(tools: string[]) {
 		if (tools.length === 0) return undefined

@@ -189,6 +189,23 @@ test("an automation gets no secrets, and that is said", async () => {
 	expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"')).output).toContain(String(SECRET.length))
 }, LIMIT)
 
+test("a command that the user runs without the secrets it names says so", async () => {
+	const project = server.project("typed")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const typed = async (command: string) => {
+		await server.call("POST", `session/${session}/shell`, { command })
+		let ran: any
+		await until("the command", async () => (ran = (await server.messages(session)).findLast((message) => message.type === "shell" && message.command === command))?.status === "exited")
+		return [ran.output.output, ran.exit]
+	}
+	// It is said also when the command doesn't print the variable, and changes neither its output nor how it ended.
+	const [output, exit] = await typed('test "${#LAMP_TOKEN}" = 22 || { echo no; exit 3; }')
+	expect(output).toContain("LAMP_TOKEN isn't set here: only commands that an agent runs with its shell tool get the project's secrets.")
+	expect([output.includes("no\n"), exit]).toEqual([true, 3])
+	expect(await typed("echo fine")).toEqual(["fine\n", 0])
+}, LIMIT)
+
 test("a project with more commands than anyone reads keeps its limits", async () => {
 	const recipes = Object.fromEntries(Array.from({ length: 700 }, (_, at) => [`recipe-${at}`, { name: `recipe-${at}`, doc: "What it does, in a few words. ".repeat(20), parameters: [] }]))
 	const project = server.project("many", { justfile: "", "just.json": JSON.stringify({ recipes }) })
