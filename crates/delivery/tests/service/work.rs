@@ -182,6 +182,7 @@ fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
     world.tracker(unreadable.clone());
     assert_eq!(last(&mut world), Some(vec!["broken".into()]));
     world.tracker(delivery::tracker::News::Offline("gone".into()));
+    world.pass(2000);
     world.tracker(unreadable);
     world.tracker(all(1, vec![]));
     assert_eq!(last(&mut world), Some(vec!["broken".into()]), "it is still there");
@@ -192,4 +193,32 @@ fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
     let why = types::Refusal::NotSupported("not yet".into());
     world.agents(vec![Update::Refused { ticket: Ticket(1), why }]);
     assert_eq!(world.done(), []);
+}
+
+#[test]
+fn a_tracker_that_is_out_of_reach_for_a_moment_is_not_mentioned() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    world.done();
+    let gone = |why: &str| delivery::tracker::News::Offline(why.into());
+    let problems = |world: &mut World| -> Vec<Vec<String>> {
+        let did = world.done().into_iter().filter_map(|did| match did {
+            Did::Told(1, Told::Problems(problems)) => Some(problems),
+            _ => None,
+        });
+        did.collect()
+    };
+    world.tracker(gone("no proof"));
+    world.pass(1000);
+    world.tracker(all(1, vec![]));
+    world.pass(10_000);
+    assert_eq!(problems(&mut world), [] as [Vec<String>; 0]);
+    for why in ["first", "second"] {
+        world.tracker(gone(why));
+        world.pass(1000);
+    }
+    assert_eq!(problems(&mut world), [["second"]]);
+    world.tracker(gone("third"));
+    world.tracker(all(1, vec![]));
+    assert_eq!(problems(&mut world), [vec!["third".to_owned()], vec![]]);
 }
