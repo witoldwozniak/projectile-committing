@@ -1,0 +1,270 @@
+//! Starts the tracker, and starts it again when it stops.
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::net::TcpListener;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use types::tracker::{Access, Tokens};
+
+use crate::{files, tracker};
+
+/// How often it looks whether the tracker still runs.
+const LOOK: Duration = Duration::from_millis(500);
+/// The wait before a new start. It doubles with each start that didn't last.
+const AGAIN: Duration = Duration::from_millis(500);
+const AGAIN_AT_MOST: Duration = Duration::from_secs(30);
+/// The user is told of so many ends in a row. Fewer are only written to standard error, because it runs again at once.
+const TOLD: u32 = 3;
+/// A tracker that ran for this long was a good start.
+const LASTED: Duration = Duration::from_secs(60);
+/// How long the tracker may take to stop.
+const STOP: Duration = Duration::from_secs(5);
+
+/// Ends the tracker when it is dropped.
+pub struct Keeper {
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Keeps `program` running on the data in `folder`. `tell` gets what goes wrong, and `None` when it runs again.
+pub fn keep(program: OsString, folder: PathBuf, tell: impl Fn(Option<String>) + Send + 'static) -> Keeper {
+    let (stop, stopped) = channel();
+    let thread = thread::spawn(move || run(&program, &folder, &stopped, &tell));
+    Keeper { stop: Some(stop), thread: Some(thread) }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.stop = None;
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the tracker's keeper ends well");
+        }
+    }
+}
+
+/// Whether the program should go on after `time`.
+fn goes_on(stopped: &Receiver<()>, time: Duration) -> bool {
+    matches!(stopped.recv_timeout(time), Err(RecvTimeoutError::Timeout))
+}
+
+fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn(Option<String>)) {
+    let mut again = AGAIN;
+    let mut ends = 0;
+    loop {
+        let started = Instant::now();
+        match start(program, folder) {
+            // It doesn't get better by itself.
+            Err(why) => tell(Some(why)),
+            Ok(mut child) => {
+                let mut said = false;
+                let ended = loop {
+                    if !goes_on(stopped, LOOK) {
+                        end(&mut child);
+                        // Only a tracker that stopped on purpose may get other tokens the next time.
+                        fs::remove_file(folder.join(tracker::ACCESS)).ok();
+                        return;
+                    }
+                    if let Some(ended) = child.try_wait().expect("the tracker is our own process") {
+                        break ended;
+                    }
+                    if started.elapsed() >= LASTED {
+                        (ends, again) = (0, AGAIN);
+                    }
+                    if !said && ends < TOLD && started.elapsed() >= 2 * LOOK {
+                        said = true;
+                        tell(None);
+                    }
+                };
+                ends += 1;
+                let why = stopped_words(ended, folder);
+                if ends >= TOLD { tell(Some(why)) } else { eprintln!("{why}") }
+            }
+        }
+        if !goes_on(stopped, again) {
+            return;
+        }
+        again = (again * 2).min(AGAIN_AT_MOST);
+    }
+}
+
+fn stopped_words(ended: ExitStatus, folder: &Path) -> String {
+    format!("The tracker stopped ({ended}) and is started again. Its log is in {}.", log(folder).display())
+}
+
+fn log(folder: &Path) -> PathBuf {
+    folder.join("tracker.log")
+}
+
+/// SIGTERM lets the tracker finish what it writes.
+fn end(child: &mut Child) {
+    let id = libc::pid_t::try_from(child.id()).expect("a process id");
+    // SAFETY: it takes two numbers. The process wasn't waited for, so the id is still its own.
+    unsafe { libc::kill(id, libc::SIGTERM) };
+    let start = Instant::now();
+    while child.try_wait().expect("the tracker is our own process").is_none() {
+        if start.elapsed() > STOP {
+            child.kill().ok();
+            child.wait().ok();
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
+    fs::create_dir_all(folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
+    let access = match tracker::access(folder)? {
+        // OpenCode was told of it at its start, so a new tracker has to be where the last one was.
+        Some(access) if gets_free(&access) => access,
+        Some(access) => {
+            let file = folder.join(tracker::ACCESS);
+            return Err(format!(
+                "The tracker can't start, because another program is at its address, {}. The agents that run were told of that \
+                 address, so it can't take another one. End that program, or stop the team, delete {} and start it again.",
+                access.url,
+                file.display()
+            ));
+        }
+        None => new_access()?,
+    };
+    files::write(&folder.join(tracker::ACCESS), &access)?;
+    let log_file = log(folder);
+    let log = OpenOptions::new().append(true).create(true).mode(0o600).open(&log_file);
+    let log = log.map_err(|problem| format!("{} can't be written: {problem}", log_file.display()))?;
+    let same = log.try_clone().map_err(|problem| format!("{}: {problem}", log_file.display()))?;
+    let mut command = Command::new(program);
+    command.arg(folder).stdin(Stdio::null()).stdout(same).stderr(log);
+    let us = std::process::id();
+    // SAFETY: it only makes two system calls, which are allowed between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            // Killed, this program can't end the tracker, and a second one must not write to the same database.
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() == us.cast_signed() { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
+        });
+    }
+    let program = program.display();
+    command.spawn().map_err(|problem| format!("The tracker `{program}` doesn't start: {problem}"))
+}
+
+/// Whether nobody listens at the tracker's address, or soon nobody does: a tracker whose keeper was killed is just ending.
+fn gets_free(access: &Access) -> bool {
+    let Some(address) = access.url.strip_prefix("http://") else { return false };
+    let start = Instant::now();
+    loop {
+        if TcpListener::bind(address).is_ok() {
+            return true;
+        }
+        if start.elapsed() > STOP {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn new_access() -> Result<Access, String> {
+    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
+    let address = port.map_err(|problem| format!("There is no free port for the tracker: {problem}"))?;
+    let tokens = Tokens { window: token()?, agents: token()?, delivery: token()? };
+    Ok(Access { url: format!("http://{address}"), tokens })
+}
+
+fn token() -> Result<String, String> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(|problem| format!("The system has no random numbers: {problem}"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::files::tests::nowhere;
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "waited too long for {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A tracker that writes its process id into the folder and waits.
+    fn stand_in(folder: &Path) -> OsString {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = folder.join("stand-in");
+        fs::write(&file, "#!/bin/sh\necho $$ >> \"$1/pids\"\nexec sleep 600\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        file.into()
+    }
+
+    fn pids(folder: &Path) -> Vec<i32> {
+        let text = fs::read_to_string(folder.join("pids")).unwrap_or_default();
+        text.lines().filter_map(|line| line.parse().ok()).collect()
+    }
+
+    fn runs(pid: i32) -> bool {
+        // SAFETY: signal 0 only asks.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn a_tracker_that_stops_is_started_again_with_the_same_sign_in() {
+        let folder = nowhere();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let told = said.clone();
+        let keeper = keep(stand_in(&folder), folder.clone(), move |what| told.lock().unwrap().push(what));
+        until("the first start", || pids(&folder).len() == 1);
+        let access = tracker::access(&folder).unwrap().unwrap();
+        assert!([&access.tokens.window, &access.tokens.agents].iter().all(|token| token.len() == 64));
+        assert_ne!(access.tokens.window, access.tokens.agents);
+        for ends in 1..=3 {
+            assert!(!said.lock().unwrap().iter().any(Option::is_some), "it ended {} times", ends - 1);
+            // SAFETY: it is the stand-in that this test started.
+            unsafe { libc::kill(*pids(&folder).last().unwrap(), libc::SIGKILL) };
+            until("the next start", || pids(&folder).len() == ends + 1);
+            assert_eq!(tracker::access(&folder).unwrap().unwrap(), access);
+        }
+        assert!(said.lock().unwrap().iter().flatten().any(|why| why.contains("stopped")));
+        drop(keeper);
+        assert!(!runs(*pids(&folder).last().unwrap()), "it ends with its keeper");
+        assert_eq!(tracker::access(&folder), Ok(None));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_address_that_somebody_else_took_is_said_and_not_changed() {
+        let folder = nowhere();
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let access = Access { url: format!("http://{}", taken.local_addr().unwrap()), ..new_access().unwrap() };
+        files::write(&folder.join(tracker::ACCESS), &access).unwrap();
+        let why = start(&stand_in(&folder), &folder).unwrap_err();
+        assert!(why.contains(&access.url), "{why}");
+        assert_eq!((tracker::access(&folder), pids(&folder).len()), (Ok(Some(access)), 0));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_tracker_that_is_not_installed_is_said() {
+        let folder = nowhere();
+        let (tell, told) = channel();
+        let keeper = keep("/nowhere/tracker".into(), folder.clone(), move |what| {
+            tell.send(what).ok();
+        });
+        let said = told.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(said.contains("/nowhere/tracker"), "{said}");
+        drop(keeper);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
