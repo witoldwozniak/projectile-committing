@@ -1,23 +1,16 @@
-//! The "Approvals and questions" part: OpenCode's, until ours replace them. What may be clicked, and when, is ours.
+//! The "Approvals and questions" part, connected to the window.
 
-use approvals::{ApprovalsHost, State};
-use opencode_i18n::t;
-use opencode_kit::model::{AutomationTrigger, Pending};
+use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Align, Item, Menu, MenuButton as _};
+use opencode_ui::popup;
 use rune::{El, KeyEvent, Tx};
-use session_view::dock::{self, Dock, DockHost};
-use types::{Answer, Ask, Questions, Request, Update, tracker};
+use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::{App, Page};
-
-/// The menu beside "Allow always".
-const APPROVE_MENU: &str = "approve-options";
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
-    dock: Dock,
 }
 
 impl ApprovalsHost for App {
@@ -29,37 +22,32 @@ impl ApprovalsHost for App {
     }
 }
 
-/// Swaps the text box for the request that waits, and back.
+/// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.page == Page::Start {
-        return false;
-    }
-    let changed = ::approvals::poll(s, tx) | dock::permission::sync(s) | dock::question::poll(s, s.clock, tx);
-    let face = dock::shown(s);
-    if !s.approvals.state.shows(face) {
+    let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
+    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused: s.focused };
+    let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
+    if swapped.is_empty() {
         return changed;
     }
     popup::dismiss(s, tx);
-    dock::morph(s, tx);
-    // It gives the keyboard back to the text box, and a thread has none.
-    let writes = s.writes();
-    s.writing_mut().edit.focused &= writes;
+    if !focus(s, tx) {
+        // The text box takes the keyboard back, and a thread has none.
+        let writes = s.writes();
+        s.writing_mut().edit.focused = writes;
+    }
     true
 }
 
-/// The window shows something else now.
-pub fn moved(s: &mut App) {
-    let face = if s.page == Page::Start { None } else { dock::shown(s) };
-    s.approvals.state.moved(face);
-}
-
-/// Gives the keyboard to the request that waits here, if one does.
+/// Gives the keyboard to what waits here, if something does. It goes to the card and not to a button, so that a key that
+/// was meant for the text box presses nothing.
 pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
-    let waits = dock::shown(s).is_some();
-    if waits {
-        dock::focus(s, tx);
+    let card = approvals::card(s, s.here(), &s.writing().directory);
+    if let Some(card) = &card {
+        s.writing_mut().edit.focused = false;
+        tx.focus(card.clone(), false);
     }
-    waits
+    card.is_some()
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -68,13 +56,15 @@ pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     ::approvals::hear(s, update, tx);
-    if let Update::Answered(request) = update {
-        s.approvals.dock.forget(request);
-    }
 }
 
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    dock::question_key(s, ev, tx) || ::approvals::key(s, ev, tx)
+    ::approvals::key(s, ev, tx)
+}
+
+/// Whether something stands in the text box's place in the open session.
+pub fn waits(s: &App) -> bool {
+    approvals::card(s, s.here(), &s.writing().directory).is_some()
 }
 
 /// The request to answer first in `session`.
@@ -82,9 +72,9 @@ pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
     approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
 }
 
-/// The request that waits in a thread, which has no text box to stand in for.
-pub fn request(s: &App, p: &Pal) -> Option<El> {
-    session_view::composer::request_dock(s, p)
+/// What waits in the open session, in the place of its text box.
+pub fn request(s: &App, _: &Pal) -> Option<El> {
+    approvals::view(s, s.here(), &s.writing().directory)
 }
 
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
@@ -95,78 +85,140 @@ pub fn trouble(s: &App) -> Option<String> {
     waits.iter().any(empty).then(|| words.to_owned())
 }
 
-impl DockHost for App {
-    fn dock(&self) -> &Dock {
-        &self.approvals.dock
-    }
-    fn dock_mut(&mut self) -> &mut Dock {
-        &mut self.approvals.dock
-    }
-    fn dock_pending(&self, id: &str) -> Vec<Pending> {
-        let ours = approvals::waiting(self, id, self.directory_of(id).unwrap_or_default());
-        let shown = |pending: &&Pending| ours.iter().any(|request| request.id == pending.id());
-        self.agents.raw_requests().filter(shown).cloned().collect()
-    }
-    fn dock_parent(&self, id: &str) -> Option<String> {
-        self.store.family.parent(id).map(str::to_owned)
-    }
-    fn dock_session_label(&self, id: &str) -> Option<String> {
-        self.store.session(id).map(|session| session.title.clone())
-    }
-    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
-        let id = id.to_owned();
-        trigger
-            .key(APPROVE_MENU)
-            .expanded(self.projects.popup.open_at(APPROVE_MENU))
-            .menu_button(APPROVE_MENU, move |s: &mut App, tx| open_approve_menu(s, &id, tx))
-    }
-    /// Automations aren't part of this app, and an approval for one says so instead of when it runs.
-    fn dock_automation_schedule(&self, _trigger: &AutomationTrigger) -> String {
-        "On a schedule set in OpenCode".into()
-    }
-    fn dock_reply_permission(&mut self, id: &str, decision: &str) {
-        let answer = match decision {
-            "once" => Answer::Once,
-            "always" => Answer::Always,
-            "reject" => Answer::Reject,
-            other => unreachable!("OpenCode knows no decision {other}"),
-        };
-        approvals::give(self, id.to_owned(), answer);
-    }
-    fn dock_submit_form(&mut self, id: &str) {
-        if !self.approvals.state.settled() {
-            return;
-        }
-        let form = self.agents.raw_requests().find(|request| request.id() == id);
-        let Some(Pending::Form { fields, .. }) = form else { return };
-        let Some(answer) = self.approvals.dock.answer(id, fields) else {
-            self.problem = Some("Answer the questions first.".into());
-            return;
-        };
-        approvals::give(self, id.to_owned(), Answer::Answers(answer));
-    }
-    fn dock_dismiss_form(&mut self, id: &str) {
-        approvals::give(self, id.to_owned(), Answer::Dismiss);
-    }
-    fn dock_waiting(&self, id: &str) -> bool {
-        self.store.request(id).is_some()
-    }
-    fn dock_busy(&self, id: &str) -> bool {
-        self.store.answering(id)
-    }
-}
+#[cfg(test)]
+mod tests {
+    use opencode::testing::{approval, session};
+    use rune::{AppSpec, Env, Key, Runtime};
 
-fn open_approve_menu(s: &mut App, id: &str, tx: &mut Tx) {
-    let menu = Menu::new(t!("rune.permission.options"))
-        .item(Item::new("once", t!("ui.permission.allowOnce")))
-        .above()
-        .align(Align::End)
-        .gap(6.0);
-    let id = id.to_owned();
-    popup::open_drawn(s, menu, APPROVE_MENU, tx, move |s, picked, tx| {
-        // The menu closes when another request takes the place of the one it was opened for.
-        if let Some(decision) = picked.filter(|_| dock::shown(s).as_ref() == Some(&id)) {
-            dock::permission::decide(s, &id, decision, tx);
+    use super::*;
+    use crate::kept::Kept;
+    use crate::launch::{Conversation, Launch};
+
+    const ROOT: &str = "ses_root";
+    const CARD: &str = "request-per_ses_root";
+
+    /// The window, drawn as [`crate::view::view`] has it, on a conversation that exists.
+    fn window() -> Runtime<App> {
+        let (agents, _) = opencode::testing::opencode();
+        let conversation = Conversation::Open(ROOT.into());
+        let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
+        let mut app = App::new(Launch {
+            agents,
+            tracker: Box::new(::tracker::Nowhere::default()),
+            directory: "/work".into(),
+            conversation,
+            start: false,
+            kept,
+        });
+        app.agents.hear_info(session(ROOT, None, "/work", 1));
+        let size = (1000.0, 700.0);
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            ..AppSpec::new("test", size, || unreachable!("the state is made here"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+        drawn.window_focus(true);
+        frame(&mut drawn);
+        drawn
+    }
+
+    fn frame(drawn: &mut Runtime<App>) {
+        for _ in 0..3 {
+            let now = drawn.state.clock + 0.1;
+            drawn.update(|s, tx| {
+                s.poll(now, tx);
+            });
+            drawn.frame(0.1);
         }
-    });
+    }
+
+    fn event(drawn: &mut Runtime<App>, ty: &str, mut data: serde_json::Value) {
+        data["sessionID"] = ROOT.into();
+        drawn.state.agents.hear_event(ty, &data);
+        frame(drawn);
+    }
+
+    fn press(drawn: &mut Runtime<App>, key: Key) {
+        let key = KeyEvent { key, mods: rune::Mods::default() };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        frame(drawn);
+    }
+
+    #[test]
+    fn an_approval_stands_in_the_text_boxs_place_and_gets_the_keyboard() {
+        let mut drawn = window();
+        assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
+        press(&mut drawn, Key::Text("Hel".into()));
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        assert!(drawn.find("prompt").is_none() && drawn.find(CARD).is_some());
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        // What was meant for the text box goes nowhere, and presses no button.
+        [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        assert_eq!(drawn.state.writing().edit.text, "Hel");
+        assert!(!drawn.state.store.answering("per_ses_root"));
+        event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
+        assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
+        press(&mut drawn, Key::Text("lo".into()));
+        assert_eq!(drawn.state.writing().edit.text, "Hello");
+        // From the card, Tab goes to its first button.
+        event(
+            &mut drawn,
+            "permission.asked",
+            serde_json::json!({"id": "per_next", "sessionID": ROOT,
+            "action": "shell", "resources": ["ls"]}),
+        );
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        press(&mut drawn, Key::Tab);
+        press(&mut drawn, Key::Text(" ".into()));
+        assert!(drawn.state.store.answering("per_next"));
+    }
+
+    #[test]
+    fn a_click_counts_only_in_a_window_that_has_been_in_front_for_a_while() {
+        let mut drawn = window();
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        let click = |drawn: &mut Runtime<App>| {
+            let (x, y) = drawn.find("once-per_ses_root").unwrap();
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            frame(drawn);
+            drawn.state.store.answering("per_ses_root")
+        };
+        // It stood there for long, and the person comes back to the window, which the system tells the app.
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        drawn.window_focus(false);
+        drawn.state.focused = false;
+        frame(&mut drawn);
+        drawn.window_focus(true);
+        drawn.state.focused = true;
+        frame(&mut drawn);
+        assert!(!click(&mut drawn), "it only brought the window to the front");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        assert!(click(&mut drawn), "it is the first click since then, but the card could be read before");
+    }
+
+    #[test]
+    fn an_approval_that_came_behind_another_page_has_to_be_read_when_the_person_is_back() {
+        let mut drawn = window();
+        drawn.state.page = Page::Setup;
+        frame(&mut drawn);
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        assert!(drawn.find(CARD).is_none(), "it isn't on this page");
+        [Key::Tab, Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        drawn.state.page = Page::Talk;
+        frame(&mut drawn);
+        let click = |drawn: &mut Runtime<App>| {
+            let (x, y) = drawn.find("once-per_ses_root").expect("the card is here");
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            frame(drawn);
+            drawn.state.store.answering("per_ses_root")
+        };
+        assert!(!click(&mut drawn), "nobody could read it yet");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        assert!(click(&mut drawn));
+    }
 }

@@ -29,12 +29,11 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 
 ## What it does
 
-Every command but `Setups` is carried out. What the server can't do is refused with a reason:
+Every command is carried out. What the server can't do is refused with a reason:
 
 - A message that waits can't bring another model, agent or permission mode. The server changes those at once, in the middle
   of the work before it. Such a message comes back (`NotSent`).
 - `GoOn` with a time needs a session that is `halted`.
-- `Setups` is left to "Tools and project setups", which brings the plugin.
 - A session with a permission mode doesn't start, and a message to it isn't sent, when the server doesn't say for sure what
   its settings forbid.
 - Nothing new gets full access while a file of the settings can't be read.
@@ -73,7 +72,8 @@ What to know about the rest:
   A change of more than 200,000 bytes is cut at the end of a line, and `Approval::cut` names its file.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
-  then `folder` is left out. A hook that changes only the folder can't be noticed.
+  `folder` is left out unless they fit for sure. A hook that changes only the folder can't be noticed, and neither can one
+  that takes something out of a command, such as `cd docs &&`: OpenCode doesn't say what stood around what will run.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
   them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes back as

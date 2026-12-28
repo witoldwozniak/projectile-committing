@@ -51,6 +51,8 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-core",
+ "serde_json",
  "types",
 ]
 
@@ -1609,7 +1611,6 @@ dependencies = [
  "host",
  "look",
  "opencode",
- "opencode-i18n",
  "opencode-kit",
  "opencode-ui",
  "projects",
@@ -1621,6 +1622,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "text-box",
+ "tools",
  "tracker",
  "types",
 ]

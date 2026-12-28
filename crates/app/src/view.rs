@@ -11,7 +11,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{conversation, display, projects, text_box};
+use crate::parts::{approvals, conversation, display, projects, text_box, tools};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -24,6 +24,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let page = match s.page {
         // Nobody fills a place on the start screen yet.
         Page::Start => projects::home(s, p, ::projects::Places::default()),
+        Page::Setup => {
+            let said = troubles(s, p, s.trouble());
+            rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
+        }
         Page::Talk => {
             let room = cx.window_size().0 - projects::BAR;
             projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
@@ -45,7 +49,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    let foot = if s.writes() { text_box::view(s, p) } else { projects::thread_foot(s, p) };
+    let foot = approvals::request(s, p)
+        .unwrap_or_else(|| if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) });
     rune::col()
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))

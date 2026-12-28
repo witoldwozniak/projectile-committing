@@ -22,6 +22,7 @@ mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};
 pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, ShortcutFrom, ShortcutKind};
+pub use command::Fits;
 pub use family::Family;
 pub use item::{Item, Profile};
 pub use message::{
@@ -32,7 +33,7 @@ pub use projects::{Project, Projects};
 pub use request::{Answer, Approval, Ask, Automation, Choice, Ended, Question, QuestionKind, Questions, Request, Runs};
 pub use session::{Halt, Halted, Outcome, Session};
 pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};
-pub use setup::{Installed, ProjectCommand, Reach, Secret, Setup, Setups, Tool};
+pub use setup::{AGENTS_TOKEN, Installed, ProjectCommand, Reach, Secret, Setup, Setups, Tool};
 pub use store::{Draft, State, Store, Talk, ThreadsNote, UsedUpBy, Waits};
 pub use usage::{BankedReset, Context, Limit, Plan, Spent, UsageOf, UsedUp, Version, Versions};
 
