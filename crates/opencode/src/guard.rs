@@ -26,8 +26,6 @@ use crate::server::encode;
 /// The part of OpenCode that puts the settings into its agents. Before it stands on the list of plugins, the server
 /// answers with agents that nothing was put into.
 const SETTINGS: &str = "opencode.config.agent";
-/// The name of the calls of the plugin for tools and project setups.
-const SETUPS: &str = "projectile-committing.setups";
 /// The names of the files with settings.
 const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 /// How often, and how far apart, a server that isn't ready is asked again.
@@ -422,7 +420,7 @@ pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Insta
 /// Whether the plugin for tools and project setups (`team/config/setups`) runs in `directory`. It holds what is forbidden
 /// also for the threads that an agent starts, and while no window is open. `None`: the server didn't say.
 pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
-    let path = format!("/api/rpc/{SETUPS}/version{}", location_query(Some(directory)));
+    let path = format!("/api/rpc/{}/version{}", display::SETUPS, location_query(Some(directory)));
     let started = Instant::now();
     loop {
         match server.write("POST", &path, Some(json!({"input": {}}))).await {

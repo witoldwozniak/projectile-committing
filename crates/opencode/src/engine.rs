@@ -64,6 +64,9 @@ pub(crate) struct Link {
     /// What is asked of the display's plugin, and its answers.
     pub display: AsyncQueue<Question>,
     pub display_inbox: Receiver<display::Answer>,
+    /// The same for the plugin for tools and project setups.
+    pub setups: AsyncQueue<Question>,
+    pub setups_inbox: Receiver<display::Answer>,
     /// What this adapter asks by itself, and its answers.
     pub calls: Calls,
     pub calls_inbox: Receiver<Heard>,
@@ -239,9 +242,10 @@ impl Agents for Opencode {
     fn connect(&mut self, waker: Waker) {
         // What this adapter changes goes out through its own calls, which say who asked.
         let (reads, _, inbox) = client::connect(self.server.clone(), waker.clone());
-        let (display, display_inbox) = display::connect(self.server.clone(), waker.clone());
+        let (display, display_inbox) = display::connect(display::RPC, self.server.clone(), waker.clone());
+        let (setups, setups_inbox) = display::connect(display::SETUPS, self.server.clone(), waker.clone());
         let (calls, calls_inbox) = calls::connect(self.server.clone(), self.computer.clone(), waker.clone());
-        self.attach(Link { reads, inbox, display, display_inbox, calls, calls_inbox, waker });
+        self.attach(Link { reads, inbox, display, display_inbox, setups, setups_inbox, calls, calls_inbox, waker });
     }
 
     fn send(&mut self, command: Command) -> Ticket {
@@ -255,12 +259,18 @@ impl Agents for Opencode {
         if let Some(link) = &self.link {
             let arrived: Vec<Incoming> = link.inbox.try_iter().collect();
             let answers: Vec<display::Answer> = link.display_inbox.try_iter().collect();
+            let setups: Vec<display::Answer> = link.setups_inbox.try_iter().collect();
             let heard: Vec<Heard> = link.calls_inbox.try_iter().collect();
             arrived.into_iter().for_each(|message| self.take(message));
             heard.into_iter().for_each(|heard| self.hear_call(heard));
-            self.news.extend(answers.into_iter().map(|display::Answer { ticket, session, answer }| Update::Display {
+            self.news.extend(answers.into_iter().map(|display::Answer { ticket, about, answer }| Update::Display {
                 ticket: Some(ticket),
-                session,
+                session: about,
+                answer,
+            }));
+            self.news.extend(setups.into_iter().map(|display::Answer { ticket, about, answer }| Update::Setups {
+                ticket: Some(ticket),
+                directory: about,
                 answer,
             }));
             self.take_catalogs();
@@ -466,13 +476,12 @@ impl Opencode {
                 self.call(Some(ticket), What::Viewed { session, until });
             }
             Command::Display { session, directory, method, input } => {
-                let question = Question { ticket, session, directory, method, input };
+                let question = Question { ticket, about: session, directory, method, input };
                 self.link().display.send(question).expect("the display's client stopped");
             }
-            // "Tools and project setups" passes it on, like the display's.
-            Command::Setups { .. } => {
-                let why = "The plugin for tools and project setups isn't there yet.";
-                self.refuse(ticket, Refusal::NotSupported(why.into()));
+            Command::Setups { directory, method, input } => {
+                let question = Question { ticket, about: directory.clone(), directory, method, input };
+                self.link().setups.send(question).expect("the client for setups stopped");
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
             Command::Limits => self.call(Some(ticket), What::Limits),

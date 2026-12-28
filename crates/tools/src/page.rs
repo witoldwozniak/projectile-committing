@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use look::{Look, Mark, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
-use types::{ProjectCommand, Reach, Secret, Setup};
+use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
 use crate::found::{EnvrcState, Found, Source, Trouble};
 use crate::write::{self, Block};
-use crate::{State, ToolsHost, change, known, rules, secretish};
+use crate::{Run, State, ToolsHost, change, change_all, known, rules, secretish};
 
 const WIDTH: f32 = 960.0;
-const REACHES: [(Reach, &str, &str); 4] = [
+pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Freely"),
     (Reach::LookOnly, "look", "Look only"),
     (Reach::AlwaysAsk, "ask", "Always ask"),
@@ -22,11 +22,13 @@ const REACHES: [(Reach, &str, &str); 4] = [
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
     "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Not at all\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
-    "Before a command runs, the app looks in its text for the tools above and for what the server's settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks.",
+    "Before a command runs, the app looks in its text for the tools above and for what the server's settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks. A variable further back isn't seen: `B=main; git push origin $B` passes a denial of `git push * main`.",
     "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, which could also change this setup, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own.",
+    "No agent may use OpenCode's own program, because it signs in to the server as the user: it could answer its own approvals. A script that starts it by its full path still gets around that, and so does a script in `package.json` that starts it, or a program that reads the server's password by itself, such as OpenCode's own library: `Service.discover()` in `bun -e`.",
+    "Agents can read the threads of other projects, with the secrets hidden. They can't write to those, start one there or move one: that is refused.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
-    "Only commands that an agent runs itself get secrets. An automation gets none, because what it prints can't be kept clean of them. It is asked for once, when it is made, and goes on also when its tool is limited later.",
+    "An automation gets no secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
 
@@ -35,6 +37,7 @@ pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
     let page = Page { s, look, home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) };
     let sections = [
+        page.differs(),
         page.troubles(),
         Some(page.tools()),
         Some(page.variables()),
@@ -94,6 +97,13 @@ enum From {
     Own,
 }
 
+/// The button that writes `block`, and whether that was done.
+pub(crate) fn written<H: ToolsHost>(s: &H, home: Option<&str>, block: Block, button: El) -> El {
+    let done = s.tools().wrote.as_ref().is_some_and(|(at, what)| Some(at.as_str()) == home && *what == block);
+    let said = done.then(|| words("AGENTS.md has it.".into(), text::SMALL, s.look().muted));
+    row().items_center().gap(space::S).child(button).children(said)
+}
+
 impl<H: ToolsHost> Page<'_, H> {
     fn own(&self) -> Option<&Setup> {
         self.home.as_ref().and_then(|home| self.s.setups().projects.get(home))
@@ -136,18 +146,32 @@ impl<H: ToolsHost> Page<'_, H> {
             return None;
         }
         let lines = said.into_iter().map(|problem| words(problem, text::BODY, look.text).wrap_anywhere());
+        Some(self.alert("setup-problems", lines.collect()))
+    }
+
+    /// Something else changed the setup: the user puts it back or keeps it.
+    fn differs(&self) -> Option<El> {
+        let differs = self.s.differs()?;
+        let look = self.look;
+        let back = small_button(look, "put-back", "Put mine back").on_press(|s: &mut H, _: &mut Tx| {
+            s.put_back();
+            s.tools_mut().asked.clear();
+        });
+        let keep = differs.can_stay.then(|| {
+            small_button(look, "keep-it", "Keep what is there now").on_press(|s: &mut H, _: &mut Tx| {
+                s.keep_it();
+                s.tools_mut().asked.clear();
+            })
+        });
+        let says = words(differs.says, text::BODY, look.text).w_full().wrap_anywhere();
+        Some(self.alert("setup-differs", vec![says, row().gap(space::S).child(back).children(keep)]))
+    }
+
+    fn alert(&self, key: &str, lines: Vec<El>) -> El {
+        let look = self.look;
         let bar = el().w(3.0).h_full().shrink_by(0.0).fill(look.failed);
         let inside = col().grow(1.0).min_w(0.0).gap(space::XS).padding(space::M).children(lines);
-        Some(
-            row()
-                .key("setup-problems")
-                .role("alert")
-                .w_full()
-                .fill(look.raised)
-                .radius(corner::ROW)
-                .child(bar)
-                .child(inside),
-        )
+        row().key(key.to_owned()).role("alert").w_full().fill(look.sunken).radius(corner::ROW).child(bar).child(inside)
     }
 
     fn tools(&self) -> El {
@@ -192,10 +216,15 @@ impl<H: ToolsHost> Page<'_, H> {
                 _ => state,
             },
         };
-        if let (Some(Trouble::SignedOut), Some(command)) = (&trouble, known.and_then(|known| known.sign_in.clone())) {
+        let signed_out = trouble == Some(Trouble::SignedOut);
+        let renew = self.found().filter(|_| signed_out).and_then(|found| found.renew(name));
+        let sign_in = known.and_then(|known| known.sign_in.clone()).filter(|_| signed_out && renew.is_none());
+        if let Some(command) = sign_in {
             let says = format!("Opens a terminal with `{command}`");
+            let by_hand = format!("run `{command}` in a terminal of your own");
+            let run = Run { name: format!("Sign in to {name}"), command, by_hand };
             let button = small_button(look, &format!("sign-in-{name}"), "Sign in").help(says);
-            state = state.child(button.on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)));
+            state = state.child(button.on_press(move |s: &mut H, tx: &mut Tx| s.terminal(run.clone(), tx)));
         }
         let from = self.from(|own| own.tools.contains_key(name));
         let about = known.map_or("Added by you", |known| known.about.as_str());
@@ -225,7 +254,9 @@ impl<H: ToolsHost> Page<'_, H> {
             _ => None,
         };
         let more = more.map(|more| words(more, text::SMALL, look.muted).w_full().wrap());
-        self.line(&format!("tool-{name}")).child(col().w_full().gap(space::XS).child(first).children(more))
+        let renew = renew.map(|says| words(says.replace('`', ""), text::SMALL, look.waits).w_full().wrap());
+        self.line(&format!("tool-{name}"))
+            .child(col().w_full().gap(space::XS).child(first).children(renew).children(more))
     }
 
     /// The four levels beside each other.
@@ -322,13 +353,10 @@ impl<H: ToolsHost> Page<'_, H> {
             .child(spacer());
         Some(if envrc.state == EnvrcState::Blocked {
             let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
-            let command = format!(
-                "cat {0}/.envrc; printf 'Allow this file? [y/N] '; read answer; [ \"$answer\" = y ] && direnv allow {0}",
-                quoted(folder)
-            );
+            let run = allow(folder);
             line.child(
                 small_button(look, "envrc-allow", "Read and allow")
-                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(&command, tx)),
+                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(run.clone(), tx)),
             )
         } else {
             line
@@ -364,7 +392,40 @@ impl<H: ToolsHost> Page<'_, H> {
             },
         );
         let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, made with `pass-cli agent create`, which opens only the vaults you pick.";
+        let add = col().w_full().gap(space::XS).child(add).children(self.agents_token());
         self.section("Secrets", about, rows, Some(add))
+    }
+
+    /// Where the agents' own sign-in for Proton Pass is. There is one for all projects.
+    fn agents_token(&self) -> Option<El> {
+        if self.home.is_some() {
+            return None;
+        }
+        let look = self.look;
+        let set = self.s.setups().agents_token.as_ref();
+        let place = set.map_or(AGENTS_TOKEN, |set| set.reference());
+        let back = set.is_some().then(|| {
+            icon(look, "remove-token", "Back to the usual place", "×")
+                .on_press(|s: &mut H, _: &mut Tx| change_all(s, |setups| setups.agents_token = None))
+        });
+        let line = self
+            .line("token")
+            .child(words("The agents' sign-in".into(), text::BODY, look.text).nowrap())
+            .child(words(place.to_owned(), text::CODE, look.muted).truncate().shrink())
+            .child(spacer())
+            .children(back);
+        let hint = "Another place for it: pass://vault/item/field";
+        let other = self.add("token", &[("token-place", hint, 1.0)], |s, _| {
+            let place = Secret::try_from(s.tools().fields.text("token-place").to_owned()).map_err(|problem| {
+                // It may be the token itself, so it doesn't stay on the screen.
+                s.tools_mut().fields.clear(&["token-place"]);
+                format!("Nothing was stored: {problem}.")
+            })?;
+            change_all(s, |setups| setups.agents_token = Some(place));
+            Ok(())
+        });
+        let when = words("It is read when the team starts.".into(), text::SMALL, look.muted);
+        Some(col().w_full().pt(space::S).child(line).child(when).child(other))
     }
 
     fn commands(&self) -> El {
@@ -575,12 +636,13 @@ impl<H: ToolsHost> Page<'_, H> {
         let look = self.look;
         let Some(home) = self.home.clone() else { return el() };
         let setup = self.setup.clone();
+        let home_now = home.clone();
         let button =
             look::button(look, "write-setup", "Write into AGENTS.md").on_press(move |s: &mut H, _: &mut Tx| {
                 s.write(&home, Block::Setup, write::setup(&setup));
             });
         let about = "Writes the commands and what a new worktree needs into the project, for others who work there. No variables, no secrets and no limits.";
-        self.section("For others", about, vec![row().child(button)], None)
+        self.section("For others", about, vec![written(self.s, Some(&home_now), Block::Setup, button)], None)
     }
 
     fn limits(&self) -> El {
@@ -712,7 +774,8 @@ impl<H: ToolsHost> Page<'_, H> {
             el().grow(grow).flex_basis(0.0).min_w(0.0).child(input)
         });
         let press = act.clone();
-        let button = look::button(look, &format!("add-{key}"), "Add").on_press(move |s: &mut H, _: &mut Tx| press(s));
+        let button = look::button(look, &format!("add-{key}"), if key == "token" { "Use it" } else { "Add" })
+            .on_press(move |s: &mut H, _: &mut Tx| press(s));
         let wrong = state.wrong.as_ref().filter(|(about, _)| *about == key);
         let wrong =
             wrong.map(|(_, problem)| words(problem.clone(), text::SMALL, look.failed).role("alert").w_full().wrap());
@@ -742,6 +805,18 @@ fn named(name: &str) -> Result<String, String> {
 }
 
 /// A word of a shell command that means only itself.
+/// Shows the `.envrc` in `folder`, and allows what was shown.
+pub fn allow(folder: &str) -> Run {
+    Run {
+        name: "Read and allow .envrc".into(),
+        command: format!("set -- {}\n{}", quoted(folder), include_str!("allow.sh")),
+        by_hand: format!(
+            "look at it with `cat -v` and run `direnv allow {}` in a terminal of your own",
+            quoted(folder)
+        ),
+    }
+}
+
 fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }

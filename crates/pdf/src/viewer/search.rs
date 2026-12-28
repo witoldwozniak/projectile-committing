@@ -1,6 +1,6 @@
 //! What the search in a document found so far. The process with the engine searches, page by page from the one in view on.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use reader_core::Rect;
 
@@ -8,7 +8,7 @@ use crate::process::Process;
 use crate::wire::Ask;
 
 /// No page has more matches than this. A process that says so lies, and the numbers are added up.
-const MOST: usize = 100_000_000;
+pub const MOST: usize = 100_000_000;
 
 /// The matches of some words.
 #[derive(Default)]
@@ -17,7 +17,8 @@ struct Found {
     pages: BTreeMap<usize, usize>,
     /// Where they are, on the pages that were asked for: from which match on, and the places of each.
     places: HashMap<usize, (usize, Vec<Vec<Rect>>)>,
-    asked: HashSet<usize>,
+    /// The pages whose places were asked for, and around which match.
+    asked: HashMap<usize, usize>,
     done: bool,
 }
 
@@ -91,8 +92,9 @@ impl Search {
 
     /// Looks up where the matches of `page` are, once.
     pub fn want(&mut self, process: &Process, page: usize) {
-        if self.next.is_none() && self.shown.pages.contains_key(&page) && self.shown.asked.insert(page) {
+        if self.next.is_none() && self.shown.pages.contains_key(&page) && !self.shown.asked.contains_key(&page) {
             let around = self.current.filter(|(marked, _)| *marked == page).map_or(0, |(_, nth)| nth);
+            self.shown.asked.insert(page, around);
             process.ask(Ask::Places { id: self.id, page, around });
         }
     }
@@ -118,8 +120,17 @@ impl Search {
         Some(Heard { first, place: None })
     }
 
-    pub fn placed(&mut self, id: u64, page: usize, first: usize, places: Vec<Vec<Rect>>) -> Heard {
+    pub fn placed(&mut self, process: &Process, id: u64, page: usize, first: usize, places: Vec<Vec<Rect>>) -> Heard {
         if id != self.id || self.next.is_some() {
+            return Heard::default();
+        }
+        let marked = self.current.filter(|(marked, _)| *marked == page).map(|(_, nth)| nth);
+        let misses = marked.is_some_and(|nth| !(first..first + places.len()).contains(&nth));
+        // Another match was marked since these were asked for. When they are the ones for it, there are no better ones.
+        if misses && self.shown.asked.get(&page).copied() != marked {
+            // These aren't kept, so that never two answers are on their way.
+            self.shown.asked.remove(&page);
+            self.want(process, page);
             return Heard::default();
         }
         self.shown.places.insert(page, (first, places));
