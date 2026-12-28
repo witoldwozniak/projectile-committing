@@ -28,7 +28,7 @@ pub use message::{
     UserMessage,
 };
 pub use projects::{Project, Projects};
-pub use request::{Answer, Approval, Ask, Choice, Question, QuestionKind, Questions, Request};
+pub use request::{Answer, Approval, Ask, Automation, Choice, Question, QuestionKind, Questions, Request, Runs};
 pub use session::{Halt, Halted, Outcome, Session};
 pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};
 pub use setup::{Installed, ProjectCommand, Reach, Secret, Setup, Setups, Tool};

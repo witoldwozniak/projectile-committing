@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
 use types::{Context, Ticket, Time, UsageOf};
 
+use crate::approvals::{self, Rest};
 use crate::computer::Computer;
 use crate::engine::{PAGE, plain};
 use crate::files;
@@ -71,9 +72,10 @@ pub(crate) enum What {
     Failure {
         session: String,
     },
-    /// What the approvals that a session waits for would allow from then on.
-    Always {
+    /// What OpenCode's client leaves out of the approvals `ids`.
+    Approvals {
         session: String,
+        ids: Vec<String>,
     },
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
     Guard {
@@ -220,10 +222,10 @@ pub(crate) enum Heard {
         asked: u64,
         sessions: Result<Vec<Value>, WireError>,
     },
-    /// By the id of the approval. One that isn't named couldn't be read.
-    Always {
+    /// By the id of the approval.
+    Approvals {
         session: String,
-        patterns: HashMap<String, Vec<String>>,
+        rests: HashMap<String, Rest>,
     },
     Failure {
         session: String,
@@ -370,11 +372,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, call: Call) ->
             Err(Stopped::Wire(error)) if error.is_session_not_found() => Vec::new(),
             Err(stopped) => vec![refused(ticket, stopped.why())],
         },
-        What::Always { session } => {
-            let answer = server.get(&at(&session, "/permission")).await.unwrap_or_default();
-            let rows = answer["data"].as_array().into_iter().flatten();
-            let patterns = rows.filter_map(|row| Some((row["id"].as_str()?.to_owned(), always(row)))).collect();
-            vec![Heard::Always { session, patterns }]
+        What::Approvals { session, ids } => {
+            let rests = approvals::read(server, &session, ids).await;
+            vec![Heard::Approvals { session, rests }]
         }
         What::Resumed { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
@@ -514,12 +514,6 @@ fn context(window: &Value) -> Context {
 async fn details(server: &Server, session: String) -> Option<Heard> {
     let info = server.get(&at(&session, "")).await.ok()?;
     Some(Heard::Details { session, details: Details::of(&info["data"]) })
-}
-
-/// What an approval would allow from then on, from the server's words for it.
-pub(crate) fn always(approval: &Value) -> Vec<String> {
-    let patterns = approval["save"].as_array().into_iter().flatten();
-    patterns.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// Whether the newest thing that sent the agent to work was the server itself, after a restart. `messages` are the last

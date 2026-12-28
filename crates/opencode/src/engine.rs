@@ -19,6 +19,7 @@ use types::agents::{Agents, Command, Place, Prompt, Refusal, Start, Ticket, Upda
 use types::{Answer, Ask, Context, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
 
 use self::halts::Halts;
+use crate::approvals::{self, Rest};
 use crate::calls::{self, Call, Calls, Heard, New, Requeue, What};
 use crate::catalog::{Answers, Reader};
 use crate::computer::Computer;
@@ -134,9 +135,9 @@ pub struct Opencode {
     /// The files that are watched, by folder and path, and since when.
     watched: HashMap<(String, String), Instant>,
     halts: Halts,
-    /// What each approval would allow from then on, and the sessions that were asked about theirs.
-    always: HashMap<String, Vec<String>>,
-    always_asked: HashSet<String>,
+    /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
+    rests: HashMap<String, Rest>,
+    rests_asked: HashSet<String>,
     /// The terminals of each session, as they were last told.
     terminals: HashMap<String, Vec<String>>,
     /// Sessions, each with its directory, whose requests couldn't be read.
@@ -249,8 +250,8 @@ impl Opencode {
             contexts: Flights::default(),
             watched: HashMap::new(),
             halts: Halts::default(),
-            always: HashMap::new(),
-            always_asked: HashSet::new(),
+            rests: HashMap::new(),
+            rests_asked: HashSet::new(),
             terminals: HashMap::new(),
             unread: HashSet::new(),
             asking: HashSet::new(),
@@ -525,7 +526,7 @@ impl Opencode {
     fn answer(&mut self, ticket: Ticket, id: &str, answer: Answer) {
         let gone = "This request was answered already, or an answer is on its way.";
         let Some(request) = self.requests.get(id) else { return self.refuse(ticket, Refusal::Failed(gone.into())) };
-        let fits = match translate::request(request, &[]).ask {
+        let fits = match translate::request(request, &Rest::default()).ask {
             Ask::Approval(_) => translate::decision(&answer).is_some(),
             Ask::Questions(_) => translate::decision(&answer).is_none(),
         };
@@ -913,14 +914,9 @@ impl Opencode {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
                 self.news.push(Update::Problem(why));
             }
-            Heard::Always { session, mut patterns } => {
-                self.always_asked.remove(&session);
-                let of_it = self.requests.iter().filter(|r| r.session() == session && self.lacks_always(r));
-                for id in of_it.map(|request| request.id().to_owned()).collect::<Vec<_>>() {
-                    // One that couldn't be read would be asked about for ever if nothing stood here.
-                    let known = patterns.remove(&id).unwrap_or_default();
-                    self.always.insert(id, known);
-                }
+            Heard::Approvals { session, rests } => {
+                self.rests_asked.remove(&session);
+                self.rests.extend(rests);
             }
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
@@ -1089,7 +1085,7 @@ impl Opencode {
         match ty {
             "permission.asked" => {
                 let id = data["id"].as_str().unwrap_or_default().to_owned();
-                self.always.insert(id, calls::always(data));
+                self.rests.extend(approvals::at_once(data).map(|rest| (id, rest)));
                 self.asked(parse_permission(data));
             }
             "form.created" => self.asked(parse_form(data)),
@@ -1270,16 +1266,16 @@ impl Opencode {
         self.news.extend(changed.into_iter().map(|session| Update::Works { works: works.contains(&session), session }));
         self.told.works = works;
 
-        self.ask_what_always_allows();
-        let known = self.requests.iter().filter(|request| !self.lacks_always(request));
+        self.ask_for_rests();
+        let known = self.requests.iter().filter(|request| !self.lacks_rest(request));
         let requests: Vec<String> = known.map(|request| request.id().to_owned()).collect();
         let answered = self.told.requests.iter().filter(|id| !requests.contains(id)).cloned();
         self.news.extend(answered.map(Update::Answered));
         let new = self.requests.iter().filter(|request| requests.iter().any(|id| id == request.id()));
         let new = new.filter(|request| !self.told.requests.iter().any(|id| id == request.id()));
-        let always = |request: &Pending| self.always.get(request.id()).map_or(&[][..], Vec::as_slice);
-        self.news.extend(new.map(|request| Update::Asked(translate::request(request, always(request)))));
-        self.always.retain(|id, _| self.requests.waits(id));
+        let rest = |request: &Pending| self.rests.get(request.id()).cloned().unwrap_or_default();
+        self.news.extend(new.map(|request| Update::Asked(translate::request(request, &rest(request)))));
+        self.rests.retain(|id, _| self.requests.waits(id));
         self.told.requests = requests;
 
         let late = self.threads_late.iter().map(|root| (root.clone(), ThreadsNote::Late));
@@ -1313,17 +1309,19 @@ impl Opencode {
         }
     }
 
-    /// Whether it isn't known yet what `request` would allow from then on.
-    fn lacks_always(&self, request: &Pending) -> bool {
-        matches!(request, Pending::Permission { can_save: true, .. }) && !self.always.contains_key(request.id())
+    /// Whether `request` is an approval that isn't known whole yet.
+    fn lacks_rest(&self, request: &Pending) -> bool {
+        matches!(request, Pending::Permission { .. }) && !self.rests.contains_key(request.id())
     }
 
-    fn ask_what_always_allows(&mut self) {
-        let lack = self.requests.iter().filter(|request| self.lacks_always(request));
-        let sessions: HashSet<String> = lack.map(|request| request.session().to_owned()).collect();
-        for session in sessions {
-            if self.link.is_some() && self.always_asked.insert(session.clone()) {
-                self.call(None, What::Always { session });
+    fn ask_for_rests(&mut self) {
+        let mut lack: HashMap<String, Vec<String>> = HashMap::new();
+        for request in self.requests.iter().filter(|request| self.lacks_rest(request)) {
+            lack.entry(request.session().to_owned()).or_default().push(request.id().to_owned());
+        }
+        for (session, ids) in lack {
+            if self.link.is_some() && self.rests_asked.insert(session.clone()) {
+                self.call(None, What::Approvals { session, ids });
             }
         }
     }

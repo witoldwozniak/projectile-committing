@@ -96,7 +96,7 @@ fn call_words(what: &What) -> String {
         What::AllDetails { .. } => "details".to_owned(),
         What::Failure { session } => format!("failure {session}"),
         What::Guard { session } => format!("guard {session}"),
-        What::Always { session } => format!("always {session}"),
+        What::Approvals { session, .. } => format!("approvals {session}"),
         What::Resumed { session } => format!("resumed {session}"),
         What::Start(new) => match &new.place {
             Place::Folder(directory) => format!("start {} in {directory}", new.session),

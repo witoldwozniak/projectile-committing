@@ -8,6 +8,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `engine.rs` | Commands, what arrives, what has to be asked again, and what is news |
 | `translate.rs` | OpenCode's types in ours |
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
+| `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
 | `permissions.rs` | The three permission modes as OpenCode's rules |
@@ -39,8 +40,10 @@ What to know about the rest:
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
   multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are dropped
   and can be read again.
-- **`Approval::always`** isn't in what OpenCode's client hands on. The event that asks has it, and for approvals that were
-  there already the adapter reads it, and tells of them only then. It is empty when that fails.
+- **An approval** is told only when it is known whole (`approvals.rs`). OpenCode's client hands on a command without its
+  folder and what stands around it, and a file without its change, so the adapter reads the call that asks, what "always"
+  would allow, and what would run by itself. When that can't be read within a second or so, the approval comes without
+  `step`, and the window has to say so.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
   them again under their old ids. If one doesn't get back in, it comes back as `NotSent`.

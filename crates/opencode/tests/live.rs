@@ -26,7 +26,8 @@ fn replies<'a>(live: &'a Live, session: &str) -> Vec<&'a Reply> {
 #[test]
 fn a_first_message_starts_a_conversation_and_the_reply_streams_in() {
     let text = "A reply that comes in more than one piece, because it is long enough for that.";
-    let mut live = start(&turns("Hello", json!([{"think": "What to say?", "text": text}])));
+    // Pieces that are sent close together arrive as one on a busy computer.
+    let mut live = start(&turns("Hello", json!([{"think": "What to say?", "text": text, "pace": 300}])));
     let session = live.say_first("Hello");
     live.until_quiet(&session);
     assert_eq!(replies(&live, &session)[0].text(), text);
@@ -269,7 +270,7 @@ fn messages_wait_can_be_changed_and_are_read_in_their_order_after_a_stop() {
 
 #[test]
 fn a_message_reaches_the_running_turn() {
-    let step = json!({"tools": [{"name": "read", "input": {"path": "notes.md"}}], "text": "And so on.", "pace": 900});
+    let step = json!({"tools": [{"name": "read", "input": {"path": "notes.md"}}], "text": "And so on and so on.", "pace": 1500});
     let rules = json!({"rules": [
         {"said": "Work", "turns": [step]},
         {"said": "Faster", "turns": [{"text": "Faster it is."}]},
@@ -718,6 +719,80 @@ fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
             let done = |live: &Live| said(live, &session).last().is_some_and(|last| last == "It goes on.");
             live.until("the end of the work", |live| done(live) && !live.store.works(&session));
             live.until("no halt", |live| halted(live).is_none());
+        }
+    }
+}
+
+// Approvals
+
+/// Starts an agent that makes `call`, or, with `thread`, one that sends another to make it. Returns the approval that it
+/// asks for.
+fn approval_for(call: &Value, thread: bool) -> (Live, types::Approval) {
+    let task = json!({"name": "subagent", "input": {"agent": "general", "description": "Try", "prompt": "Do it"}});
+    let rules = json!({"rules": [
+        {"said": "Send someone", "turns": [{"tools": [task]}, {"text": "Sent."}]},
+        {"said": "Do it", "turns": [{"tools": [call]}, {"text": "Done."}]},
+    ]});
+    let ask = |action: &str| json!({"action": action, "resource": "*", "effect": "ask"});
+    let settings = json!({"permissions": [ask("edit"), ask("execute")]}).to_string();
+    let files = [("docs/a.md", "A\n"), ("README.md", "Old\n"), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let started = live.say_first(if thread { "Send someone" } else { "Do it" });
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let request = live.store.requests()[0].clone();
+    let session = request.session.unwrap();
+    assert_eq!(session != started, thread);
+    // Nobody opened the thread, so there are no messages of it to look anything up in.
+    assert_eq!(live.store.talk(&session).is_none(), thread);
+    let Ask::Approval(approval) = request.ask else { panic!("a question") };
+    (live, approval)
+}
+
+#[test]
+fn an_approval_brings_the_whole_command_and_its_folder() {
+    let line = "export PATH=./evil:$PATH; cd docs && rm -rf * > /dev/null | sh";
+    for thread in [false, true] {
+        for (command, workdir, folder) in [("rm -rf *", Some("docs"), "/docs"), (line, None, "")] {
+            let input = json!({"command": command, "description": "Clean", "workdir": workdir.unwrap_or(".")});
+            let (live, approval) = approval_for(&json!({"name": "shell", "input": input}), thread);
+            let step = approval.step.expect("the call");
+            assert_eq!((step.tool.as_str(), &step.input["command"]), ("shell", &json!(command)));
+            assert_eq!(approval.folder, Some(format!("{}{folder}", live.folder())));
+            assert_eq!(approval.automation, None);
+        }
+    }
+}
+
+#[test]
+fn an_approval_of_a_change_brings_the_change() {
+    for thread in [false, true] {
+        let write = json!({"name": "write", "input": {"path": "README.md", "content": "New\n"}});
+        let (live, approval) = approval_for(&write, thread);
+        assert_eq!((approval.action.as_str(), &approval.resources[..]), ("edit", &["README.md".to_owned()][..]));
+        let step = approval.step.expect("the call");
+        let change = &step.changes[0];
+        assert_eq!((change.path.as_str(), change.added, change.removed), ("README.md", 1, 1));
+        assert!(change.patch.as_ref().unwrap().contains("-Old\n+New"), "{change:?}");
+        assert_eq!(std::fs::read_to_string(live.project.join("README.md")).unwrap(), "Old\n");
+    }
+}
+
+#[test]
+fn an_approval_says_that_something_will_run_by_itself() {
+    let trigger = r#"{type: "every", every: "1 hour"}"#;
+    for (action, runs) in [
+        (r#"{type: "shell", command: "touch again"}"#, types::Runs::Command("touch again".into())),
+        (r#"{type: "code", code: "return 1"}"#, types::Runs::Code("return 1".into())),
+    ] {
+        for thread in [false, true] {
+            let code =
+                format!(r#"await tools.automation.create({{name: "Again", trigger: {trigger}, action: {action}}})"#);
+            let (_live, approval) = approval_for(&json!({"name": "execute", "input": {"code": code}}), thread);
+            let automation = approval.automation.clone().unwrap_or_else(|| panic!("an ordinary one: {approval:?}"));
+            assert_eq!((automation.name.as_str(), automation.unattended), ("Again", true));
+            assert!(automation.when.unwrap().starts_with("every 1 hour"));
+            assert_eq!(automation.runs.as_ref(), Some(&runs));
+            assert_eq!(approval.step.expect("the call").input["code"], json!(code));
         }
     }
 }

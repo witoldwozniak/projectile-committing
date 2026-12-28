@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Step;
+
 /// Something that an agent waits on a person for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -40,6 +42,40 @@ pub struct Approval {
     /// `can_always`: the harness didn't tell, and then the window doesn't offer it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<String>,
+    /// What will run by itself from then on, without asking again, if this is allowed. Then "this one time" isn't true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation: Option<Automation>,
+    /// The whole call that asks. `resources` can leave out what a command does around them, such as the folder it goes to.
+    /// `None`: the harness didn't tell, and the window has to say that something may be missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<Box<Step>>,
+    /// The full path of the folder that a command runs in, when that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Something that runs later, once or again and again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Automation {
+    pub name: String,
+    /// In words, such as "every 1 hour". `None`: the harness didn't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// Nobody watches it, and it doesn't ask again.
+    pub unattended: bool,
+    /// `None`: the harness didn't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Runs>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Runs {
+    Command(String),
+    Code(String),
+    /// What an agent is told.
+    Prompt(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

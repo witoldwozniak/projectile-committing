@@ -164,7 +164,7 @@ fn entries(rows: &Value) -> Result<Vec<Entry>, Refusal> {
     Ok(rows.iter().filter_map(entry).collect())
 }
 
-fn change(row: &Value) -> Option<Change> {
+pub(crate) fn change(row: &Value) -> Option<Change> {
     let count = |key: &str| row[key].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     Some(Change {
         path: row["file"].as_str()?.to_owned(),

@@ -749,29 +749,33 @@ fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
 }
 
 #[test]
-fn an_approval_says_what_it_would_allow_from_then_on() {
+fn an_approval_is_told_when_it_is_known_whole() {
     let (mut code, asked) = asking();
     let mut window = Window::default();
-    let approval =
-        |id: &str| json!({"id": id, "sessionID": ROOT, "action": "shell", "resources": ["ls"], "save": ["ls *"]});
-    let always = |store: &Store, id: &str| match store.request(id).map(|request| &request.ask) {
-        Some(Ask::Approval(approval)) => Some(approval.always.clone()),
-        _ => None,
-    };
-    event(&mut code, "permission.asked", approval("per_event"));
-    assert_eq!(always(window.hear(&mut code), "per_event"), Some(vec!["ls *".into()]));
+    exists(&mut code);
     asked.take(&code);
-
-    let listed = ["per_event", "per_listed"].map(|id| parse_permission(&approval(id)).unwrap());
-    let (session, directory, epoch) = (ROOT.to_owned(), Some(String::new()), code.requests.next_read());
-    let (permissions, forms) = (Ok(listed.to_vec()), Ok(Vec::new()));
-    code.hear(Incoming::Pending { session, directory, epoch, permissions, forms });
-    assert_eq!(always(window.hear(&mut code), "per_listed"), None, "it isn't known yet");
+    let source = json!({"type": "tool", "messageID": "msg_a", "id": "call_1"});
+    let approval = |id: &str| json!({"id": id, "sessionID": ROOT, "action": "shell", "resources": ["ls"], "save": ["ls *"], "source": source});
+    event(&mut code, "permission.asked", approval("per_a"));
+    assert!(window.hear(&mut code).requests().is_empty(), "the call that asks isn't here yet");
+    // Another comes in before the answer to the question about the first.
+    event(&mut code, "permission.asked", approval("per_b"));
     window.hear(&mut code);
-    assert_eq!(asked.take(&code), ["always ses_root"]);
-    let patterns = HashMap::from([("per_listed".to_owned(), vec!["ls *".to_owned()])]);
-    code.hear_call(Heard::Always { session: ROOT.into(), patterns });
-    assert_eq!(always(window.hear(&mut code), "per_listed"), Some(vec!["ls *".into()]));
+    assert_eq!(asked.take(&code), ["approvals ses_root"]);
+    let step = types::Step { id: "call_1".into(), ..types::Step::default() };
+    let rest = Rest { always: vec!["ls *".into()], step: Some(Box::new(step.clone())), ..Rest::default() };
+    let rests = |id: &str| HashMap::from([(id.to_owned(), rest.clone())]);
+    code.hear_call(Heard::Approvals { session: ROOT.into(), rests: rests("per_a") });
+    let store = window.hear(&mut code);
+    let Ask::Approval(told) = &store.request("per_a").unwrap().ask else { panic!("a question") };
+    assert_eq!((told.always.as_slice(), told.step.as_deref()), (&["ls *".to_owned()][..], Some(&step)));
+    assert!(store.request("per_b").is_none());
+    assert_eq!(asked.take(&code), ["approvals ses_root"], "the second is asked about too");
+    // It couldn't be read. The person can still say no.
+    let rests = HashMap::from([("per_b".to_owned(), Rest::default())]);
+    code.hear_call(Heard::Approvals { session: ROOT.into(), rests });
+    let Ask::Approval(told) = &window.hear(&mut code).request("per_b").unwrap().ask else { panic!("a question") };
+    assert_eq!(told.step, None);
 }
 
 #[test]
@@ -793,15 +797,4 @@ fn the_rules_of_a_session_are_looked_at_when_its_agent_changes_or_it_begins() {
     asked.take(&code);
     code.hear_event("agent.updated", &json!({}));
     assert!(asked.has(&code, "guard ses_root"), "it works with rules that may have changed");
-}
-
-#[test]
-fn a_script_that_runs_unattended_is_shown() {
-    let trigger = json!({"type": "cron", "cron": "0 9 * * *"});
-    let about = json!({"automation": "Tidy", "unattended": true, "trigger": trigger, "command": "rm -r out"});
-    let approval = json!({"id": "a", "sessionID": ROOT, "action": "automation", "resources": ["*"], "metadata": about});
-    let Ask::Approval(approval) = translate::request(&parse_permission(&approval).unwrap(), &[]).ask else { panic!() };
-    let line = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-    assert!(approval.input.starts_with(&[line("runs unattended", "Tidy")]), "{:?}", approval.input);
-    assert!(approval.input.contains(&line("command", "rm -r out")));
 }

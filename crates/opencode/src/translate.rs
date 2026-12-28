@@ -15,6 +15,7 @@ use types::{
     Session, Shortcut, ShortcutFrom, ShortcutKind, Step, StepState, Time, Tokens, UserMessage,
 };
 
+use crate::approvals::Rest;
 use crate::catalog::Answers;
 use crate::halts;
 use crate::requests::GLOBAL;
@@ -131,48 +132,26 @@ pub fn project(project: &theirs::Project) -> Option<Project> {
     })
 }
 
-/// `always` is what an approval would allow from then on.
-pub fn request(pending: &Pending, always: &[String]) -> Request {
+/// `rest` is what `pending` doesn't say about an approval.
+pub fn request(pending: &Pending, rest: &Rest) -> Request {
     let session = Some(pending.session()).filter(|session| *session != GLOBAL).map(str::to_owned);
     let ask = match pending {
-        Pending::Permission { action, resources, message, input, can_save, automation, .. } => {
-            Ask::Approval(Approval {
-                action: action.clone(),
-                resources: resources.clone(),
-                message: message.clone(),
-                input: {
-                    let unattended = automation.as_deref().map_or_else(Vec::new, unattended);
-                    unattended.into_iter().chain(input.as_deref().map_or_else(Vec::new, inputs)).collect()
-                },
-                can_always: *can_save,
-                always: always.to_vec(),
-            })
-        }
+        Pending::Permission { action, resources, message, input, can_save, .. } => Ask::Approval(Approval {
+            action: action.clone(),
+            resources: resources.clone(),
+            message: message.clone(),
+            input: input.as_deref().map_or_else(Vec::new, inputs),
+            can_always: *can_save,
+            always: rest.always.clone(),
+            automation: rest.automation.clone(),
+            step: rest.step.clone(),
+            folder: rest.folder.clone(),
+        }),
         Pending::Form { title, fields, .. } => {
             Ask::Questions(Questions { title: title.clone(), questions: fields.iter().map(question).collect() })
         }
     };
     Request { id: pending.id().to_owned(), session, directory: pending.directory().map(str::to_owned), ask }
-}
-
-/// What will run by itself once it is allowed, with nobody there to look at it.
-fn unattended(automation: &theirs::PermissionAutomation) -> Vec<(String, String)> {
-    use theirs::AutomationTrigger::{At, Cron, Event, Every};
-    let when = automation.trigger.as_ref().map(|trigger| match trigger {
-        At { at, .. } => format!("at {at}"),
-        Every { every, .. } => format!("every {every}"),
-        Cron { cron, .. } => format!("cron {cron}"),
-        Event { server, event, .. } => format!("on {event} of {server}"),
-    });
-    let more = [
-        ("when", when.unwrap_or_default()),
-        ("command", automation.command.clone()),
-        ("code", automation.code.clone()),
-        ("prompt", automation.prompt.clone()),
-    ];
-    let more = more.into_iter().filter(|(_, value)| !value.is_empty());
-    let all = std::iter::once(("runs unattended", automation.name.clone())).chain(more);
-    all.map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
 fn inputs(input: &theirs::PermissionInput) -> Vec<(String, String)> {
@@ -487,7 +466,7 @@ mod tests {
     #[test]
     fn requests_keep_who_asks_and_what() {
         let approval = json!({"id": "a", "sessionID": "s", "action": "shell", "resources": ["ls"], "save": ["ls *"]});
-        let approval = request(&parse_permission(&approval).unwrap(), &["ls *".into()]);
+        let approval = request(&parse_permission(&approval).unwrap(), &Rest::default());
         assert_eq!(approval.session.as_deref(), Some("s"));
         assert!(
             matches!(&approval.ask, Ask::Approval(approval) if approval.can_always && approval.resources == ["ls"])
@@ -496,7 +475,7 @@ mod tests {
             "options": [{"value": "top", "label": "Top", "description": ""}], "minItems": 1});
         let place = json!({"directory": "/work"});
         let form = json!({"id": "f", "sessionID": GLOBAL, "fields": [field], "location": place});
-        let form = request(&parse_form(&form).unwrap(), &[]);
+        let form = request(&parse_form(&form).unwrap(), &Rest::default());
         assert_eq!((form.session, form.directory.as_deref()), (None, Some("/work")));
         let Ask::Questions(questions) = form.ask else { panic!("no question") };
         assert_eq!((questions.questions[0].kind, questions.questions[0].fewest), (QuestionKind::Many, Some(1)));
