@@ -1,0 +1,34 @@
+[
+  {
+    "note": {
+      "key": "request per_1",
+      "kind": "question",
+      "title": "Waits for you in lighthouse",
+      "text": "First room\nAsks to use shell: git push origin lamp",
+      "opens": { "session": "ses_first_room" },
+      "session": "ses_first_room",
+      "home": "/work/lighthouse"
+    }
+  },
+  {
+    "note": {
+      "key": "talk between ses_harbor ses_lighthouse",
+      "kind": "question",
+      "title": "Agents write to each other a lot",
+      "text": "\"Harbor\" and \"Lighthouse\" started each other 20 times within an hour, without anything from you.",
+      "opens": { "session": "ses_harbor" },
+      "choices": [{ "id": "go_on", "label": "Let them go on" }, { "id": "stop", "label": "Stop" }]
+    }
+  },
+  { "note_gone": "request per_1" },
+  {
+    "open": {
+      "opens": { "message": { "session": "ses_lighthouse", "message": "msg_guide" } },
+      "token": "activation-token"
+    }
+  },
+  { "rests": true },
+  { "versions": { "programs": [{ "program": "OpenCode", "installed": "2.6.7", "newest": "2.6.8" }], "models": [] } },
+  { "limits": [{ "provider": "standin", "name": "Stand-in", "limits": [{ "name": "Week", "percent": 91.0, "used_up": false }] }] },
+  { "problems": ["The tracker stopped and is started again."] }
+]

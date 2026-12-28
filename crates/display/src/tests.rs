@@ -269,7 +269,7 @@ fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
     let left = |text: &str| json!([{"directory": "/work/lighthouse", "path": "src/lamp.rs", "text": text, "base": "a\n", "version": "1"}]);
     let first = json!({"unsaved": left("a\nof the first\n"), "pages": {}});
     let both = next(&[(PART, first), (BESIDE, json!({"unsaved": left("a\nof the second\n"), "pages": {}}))]);
-    let kept = kept_as(&both, PART)["unsaved"][0]["text"].to_string();
+    let kept = kept_as(&both, PART)["unsaved"].to_string();
     assert!(kept.contains("of the first") && kept.contains("of the second"), "{kept}");
     let stage = next(&[(PART, odd.clone()), (BESIDE, odd)]);
     assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
@@ -704,6 +704,16 @@ mod browser {
         if (document.visibilityState === 'hidden') { await fetch('/last-words'); \
         setTimeout(async () => { await fetch('/slow'); fetch('/still-there') }, 500) } }</script>";
 
+    /// Wants to go to another server, by itself and then with the first click, and saves a file with the second.
+    const MOVES: &str = "<!doctype html><title>new</title><body style='height:100vh'><script>let clicks = 0;\
+        const other = 'http://127.0.0.2:' + location.port + '/other';\
+        const save = Object.assign(document.createElement('a'), { download: 'board.txt', \
+        href: URL.createObjectURL(new Blob(['the board'])) });\
+        onclick = (event) => { if (!event.isTrusted) return; clicks += 1; document.title = 'clicked ' + clicks; \
+        if (clicks == 1) location.href = other; if (clicks == 2) save.click() };\
+        setTimeout(() => { location.href = other + '?alone'; setTimeout(() => { document.title = 'here' }, 500) }, 1000)\
+        </script>";
+
     /// Goes to other apps, and is still there.
     const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
         setTimeout(() => { location.href = 'mailto:keeper@example.org' }, 200);\
@@ -791,6 +801,7 @@ mod browser {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
                     "own/secret" => OWN,
+                    "own/moves" => MOVES,
                     _ => PAGE,
                 };
                 if !path.is_empty() && path != "favicon.ico" && tell.send(path).is_err() {
@@ -950,6 +961,83 @@ mod browser {
             });
             assert_eq!(own.state.part.web.says().0, "", "the browser has no page any more");
         }
+
+        // It stays where it is, and what it wants to go to opens like a link of the user's.
+        let mut stage = one(Look::dark(), a("a.tide"));
+        let file = Attachment { data: Some(kind::base64(b"low")), ..Attachment::default() };
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+        stage.part.own = vec![OwnPage { address: format!("{address}own/moves"), file: id("a.tide") }];
+        let mut own = drawn(stage, LONE);
+        until(&mut own, "an editor that wants to go on by itself", |title| title == "here", |_| ());
+        let press = |own: &mut Runtime<Window>| {
+            let area = own.find("own-page").expect("the page is drawn");
+            own.pointer_down(area.0, area.1);
+            own.pointer_up(area.0, area.1);
+        };
+        let mut frames = 0;
+        until(
+            &mut own,
+            "a click arrives",
+            |title| title == "clicked 1",
+            |own| {
+                frames += 1;
+                if frames % 30 == 1 {
+                    press(own);
+                }
+            },
+        );
+        let other = address.replace("127.0.0.1", "127.0.0.2") + "other";
+        let went = |own: &Runtime<Window>| {
+            let went = own.state.done.iter().filter_map(|done| match done {
+                Done::Followed(link, _) => Some(link.clone()),
+                _ => None,
+            });
+            went.collect::<Vec<_>>()
+        };
+        let start = Instant::now();
+        while went(&own).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(20), "the link never came");
+            until(&mut own, "it stays", |title| title == "clicked 1", |_| ());
+        }
+        assert_eq!(went(&own), [&*other]);
+        // It saves files where the user says.
+        let folder = std::env::temp_dir().join(format!("projectile-committing-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        press(&mut own);
+        let start = Instant::now();
+        while own.resolve_file_dialog(Some(folder.join("mine.txt"))).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nobody asked where to save it");
+            until(&mut own, "it saves", |title| title.starts_with("clicked"), |_| ());
+        }
+        while std::fs::read_to_string(folder.join("mine.txt")).ok().as_deref() != Some("the board") {
+            assert!(start.elapsed() < Duration::from_secs(20), "it wasn't saved: {:?}", own.state.done);
+            until(&mut own, "it saves", |title| title == "clicked 2", |_| ());
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        // Should another page get there all the same, there is a way back.
+        own.state.part.web.go(&other);
+        while own.find("web-back").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(40), "the other page is shown as if it were the editor");
+            until(&mut own, "it goes", |_| true, |_| ());
+        }
+        assert!(own.find("own-page").is_none() && !words(&mut own).contains("moves"));
+        click(&mut own, "web-back");
+        until(&mut own, "the editor again", |title| title == "here", |_| ());
+        assert!(own.find("web-back").is_none());
+        drop(own);
+
+        // When it doesn't load, that is said without its address, which has a secret in it.
+        let mut stage = one(Look::dark(), a("a.tide"));
+        stage.part.files.arrived(&id("a.tide"), &file, "1", true, std::sync::Arc::new(|| {}));
+        stage.part.own = vec![OwnPage { address: "http://127.0.0.1:9/secret/board".into(), file: id("a.tide") }];
+        let mut own = drawn(stage, LONE);
+        let start = Instant::now();
+        while !words(&mut own).contains("The page didn't load") {
+            assert!(start.elapsed() < Duration::from_secs(20), "it is said: {}", words(&mut own));
+            until(&mut own, "it tries", |_| true, |_| ());
+        }
+        assert!(!words(&mut own).contains("secret") && !words(&mut own).contains("127.0.0.1"));
+        drop(own);
 
         // A page that wants to open another app stays where it is, and that is said.
         let mut leaves = web(&format!("{address}leaves"), Profile::Agents);

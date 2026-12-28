@@ -18,7 +18,7 @@ use browser_pane::prompts::PermissionDecision;
 use browser_pane::protocol::RemoteProxyConfig;
 use browser_pane::{BrowserHost, BrowserTab, ContextKind, EngineStatus};
 use look::{Look, space, text};
-use rune::{El, Ime, TextEdit, Tx, Waker, col, row};
+use rune::{El, FileDialogOptions, Ime, TextEdit, Tx, Waker, col, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ pub struct Web {
     beside: HashMap<Ticket, Beside>,
     /// The browser can't run here, so links open in the user's own. It is known once a page was opened.
     failed: bool,
+    /// The user is asked where to save a file. There is one such window at a time.
+    saves: bool,
     /// Stands where the page's picture would, in scenes: they have no browser.
     stand_in: Option<rune::Image>,
 }
@@ -81,6 +83,8 @@ struct Open {
     without: Option<String>,
     /// For a file: it asked for another one while its scripts run.
     wants_files: bool,
+    /// For a page of another part: whether it was still loading when it was told to stay ([`STAYS`]).
+    stays: Option<bool>,
 }
 
 /// A file that a page of the project waits for.
@@ -89,6 +93,17 @@ struct Beside {
     path: String,
     reply: Sender<Content>,
 }
+
+/// Runs in a page of another part, which stays where it is: what it wants to go to opens like a link. The engine has no other
+/// way to say so. A frame of another server can still move the page, and [`own_page`] offers the way back then.
+const STAYS: &str = "(() => { const told = Symbol.for('display stays'); if (window[told]) return; window[told] = true;
+navigation.addEventListener('navigate', (event) => {
+    const to = new URL(event.destination.url);
+    const saves = event.downloadRequest !== null && !/^https?:$/.test(to.protocol);
+    if (to.origin === location.origin || saves || !event.cancelable) return;
+    event.preventDefault();
+    window.open(to.href, '_blank', 'noopener');
+}) })()";
 
 impl Web {
     /// The user opened the page on this tab, so it may have their sign-ins.
@@ -158,7 +173,7 @@ impl Web {
         let Some(open) = self.pages.remove(page) else { return };
         self.host_mut().close_tab(open.id);
         if let Some((_, count)) = open.gate {
-            self.host_mut().drop_context(ContextKind::RemoteServer { server_id: server(count), proxy: None });
+            self.host_mut().drop_context(ContextKind::RemoteServer { server_id: alone(count), proxy: None });
         }
     }
 
@@ -175,6 +190,13 @@ impl Web {
     pub fn says(&self) -> (String, String) {
         let title = self.host.as_ref().and_then(|host| host.tabs().last()).map(|tab| tab.title.clone());
         (title.unwrap_or_default(), format!("{:?}", self.host.as_ref().map(BrowserHost::status)))
+    }
+
+    /// Has the page that was opened last go to `address`, whatever it is.
+    #[cfg(test)]
+    pub fn go(&mut self, address: &str) {
+        let id = self.host_mut().tabs().last().expect("a page is open").id;
+        self.host_mut().navigate(id, address);
     }
 
     fn tab(&self, page: &Page) -> Option<&BrowserTab> {
@@ -210,7 +232,7 @@ fn has_scripts(text: &str) -> bool {
 }
 
 /// What the browser calls the profile of the project's page with this number. No two have the same.
-fn server(count: u64) -> String {
+fn alone(count: u64) -> String {
     format!("project-{count}")
 }
 
@@ -291,9 +313,10 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     let wake = wake.into_iter().chain(host.drawn_viewport_wake_at()).min();
     wake.into_iter().for_each(|at| tx.wake_after(at.saturating_duration_since(rune::time::Instant::now())));
     host.sync_hovered_cursor(tx, false, |id| shown.contains(&id));
+    stay(host, &mut web.pages);
     changed |= hand_out(s);
     clipboard(s, tx);
-    asks(s);
+    asks(s, tx);
     links(s, tx);
     addresses(s);
     changed
@@ -332,7 +355,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
                 realm: Some(gate::REALM.to_owned()),
             };
             web.count += 1;
-            let alone = ContextKind::RemoteServer { server_id: server(web.count), proxy: Some(proxy) };
+            let alone = ContextKind::RemoteServer { server_id: alone(web.count), proxy: Some(proxy) };
             way = Some((made, web.count));
             host.open_tab_with_context(&gate::address(&file.1), Vec::new(), alone, false, true)
         }
@@ -342,10 +365,17 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         Page::File(id) => files.page(id).map_or(0, |(_, version)| version),
         Page::Tab(..) | Page::Own(_) => 0,
     };
-    web.pages.insert(
-        page.clone(),
-        Open { id, address: TextEdit::default(), typing: false, version, gate: way, without: None, wants_files: false },
-    );
+    let open = Open {
+        id,
+        address: TextEdit::default(),
+        typing: false,
+        version,
+        gate: way,
+        without: None,
+        wants_files: false,
+        stays: None,
+    };
+    web.pages.insert(page.clone(), open);
 }
 
 /// The pages whose tab was closed. A display that isn't here, or a session that isn't open, says nothing about its own.
@@ -435,9 +465,31 @@ fn clipboard<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
 }
 
-/// Says no to what a page asks for and nothing here can show yet: the camera, a sign-in by the browser's own window, where
-/// to save a file. A page that waited for an answer would stand still.
-fn asks<H: DisplayHost>(s: &mut H) {
+/// Tells pages of other parts to stay where they are, as soon as they are there and again once they are whole.
+fn stay(host: &mut BrowserHost, pages: &mut HashMap<Page, Open>) {
+    for (page, open) in pages {
+        let Page::Own(address) = page else { continue };
+        let Some(tab) = host.tab(open.id).filter(|tab| server(&tab.url) == server(address)) else { continue };
+        if open.stays == Some(tab.loading) {
+            continue;
+        }
+        open.stays = Some(tab.loading);
+        let script = json!({"expression": STAYS});
+        // Before the engine is there, no page is.
+        if let Ok(request) = host.send_cdp(open.id, "Runtime.evaluate", script, None) {
+            host.cancel_cdp(request);
+        }
+    }
+}
+
+/// The server that `address` leads to.
+fn server(address: &str) -> Vec<String> {
+    address.split('/').take(3).map(|part| part.to_lowercase().replace("localhost", "127.0.0.1")).collect()
+}
+
+/// Asks where to save a file, and says no to what a page asks for and nothing here can show yet: the camera, a sign-in by
+/// the browser's own window. A page that waited for an answer would stand still.
+fn asks<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let host = s.display_mut().web.host_mut();
     let mut refused = Vec::new();
     let waits = host.tabs().iter().map(|tab| {
@@ -459,9 +511,32 @@ fn asks<H: DisplayHost>(s: &mut H) {
             );
         }
     }
-    while let Some(file) = host.pop_download_save_request() {
-        host.answer_download_save(file.tab_id, file.id, None);
-        refused.push(format!("{} wasn't saved. Open the page in your own browser to download it.", file.name));
+    // The user's own browser can't open a page of another part, so its files are saved here.
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_mut().expect("a page is open");
+    while !web.saves
+        && let Some(file) = host.pop_download_save_request()
+    {
+        if web.pages.iter().any(|(page, open)| open.id == file.tab_id && matches!(page, Page::Own(_))) {
+            web.saves = true;
+            let name = Some(browser_pane::policy::sanitize_download_name(&file.name));
+            let options = FileDialogOptions { title: "Save the file".into(), file_name: name, ..Default::default() };
+            tx.save_file(options, move |s: &mut H, chosen, _| {
+                let web = &mut s.display_mut().web;
+                web.saves = false;
+                let path = chosen.as_ref().ok().cloned().flatten();
+                let name = path.as_ref().map(|path| path.to_str().map(str::to_owned));
+                web.host_mut().answer_download_save(file.tab_id, file.id, name.clone().flatten());
+                if let Err(why) = chosen {
+                    s.say(format!("{} wasn't saved: {why}", file.name));
+                } else if name == Some(None) {
+                    s.say(format!("{} wasn't saved: the browser can't write to that name.", file.name));
+                }
+            });
+        } else {
+            host.answer_download_save(file.tab_id, file.id, None);
+            refused.push(format!("{} wasn't saved. Open the page in your own browser to download it.", file.name));
+        }
     }
     refused.into_iter().for_each(|problem| s.say(problem));
 }
@@ -510,9 +585,6 @@ pub fn opened<H: DisplayHost>(s: &mut H, session: &str, address: String, profile
 /// Follows a link that the user clicked in a page of this app, which is at `address`. It goes where their links go.
 pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut Tx) {
     let Some(session) = s.here() else { return };
-    let server = |address: &str| {
-        address.split('/').take(3).map(|part| part.to_lowercase().replace("localhost", "127.0.0.1")).collect::<Vec<_>>()
-    };
     let leads = crate::leads(link, None, "");
     // An address of this app has a secret in it, which isn't for another profile or browser.
     if !matches!(leads, crate::Leads::Web(_) | crate::Leads::Mail(_)) || server(link) == server(address) {
@@ -679,7 +751,15 @@ fn line(look: &Look, words: String) -> El {
 /// [`DisplayHost::own_pages`]. `title` names it for a screen reader and when it doesn't load.
 pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
     let page = Page::Own(address.to_owned());
-    let area = col().w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
+    let tab = s.display().web.tab(&page);
+    if let Some(tab) = tab.filter(|tab| stands(tab) && server(&tab.url) != server(address)) {
+        let (id, address) = (tab.id, address.to_owned());
+        let back = look::button(s.look(), "web-back", "Back to the editor").on_press(move |s: &mut H, _: &mut Tx| {
+            s.display_mut().web.host_mut().navigate(id, &address);
+        });
+        return frame::note(s.look(), "Another page took the place of the editor", "").child(back);
+    }
+    let area = col().key("own-page").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
     let said = s.display().web.tab(&page).and_then(|tab| dialog(s, tab));
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
