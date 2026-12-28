@@ -1,8 +1,8 @@
 // Data with the real reader behind the page.
 import { type Page, expect, test } from "@playwright/test"
-import { chmodSync, readdirSync, readFileSync } from "node:fs"
+import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname } from "node:path"
-import { open, stop, until } from "../test"
+import { open, sleep, stop, until } from "../test"
 
 test.afterAll(stop)
 
@@ -86,5 +86,47 @@ test("a refused value goes back into its own row, or into none", async () => {
   expect(it.heard[2].said).toContain("88")
   expect(await it.page.locator(".typed").count()).toBe(0)
   expect(it.text()).toBe("name,size\nEve,5\nAnn,1\nZoe,3\n")
+  await it.close()
+})
+
+for (const [what, theirs] of Object.entries({
+  "there are two rows like it": "Name,Value\nBob,2\nAnn,1\nBob,2\n",
+  "somebody took it away": "Name,Value\nNew,0\nAnn,1\n",
+  "somebody else changed its value": "Name,Value\nAnn,1\nBob,5\n",
+  "its column has another name": "Name,Size\nAnn,1\nBob,2\n",
+  "its column was moved": "Value,Name\n1,Ann\n2,Bob\n",
+})) {
+  test(`a refused value is said and written nowhere when ${what}`, async () => {
+    const it = await open("a.csv", "Name,Value\nAnn,1\nBob,2\n")
+    await cell(it.page, 1, 1).dblclick()
+    await it.page.keyboard.type("22")
+    it.write(theirs)
+    await it.page.keyboard.press("Enter")
+    await until(() => it.heard.some((one) => one.said?.includes("22")), "what was typed is said")
+    await it.page.keyboard.press("Enter")
+    await sleep(300)
+    expect(it.text()).toBe(theirs)
+    await it.close()
+  })
+}
+
+test("Delete on a number leaves nothing, and not a text", async () => {
+  const it = await open("a.jsonl", '{"n": 5, "s": "x"}\n')
+  await cell(it.page, 0, 0).click()
+  await it.page.keyboard.press("Delete")
+  await until(() => it.text() === '{"n": null, "s": "x"}\n', "it is null")
+  await it.close()
+})
+
+test("what is typed into a file that was deleted stays on the screen, and is said when it closes", async () => {
+  const it = await open("a.csv", "Name,Value\nAnn,1\nBob,2\n")
+  await cell(it.page, 1, 1).dblclick()
+  await it.page.keyboard.type("22")
+  rmSync(it.path)
+  await it.page.keyboard.press("Enter")
+  await expect.poll(() => it.heard.length).toBeGreaterThan(0)
+  await expect(cell(it.page, 1, 1).locator("textarea")).toHaveValue("22")
+  it.say("close a.csv")
+  await expect.poll(() => it.heard.some((one) => one.said?.includes("You wrote: 22"))).toBe(true)
   await it.close()
 })

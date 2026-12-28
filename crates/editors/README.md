@@ -34,7 +34,8 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
 CSV and JSON can be changed up to 8 MB. Neither Data nor 3D Builds can undo a change yet.
 
-A database is opened for reading only, without trusting what it defines, and no file is made beside it. No value may be
+A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
+left with its log is read from a private copy, up to 1 GB. No value may be
 larger than 64 MB. Each query has 5 seconds, because without a write-ahead log another program that writes waits that long.
 
 ## What an agent wrote can't reach out

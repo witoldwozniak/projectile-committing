@@ -1,7 +1,7 @@
 //! The tables of a SQLite database, to look at. The file comes from an agent, so it is opened for reading only, what it
 //! defines can't reach out of it, and no query runs for longer than [`LONGEST_QUERY`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -18,11 +18,54 @@ const LONGEST: usize = 10_000;
 const LONGEST_QUERY: Duration = Duration::from_secs(5);
 /// The most bytes of one value. A view could make up a larger one than the memory holds.
 const LARGEST: i32 = 64 << 20;
+const LARGEST_COPY: u64 = 1 << 30;
 
 #[derive(Debug)]
 pub struct Database {
     /// Tables and views, and whether the rows of each have a `rowid` to be sorted by.
     pub tables: Vec<(String, bool)>,
+    copy: Option<Copied>,
+}
+
+/// A database whose log no program has taken in, such as after a crash. SQLite would write beside it to read that, so it
+/// does it here, and this is gone afterwards.
+#[derive(Debug)]
+struct Copied(PathBuf);
+
+impl Copied {
+    fn of(path: &Path) -> Result<Copied, String> {
+        let say = |error: std::io::Error| format!("This database couldn't be copied to read its log: {error}");
+        let size = |path: &Path| std::fs::metadata(path).map(|about| about.len());
+        let log = beside(path, "-wal");
+        if size(path).map_err(say)? + size(&log).map_err(say)? > LARGEST_COPY {
+            return Err(
+                "This database is larger than 1 GB and has changes in a file beside it (-wal) that no program has \
+                        taken in yet. Ask the agent to open it once and to close it."
+                    .to_owned(),
+            );
+        }
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).expect("the system has random numbers");
+        let folder = std::env::temp_dir().join(format!("projectile-data-{:016x}", u64::from_ne_bytes(bytes)));
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(&folder).map_err(say)?;
+        let copied = Copied(folder);
+        std::fs::copy(path, copied.file()).map_err(say)?;
+        std::fs::copy(&log, beside(&copied.file(), "-wal")).map_err(say)?;
+        Ok(copied)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("copy.db")
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 pub struct Shown {
@@ -32,6 +75,13 @@ pub struct Shown {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Database, String> {
+        let copy = if has_log(path)? && beside(path, "-wal").exists() && !beside(path, "-shm").exists() {
+            Some(Copied::of(path)?)
+        } else {
+            None
+        };
+        let inside = copy.as_ref().map(Copied::file);
+        let path = inside.as_deref().unwrap_or(path);
         let connection = open(path)?;
         let mut names = connection
             .prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name")
@@ -44,12 +94,17 @@ impl Database {
                 kind == "table" && connection.prepare(&format!("SELECT rowid FROM {} LIMIT 0", quote(&name))).is_ok();
             tables.push((name, rowid));
         }
-        Ok(Database { tables })
+        drop(names);
+        Ok(Database { tables, copy })
+    }
+
+    fn connect(&self, path: &Path) -> Result<Limited, String> {
+        open(self.copy.as_ref().map(Copied::file).as_deref().unwrap_or(path))
     }
 
     pub fn shown(&self, path: &Path, table: &str) -> Result<Shown, String> {
         self.know(table)?;
-        let connection = open(path)?;
+        let connection = self.connect(path)?;
         let mut info =
             connection.prepare("SELECT name, type FROM pragma_table_xinfo(?1) WHERE hidden != 1").map_err(say)?;
         let columns =
@@ -70,7 +125,7 @@ impl Database {
         count: usize,
     ) -> Result<Vec<Vec<Cell>>, String> {
         let known = self.know(table)?;
-        let connection = open(path)?;
+        let connection = self.connect(path)?;
         // One more letter than is shown tells that there is more.
         let read = columns.iter().map(|column| {
             let name = quote(&column.name);
@@ -96,7 +151,7 @@ impl Database {
         take: &mut dyn FnMut(Vec<Cell>) -> Result<(), String>,
     ) -> Result<(), String> {
         self.know(table)?;
-        let connection = open(path)?;
+        let connection = self.connect(path)?;
         let read = columns.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", ");
         let mut query = connection.prepare(&format!("SELECT {read} FROM {}", quote(table))).map_err(say)?;
         let mut rows = query.query([]).map_err(say)?;
@@ -137,13 +192,16 @@ fn beside(path: &Path, what: &str) -> std::path::PathBuf {
     name.into()
 }
 
-/// How to open the file so that nothing is made beside it. SQLite makes two files for a database with a write-ahead log,
-/// also for somebody who only reads.
-fn address(path: &Path) -> Result<String, String> {
+/// Whether it keeps a write-ahead log: https://sqlite.org/fileformat2.html#file_format_version_numbers
+fn has_log(path: &Path) -> Result<bool, String> {
     let mut head = [0; 20];
     let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head));
-    // https://sqlite.org/fileformat2.html#file_format_version_numbers
-    let has_log = read.map_err(|error| error.to_string())? == 20 && head[19] == 2;
+    Ok(read.map_err(|error| error.to_string())? == 20 && head[19] == 2)
+}
+
+/// How to open the file so that nothing is made beside it. SQLite makes two files for a database with a log, also for
+/// somebody who only reads.
+fn address(path: &Path) -> Result<String, String> {
     let mut address = String::from("file:");
     for byte in path.as_os_str().as_encoded_bytes() {
         match byte {
@@ -151,20 +209,9 @@ fn address(path: &Path) -> Result<String, String> {
             _ => address.push_str(&format!("%{byte:02X}")),
         }
     }
-    if has_log {
-        match (beside(path, "-wal").exists(), beside(path, "-shm").exists()) {
-            // Nobody has it open, so it doesn't change under us, and SQLite doesn't have to look.
-            (false, _) => address.push_str("?immutable=1"),
-            // Somebody has, and made both.
-            (true, true) => {}
-            (true, false) => {
-                return Err(
-                    "This database has changes in a file beside it (-wal) that no program has taken in yet. Ask \
-                            the agent to open it once and to close it."
-                        .to_owned(),
-                );
-            }
-        }
+    if has_log(path)? && !beside(path, "-wal").exists() {
+        // Nobody has it open, so it doesn't change under us, and SQLite doesn't have to look.
+        address.push_str("?immutable=1");
     }
     Ok(address)
 }
@@ -261,12 +308,20 @@ mod tests {
         let other = Connection::open(&file.0).unwrap();
         other.execute_batch("INSERT INTO t VALUES (2)").unwrap();
         assert_eq!((database.shown(&file.0, "t").unwrap().count, file.beside()), (2, 2));
-        // A log without the program that wrote it.
+        // What a crash leaves: a log, and nobody who has it open.
         std::fs::copy(beside(&file.0, "-wal"), file.0.with_file_name("kept")).unwrap();
+        std::fs::copy(&file.0, file.0.with_file_name("kept.db")).unwrap();
         drop(other);
-        std::fs::rename(file.0.with_file_name("kept"), beside(&file.0, "-wal")).unwrap();
-        assert!(database.shown(&file.0, "t").err().unwrap().contains("-wal"));
-        assert_eq!(file.beside(), 1);
+        let crashed = file.0.with_file_name("kept.db");
+        std::fs::rename(file.0.with_file_name("kept"), beside(&crashed, "-wal")).unwrap();
+        let before = (std::fs::read(&crashed).unwrap(), std::fs::read(beside(&crashed, "-wal")).unwrap());
+        let database = Database::open(&crashed).unwrap();
+        assert_eq!(database.shown(&crashed, "t").unwrap().count, 2);
+        let copy = database.copy.as_ref().unwrap().0.clone();
+        drop(database);
+        assert!(!copy.exists());
+        assert_eq!((std::fs::read(&crashed).unwrap(), std::fs::read(beside(&crashed, "-wal")).unwrap()), before);
+        assert_eq!(file.beside(), 2);
     }
 
     #[test]
