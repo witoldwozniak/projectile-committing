@@ -193,6 +193,8 @@ pub struct Opencode {
     watched: HashMap<(String, String), Instant>,
     halts: Halts,
     guards: Guards,
+    /// The folders that the server is still loading, and how many messages wait for each.
+    loading: HashMap<String, usize>,
     /// Files of the settings that can't be read, by the folder where they count.
     unreadable: HashMap<String, Vec<String>>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -327,6 +329,7 @@ impl Opencode {
             contexts: Flights::default(),
             watched: HashMap::new(),
             halts: Halts::default(),
+            loading: HashMap::new(),
             guards: Guards::default(),
             unreadable: HashMap::new(),
             open: HashSet::new(),
@@ -439,11 +442,13 @@ impl Opencode {
             Command::Stop { session } => {
                 self.forget_later(&session);
                 let on_way = self.talks.get(&session).map(Talk::on_way).unwrap_or_default();
-                if !on_way.is_empty() && self.runs.on(&session) {
+                let going = self.halts.going(&session);
+                if !(on_way.is_empty() && going.is_empty()) && self.runs.on(&session) {
                     // What takes back a message waits for it. What runs ends now.
-                    self.call(None, What::Stop { session: session.clone(), on_way: Vec::new() });
+                    let (on_way, going) = (Vec::new(), Vec::new());
+                    self.call(None, What::Stop { session: session.clone(), on_way, going });
                 }
-                self.call(Some(ticket), What::Stop { session, on_way });
+                self.call(Some(ticket), What::Stop { session, on_way, going });
             }
             Command::GoOn { session, model, at } => self.go_on(ticket, session, model, at),
             Command::GoOnAfterRestart(go_on) => {
@@ -1113,6 +1118,14 @@ impl Opencode {
                 }
             }
             Heard::Incoming(message) => self.take(message),
+            Heard::Loads { directory, loads: true } => *self.loading.entry(directory).or_default() += 1,
+            Heard::Loads { directory, loads: false } => {
+                let waiting = self.loading.get_mut(&directory).expect("it was said before that something waits");
+                *waiting -= 1;
+                if *waiting == 0 {
+                    self.loading.remove(&directory);
+                }
+            }
             Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.forget(&id);
@@ -1217,7 +1230,7 @@ impl Opencode {
             }
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
-            Heard::WentOn { session, failed, asked_for } => self.went_on(&session, failed, asked_for),
+            Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),
         }
     }
 
@@ -1384,7 +1397,7 @@ impl Opencode {
                 let again = self.rests_asked.contains_key(&id) || self.rests.contains_key(&id);
                 if whole.is_none() && !again && self.link.is_some() {
                     let session = data["sessionID"].as_str().unwrap_or_default().to_owned();
-                    self.ask_for_rest(session, id.clone());
+                    self.ask_for_rest(session, id.clone(), true);
                 }
                 if !again {
                     self.rests.insert(id, whole.unwrap_or_else(|| approvals::said(data)));
@@ -1740,11 +1753,17 @@ impl Opencode {
         let full = |id: &str| {
             self.halts.details.get(id).is_some_and(|details| details.permissions == Some(PermissionMode::FullAccess))
         };
+        let mut loading: Vec<&String> = self.loading.keys().collect();
+        loading.sort_unstable();
+        let loading = loading.into_iter().map(|directory| {
+            format!("OpenCode is still starting in {directory}. What you send there waits until it's ready.")
+        });
         let open = self
             .sessions
             .iter()
             .any(|info| self.open.contains(&*info.directory) && !info.is_archived() && full(&info.id));
-        let trouble: Vec<String> = trouble.into_iter().chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
+        let trouble: Vec<String> =
+            trouble.into_iter().chain(loading).chain(unreadable).chain(open.then(|| OPEN.to_owned())).collect();
         if trouble != self.told.trouble {
             self.told.trouble = trouble.clone();
             self.news.push(Update::Trouble(trouble));
@@ -1786,15 +1805,16 @@ impl Opencode {
         let new: Vec<_> = new.map(|request| (request.session().to_owned(), request.id().to_owned())).collect();
         for (session, id) in new {
             if self.link.is_some() {
-                self.ask_for_rest(session, id);
+                self.ask_for_rest(session, id, false);
             }
         }
     }
 
     /// Asks for what the approval `id` is about. When its time is up, it is told with what is known by then.
-    fn ask_for_rest(&mut self, session: String, id: String) {
+    /// `is_new`: the agent asks this moment.
+    fn ask_for_rest(&mut self, session: String, id: String, is_new: bool) {
         self.rests_asked.insert(id.clone(), Instant::now());
-        self.call(None, What::Approval { session, id });
+        self.call(None, What::Approval { session, id, is_new });
         let waker = self.link().waker.clone();
         let rung = Box::pin(async move { waker() });
         spawn_boxed_after("whole-approval", WHOLE, rung).expect("no timer thread");

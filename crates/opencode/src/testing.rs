@@ -1,6 +1,7 @@
 //! Tests play the server with this: they say what comes in, and see what is asked of it. Nothing goes over a network.
 
 pub mod live;
+mod own;
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, channel};
@@ -90,14 +91,16 @@ fn call_words(what: &What) -> String {
         What::Answer { session, .. } => format!("answer {session}"),
         What::Viewed { session, .. } => format!("view {session}"),
         What::Holds { directory } => format!("holds {directory}"),
-        What::Approval { id, .. } => format!("approval {id}"),
+        What::Approval { id, is_new, .. } => format!("approval {id}{}", if *is_new { "" } else { " of before" }),
         What::Resumed { session } => format!("resumed {session}"),
         What::Start(new) => match &new.place {
             Place::Folder(directory) => format!("start {} in {directory}", new.session),
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
-        What::Stop { session, .. } => format!("stop {session}"),
+        What::Stop { session, going, .. } => {
+            format!("stop {session}{}", if going.is_empty() { "" } else { " going on" })
+        }
         What::GoOn(go_on) => {
             let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
             let again = if go_on.failed > 0 { format!(" after {}", go_on.failed) } else { String::new() };

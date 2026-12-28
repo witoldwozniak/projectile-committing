@@ -16,7 +16,7 @@ use types::Author;
 use types::agents::{PermissionMode, Refusal};
 
 use crate::authors;
-use crate::calls::refusal;
+use crate::calls::{Heard, refusal};
 use crate::display;
 use crate::engine::plain;
 use crate::going_back::Lost;
@@ -32,6 +32,10 @@ const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 /// How often, and how far apart, a server that isn't ready is asked again.
 const TRIES: usize = 30;
 const TRY_AGAIN: Duration = Duration::from_millis(200);
+/// How long a server may take to load a folder. A slow computer needs several seconds after a start of the server.
+const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+/// After this the person hears what their message waits for.
+const NOTICED: Duration = Duration::from_secs(1);
 /// A file that is being saved can be read a moment later.
 const SAVING: usize = 4;
 
@@ -46,6 +50,8 @@ pub enum Stopped {
     ByPerson,
     /// The server doesn't have this model now.
     Model(String),
+    /// The server didn't get done with loading the folder.
+    Starting,
 }
 
 impl From<WireError> for Stopped {
@@ -69,6 +75,9 @@ impl Stopped {
             )),
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
             Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
+            Stopped::Starting => {
+                Refusal::Failed("OpenCode is still starting after half a minute. Try again in a moment.".into())
+            }
         }
     }
 
@@ -105,8 +114,10 @@ pub struct Shared {
     facts: Mutex<HashMap<String, Facts>>,
     /// The rules of each agent, by folder and agent, when all settings could be read the last time.
     known: Mutex<HashMap<Place, Vec<Value>>>,
-    /// Messages on their way that the person stopped.
+    /// Messages on their way that the person stopped, also those that tell an agent to go on.
     stopped: Mutex<HashSet<String>>,
+    /// Tells the window something while a call goes on.
+    aside: Option<Box<dyn Fn(Heard) + Send + Sync>>,
     /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
     /// to. None for a step forward.
     named: Mutex<HashMap<String, (Option<String>, Lost)>>,
@@ -121,6 +132,11 @@ fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// With somebody to tell something to while a call goes on.
+    pub fn telling(aside: impl Fn(Heard) + Send + Sync + 'static) -> Shared {
+        Shared { aside: Some(Box::new(aside)), ..Shared::default() }
+    }
+
     /// The number of a look that begins now. What a later one brings is newer: every change is followed by another look.
     pub fn look(&self) -> u64 {
         self.looks.fetch_add(1, Ordering::Relaxed) + 1
@@ -176,21 +192,89 @@ pub struct Looked {
     pub full: bool,
 }
 
-/// The facts about `directory`, read after `since`.
-async fn facts(server: &Server, shared: &Shared, directory: &str, since: Instant) -> Result<Facts, Stopped> {
+/// Waits while the server loads a folder.
+pub struct Loading<'a> {
+    shared: &'a Shared,
+    directory: &'a str,
+    /// The message that can't be sent before that.
+    message: Option<&'a str>,
+    began: Instant,
+    is_told: bool,
+}
+
+impl<'a> Loading<'a> {
+    pub fn new(shared: &'a Shared, directory: &'a str, message: Option<&'a str>) -> Loading<'a> {
+        Loading { shared, directory, message, began: Instant::now(), is_told: false }
+    }
+
+    /// A moment, unless it took too long already or the person doesn't want the message sent any more.
+    pub async fn wait(&mut self) -> Result<(), Stopped> {
+        if self.message.is_some_and(|message| self.shared.is_stopped(message)) {
+            return Err(Stopped::ByPerson);
+        }
+        if self.began.elapsed() >= STARTING {
+            return Err(Stopped::Starting);
+        }
+        if self.message.is_some() && !self.is_told && self.began.elapsed() >= NOTICED {
+            self.is_told = true;
+            self.tell(true);
+        }
+        sleep_async(TRY_AGAIN).await;
+        Ok(())
+    }
+
+    fn tell(&self, loads: bool) {
+        if let Some(tell) = &self.shared.aside {
+            tell(Heard::Loads { directory: self.directory.to_owned(), loads });
+        }
+    }
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        if self.is_told {
+            self.tell(false);
+        }
+    }
+}
+
+/// Whether the server is still loading a folder with these `plugins`. It lists them, its own among them, only when all are
+/// there, and has no models before that.
+fn loads(plugins: &Value) -> bool {
+    plugins["data"].as_array().is_some_and(Vec::is_empty)
+}
+
+pub async fn is_loading(server: &Server, directory: &str) -> Result<bool, WireError> {
+    server.get_ready(&format!("/api/plugin{}", location_query(Some(directory)))).await.map(|plugins| loads(&plugins))
+}
+
+/// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
+async fn facts(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    since: Instant,
+    message: Option<&str>,
+) -> Result<Facts, Stopped> {
     let known = hold(&shared.facts).get(directory).filter(|facts| facts.read >= since).cloned();
     if let Some(facts) = known {
         return Ok(facts);
     }
     let query = location_query(Some(directory));
+    let mut loading = Loading::new(shared, directory, message);
     let mut why = String::new();
     for again in 0..TRIES {
         if again > 0 {
             sleep_async(TRY_AGAIN).await;
         }
-        let read = Instant::now();
         let get = async |what: &str| server.get_ready(&format!("/api/{what}{query}")).await;
-        let found = match (get("plugin").await, get("agent").await, get("config").await) {
+        let mut plugins = get("plugin").await;
+        while plugins.as_ref().is_ok_and(loads) {
+            loading.wait().await?;
+            plugins = get("plugin").await;
+        }
+        let read = Instant::now();
+        let found = match (plugins, get("agent").await, get("config").await) {
             (Ok(plugins), Ok(agents), Ok(settings)) => {
                 is_ready(&plugins["data"], &agents["data"], &settings).map(|()| (agents["data"].clone(), settings))
             }
@@ -313,8 +397,9 @@ pub async fn for_new(
     directory: &str,
     mode: PermissionMode,
     agent: Option<&str>,
+    message: &str,
 ) -> Result<(Vec<Value>, Looked), Stopped> {
-    let facts = facts(server, shared, directory, Instant::now()).await?;
+    let facts = facts(server, shared, directory, Instant::now(), Some(message)).await?;
     let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
     let place = (directory.to_owned(), agent.map(str::to_owned));
     if facts.unreadable.is_empty() {
@@ -333,7 +418,8 @@ pub async fn for_new(
 }
 
 /// Gives `session` the rules of `mode`, or of the one it has, together with what `agent`, or the one it has, may not do. A
-/// session without a mode keeps what it has. What was read before `since` doesn't count.
+/// session without a mode keeps what it has. What was read before `since` doesn't count. `message` is the one that is sent
+/// after this, if any.
 pub async fn guard(
     server: &Server,
     shared: &Shared,
@@ -341,6 +427,7 @@ pub async fn guard(
     mode: Option<PermissionMode>,
     agent: Option<&str>,
     since: Instant,
+    message: Option<&str>,
 ) -> Result<Option<Looked>, Stopped> {
     let path = format!("/api/session/{session}");
     let info = server.get(&path).await?["data"].take();
@@ -348,7 +435,7 @@ pub async fn guard(
     let Some(mode) = mode.or(before) else { return Ok(None) };
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
     let agent = agent.or(info["agent"].as_str());
-    let facts = facts(server, shared, directory, since).await?;
+    let facts = facts(server, shared, directory, since, message).await?;
     let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
     let rules = if facts.unreadable.is_empty() {
         permissions::replaced(&info, mode, &now)
@@ -415,7 +502,7 @@ pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Insta
     }
     // The mode and what its own agent may not do in one: whoever sees the mode may rely on both.
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
-    let facts = facts(server, shared, directory, since).await?;
+    let facts = facts(server, shared, directory, since, None).await?;
     let agent = info["agent"].as_str();
     let mut agents = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
     if !facts.unreadable.is_empty() {

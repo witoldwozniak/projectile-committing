@@ -16,6 +16,12 @@ const LIMITS_LAST: Time = 31 * RECENT;
 /// How long the adapter sleeps at most until it looks whether a session is due. A computer that was asleep notices then.
 const LOOK: Duration = Duration::from_secs(60);
 
+/// When going on later doesn't get through, it is tried again as often as [`LOOK`] for so long, then so often, and after so
+/// long the work waits for the person.
+const OFTEN: Time = 60 * 60 * 1000;
+const SELDOM: Duration = Duration::from_secs(10 * 60);
+const AT_MOST: Time = 24 * 60 * 60 * 1000;
+
 /// What is known about sessions that stand still.
 #[derive(Default)]
 pub(crate) struct Halts {
@@ -43,6 +49,8 @@ pub(crate) struct Halts {
     looked: bool,
     /// Sessions that the server goes on with by itself after a restart.
     resumed: HashSet<String>,
+    /// The messages on their way that tell sessions to go on, by session.
+    going: HashMap<String, Vec<String>>,
     /// When each session was last told to go on.
     told: HashMap<String, Instant>,
     /// How often in a row that didn't get through.
@@ -57,6 +65,13 @@ fn after_restart(session: &str, busy: Time) -> String {
     let letters: Vec<char> = session.chars().filter(char::is_ascii_alphanumeric).collect();
     let end: String = letters[letters.len().saturating_sub(14)..].iter().collect();
     format!("msg_{:012x}{end}", (busy as u64).wrapping_mul(0x1000) & 0xffff_ffff_ffff)
+}
+
+impl Halts {
+    /// The messages on their way that tell `session` to go on.
+    pub fn going(&self, session: &str) -> Vec<String> {
+        self.going.get(session).cloned().unwrap_or_default()
+    }
 }
 
 impl Opencode {
@@ -336,7 +351,7 @@ impl Opencode {
             return self.refuse(ticket, no("Only work that was cut off or that used up a limit can go on later."));
         };
         self.halts.stopped_blind.remove(&session);
-        let later = Some(Later { at, id: client::message_id(), model });
+        let later = Some(Later { at, id: client::message_id(), model, tried: None });
         let (restart, limit) = match why {
             Halt::Restart => (true, None),
             Halt::UsedUp(limit) => (false, Some(limit)),
@@ -350,20 +365,31 @@ impl Opencode {
         let failed = self.halts.failed.get(&go_on.session).copied().unwrap_or(0);
         let go_on = GoOn { failed, ..go_on };
         self.halts.told.insert(go_on.session.clone(), Instant::now());
+        self.halts.going.entry(go_on.session.clone()).or_default().push(go_on.id.clone());
         self.call(ticket, What::GoOn(Box::new(go_on)));
     }
 
-    pub(super) fn went_on(&mut self, session: &str, failed: Option<String>, asked_for: bool) {
+    pub(super) fn went_on(&mut self, session: &str, id: &str, failed: Option<String>, asked_for: bool) {
+        if let Some(going) = self.halts.going.get_mut(session) {
+            going.retain(|known| known != id);
+        }
         let Some(why) = failed.filter(|_| !asked_for) else { return };
         let times = self.halts.failed.entry(session.to_owned()).or_default();
         *times += 1;
         // What was to go on later is told again when the clock rings the next time. That isn't said each time: the
         // conversation says it once it goes on.
-        if *times == 1 {
-            let info = self.sessions.get(session);
-            let title = info.map(|info| info.title.to_string()).unwrap_or_default();
-            let again = info.and_then(|info| self.note(info)).is_some_and(|note| note.later.is_some());
-            let again = if again { " It is tried again every minute." } else { "" };
+        let is_first = *times == 1;
+        let info = self.sessions.get(session);
+        let title = info.map(|info| info.title.to_string()).unwrap_or_default();
+        let later = info.and_then(|info| self.note(info)).and_then(|note| note.later.as_ref());
+        if later.and_then(|later| later.tried).is_some_and(|tried| now() - tried >= AT_MOST) {
+            self.forget_later(session);
+            let why =
+                format!("{title} couldn't go on for a whole day, so it waits for you now. The last reason: {why}");
+            self.news.push(Update::Problem(why));
+        } else if is_first {
+            let again = " It is tried again, every minute at first, and for a day at most.";
+            let again = if later.is_some() { again } else { "" };
             self.news.push(Update::Problem(format!("{title} couldn't go on: {why}{again}")));
         }
     }
@@ -396,12 +422,18 @@ impl Opencode {
         let later = |info: &SessionInfo| Some((info.id.to_string(), self.note(info)?.later.clone()?));
         let all: Vec<(String, Later)> = self.sessions.iter().filter_map(later).collect();
         let Some(next) = all.iter().map(|(_, later)| later.at).min() else { return };
-        for (session, later) in all.into_iter().filter(|(_, later)| later.at <= now()) {
-            if self.halts.told.get(&session).is_some_and(|told| told.elapsed() < LOOK) {
+        for (session, mut later) in all.into_iter().filter(|(_, later)| later.at <= now()) {
+            let tried = *later.tried.get_or_insert_with(now);
+            let pause = if now() - tried < OFTEN { LOOK } else { SELDOM };
+            if self.halts.told.get(&session).is_some_and(|told| told.elapsed() < pause) {
                 continue;
             }
             // The note stays until the run begins, so nothing is lost when this doesn't get through.
-            let note = self.halts.details.get(&session).and_then(|details| details.note.clone());
+            let note = self.halts.details.get_mut(&session).and_then(|details| details.note.as_mut());
+            let note = note.map(|note| {
+                note.later = Some(later.clone());
+                note.clone()
+            });
             let model = later.model.as_ref().map(translate::their_model);
             self.tell_to_go_on(
                 None,
@@ -437,9 +469,10 @@ impl Halts {
         self.clock = None;
     }
 
-    /// Whatever was told to go on was told so long ago that it's told again.
-    pub fn forget_told(&mut self) {
-        self.told.clear();
+    /// Whatever was told to go on was told `minutes` ago.
+    pub fn told_ago(&mut self, minutes: u64) {
+        let then = Instant::now().checked_sub(Duration::from_secs(60 * minutes)).expect("a computer that ran so long");
+        self.told.values_mut().for_each(|told| *told = then);
         self.clock = None;
     }
 }

@@ -150,6 +150,7 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 step: rest.step.clone(),
                 folder: rest.folder.clone(),
                 cut: rest.cut.clone(),
+                input_cut: rest.input_cut,
                 uncompared: rest.found.uncompared.clone(),
                 moves: rest.found.moves.clone(),
                 replaces: rest.found.replaces.clone(),

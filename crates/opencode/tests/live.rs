@@ -1688,6 +1688,93 @@ fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_fro
     assert_eq!(to(&live).as_deref(), Some("New\n"), "so it has to be said");
 }
 
+/// Nobody touched a file, so nothing may be called changed, whatever the change looks like.
+#[test]
+fn a_change_that_nobody_disturbed_is_allowed_at_once() {
+    let patch = |parts: &str| json!({"patchText": format!("*** Begin Patch\n{parts}*** End Patch")});
+    let update = |path: &str| format!("*** Update File: {path}\n@@\n-Old\n+New\n");
+    let moved = "*** Update File: a.md\n*** Move to: b.md\n@@\n-Old\n+New\n";
+    let again = "*** Update File: b.md\n@@\n-New\n+Newer\n";
+    let write = |path: &str| json!({"path": path, "content": "New\n"});
+    let outside = |path: &str| vec![path.to_owned()];
+    let cases = [
+        ("write", write("../notes.md"), outside("../notes.md"), "notes.md", "New\n"),
+        ("patch", patch(&update("../notes.md")), outside("../notes.md"), "notes.md", "New\n"),
+        ("write", write("link.md"), outside("link.md"), "../outside.md", "New\n"),
+        ("patch", patch(&update("link.md")), outside("link.md"), "../outside.md", "New\n"),
+        ("patch", patch(&format!("{moved}{again}")), Vec::new(), "sub/b.md", "Newer\n"),
+        ("patch", patch(&format!("{moved}*** Add File: a.md\n+Added\n")), Vec::new(), "sub/a.md", "Added\n"),
+    ];
+    for (tool, input, uncompared, file, text) in cases {
+        let case = input.to_string();
+        let model = if tool == "patch" { "gpt-standin" } else { "standin" };
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": tool, "input": input}]}, {"text": "Done."}]},
+        ]});
+        let settings = json!({
+            "permissions": [
+                {"action": "edit", "resource": "*", "effect": "ask"},
+                {"action": "external_directory", "resource": "*", "effect": "allow"},
+            ],
+            "model": format!("standin/{model}"), "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let settings = settings.to_string();
+        let files = [("notes.md", "Old\n"), ("sub/a.md", "Old\n"), ("opencode.json", &*settings)];
+        let mut live = Live::start(&rules, "project", &files);
+        std::fs::write(live.project.join("../outside.md"), "Old\n").unwrap();
+        std::os::unix::fs::symlink("../../outside.md", live.project.join("sub/link.md")).unwrap();
+        let (place, prompt) = (types::agents::Place::Folder(format!("{}/sub", live.folder())), live.prompt("Do it"));
+        let session = live.begin(place, None, None, prompt);
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].clone();
+        let Ask::Approval(approval) = request.ask else { panic!("a question") };
+        assert_eq!(approval.uncompared, uncompared, "{case}");
+        let moves: Vec<&str> = approval.moves.iter().map(|moved| &*moved.to).collect();
+        assert_eq!(moves, if case.contains("Move to") { vec!["b.md"] } else { Vec::new() }, "{case}");
+        let ticket = live.send(Command::Answer { request: request.id, answer: types::Answer::Once });
+        assert_eq!(live.answer(ticket), Update::Done(ticket), "{case}");
+        until_said(&mut live, &session, "Done.");
+        assert_eq!(std::fs::read_to_string(live.project.join(file)).unwrap(), text, "{case}");
+    }
+}
+
+/// "Always" allows what else waits too, and nobody asks about that again.
+#[test]
+fn always_does_not_undo_a_change_by_hand_in_the_file_of_another_request() {
+    let write = |name: &str| json!({"name": "write", "input": {"path": name, "content": "New\n"}});
+    let rules = json!({"rules": [
+        {"said": "One", "turns": [{"tools": [write("one.md")]}, {"text": "Done."}]},
+        {"said": "Two", "turns": [{"tools": [write("two.md")]}, {"text": "Done."}]},
+    ]});
+    let settings = json!({"permissions": [{"action": "edit", "resource": "*", "effect": "ask"}]}).to_string();
+    let files = [("one.md", "Old\n"), ("two.md", "Old\n"), ("opencode.json", &settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let sessions = ["One", "Two"].map(|text| live.say_first(text));
+    live.until("the approvals", |live| live.store.requests().len() == 2);
+    let of = |live: &Live, session: &String| {
+        let requests = live.store.requests();
+        requests.iter().find(|request| request.session.as_ref() == Some(session)).unwrap().id.clone()
+    };
+    let requests = [of(&live, &sessions[0]), of(&live, &sessions[1])];
+    let two = live.project.join("two.md");
+    std::fs::write(&two, "By hand\n").unwrap();
+    let always = |live: &mut Live| {
+        let ticket = live.send(Command::Answer { request: requests[0].clone(), answer: types::Answer::Always });
+        live.answer(ticket)
+    };
+    match always(&mut live) {
+        Update::Refused { why: Refusal::Changed(why), .. } => assert!(why.contains("two.md was changed"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(live.store.requests().len(), 2, "both go on waiting");
+    assert_eq!(std::fs::read_to_string(&two).unwrap(), "By hand\n");
+    // As it was, "always" answers both.
+    std::fs::write(&two, "Old\n").unwrap();
+    assert!(matches!(always(&mut live), Update::Done(_)));
+    sessions.iter().for_each(|session| until_said(&mut live, session, "Done."));
+    assert_eq!(std::fs::read_to_string(&two).unwrap(), "New\n");
+}
+
 /// The window was opened after somebody changed the file. What is shown of the change says enough when that was close.
 #[test]
 fn a_window_that_came_later_sees_what_was_changed_close_to_it_and_the_agent_hears_why() {
@@ -1700,6 +1787,8 @@ fn a_window_that_came_later_sees_what_was_changed_close_to_it_and_the_agent_hear
     let directory = live.folder();
     live.send(Command::Open { session: session.clone(), directory });
     live.until("the approval", |live| !live.store.requests().is_empty());
+    let Ask::Approval(approval) = live.store.requests()[0].ask.clone() else { panic!("a question") };
+    assert_eq!(approval.uncompared, ["README.md"], "further away nobody would notice it");
     let ticket = live.send(Command::Answer { request: request.clone(), answer: types::Answer::Once });
     let answer = live.answer(ticket);
     assert!(matches!(&answer, Update::Refused { why: Refusal::Outdated { .. }, .. }), "{answer:?}");

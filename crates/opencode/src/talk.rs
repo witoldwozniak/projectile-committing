@@ -39,6 +39,8 @@ pub struct Talk {
     gone: HashMap<String, u64>,
     /// What the person wrote since the last step back, and no page has named yet.
     mine: HashSet<String>,
+    /// Those of them that the agent has.
+    delivered: HashSet<String>,
     /// Where the server cut the conversation, each with the number of the last page that was asked for before that.
     cuts: Vec<(String, u64)>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
@@ -80,6 +82,7 @@ impl Talk {
             posted: Vec::new(),
             gone: HashMap::new(),
             mine: HashSet::new(),
+            delivered: HashSet::new(),
             cuts: Vec::new(),
             direct: HashSet::new(),
             asked: 0,
@@ -156,6 +159,7 @@ impl Talk {
             messages.truncate(messages.iter().position(|message| message.id() == to).unwrap_or(messages.len()));
         }
         messages.iter().for_each(|message| _ = self.mine.remove(message.id()));
+        self.delivered.retain(|message| self.mine.contains(message));
         // One where a tool went on since shows less than the events said. What was written before anybody listened is only
         // in a page, though, so such a reply is read once more.
         let mut again = false;
@@ -403,11 +407,17 @@ impl Talk {
         let new = if ty == "session.revert.committed" { self.cut(data) } else { Vec::new() };
         let count = self.talk.messages.len();
         let again = self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1;
-        // The adapter changes these before it sends a message, which stands there already.
+        if ty == "session.inbox.delivered" {
+            self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
+        }
+        // The adapter changes these before it sends a message, which stands there already. The server puts them before every
+        // message that the agent doesn't have yet.
         let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
         if is_before && self.talk.messages.len() > count {
             let mut messages = self.talk.messages.clone();
-            let mine = messages.iter().position(|message| self.mine.contains(message.id()));
+            let mine = messages
+                .iter()
+                .position(|message| self.mine.contains(message.id()) && !self.delivered.contains(message.id()));
             if let Some(at) = mine.filter(|at| at + 1 < messages.len()) {
                 messages[at..].rotate_right(1);
                 self.talk = Transcript::new(self.id.clone(), messages);

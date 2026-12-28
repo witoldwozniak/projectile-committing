@@ -64,6 +64,8 @@ pub struct Later {
     /// The message that tells the agent to go on. Every window that is open sends it, and it arrives once.
     pub id: String,
     pub model: Option<ModelChoice>,
+    /// When a window tried it for the first time. It didn't get through, as long as this is there.
+    pub tried: Option<Time>,
 }
 
 /// What the adapter keeps in a session.
@@ -92,6 +94,7 @@ impl Note {
                 at: later["at"].as_i64()?,
                 id: later["id"].as_str()?.to_owned(),
                 model: choice(&later["model"]),
+                tried: later["tried"].as_i64(),
             })
         };
         Some(Note {
@@ -113,7 +116,7 @@ impl Note {
                 let later = later.map(|later| {
                     let model = later.model.as_ref();
                     let model = model.map(|m| json!({"provider": m.provider, "id": m.id, "effort": m.effort}));
-                    json!({"at": later.at, "id": later.id, "model": model})
+                    json!({"at": later.at, "id": later.id, "model": model, "tried": later.tried})
                 });
                 let (made, restart, restarts) = (note.made, note.restart, note.restarts);
                 let session = &info["id"];
@@ -195,7 +198,7 @@ mod tests {
     #[test]
     fn a_note_stays_with_its_session_and_leaves_the_rest_alone() {
         let model = Some(ModelChoice { provider: "p".into(), id: "m".into(), effort: None });
-        let later = Some(Later { at: 7, id: "msg_1".into(), model });
+        let later = Some(Later { at: 7, id: "msg_1".into(), model, tried: Some(8) });
         let limit = Some(UsedUp { provider: "p".into(), limit: Some("Week".into()), renews: None });
         let note = Note { made: 3, restart: true, restarts: 2, limit, later };
         let mut info = json!({"id": "ses_a", "metadata": {"theirs": 1}});
