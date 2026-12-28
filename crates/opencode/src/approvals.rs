@@ -18,6 +18,9 @@ const SOON: usize = 4;
 const TRY_AGAIN: Duration = Duration::from_millis(250);
 const TRY_LATER: Duration = Duration::from_secs(2);
 
+/// How many bytes of a change are shown. A window that draws more takes too long, and nobody reads that much.
+const SHOWN: usize = 200_000;
+
 /// What OpenCode's client leaves out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rest {
@@ -26,6 +29,8 @@ pub struct Rest {
     pub automation: Option<Automation>,
     pub step: Option<Box<Step>>,
     pub folder: Option<String>,
+    /// The files whose change is there only in part.
+    pub cut: Vec<String>,
 }
 
 /// The call that `approval` comes from: the message it is in, and its id.
@@ -92,6 +97,7 @@ async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {
     let Some((message, call)) = source(approval) else { return rest };
     let found = server.get(&format!("/api/session/{session}/message/{message}")).await.unwrap_or_default();
     rest.step = step(&found["data"], call, &approval["metadata"]).map(Box::new);
+    rest.cut = rest.step.as_mut().map(|step| cut(step)).unwrap_or_default();
     let command = |step: &Step| step.input["command"].is_string();
     let runs = matches!(&rest.automation, Some(Automation { runs: Some(Runs::Command(_)), .. }));
     if runs || rest.step.as_deref().is_some_and(command) {
@@ -111,6 +117,18 @@ fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
         step.changes = changes;
     }
     Some(step)
+}
+
+/// Shortens the changes of `step` that are too large, at the end of a line. Returns their files.
+fn cut(step: &mut Step) -> Vec<String> {
+    let mut files = Vec::new();
+    for change in &mut step.changes {
+        let Some(patch) = change.patch.as_mut().filter(|patch| patch.len() > SHOWN) else { continue };
+        let end = patch.floor_char_boundary(SHOWN);
+        patch.truncate(patch[..end].rfind('\n').map_or(end, |line| line + 1));
+        files.push(change.path.clone());
+    }
+    files
 }
 
 /// `given` seen from `home`, without its `..`. `None` when only the server knows what it means.
@@ -151,6 +169,26 @@ mod tests {
         assert_eq!(words(json!({"type": "at", "at": "in 20 minutes"})), "once, in 20 minutes");
         let cron = json!({"type": "cron", "cron": "0 9 * * *", "tz": "UTC"});
         assert_eq!(words(cron), "at the times of the cron line 0 9 * * * (UTC)");
+    }
+
+    #[test]
+    fn a_very_large_change_is_cut_and_says_so() {
+        let change = |path: &str, patch: String| types::Change {
+            path: path.into(),
+            patch: Some(patch),
+            ..files::change(&json!({"file": path})).unwrap()
+        };
+        let large = "+żółw\n".repeat(SHOWN);
+        let mut step =
+            Step { changes: vec![change("small", "+a\n".into()), change("large", large.clone())], ..Step::default() };
+        assert_eq!(cut(&mut step), ["large"]);
+        let shown = step.changes[1].patch.as_ref().unwrap();
+        assert!(
+            shown.len() <= SHOWN && shown.len() > SHOWN - 20 && shown.ends_with("żółw\n") && large.starts_with(shown)
+        );
+        assert_eq!(step.changes[0].patch.as_deref(), Some("+a\n"));
+        let mut line = Step { changes: vec![change("line", "ż".repeat(SHOWN))], ..Step::default() };
+        assert_eq!(cut(&mut line), ["line"], "without an end of a line");
     }
 
     #[test]
