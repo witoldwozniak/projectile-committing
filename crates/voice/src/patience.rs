@@ -59,7 +59,7 @@ mod tests {
             [("done", 9, "complete"), ("hang", 9, "silent"), ("hang", 2, "unwanted"), ("fail", 9, "broken")]
         {
             let source = move |send: &dyn Fn(u32) -> bool| {
-                (1..=3).all(|number| send(number));
+                (1..=3).all(send);
                 match then {
                     "hang" => thread::sleep(Duration::from_secs(60)),
                     "fail" => return Err("broken".to_owned()),

@@ -607,7 +607,8 @@ mod tests {
     fn words_that_wait_are_never_lost() {
         let id = session(&window(Look::dark()));
         let next = |s: &Window, check| Tell::Turn { to: listening(s), text: "Next.".into(), heard: None, check };
-        let ends: [(&str, fn(&mut Window)); 5] = [
+        type End = (&'static str, fn(&mut Window));
+        let ends: [End; 5] = [
             ("a no", |s| tell(s, Tell::Checked { send: false })),
             ("the lock", |s| tell(s, Tell::Locked)),
             ("another thread", |s| switch(s, "ses_first_room", &mut Tx::default())),
