@@ -30,11 +30,27 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc", "A document while it is written", size, |look| opened(look, DOC, DOC_TEXT), doc),
         Scene::new("editors/doc-reading", "The same document as it reads", size, reading, doc),
         Scene::new("editors/doc-torn", "The user and an agent changed the same lines", size, torn, doc),
+        Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
+        Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
     ]
 }
 
 fn doc(s: &Window, _: &mut Cx<Window>) -> El {
     view(s, LIGHTHOUSE_COORDINATOR, FOLDER, DOC)
+}
+
+const BOARD: &str = "docs/rooms.excalidraw";
+
+fn board(s: &Window, _: &mut Cx<Window>) -> El {
+    view(s, LIGHTHOUSE_COORDINATOR, FOLDER, BOARD)
+}
+
+fn shut(look: Look) -> Window {
+    opened(look, BOARD, r#"{"type": "excalidraw", "elements": [{"type": "rectangle"}]}"#)
+}
+
+fn page(look: Look) -> Window {
+    opened(look, BOARD, r#"{"type": "excalidraw", "elements": []}"#)
 }
 
 /// A window with one file open, which has `text`.
@@ -197,5 +213,39 @@ mod tests {
         assert!(words.contains("the disk is full"));
         assert_eq!(item, &types::Item::File { path: DOC.into(), lines: None });
         assert_eq!(stage.part.file(FOLDER, DOC).unwrap().text(), "two\n");
+    }
+
+    #[test]
+    fn a_page_is_there_while_its_file_is_open() {
+        let mut drawn = host::draw(page(Look::dark()), (740.0, 300.0), board);
+        let address = drawn.state.part.address(FOLDER, BOARD).expect("it has a page").to_owned();
+        assert!(address.starts_with("http://127.0.0.1:"));
+        host::click(&mut drawn, &format!("open-{address}"));
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Followed(address, true)));
+        close(&mut drawn.state, FOLDER, BOARD, &mut Tx::default()).unwrap();
+        assert_eq!(drawn.state.part.address(FOLDER, BOARD), None);
+    }
+
+    #[test]
+    fn a_shut_file_says_why_and_has_no_page() {
+        let mut drawn = host::draw(shut(Look::dark()), (740.0, 300.0), board);
+        assert!(host::words(&mut drawn).contains("has no \"id\""));
+        assert_eq!(drawn.state.part.address(FOLDER, BOARD), None);
+        assert!(written(&drawn.state).is_empty());
+    }
+
+    #[test]
+    fn every_editor_opens_its_own_files_by_their_names() {
+        for (path, name) in [
+            ("a.MD", Some("document")),
+            ("a/b.excalidraw", Some("whiteboard")),
+            ("c.sheet.json", Some("sheet")),
+            ("c.json", None),
+        ] {
+            assert_eq!(editor(path).map(|editor| editor.name()), name, "{path}");
+        }
+        for editor in EDITORS {
+            assert_eq!(editor.check(&editor.blank()), Ok(()));
+        }
     }
 }

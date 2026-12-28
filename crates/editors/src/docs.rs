@@ -25,6 +25,9 @@ impl Editor for Docs {
     fn blank(&self) -> String {
         "# Untitled\n\n".to_owned()
     }
+    fn about(&self) -> &'static str {
+        "Markdown."
+    }
     fn check(&self, _: &str) -> Result<(), String> {
         Ok(())
     }

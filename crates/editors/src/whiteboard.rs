@@ -37,6 +37,13 @@ impl Editor for Whiteboard {
         });
         merge::pretty(&blank, "\n")
     }
+    fn about(&self) -> &'static str {
+        "Excalidraw's JSON: {\"type\": \"excalidraw\", \"elements\": [...]}. Every element needs an \"id\" of its own, a \
+         \"type\" (rectangle, ellipse, diamond, line, arrow, text), \"x\", \"y\", \"width\" and \"height\". A line or an \
+         arrow also has \"points\" from [0, 0]. A text has \"text\" and \"originalText\", which are the same unless it is \
+         wrapped, and \"fontSize\". Colors are \"strokeColor\" and \"backgroundColor\". Everything else may be left out. \
+         The board shows light colors dark and dark ones light."
+    }
     fn check(&self, text: &str) -> Result<(), String> {
         let file = merge::parse(text)?;
         if file["type"] != "excalidraw" {

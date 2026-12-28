@@ -41,6 +41,10 @@ pub trait Editor: Sync {
     /// What is in a new file. An agent can start from the same.
     fn blank(&self) -> String;
 
+    /// How to write one, for an agent that has only its tools for files. It goes into what agents are told about the
+    /// display.
+    fn about(&self) -> &'static str;
+
     /// Whether `text` can be changed here without losing anything of it. `Err` says why not, to the user. Then the file
     /// isn't opened, and nothing is ever written to it.
     fn check(&self, text: &str) -> Result<(), String>;
