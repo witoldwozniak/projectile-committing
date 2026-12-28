@@ -148,9 +148,10 @@ impl Shared {
         self.old = true;
     }
 
-    /// The connection broke: an answer that was on its way may never come.
+    /// There is a connection again. An answer that was on its way may never come, and what failed may work now.
     pub fn lost(&mut self) {
         (self.writing, self.reading, self.old, self.told) = (None, false, true, None);
+        (self.failed, self.unread) = (None, None);
     }
 
     /// What to do now. Call it until it says nothing more.
@@ -359,6 +360,20 @@ mod tests {
         disk.serve(&mut shared, REST);
         shared.choose(Keep::Both, REST);
         assert_eq!(shared.text(), "door\nmy lamp\ntheir lamp\nwindow\nharbor\n");
+    }
+
+    #[test]
+    fn a_save_that_failed_is_tried_again_after_a_reconnect() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\nbig lamp\nwindow\n".into(), 0);
+        while shared.next(REST).is_some() {}
+        shared.not_written("no connection".into());
+        assert_eq!(shared.next(REST), Some(Next::Read));
+        shared.unread("no connection".into());
+        assert_eq!((shared.next(2 * REST), shared.stuck()), (None, Some("no connection")));
+        shared.lost();
+        disk.serve(&mut shared, 5 * 60_000);
+        assert_eq!((disk.text(), shared.stuck()), ("door\nbig lamp\nwindow\n", None));
     }
 
     #[test]

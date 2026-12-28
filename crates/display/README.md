@@ -57,8 +57,13 @@ what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one 
 
 Web pages run in OpenCode's `browser-pane`, whose engine is a program of its own around Chromium (CEF). It isn't in this
 repository or in the build. The first page downloads it from OpenCode's update server (139 MB on Linux) to
-`~/.local/state/projectile-committing/browser-engine`, and the user's sign-ins are beside it. OpenCode's own app has
-another folder, so the two share nothing.
+`~/.local/state/projectile-committing/browser-engine`, and the user's sign-ins are beside it in `browser-profile-…`. The
+end of that name comes from where the program lies: an update in the same place keeps them, and a build that runs from
+`target/` has its own. OpenCode's own app has another folder, so the two share nothing.
+
+That folder is only as safe as other files of the user. The browser keeps agents' *pages* away from the sign-ins, but an
+agent whose *commands* run as the user can probably read it (nobody tried). `window.json` in
+`~/.config/projectile-committing` has the addresses of the user's open pages, and text that isn't saved yet.
 
 `.cargo/config.toml` names the server and the hashes of the only archives that are ever unpacked: version 158.0.7-76 for
 x86-64 and ARM. When the server has a newer one, the pane looks for ours in the server's list of earlier ones, which holds
