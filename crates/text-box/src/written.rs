@@ -6,7 +6,7 @@ use types::{Attachment, ModelChoice};
 
 /// It can be put aside, sent, and brought back as it was.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, from = "Read")]
 pub struct Written {
     /// With the labels of the chips in it.
     pub text: String,
@@ -14,6 +14,29 @@ pub struct Written {
     pub chips: Vec<(usize, usize, Chip)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attached>,
+}
+
+/// The same as it stands in a file, where anything can be.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Read {
+    text: String,
+    chips: Vec<(usize, usize, Chip)>,
+    files: Vec<Attached>,
+}
+
+impl From<Read> for Written {
+    /// Chips that don't fit the text are let go of. Their words stay.
+    fn from(Read { text, mut chips, files }: Read) -> Written {
+        let mut from = 0;
+        chips.sort_by_key(|(start, ..)| *start);
+        chips.retain(|(start, end, _)| {
+            let fits = from <= *start && start < end && text.get(*start..*end).is_some();
+            from = if fits { *end } else { from };
+            fits
+        });
+        Written { text, chips, files }
+    }
 }
 
 /// A file that goes out with a message.
@@ -207,6 +230,23 @@ mod tests {
         assert_eq!(Written::of(&written.edit(), &[]), written);
         let kept = serde_json::to_value(&written).unwrap();
         assert_eq!(serde_json::from_value::<Written>(kept).unwrap(), written);
+    }
+
+    #[test]
+    fn chips_that_do_not_fit_are_let_go_of_and_the_words_stay() {
+        let chip = |start, end| (start, end, Chip::File("docs/guide.md".into()));
+        for (chips, left) in [
+            (vec![chip(0, 99)], vec![]),
+            (vec![chip(1, 2)], vec![]),
+            (vec![chip(5, 3)], vec![]),
+            (vec![chip(2, 2)], vec![]),
+            (vec![chip(6, 99), chip(0, 2), chip(0, 4), chip(2, 4)], vec![chip(0, 2), chip(2, 4)]),
+        ] {
+            let kept = serde_json::to_string(&Written { text: "żółw".into(), chips, files: Vec::new() }).unwrap();
+            let read: Written = serde_json::from_str(&kept).unwrap();
+            assert_eq!((read.text.as_str(), &read.chips), ("żółw", &left));
+            assert_eq!(read.edit().text, "żółw");
+        }
     }
 
     #[test]

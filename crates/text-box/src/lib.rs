@@ -4,7 +4,7 @@
 //! | File | What it holds |
 //! |---|---|
 //! | `draft.rs`, `written.rs` | What was written for each session, and its way to the harness and back. Every change to it goes through here |
-//! | `keep.rs`, `aside.rs` | What stays when the window closes, and drafts that were put aside |
+//! | `keep.rs`, `window.rs`, `aside.rs` | What stays when the window closes, whose it is, and drafts that were put aside |
 //! | `submit.rs`, `keyboard.rs` | Sending, and the keys |
 //! | `menu.rs` | The lists above the text box, for what is typed and for the buttons |
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
@@ -39,11 +39,12 @@ mod scenes;
 mod submit;
 #[cfg(test)]
 mod tests;
+mod window;
 mod written;
 
 pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
-pub use keep::save;
+pub use keep::{restore, save};
 pub use menu::{Kind, open};
 pub use scenes::scenes;
 pub use submit::send;
@@ -599,6 +600,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.sent(message));
             forget_read(s, session);
         }
+        Update::Messages { session, messages, .. } | Update::Older { session, messages, .. } => {
+            arrived(s, session, said(messages));
+        }
+        Update::Message { session, message } => arrived(s, session, said(std::slice::from_ref(message))),
         Update::NotSent { session, message, text, why } => {
             forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
@@ -611,7 +616,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Queue { session, waiting } => {
             let ids: Vec<&str> = waiting.iter().map(|waiting| &*waiting.message.id).collect();
-            s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.queue_is(&ids));
+            s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| {
+                draft.queue_is(&ids);
+                draft.arrived(&ids);
+            });
             forget_read(s, session);
         }
         Update::Found { ticket, paths } => {
@@ -682,6 +690,30 @@ fn forget_sending<H: TextBoxHost>(s: &mut H, message: &str) {
     s.text_box_mut().asked.retain(|_, asked| !this(asked));
 }
 
+/// The ids of the messages of people among `messages`.
+fn said(messages: &[types::Message]) -> Vec<&str> {
+    let id = |message| match message {
+        &types::Message::User(ref said) => Some(&*said.id),
+        _ => None,
+    };
+    messages.iter().filter_map(id).collect()
+}
+
+/// The ids of the messages that the harness has in `talk`.
+fn ids_of(talk: &types::Talk) -> Vec<String> {
+    let waiting = talk.waiting.iter().map(|waiting| &*waiting.message.id);
+    said(&talk.messages).into_iter().chain(waiting).map(str::to_owned).collect()
+}
+
+fn arrived<H: TextBoxHost>(s: &mut H, session: &str, ids: Vec<&str>) {
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.arrived(&ids));
+}
+
+/// Whether the harness has the conversation `session`. Its list arrives after the window opened.
+fn has_begun<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    s.store().session(session).is_some() || s.text_box().draft(session).is_some_and(|draft| draft.begun)
+}
+
 /// The agent has read what stands before a reply of its own.
 fn forget_read<H: TextBoxHost>(s: &mut H, session: &str) {
     let Some(talk) = s.store().talk(session) else { return };
@@ -711,9 +743,19 @@ pub fn hear_tracker<H: TextBoxHost>(s: &mut H, update: &tracker::Update, _: &mut
     }
 }
 
+/// Lets go of what was thrown away, and of clicks on rows that stand still again.
+fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let now = s.clock();
+    let ticks: Vec<_> = s.text_box_mut().drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    if let Some(next) = ticks.iter().filter_map(|(next, _)| *next).min_by(f64::total_cmp) {
+        tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
+    }
+    ticks.iter().any(|(_, changed)| *changed)
+}
+
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx)
+    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | tick(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

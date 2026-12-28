@@ -1,6 +1,6 @@
 //! Does at random whatever people, agents, servers and other parts of the window do to a text box, thousands of times, and
-//! looks after each step where everything is that was ever written. No word and no file may vanish, and none may end up in
-//! somebody else's message.
+//! looks after each step where everything is that was ever written. Every word and every file must be in exactly one place,
+//! in the conversation that it was written for, and goes out once.
 //!
 //! Every word is made up once, so it can be followed. A step that throws something away on purpose, such as "Discard",
 //! says so.
@@ -11,9 +11,10 @@ use host::{Done, Insert, Place};
 use look::Look;
 use rune::{ClipboardContent, Key, KeyEvent, Mods, Tx};
 use types::agents::{Waiting, When};
-use types::{Attachment, Command as Ask, Prompt, Refusal, Ticket, Update, UserMessage};
+use types::{Attachment, Command as Ask, Message, Prompt, Refusal, Ticket, Update, UserMessage};
 
 use crate::dictation::{self, Ears, Heard};
+use crate::draft::Stands;
 use crate::scenes::{HARBOR, Window, window};
 use crate::written::Written;
 use crate::{Asked, Draft, State, aside, commands, files, keep, menu, submit};
@@ -54,6 +55,12 @@ struct World {
     alive: BTreeSet<String>,
     /// Commands that carry something written and have no answer yet, by the number of what was done.
     going: BTreeMap<u64, Vec<String>>,
+    /// The conversation that each word was written for.
+    home: BTreeMap<String, String>,
+    /// What was sent and hasn't come back.
+    out: BTreeSet<String>,
+    /// Messages that came back because nobody confirmed them, as the conversation, the id and the words.
+    unsure: Vec<(String, String, Vec<String>)>,
     /// What the harness has.
     arrived: BTreeSet<String>,
     /// Messages that the harness has and can still give back, with their words.
@@ -77,9 +84,25 @@ fn all_of(written: &Written) -> Vec<String> {
     said(&written.text).chain(files).collect()
 }
 
+/// The recording gives its messages the ids that new ones get here, and in earnest an id stands for one message.
+fn harbor() -> Window {
+    let mut s = window(Look::dark(), HARBOR);
+    let talk = s.store.talk(HARBOR).unwrap();
+    let (mut messages, mut waiting) = (talk.messages.clone(), talk.waiting.clone());
+    let said = messages.iter_mut().filter_map(|message| match message {
+        Message::User(said) => Some(said),
+        _ => None,
+    });
+    let all = said.chain(waiting.iter_mut().map(|waiting| &mut waiting.message));
+    all.for_each(|message| message.id.insert_str(0, "recorded_"));
+    s.hear(Update::Messages { session: HARBOR.into(), messages, older: false });
+    s.hear(Update::Queue { session: HARBOR.into(), waiting });
+    s
+}
+
 impl World {
     fn new(seed: u64) -> World {
-        let mut s = window(Look::dark(), HARBOR);
+        let mut s = harbor();
         let voice = Voice::default();
         s.part = State::with_ears(Box::new(voice.clone()));
         for session in [HARBOR, "ses_maps"] {
@@ -93,6 +116,9 @@ impl World {
             words: 0,
             alive: BTreeSet::new(),
             going: BTreeMap::new(),
+            home: BTreeMap::new(),
+            out: BTreeSet::new(),
+            unsure: Vec::new(),
             arrived: BTreeSet::new(),
             taken: Vec::new(),
             changes: BTreeMap::new(),
@@ -108,6 +134,7 @@ impl World {
         self.words += 1;
         let word = format!("ż{}ó", self.words);
         self.alive.insert(word.clone());
+        self.home.insert(word.clone(), self.here());
         word
     }
 
@@ -141,7 +168,8 @@ impl World {
     fn step(&mut self) {
         let session = self.here();
         let tx = &mut Tx::default();
-        let choice = self.dice.upto(33);
+        let aside: Vec<String> = keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect();
+        let choice = self.dice.upto(34);
         let draft = self.s.part.draft(&session).unwrap();
         let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
         self.log.push(format!("{choice} in {session}, listens: {listens}, changes: {changing:?}"));
@@ -183,7 +211,7 @@ impl World {
             10 => self.key(Key::Down, Mods::NONE),
             11 => aside::toggle(&mut self.s, &session, tx),
             12 => {
-                let names: Vec<String> = keep::kept(&self.s).unwrap().aside.into_keys().collect();
+                let names: Vec<String> = keep::aside(&self.s).unwrap().0.into_keys().collect();
                 if !names.is_empty() {
                     let name = names[self.dice.upto(names.len())].clone();
                     aside::bring_back(&mut self.s, &session, &name);
@@ -235,6 +263,9 @@ impl World {
                 {
                     self.changes.insert(word.clone(), (*message).to_owned());
                 }
+                // Who speaks can look at another conversation meanwhile.
+                let listening = self.s.part.listening.as_ref().unwrap().session.clone();
+                self.home.insert(word.clone(), listening);
                 self.spoken.push(word);
                 let words = self.spoken.join(" ");
                 let ending = self.s.part.listening.as_ref().unwrap().ending;
@@ -247,19 +278,23 @@ impl World {
                 self.draft().edit.focused = true;
             }
             25 | 26 => {
-                let count = self.draft().waiting().len();
-                let at = self.dice.upto(count);
-                if count > 0 && choice == 25 {
-                    submit::bring_unsent(&mut self.s, &session, at, tx);
-                } else if count > 0 {
-                    submit::send_again(&mut self.s, &session, at, tx);
+                let Some(id) = self.pick_unsent() else { return };
+                if choice == 25 {
+                    submit::bring_unsent(&mut self.s, &session, id, tx);
+                } else {
+                    submit::send_again(&mut self.s, &session, id, tx);
                 }
             }
             27 => {
-                let count = self.draft().waiting().len();
-                let at = self.dice.upto(count);
-                if let Some(unsent) = self.draft().take_unsent(at) {
-                    self.thrown(all_of(&unsent.written));
+                let Some(id) = self.pick_unsent() else { return };
+                let unsent = self.draft().listed().iter().find(|unsent| unsent.id == id).unwrap();
+                let words = all_of(&unsent.written);
+                if let Stands::Thrown(_) = unsent.stands {
+                    self.draft().stand(id, Stands::Waits);
+                    self.alive.extend(words);
+                } else {
+                    self.draft().stand(id, Stands::Thrown(None));
+                    self.thrown(words);
                 }
             }
             28 => {
@@ -274,12 +309,18 @@ impl World {
             30 => self.key(Key::Enter, CTRL),
             31 => self.delete(),
             32 => self.give_back(),
+            33 => self.turns_up(),
             _ => {}
         }
         // Whoever opens a list picks something or closes it.
         if let Some(menu::Open { kind: menu::Kind::Which(name), session, .. }) = self.s.part.menu.take() {
             let does = menu::Does::Run(commands::What::Shortcut("command:review".into()));
             commands::meant(&mut self.s, &session, &name, does, tx);
+        }
+        // What was put aside is for any conversation.
+        let still: Vec<String> = keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect();
+        for word in aside.into_iter().filter(|word| !still.contains(word)) {
+            self.home.insert(word, session.clone());
         }
         self.look_at_what_was_done();
         self.s.clock += self.dice.upto(3) as f64 / 2.0;
@@ -291,6 +332,15 @@ impl World {
         self.words += 1;
         let instead = format!("ses_new_{}", self.words);
         let gone = std::mem::replace(&mut self.other, instead.clone());
+        self.home.values_mut().filter(|home| **home == gone).for_each(|home| home.clone_from(&instead));
+        // What is on its way there comes along, whatever becomes of it.
+        for (ticket, words) in &mut self.going {
+            if let Done::Sent(Ask::Send { session, .. }) = &self.s.done[*ticket as usize - 1]
+                && *session == gone
+            {
+                std::mem::take(words).iter().for_each(|word| _ = self.out.remove(word));
+            }
+        }
         let moved = self.s.part.draft(&gone).unwrap().moved_to(instead.clone());
         self.s.part.insert(moved);
         crate::hear(&mut self.s, &Update::Gone(gone.clone()), &mut Tx::default());
@@ -321,15 +371,18 @@ impl World {
             self.seen += 1;
             let ticket = self.seen as u64;
             match done {
-                Done::Sent(Ask::Send { prompt, .. }) => {
-                    let words =
+                Done::Sent(Ask::Send { session, prompt, .. }) => {
+                    let words: Vec<String> =
                         said(&prompt.text).chain(prompt.files.iter().flat_map(|file| said(&file.name))).collect();
-                    self.check_owner(&words, None);
+                    for word in &words {
+                        assert_eq!(self.home[word], session, "{word} goes to the wrong conversation");
+                        assert!(self.out.insert(word.clone()), "{word} goes out twice");
+                    }
                     self.going.insert(ticket, words);
                 }
                 Done::Sent(Ask::Rewrite { message, text, .. }) => {
                     let words = said(&text).collect();
-                    self.check_owner(&words, Some(&message));
+                    self.check_owner(&words, &message);
                     self.going.insert(ticket, words);
                 }
                 // The tracker isn't there, so nothing is saved. What `/open` looks for is thrown away on purpose.
@@ -344,8 +397,7 @@ impl World {
 
     /// What was typed into a message of the queue goes out with it, or as a message that the person sends later. What
     /// wasn't never goes out with it.
-    fn check_owner(&self, words: &Vec<String>, message: Option<&str>) {
-        let Some(message) = message else { return };
+    fn check_owner(&self, words: &Vec<String>, message: &str) {
         for word in words {
             assert_eq!(self.changes.get(word).map(String::as_str), Some(message), "{word} is in the wrong message");
         }
@@ -362,6 +414,9 @@ impl World {
         let Done::Sent(ask) = self.s.done[ticket as usize - 1].clone() else { unreachable!() };
         let how = self.dice.upto(4);
         let why = if how == 1 { Refusal::Unsure("lost".into()) } else { Refusal::Failed("no".into()) };
+        if how != 0 {
+            words.iter().for_each(|word| _ = self.out.remove(word));
+        }
         match (ask, how) {
             (Ask::Send { session, prompt, .. }, 0) => {
                 self.arrived.extend(words.iter().cloned());
@@ -369,6 +424,9 @@ impl World {
                 self.taken.push((session, prompt, words));
             }
             (Ask::Send { session, prompt, .. }, 1 | 2) => {
+                if how == 1 {
+                    self.unsure.push((session.clone(), prompt.id.clone(), words));
+                }
                 self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
             }
             (Ask::Rewrite { .. }, 0 | 1) => {
@@ -388,62 +446,116 @@ impl World {
             return;
         }
         let (session, prompt, words) = self.taken.remove(self.dice.upto(self.taken.len()));
-        words.iter().for_each(|word| _ = self.arrived.remove(word));
+        for word in &words {
+            self.arrived.remove(word);
+            self.out.remove(word);
+        }
         let why = Refusal::Failed("stopped".into());
         self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
     }
 
-    /// Everything that is somewhere.
-    fn found(&self) -> BTreeSet<String> {
-        let mut found = self.arrived.clone();
-        found.extend(self.s.part.asked.values().flat_map(|asked| match asked {
-            Asked::Rewrite { written, .. } => all_of(written),
-            Asked::Send { .. } | Asked::Fork { .. } => Vec::new(),
-        }));
-        for draft in self.s.part.drafts() {
-            found.extend(draft.unarrived().iter().flat_map(all_of));
-            found.extend(all_of(&draft.written()));
+    /// A message that nobody confirmed turns out to have arrived.
+    fn turns_up(&mut self) {
+        if self.unsure.is_empty() {
+            return;
         }
-        found.extend(keep::kept(&self.s).unwrap().aside.values().flat_map(all_of));
-        found.extend(self.s.part.reading.arriving().iter().flat_map(|name| said(name).collect::<Vec<_>>()));
-        found.extend(self.voice.0.borrow().iter().flat_map(|heard| match heard {
-            Heard::SoFar(words) | Heard::All(words) => said(words).collect::<Vec<_>>(),
-            _ => Vec::new(),
-        }));
-        found
+        let (session, id, words) = self.unsure.remove(self.dice.upto(self.unsure.len()));
+        // Whoever took it out of the list writes a message of their own with it.
+        let draft = self.s.part.draft(&session);
+        if draft.is_some_and(|draft| draft.waiting().any(|unsent| unsent.maybe.as_ref() == Some(&id))) {
+            self.out.extend(words.iter().cloned());
+            self.arrived.extend(words);
+        }
+        let message = Message::User(UserMessage { id, ..UserMessage::default() });
+        // Only the text box hears of it: the arrows would bring back its text.
+        let update = Update::Message { session, message: Box::new(message) };
+        crate::hear(&mut self.s, &update, &mut Tx::default());
+    }
+
+    /// One of those that wait above the text box, or were thrown away from there.
+    fn pick_unsent(&mut self) -> Option<u64> {
+        let ids: Vec<u64> = self.draft().listed().iter().map(|unsent| unsent.id).collect();
+        (!ids.is_empty()).then(|| ids[self.dice.upto(ids.len())])
+    }
+
+    /// Where every word is, with the conversation if it is in one.
+    fn places(&self) -> BTreeMap<String, Vec<Option<String>>> {
+        let mut places: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
+        let mut put = |words: Vec<String>, session: Option<&str>| {
+            for word in words {
+                places.entry(word).or_default().push(session.map(str::to_owned));
+            }
+        };
+        for (session, words) in written_in(&self.s) {
+            put(words, Some(&session));
+        }
+        for asked in self.s.part.asked.values() {
+            if let Asked::Rewrite { session, written } = asked {
+                put(all_of(written), Some(session));
+            }
+        }
+        put(self.arrived.iter().cloned().collect(), None);
+        put(keep::aside(&self.s).unwrap().0.values().flat_map(all_of).collect(), None);
+        put(self.s.part.reading.arriving().iter().flat_map(|name| said(name).collect::<Vec<_>>()).collect(), None);
+        // What is still to be heard says the words again that are in the text box already.
+        for heard in self.voice.0.borrow().iter() {
+            if let Heard::SoFar(words) | Heard::All(words) = heard {
+                said(words).for_each(|word| _ = places.entry(word).or_insert_with(|| vec![None]));
+            }
+        }
+        places
+    }
+
+    /// Looks for every word, and says which one is wrong.
+    fn check(&self) -> Result<(), String> {
+        let places = self.places();
+        for word in &self.alive {
+            let home = &self.home[word];
+            match places.get(word).map_or(&[][..], Vec::as_slice) {
+                [] => return Err(format!("{word} is gone")),
+                [None] => {}
+                [Some(place)] if place == home => {}
+                [Some(place)] => return Err(format!("{word} was written for {home} and is in {place}")),
+                several => return Err(format!("{word} is there {} times: {several:?}", several.len())),
+            }
+        }
+        Ok(())
     }
 }
 
+/// The words in each conversation that nobody received, once for each place.
+fn written_in(s: &Window) -> Vec<(String, Vec<String>)> {
+    let all = |draft: &Draft| draft.unarrived().iter().flat_map(all_of).collect();
+    s.part.drafts().map(|draft| (draft.session.clone(), all(draft))).collect()
+}
+
+/// The same, to compare two windows.
+fn sorted(s: &Window) -> Vec<(String, String)> {
+    let each = written_in(s).into_iter();
+    let mut all: Vec<_> =
+        each.flat_map(|(home, words)| words.into_iter().map(move |word| (home.clone(), word))).collect();
+    all.sort();
+    all
+}
+
 #[test]
-fn nothing_that_was_written_ever_vanishes() {
+fn everything_that_was_written_is_in_one_place() {
     let steps = 250;
     for seed in 0..150 {
         let mut world = World::new(seed);
         crate::poll(&mut world.s, &mut Tx::default());
         for step in 0..steps {
             world.step();
-            let found = world.found();
-            let lost: Vec<&String> = world.alive.difference(&found).collect();
-            let log = world.log[world.log.len().saturating_sub(12)..].join("\n");
-            assert!(lost.is_empty(), "seed {seed}, step {step}: {lost:?} is gone after\n{log}");
+            if let Err(why) = world.check() {
+                let log = world.log[world.log.len().saturating_sub(12)..].join("\n");
+                panic!("seed {seed}, step {step}: {why} after\n{log}");
+            }
         }
         // The window closes, and another one opens.
         crate::save(&mut world.s);
-        let before: BTreeSet<String> =
-            world.s.part.drafts().flat_map(|draft| draft.unarrived()).flat_map(|written| all_of(&written)).collect();
-        let recalled: BTreeSet<String> = world
-            .s
-            .part
-            .drafts()
-            .filter(|draft| draft.recalled().is_some())
-            .flat_map(|draft| all_of(&draft.written()))
-            .collect();
-        let mut next = window(Look::dark(), HARBOR);
+        let mut next = harbor();
         next.kept = world.s.kept.clone();
         crate::poll(&mut next, &mut Tx::default());
-        let after: BTreeSet<String> =
-            next.part.drafts().flat_map(|draft| draft.unarrived()).flat_map(|written| all_of(&written)).collect();
-        let lost: Vec<&String> = before.difference(&after).filter(|word| !recalled.contains(*word)).collect();
-        assert!(lost.is_empty(), "seed {seed}: {lost:?} didn't come to the next window");
+        assert_eq!(sorted(&next), sorted(&world.s), "seed {seed}");
     }
 }

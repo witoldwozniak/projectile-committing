@@ -10,6 +10,7 @@ use types::{
 
 use super::*;
 use crate::dictation::{Ears, Heard};
+use crate::draft::Stands;
 
 pub(crate) type Window = Stage<State>;
 
@@ -59,7 +60,13 @@ pub fn scenes() -> Vec<Scene> {
         scene("text-box/queue-stopped", "The queue after the agent was stopped", WIDE, queue_stopped),
         scene("text-box/queue-change", "A message that waits is being changed", WIDE, queue_change),
         scene("text-box/unsent", "Messages that didn't arrive while another was being written", WIDE, unsent),
-        scene("text-box/unsent-touch", "The same for fingers", (390.0, 420.0), |look| unsent(look.for_touch())),
+        scene("text-box/unsent-touch", "The same for fingers", (390.0, 460.0), |look| unsent(look.for_touch())),
+        scene(
+            "text-box/unsent-asks",
+            "One asks before it goes out twice, one was thrown away",
+            (340.0, 420.0),
+            unsent_asks,
+        ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
@@ -248,6 +255,19 @@ fn unsent(look: Look) -> Window {
     let files = vec![picture().into()];
     let with_picture = Written { files, ..Written::plain("Look at the harbor") };
     draft.keep(with_picture, "Your message wasn't sent: no connection".into());
+    let long = "Then look at the harbor wall, the crane and the two boats that came in with the last tide";
+    let sent = Written::plain(long);
+    draft.send("msg_maybe".into(), sent, Default::default(), None);
+    draft.give_back("msg_maybe", long, &types::Refusal::Unsure("no answer".into()));
+    stage
+}
+
+fn unsent_asks(look: Look) -> Window {
+    let mut stage = unsent(look);
+    let draft = stage.part.draft_mut(SESSION).expect("just made");
+    let [_, picture, maybe] = [0, 1, 2].map(|at| draft.listed()[at].id);
+    draft.stand(picture, Stands::Thrown(None));
+    draft.stand(maybe, Stands::Asks);
     stage
 }
 

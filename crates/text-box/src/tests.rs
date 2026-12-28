@@ -85,7 +85,13 @@ fn change(drawn: &mut Drawn, change: impl FnOnce(&mut Draft)) {
 
 /// The messages that wait beside the text box.
 fn beside(drawn: &Drawn) -> Vec<String> {
-    draft(drawn).waiting().iter().map(|unsent| unsent.written.text.clone()).collect()
+    draft(drawn).waiting().map(|unsent| unsent.written.text.clone()).collect()
+}
+
+/// The rows above the text box moved, and stand still again.
+fn settle(drawn: &mut Drawn) {
+    poll(drawn);
+    wait(drawn, 0.6);
 }
 
 /// What the harness was asked for, without the reading of lists.
@@ -339,14 +345,148 @@ fn messages_that_came_back_can_be_sent_changed_and_thrown_away() {
             draft.keep(Written::plain(text), "Your message wasn't sent: no connection".into());
         }
     });
+    settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(said.contains("Not sent") && said.contains("no connection"), "{said}");
+    assert!(said.contains("Not sent") && said.contains("no connection") && !said.contains("Maybe"), "{said}");
     click(&mut drawn, "discard-ses_lighthouse-1");
+    settle(&mut drawn);
     click(&mut drawn, "again-ses_lighthouse-0");
     assert_eq!(sent(&drawn).0.text, "one");
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("mine", vec!["three".to_owned()]));
-    click(&mut drawn, "edit-ses_lighthouse-0");
+    settle(&mut drawn);
+    click(&mut drawn, "edit-ses_lighthouse-2");
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("three", vec!["mine".to_owned()]));
+}
+
+/// The row under the pointer is another one, or has other buttons, once the first click is done.
+#[test]
+fn a_double_click_does_only_one_thing() {
+    let several = || {
+        let mut drawn = on(with(Look::dark(), SESSION, "mine"));
+        change(&mut drawn, |draft| {
+            for text in ["one", "two", "three"] {
+                draft.keep(Written::plain(text), "no connection".into());
+            }
+            draft.send("msg_maybe".into(), Written::plain("maybe"), Picked::default(), None);
+            draft.give_back("msg_maybe", "maybe", &Refusal::Unsure("no answer".into()));
+        });
+        settle(&mut drawn);
+        drawn.frame(1.0);
+        drawn
+    };
+    for button in ["discard", "again", "edit"] {
+        for row in 0..4 {
+            let mut drawn = several();
+            let (x, y) = drawn.find(&format!("{button}-ses_lighthouse-{row}")).unwrap();
+            for _ in 0..3 {
+                drawn.pointer_down(x, y);
+                drawn.pointer_up(x, y);
+                drawn.frame(FRAME);
+                wait(&mut drawn, 0.1);
+            }
+            let left = beside(&drawn).len();
+            let sent = asked(&drawn).iter().filter(|ask| matches!(ask, Ask::Send { .. })).count();
+            let wanted = match (button, row) {
+                ("discard", _) => (3, 0),
+                // It asks first.
+                ("again", 3) => (4, 0),
+                ("again", _) => (3, 1),
+                // What was in the text box waits now.
+                _ => (4, 0),
+            };
+            assert_eq!((left, sent), wanted, "{button} in row {row}");
+        }
+    }
+}
+
+/// The agent read the message above it at this moment, so another one stands under the pointer.
+#[test]
+fn a_click_right_after_the_queue_moved_does_nothing() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    waiting.remove(0);
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+    poll(&mut drawn);
+    for button in ["back", "move", "change"] {
+        click(&mut drawn, &format!("{button}-ses_harbor-msg_3"));
+    }
+    assert_eq!((asked(&drawn), draft(&drawn).changing()), (vec![], None));
+    settle(&mut drawn);
+    click(&mut drawn, "back-ses_harbor-msg_3");
+    assert_eq!(asked(&drawn), [Ask::Withdraw { session: HARBOR.into(), message: "msg_3".into() }]);
+}
+
+#[test]
+fn what_was_thrown_away_can_be_taken_back_for_a_while() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    change(&mut drawn, |draft| {
+        draft.edit.insert("mine");
+        draft.keep(Written::plain("one"), "no connection".into());
+        draft.keep(Written::plain("two"), "no connection".into());
+    });
+    settle(&mut drawn);
+    click(&mut drawn, "discard-ses_lighthouse-0");
+    settle(&mut drawn);
+    assert_eq!((beside(&drawn), beside(&next_window(&drawn))), (vec!["two".to_owned()], vec![]));
+    assert!(words(&mut drawn).contains("Thrown away"));
+    wait(&mut drawn, 5.0);
+    click(&mut drawn, "undo-ses_lighthouse-0");
+    assert_eq!(beside(&drawn), ["one", "two"], "in its old place");
+    settle(&mut drawn);
+    click(&mut drawn, "discard-ses_lighthouse-0");
+    settle(&mut drawn);
+    wait(&mut drawn, 10.0);
+    assert!(drawn.find("undo-ses_lighthouse-0").is_none() && !words(&mut drawn).contains("Thrown away"));
+}
+
+/// Nobody confirmed it, so it goes out again only when the person says so knowing that.
+#[test]
+fn a_message_that_may_have_arrived_is_not_sent_twice_by_accident() {
+    for (look, width) in [(Look::dark(), 340.0), (Look::dark().for_touch(), 390.0)] {
+        let long = "Then look at the harbor wall, the crane and the two boats that came in with the last tide";
+        let mut drawn = draw(with(look, SESSION, long), (width, 700.0), crate::scenes::draw);
+        poll(&mut drawn);
+        click(&mut drawn, "send-ses_lighthouse");
+        let id = sent(&drawn).0.id;
+        let back = |id: &str| Update::NotSent {
+            session: SESSION.into(),
+            message: id.into(),
+            text: long.into(),
+            why: Refusal::Unsure("no answer".into()),
+        };
+        hear(&mut drawn, back(&id));
+        settle(&mut drawn);
+        drawn.frame(1.0);
+        let said = words(&mut drawn);
+        assert!(said.contains("Maybe sent") && !said.contains("Not sent") && text(&drawn).is_empty(), "{said}");
+        // The whole reason is there to be read, whatever the width.
+        let tree = drawn.accessibility_tree();
+        let mut nodes = tree.nodes.iter().map(|(_, node)| node);
+        let why = nodes.find(|node| {
+            node.value().or(node.label()).is_some_and(|words| words.starts_with("The server didn't confirm it"))
+        });
+        let bounds = why.expect("the reason is drawn").bounds().unwrap();
+        assert!(bounds.x1 - bounds.x0 > width as f64 * 0.7 && bounds.x1 <= width as f64, "{bounds:?}");
+        assert!(bounds.y1 - bounds.y0 > 25.0, "it has several lines: {bounds:?}");
+
+        let count = |drawn: &Drawn| asked(drawn).iter().filter(|ask| matches!(ask, Ask::Send { .. })).count();
+        click(&mut drawn, "again-ses_lighthouse-0");
+        settle(&mut drawn);
+        assert!(words(&mut drawn).contains("would get it twice") && count(&drawn) == 1);
+        click(&mut drawn, "not-ses_lighthouse-0");
+        settle(&mut drawn);
+        click(&mut drawn, "again-ses_lighthouse-0");
+        settle(&mut drawn);
+        click(&mut drawn, "again-ses_lighthouse-0");
+        assert_eq!((count(&drawn), beside(&drawn).len()), (2, 0));
+
+        // The harness has the second one after all.
+        let id = sent(&drawn).0.id;
+        hear(&mut drawn, back(&id));
+        assert_eq!(beside(&drawn).len(), 1);
+        hear(&mut drawn, Update::Message { session: SESSION.into(), message: Box::new(says(&id, long)) });
+        assert!(beside(&drawn).is_empty());
+    }
 }
 
 /// Each keeps the command that it begins with.
@@ -365,6 +505,7 @@ fn a_second_message_that_comes_back_still_runs_its_command() {
         let why = Refusal::Failed("no connection".into());
         hear(&mut drawn, Update::NotSent { session: SESSION.into(), message, text: "?".into(), why });
     }
+    settle(&mut drawn);
     click(&mut drawn, "again-ses_lighthouse-0");
     let prompt = sent(&drawn).0;
     assert_eq!((prompt.shortcut.as_deref(), &*prompt.text), (Some("command:init"), "now"));
@@ -524,7 +665,9 @@ fn a_change_that_comes_too_late_becomes_a_message() {
     let left = drawn.state.store.talk(HARBOR).unwrap().waiting[..1].to_vec();
     hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: left });
     assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("Then the crane.!", vec!["half a thought".to_owned()]));
-    assert!(draft(&drawn).notice.is_some() && draft(&drawn).changing().is_none());
+    let notice = draft(&drawn).notice.clone().unwrap();
+    // The agent may have it, or somebody took it back.
+    assert!(notice.contains("no longer waits") && draft(&drawn).changing().is_none(), "{notice}");
 }
 
 #[test]
@@ -1017,6 +1160,137 @@ fn what_was_written_is_there_after_a_crash() {
     wait(&mut drawn, 1.0);
     wait(&mut drawn, 1.0);
     assert_eq!(beside(&next_window(&drawn)), ["one that came back"]);
+}
+
+fn kept_drafts(drawn: &Drawn) -> serde_json::Map<String, serde_json::Value> {
+    drawn.state.kept["text-box"]["drafts"].as_object().unwrap().clone()
+}
+
+/// The other window is open, and has a draft and a message on its way. Then it ends.
+#[test]
+fn a_window_leaves_the_drafts_of_another_alone_while_that_is_open() {
+    let mut one = on(window(Look::dark(), SESSION));
+    one.state.part.keeping.window = "one".into();
+    type_in(&mut one, "on its way");
+    press(&mut one, Key::Enter);
+    type_in(&mut one, "half a thought");
+    crate::save(&mut one.state);
+
+    let open = |is_open: fn(&str) -> bool, name: &str, kept| {
+        let mut next = window(Look::dark(), SESSION);
+        next.kept = kept;
+        next.part.keeping.window = name.into();
+        next.part.keeping.is_open = is_open;
+        let mut next = on(next);
+        poll(&mut next);
+        next
+    };
+    let mut two = open(|name| name == "one", "two", one.state.kept.clone());
+    assert!(draft(&two).is_empty() && two.state.done.is_empty());
+    let ones = kept_drafts(&one);
+    type_in(&mut two, "written in the second");
+    crate::save(&mut two.state);
+    // Neither writes over the other.
+    let both = kept_drafts(&two);
+    assert_eq!(both.len(), 2);
+    assert!(ones.iter().all(|(name, draft)| both[name] == *draft));
+    let three = open(|_| false, "three", two.state.kept.clone());
+    let mut all: Vec<String> = draft(&three).unarrived().into_iter().map(|written| written.text).collect();
+    all.sort();
+    assert_eq!(all, ["half a thought", "on its way", "written in the second"]);
+    // They are the third one's now, and there once.
+    let kept = kept_drafts(&three);
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["ses_lighthouse three"]);
+}
+
+/// Another version of the program may have written it.
+#[test]
+fn one_draft_that_can_not_be_read_does_not_take_the_others_along() {
+    let mut drawn = on(with(Look::dark(), SESSION, ""));
+    poll(&mut drawn);
+    type_in(&mut drawn, "Hello");
+    crate::save(&mut drawn.state);
+    press_with(&mut drawn, Key::Command('s'), CTRL);
+    type_in(&mut drawn, "Hello");
+    crate::save(&mut drawn.state);
+    let strange = r#"{"session":"ses_a","window":"old","written":{"text":"@x","chips":[[0,2,{"smell":"x"}]]}}"#;
+    let kept = drawn.state.kept.get_mut("text-box").unwrap();
+    kept["drafts"]["ses_a old"] = strange.into();
+    kept["aside"]["0"] = "?".into();
+    kept["later"] = 5.into();
+    let (name, known) = kept["drafts"].as_object().unwrap().iter().find(|(name, _)| *name != "ses_a old").unwrap();
+    let (name, mut known) = (name.clone(), serde_json::from_str::<serde_json::Value>(known.as_str().unwrap()).unwrap());
+    known["mood"] = "calm".into();
+    kept["drafts"][name] = known.to_string().into();
+
+    let mut next = next_window(&drawn);
+    assert!(matches!(last(&next), Done::Said(why) if why.contains("A draft of an earlier window can't be read")));
+    assert_eq!(text(&next), "Hello");
+    click(&mut next, "text-box-ses_lighthouse/prompt");
+    type_in(&mut next, "!");
+    crate::save(&mut next.state);
+    let kept = &next.state.kept["text-box"];
+    assert_eq!((&kept["drafts"]["ses_a old"], &kept["later"]), (&strange.into(), &5.into()));
+    let after = next_window(&next);
+    assert!(text(&after).contains('!'), "what is written after that is kept");
+    let mine = kept_drafts(&after).values().find(|draft| draft.as_str().unwrap().contains("Hello")).unwrap().clone();
+    assert!(mine.as_str().unwrap().contains(r#""mood":"calm""#));
+    // The one that was put aside is there, and the strange one is counted.
+    let mut after = after;
+    change(&mut after, |draft| _ = draft.take());
+    press_with(&mut after, Key::Command('s'), CTRL);
+    let shown = words(&mut after);
+    assert!(shown.contains("Hello") && shown.contains("1 can't be read"), "{shown}");
+}
+
+/// Chips that don't fit their text brought the window down at every start.
+#[test]
+fn a_window_opens_whatever_was_kept() {
+    for chips in ["[[0,99,{\"file\":\"a\"}]]", "[[1,2,{\"file\":\"a\"}]]", "[[5,3,{\"file\":\"a\"}]]"] {
+        let draft = format!(r#"{{"session":"{SESSION}","window":"old","written":{{"text":"żółw","chips":{chips}}}}}"#);
+        let mut stage = window(Look::dark(), SESSION);
+        stage.kept.insert("text-box".into(), serde_json::json!({ "drafts": { "a": draft } }));
+        let mut drawn = draw(stage, SIZE, crate::scenes::draw);
+        poll(&mut drawn);
+        assert_eq!(text(&drawn), "żółw");
+    }
+}
+
+/// A crash can come within the second after which a draft is kept.
+#[test]
+fn a_message_that_went_out_is_never_a_draft_again() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    poll(&mut drawn);
+    type_in(&mut drawn, "Hello");
+    wait(&mut drawn, 1.0);
+    wait(&mut drawn, 1.0);
+    press(&mut drawn, Key::Enter);
+    let mut next = next_window(&drawn);
+    assert_eq!((text(&next).as_str(), beside(&next)), ("", vec!["Hello".to_owned()]));
+    assert!(words(&mut next).contains("Maybe sent"));
+    // The conversation has it.
+    let messages = vec![says(&sent(&drawn).0.id, "Hello")];
+    hear(&mut next, Update::Messages { session: SESSION.into(), messages, older: false });
+    assert!(beside(&next).is_empty());
+}
+
+/// The list of conversations comes after the drafts.
+#[test]
+fn a_draft_knows_that_its_conversation_has_begun() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    poll(&mut drawn);
+    type_in(&mut drawn, "Hello");
+    crate::save(&mut drawn.state);
+    let mut next = window(Look::dark(), SESSION);
+    next.kept = drawn.state.kept.clone();
+    next.store = Default::default();
+    next.settings = Settings { model: Some(model("harbor", "small")), ..Settings::default() };
+    let mut next = draw(next, SIZE, crate::scenes::draw);
+    poll(&mut next);
+    assert!(draft(&next).has_begun());
+    click(&mut next, "send-ses_lighthouse");
+    // Not `Start`, and it leaves the model as it is.
+    assert_eq!((sent(&next).0.text.as_str(), sent(&next).0.model), ("Hello", None));
 }
 
 #[test]

@@ -116,6 +116,7 @@ impl App {
         let mut draft = Draft::new(id, launch.directory);
         draft.edit.focused = page == Page::Talk;
         app.text_box.state.insert(draft);
+        text_box::restore(&mut app);
         app.take_in();
         app
     }
@@ -205,6 +206,11 @@ impl App {
             }
             Update::AllSessions => {
                 self.lists.1 = true;
+                // A conversation can be deleted while the drafts of it wait for the next window.
+                let drafts = self.text_box.state.drafts();
+                let gone = drafts.filter(|draft| draft.has_begun() && self.store.session(&draft.session).is_none());
+                let gone: Vec<String> = gone.map(|draft| draft.session.clone()).collect();
+                gone.iter().for_each(|session| self.deleted(session));
                 self.arrange();
             }
             Update::Session(_) | Update::Gone(_) => self.arrange(),
@@ -293,9 +299,7 @@ impl App {
     /// One that nothing was sent from yet is as good as new, and may hold text. One with a message that wasn't sent
     /// isn't: the person asked for another.
     fn blank(&self, fits: impl Fn(&Draft) -> bool) -> Option<String> {
-        let blank = |draft: &&Draft| {
-            self.store.session(&draft.session).is_none() && !draft.sending() && !draft.unsent() && fits(draft)
-        };
+        let blank = |draft: &&Draft| self.is_new(draft) && !draft.sending() && !draft.unsent() && fits(draft);
         self.text_box.state.drafts().filter(blank).map(|draft| &draft.session).min().cloned()
     }
 
@@ -318,8 +322,13 @@ impl App {
         id
     }
 
+    /// Whether the harness never heard of its conversation. Its list may not be here yet.
+    fn is_new(&self, draft: &Draft) -> bool {
+        self.store.session(&draft.session).is_none() && !draft.has_begun()
+    }
+
     fn is_draft(&self, draft: &Draft) -> bool {
-        self.store.session(&draft.session).is_none() && draft.summary().words.is_some()
+        self.is_new(draft) && draft.summary().words.is_some()
     }
 
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something

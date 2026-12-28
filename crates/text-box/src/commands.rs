@@ -9,7 +9,7 @@ use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, Short
 
 use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, focus, ready, submit};
+use crate::{Asked, TextBoxHost, focus, has_begun, ready, submit};
 
 /// The app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl Own {
     fn fits<H: TextBoxHost>(self, s: &H, session: &str) -> Result<(), &'static str> {
         let (fits, why) = match self {
             Own::Stop => (s.store().works(session), "The agent isn't working."),
-            Own::Compact | Own::Fork => (s.store().session(session).is_some(), "This conversation hasn't begun yet."),
+            Own::Compact | Own::Fork => (has_begun(s, session), "This conversation hasn't begun yet."),
             Own::Rewind => (!messages(s, session).is_empty(), "There is no message to go back to yet."),
             Own::Remind => (latest(s, session).is_some(), "There is no message to bring back yet."),
             _ => (true, ""),

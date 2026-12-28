@@ -337,6 +337,45 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
     }
 }
 
+/// A window that opens after another one closed, with a draft for the existing conversation `ses_a`.
+fn after_a_crash() -> App {
+    let mut before = app();
+    arrive(&mut before, vec![session("ses_a", None, "/work", 1)]);
+    before.open("ses_a", &mut Tx::default());
+    before.writing_mut().edit = TextEdit::new("half a thought");
+    text_box::save(&mut before);
+    let (agents, _) = opencode::testing::opencode();
+    let conversation = Conversation::Open(ROOT.into());
+    let mut app = App::new(Launch { agents, directory: "/work".into(), conversation, start: false, kept: before.kept });
+    app.attach(std::sync::Arc::new(|| {}));
+    app
+}
+
+/// The server's list comes after the drafts.
+#[test]
+fn a_draft_of_the_last_window_is_no_new_conversation() {
+    let mut app = after_a_crash();
+    let tx = &mut Tx::default();
+    assert_eq!(app.text_box.state.draft("ses_a").unwrap().edit.text, "half a thought");
+    assert!(app.drafts_in("/work").is_empty());
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open_new("/work".into(), tx);
+    assert_ne!(app.here(), "ses_a");
+    app.open("ses_a", tx);
+    assert_eq!(app.writing().edit.text, "half a thought");
+}
+
+#[test]
+fn a_draft_whose_conversation_was_deleted_meanwhile_moves_to_a_new_one() {
+    let mut app = after_a_crash();
+    arrive(&mut app, vec![]);
+    assert!(app.text_box.state.draft("ses_a").is_none());
+    let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(drafts, ["half a thought"]);
+}
+
 #[test]
 fn a_conversation_deleted_out_of_sight_leaves_no_empty_one_behind() {
     let mut app = app();

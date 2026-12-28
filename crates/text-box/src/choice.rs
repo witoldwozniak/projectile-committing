@@ -6,7 +6,7 @@ use types::{Model, ModelChoice};
 
 use crate::draft::Picked;
 use crate::menu::{Does, Kind, Row};
-use crate::{TextBoxHost, commands};
+use crate::{TextBoxHost, commands, has_begun};
 
 /// What the next message of `session` goes out with: what was picked, otherwise what the session runs with, otherwise
 /// what new ones start with.
@@ -25,18 +25,17 @@ pub fn now<H: TextBoxHost>(s: &H, session: &str) -> Picked {
 /// and what neither names is left to the harness.
 pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
     let mut pick = s.text_box().draft(session).map(|draft| draft.pick.clone()).unwrap_or_default();
-    if s.store().session(session).is_none() {
+    if !has_begun(s, session) {
         pick.model = pick.model.or_else(|| default(s, session));
     }
     pick
 }
 
 fn default<H: TextBoxHost>(s: &H, session: &str) -> Option<ModelChoice> {
-    let directory = &s.text_box().draft(session)?.directory;
-    let home = match s.store().session(session) {
-        Some(_) => return None,
-        None => s.store().projects.around(directory),
-    };
+    if has_begun(s, session) {
+        return None;
+    }
+    let home = s.store().projects.around(&s.text_box().draft(session)?.directory);
     s.settings().project_models.get(home).or(s.settings().model.as_ref()).cloned()
 }
 

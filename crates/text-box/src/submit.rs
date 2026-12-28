@@ -6,9 +6,10 @@ use types::agents::{Place, Start, When};
 use types::{Command as Ask, Prompt};
 
 use crate::commands::{self, Own, What};
+use crate::draft::Stands;
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, keyboard, ready};
+use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
 pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
@@ -103,16 +104,22 @@ pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -
     Some(go(s, session, prompt, when, tx))
 }
 
-/// Sends the message at `at` of those that didn't arrive, again.
-pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, at: usize, tx: &mut Tx) {
-    let draft = s.text_box().draft(session).expect("it is drawn");
-    let Some(unsent) = draft.waiting().get(at) else { return };
-    let Means::Message(message) = means(s, session, &unsent.written) else {
+/// Sends one of the messages that didn't arrive again. One that may have arrived waits until the person says so twice.
+pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: &mut Tx) {
+    let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
+    let Some(unsent) = draft.listed().iter().find(|unsent| unsent.id == id) else { return };
+    match unsent.stands {
+        Stands::Thrown(_) => return,
+        Stands::Waits if unsent.maybe.is_some() => return draft.stand(id, Stands::Asks),
+        Stands::Waits | Stands::Asks => {}
+    }
+    let written = unsent.written.clone();
+    let Means::Message(message) = means(s, session, &written) else {
         // A command is carried out from the text box, where the user sees what comes of it.
-        return bring_unsent(s, session, at, tx);
+        return bring_unsent(s, session, id, tx);
     };
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
-    draft.take_unsent(at).expect("checked above");
+    draft.take_unsent(id).expect("found above");
     send_written(s, session, message, when(s, session, false), tx);
 }
 
@@ -127,17 +134,19 @@ fn send_written<H: TextBoxHost>(s: &mut H, session: &str, message: Written, when
 }
 
 /// Puts it into the text box.
-pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, at: usize, tx: &mut Tx) {
+pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: &mut Tx) {
     if ready(s, session) {
         let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
-        draft.bring_unsent(at).expect("it is ready");
+        draft.bring_unsent(id).expect("it is ready");
         focus(session, tx);
     }
 }
 
 fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: &mut Tx) -> String {
     let (id, session) = (prompt.id.clone(), session.to_owned());
-    let ticket = s.send(if s.store().session(&session).is_none() {
+    // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
+    keep::save(s);
+    let ticket = s.send(if !has_begun(s, &session) {
         let permissions = prompt.permissions;
         let place = Place::Folder(commands::directory(s, &session));
         Ask::Start(Box::new(Start { session: session.clone(), place, parent: None, permissions, prompt }))
