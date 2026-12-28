@@ -65,6 +65,8 @@ pub struct State {
     asked: HashMap<Ticket, Asked>,
     /// Records on their way to the tracker: the session, what was written for it, and what to say once it is there.
     saving: HashMap<Ticket, (String, String, String)>,
+    /// The sessions that agents work on, and since when they do as far as this window heard.
+    works: HashMap<String, types::Time>,
     reading: files::Reading,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
@@ -93,6 +95,7 @@ impl State {
             found: Found::default(),
             asked: HashMap::new(),
             saving: HashMap::new(),
+            works: HashMap::new(),
             reading: files::Reading::default(),
             ears,
             listening: None,
@@ -587,7 +590,12 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             (true, When::Queued) => ("The arrow", "Queue"),
             (true, When::Now) => ("The arrow", "Steer"),
         };
-        (format!("{first} {enter}. {second} {ctrl}."), false)
+        if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
+            let keeps = if submit::when(s, &draft.session, false) == When::Queued { first } else { second };
+            (format!("What you picked counts from the next turn. {keeps} keeps the message until then."), false)
+        } else {
+            (format!("{first} {enter}. {second} {ctrl}."), false)
+        }
     } else {
         return None;
     };
@@ -606,6 +614,10 @@ pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut 
 pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Gone(session) => gone(s, session),
+        Update::Works { session, works: true } => {
+            let now = s.now();
+            s.text_box_mut().works.insert(session.clone(), now);
+        }
         Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {
             forget_sending(s, message);
@@ -776,7 +788,7 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | tick(s, tx)
+    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

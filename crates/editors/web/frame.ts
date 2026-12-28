@@ -19,6 +19,52 @@ export interface Editor {
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
+// The number that the window gave this page, once it did.
+let opened = (_: number) => {}
+let refused = (_: Error) => {}
+const viewing = new Promise<number>((done, fail) => ([opened, refused] = [done, fail]))
+viewing.catch(() => {})
+const closed = "This file was closed, or it is open in another place."
+
+/** This page is being left: its tab is closed, or it is loaded again. */
+let leaving = false
+globalThis.window?.addEventListener("pagehide", () => (leaving = true), true)
+globalThis.window?.addEventListener("pageshow", () => (leaving = false), true)
+/** What browsers still send for a page that is left, all together, is 64 KB. */
+const SMALL = 60_000
+
+const post = (path: string, body: string) =>
+  fetch(path, { method: "POST", body, keepalive: leaving && new Blob([body]).size < SMALL })
+
+/** Has the window do something: see `Told` in ../src/lib.rs. Returns whether it did. If not, the user has been told. */
+export async function tell(what: object): Promise<boolean> {
+  const answer = await post(`tell?viewer=${await viewing}`, JSON.stringify(what)).catch(() => {})
+  if (answer?.status !== 204 && answer?.status !== 200) say("The window didn't take this. Please try again.")
+  return answer?.status === 204
+}
+
+/** Asks the `Answers` of a file that isn't read whole. Throws what they say went wrong. */
+export async function ask(what: object) {
+  const answer = await post(`ask?viewer=${await viewing}`, JSON.stringify(what)).catch(async () => {
+    // Leaving the page cuts off what is on its way, and then there is nobody to tell.
+    await wait(100)
+    if (leaving) return new Promise<never>(() => {})
+    throw new Error("The window doesn't answer.")
+  })
+  if (answer.status === 410) throw new Error(closed)
+  if (answer.status === 400) throw new Error("This is too long.")
+  if (!answer.ok) throw new Error(`The window said ${answer.status}.`)
+  const { ok, error } = await answer.json()
+  if (error !== undefined) throw new Error(error)
+  return ok
+}
+
+/** What this page last had the window keep for this file, or `null`. */
+export async function kept(): Promise<any> {
+  const answer = await fetch("kept").catch(() => {})
+  return answer?.ok ? answer.json() : null
+}
+
 /** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
  * file goes through `follow`. */
 export function stay() {
@@ -52,8 +98,9 @@ export function connect(editor: Editor): () => void {
   let sending: Promise<void> | undefined
   let over = false
   let told = false
-
-  const post = (path: string, body: string) => fetch(path, { method: "POST", body })
+  // The window has asked this page to finish, so it waits by itself and may end it.
+  let finishing = false
+  let closing = false
 
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
@@ -67,6 +114,8 @@ export function connect(editor: Editor): () => void {
       worked = true
       try {
         await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
+        // The file is gone, and that has just been said.
+        if (over) return
         sent = after
         say("")
       } catch (why) {
@@ -82,7 +131,9 @@ export function connect(editor: Editor): () => void {
   /** Tells the window whether the user is in the middle of something. */
   function tellBusy() {
     // What the user was in the middle of is known only here until it has been sent.
-    const busy = editor.busy() || (told && (touched || !!sending))
+    // While the file closes, that is so for every change: an editor can end a cell before its text has it, and then nobody
+    // counts it as open any more.
+    const busy = editor.busy() || ((told || finishing) && (touched || !!sending))
     if (busy === told || !viewer || over) return
     told = busy
     post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {
@@ -93,6 +144,8 @@ export function connect(editor: Editor): () => void {
 
   function changed() {
     if (shows) return
+    // The file was opened again, and somebody goes on.
+    if (!finishing) closing = false
     touched = true
     tellBusy()
     sending ??= send().finally(() => {
@@ -104,11 +157,13 @@ export function connect(editor: Editor): () => void {
 
   function end() {
     over = true
-    say("This file was closed, or it is open in another place.", { "Use it here": () => location.reload() })
+    refused(new Error(closed))
+    say(closed, { "Use it here": () => location.reload() })
   }
 
   async function listen() {
     if (!viewer) viewer = (await answered(post("open", ""))).viewer
+    opened(viewer)
     while (!over) {
       const next: { turn: number; text: string; mixed: boolean } | undefined = await answered(
         fetch(`next?viewer=${viewer}&after=${turn}`),
@@ -144,12 +199,34 @@ export function connect(editor: Editor): () => void {
         if (asked?.status !== 204) await wait(1000)
         continue
       }
+      finishing = closing = true
       await editor.finish?.()
       changed()
       while ((touched || sending) && !over) await wait(10)
+      finishing = false
       await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
     }
   }
+
+  /** The page is left without the window asking first. There is no time to wait, so what is open is taken in and sent at
+   * once. */
+  function left() {
+    if (over || turn < 0) return
+    editor.finish?.()
+    const after = editor.text()
+    if (after === sent) return
+    // What the editor still holds on to isn't in this, and the window has to know.
+    const last = Number(!editor.busy())
+    post(`change?viewer=${viewer}&last=${last}`, JSON.stringify({ turn, before, after })).catch(() => {})
+    if (last) told = false
+  }
+  // A test of this file alone has no window.
+  globalThis.window?.addEventListener("pagehide", left)
+  globalThis.window?.addEventListener("beforeunload", (event) => {
+    // Too much to be sent on the way out, so the browser asks the person to stay.
+    const waits = editor.busy() || touched || sending
+    if (!over && !closing && waits && editor.text().length * 2 > SMALL) event.preventDefault()
+  })
 
   /** `undefined` when there is nothing to say. */
   async function answered(asked: Promise<Response>) {

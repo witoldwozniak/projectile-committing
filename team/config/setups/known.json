@@ -81,6 +81,11 @@
 			"source": "https://cli.github.com/manual/gh_auth_status"
 		},
 		"sign_in": "gh auth login",
+		"token": {
+			"variables": ["GH_TOKEN", "GITHUB_TOKEN"],
+			"renew": "It uses the token in the variable GH_TOKEN, and GitHub refuses that, so a sign-in in a terminal changes nothing. When it is the team's: make a new one on GitHub, save it at its place in Proton Pass, and start the team again. The step \"GitHub\" in team/README.md says how.",
+			"source": "https://cli.github.com/manual/gh_help_environment"
+		},
 		"values": ["-R", "--repo"],
 		"same": { "extension": ["ext", "extensions"], "delete": ["remove"], "create": ["new"], "list": ["ls"] },
 		"looks": [
@@ -222,6 +227,11 @@
 			"source": "https://protonpass.github.io/pass-cli/commands/info/"
 		},
 		"sign_in": "pass-cli login",
+		"token": {
+			"variables": ["PROTON_PASS_SESSION_DIR"],
+			"renew": "Agents have a sign-in of their own at Proton Pass, so signing in yourself changes nothing. Make a token for them with `pass-cli agent create`, save it at the place that the page for all projects names under \"Secrets\", and start the team again. team/config/setups/README.md says how.",
+			"source": "https://protonpass.github.io/pass-cli/commands/agent/"
+		},
 		"looks": ["info", "vault list", "--version"],
 		"help": true,
 		"sources": ["https://protonpass.github.io/pass-cli/commands/item/", "https://protonpass.github.io/pass-cli/commands/agent/"]

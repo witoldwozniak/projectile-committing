@@ -113,6 +113,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
+- `changed_from` is the revision that the last change was made from: 0 for a new record, and the number of the removal for one
+  that was made again. A reader that knows the record at that revision has missed no change of it. With another number, it has
+  missed at least one, and `changed.by` says only who made the last one. A tracker from before this field leaves it out.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
@@ -243,9 +246,10 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `beside` | `path` | `display/beside.json` |
 
-Each answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The examples
-follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
+Each but `beside` answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
 change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
@@ -258,6 +262,11 @@ there already brings its tab forward. With `beside`, a new tab goes to the other
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
 and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+`beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
+only what is in the project once every link is followed, up to 32 MB. It never gets a file or a folder whose name begins with
+a dot or says that it holds a secret (`env.local`, `*.pem`, `id_ed25519`, `client_secret.json`, `dump.sql`, …), nor one that the
+rules of any agent deny to `read` or ask for. Files for looks, such as `tokens.css`, are only judged by their folders.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
@@ -279,7 +288,11 @@ that the user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
 differ, and they win over the general ones. What it does without is in `without_variables` and `without_commands`. A secret is always a reference and never a value, and a reader refuses
-anything else. `crates/types/src/setup.rs` explains the fields.
+anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
+`pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
+
+`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
+file, and the user is asked what counts.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
 

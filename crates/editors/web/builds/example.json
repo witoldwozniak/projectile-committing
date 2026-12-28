@@ -1,0 +1,73 @@
+{
+  "states": [
+    {
+      "answers": [
+        {
+          "ask": { "ask": "open" },
+          "answer": {
+            "objects": [
+              {
+                "name": "Cube", "type": "MESH", "location": [0, 0, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "bounds": { "min": [-1, -1, 0], "max": [1, 1, 2] }, "hidden": false
+              },
+              {
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
+                "bounds": null, "hidden": false
+              }
+            ],
+            "stamp": "1",
+            "undo": false
+          }
+        }
+      ],
+      "change": {
+        "ask": "change", "change": { "object": "Cube", "name": "Plinth" }, "stamp": "1"
+      }
+    },
+    {
+      "answers": [
+        {
+          "ask": { "ask": "open" },
+          "answer": {
+            "objects": [
+              {
+                "name": "Plinth", "type": "MESH", "location": [0, 0, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "bounds": { "min": [-1, -1, 0], "max": [1, 1, 2] }, "hidden": false
+              },
+              {
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
+                "bounds": null, "hidden": false
+              }
+            ],
+            "stamp": "2",
+            "undo": true
+          }
+        }
+      ],
+      "change": {
+        "ask": "change", "change": { "object": "Plinth", "location": [null, null, 3.5] }, "stamp": "2"
+      }
+    },
+    {
+      "answers": [
+        {
+          "ask": { "ask": "open" },
+          "answer": {
+            "objects": [
+              {
+                "name": "Plinth", "type": "MESH", "location": [0, 0, 3.5], "rotation": [0, 0, 0], "scale": [1, 1, 1],
+                "bounds": { "min": [-1, -1, 2.5], "max": [1, 1, 4.5] }, "hidden": false
+              },
+              {
+                "name": "Sun", "type": "LIGHT", "location": [4, -4, 6], "rotation": [0.7, 0.3, 0.6], "scale": [1, 1, 1],
+                "bounds": null, "hidden": false
+              }
+            ],
+            "stamp": "3",
+            "undo": true
+          }
+        }
+      ]
+    }
+  ]
+}

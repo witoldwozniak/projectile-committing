@@ -1261,11 +1261,11 @@ fn an_approval_is_told_when_it_is_known_whole_or_its_time_is_up() {
 }
 
 #[test]
-fn what_nobody_can_answer_yet_is_refused_and_not_dropped() {
-    let mut code = new();
-    let ticket = code.send(Command::Setups { directory: "/work".into(), method: "read".into(), input: json!({}) });
-    let refused = |news: &Update| matches!(news, Update::Refused { ticket: about, why: Refusal::NotSupported(_) } if *about == ticket);
-    assert!(code.poll().iter().any(refused));
+fn a_question_about_a_setup_goes_to_its_own_plugin() {
+    let (mut code, asked) = asking();
+    asked.take(&code);
+    code.send(Command::Setups { directory: "/work".into(), method: "look".into(), input: json!({}) });
+    assert_eq!(asked.take(&code), ["setups /work look"]);
 }
 
 #[test]

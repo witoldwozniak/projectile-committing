@@ -1728,3 +1728,65 @@ fn a_session_has_terminals() {
     live.carry_out(Command::EndTerminal { terminal: terminal.id });
     live.until("its end", |live| terminals(live).len() == 1);
 }
+
+/// The plugin for tools and project setups, asked as its page asks.
+#[test]
+fn what_a_project_has_to_work_with_is_told() {
+    let mut live = start(&turns("Hello", json!([{"text": "Hello."}])));
+    let directory = live.folder();
+    let look = |directory: &str, method: &str| Command::Setups {
+        directory: directory.into(),
+        method: method.into(),
+        input: json!({}),
+    };
+    let told = |live: &Live, ticket| {
+        live.told.iter().find_map(|told| match &told.update {
+            Update::Setups { ticket: Some(about), directory, answer } if *about == ticket => {
+                Some((directory.clone(), answer.clone()))
+            }
+            _ => None,
+        })
+    };
+    let ticket = live.send(look(&directory, "look"));
+    live.until("that there is no plugin", |live| told(live, ticket).is_some());
+    assert_eq!(told(&live, ticket).unwrap().1, Err(DisplayRefusal::NoPlugin));
+
+    // As the README of the plugin says how to add it.
+    let plugins = std::path::Path::new(&directory).parent().unwrap().join(".config/opencode/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/setups/index.ts");
+    std::fs::write(plugins.join("setups.ts"), format!("export {{ default }} from {plugin:?}\n")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let ticket = live.send(look(&directory, "look"));
+    live.until("the plugin's answer", |live| told(live, ticket).is_some());
+    let (about, answer) = told(&live, ticket).unwrap();
+    let answer = answer.expect("the plugin is there");
+    assert_eq!((about.as_str(), answer["home"].as_str()), (&*directory, Some(&*directory)));
+    assert!(answer["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "git"), "{answer}");
+    let ticket = live.send(look(&directory, "nothing"));
+    live.until("a refusal", |live| told(live, ticket).is_some());
+    assert!(told(&live, ticket).unwrap().1.is_err());
+}
+
+/// How the window writes a block into `AGENTS.md`: it reads the file first, and makes a new one only when there is none.
+#[test]
+fn a_new_file_is_only_made_where_there_is_none() {
+    let mut live = start(&turns("Hello", json!([{"text": "Hello."}])));
+    let directory = live.folder();
+    let read = live.send(Command::Read { directory: directory.clone(), path: "AGENTS.md".into() });
+    assert!(matches!(live.answer(read), Update::Refused { .. }));
+    let write = |text: &str, path: &str| Command::Write {
+        directory: directory.clone(),
+        path: path.into(),
+        text: text.into(),
+        from: None,
+    };
+    let made = live.send(write("## Rules\n", "AGENTS.md"));
+    assert!(matches!(live.answer(made), Update::Written { .. }));
+    let again = live.send(write("gone", "notes.md"));
+    assert!(matches!(live.answer(again), Update::Refused { why: Refusal::Changed(_), .. }));
+    assert_eq!(std::fs::read_to_string(format!("{directory}/AGENTS.md")).unwrap(), "## Rules\n");
+}

@@ -1,10 +1,22 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
+import { KEY, Shells } from "./shells.ts"
 
-async function masked(command: string, secrets: Record<string, string>, more: string[] = []) {
-	const env = { PATH: process.env.PATH, ...secrets, PROJECTILE_COMMITTING_SHELL: "/bin/bash", PROJECTILE_COMMITTING_HIDDEN: Object.keys(secrets).join(","), PROJECTILE_COMMITTING_MORE: more.join("\n") }
-	const child = Bun.spawn([process.execPath, join(import.meta.dir, "mask.ts"), "-c", command], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+const shells = new Shells()
+afterAll(() => shells.clear())
+
+/** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
+const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
+	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide })
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH, [KEY]: key } }
+}
+
+async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
+	const { words, env } = started(command, secrets, hide)
+	const child = Bun.spawn(words, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
@@ -50,11 +62,21 @@ test("a secret as Base64 is hidden, wherever it stands in what was encoded", asy
 	expect((await masked('printf %s "$S" | base64', { S: long })).out).toMatch(/^(\[hidden\]\w?=*\n)+$/)
 })
 
-test("all that the shell wrote comes before its end, also when the filter is slow", async () => {
+test("all that the shell wrote is there when it ends, also when the filter is slow", async () => {
 	// Many secrets make it slow, and the shell is long gone when it is through.
-	const many = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
-	const { out } = await masked("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", many)
-	expect(out.endsWith("the end\n")).toBe(true)
-	expect(out.split("\n").length).toBe(60_002)
-	expect(out).not.toContain("secret-number")
-})
+	const secrets = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
+	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	try {
+		// Into a file, which has what was written until now and nothing that is still on its way.
+		const out = join(folder, "out")
+		const { words, env } = started("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", secrets)
+		const child = Bun.spawn(words, { env, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
+		await child.exited
+		const said = readFileSync(out, "utf8")
+		expect(said.slice(-20)).toEndWith("the end\n")
+		expect(said.split("\n").length).toBe(60_002)
+		expect(said).not.toContain("secret-number")
+	} finally {
+		rmSync(folder, { recursive: true, force: true })
+	}
+}, 60_000)

@@ -4,6 +4,8 @@
 //! It is the app's own program, started by [`crate::process`]. It gets the document and what to do over its pipes, so it
 //! needs no path, and it ends when the window does.
 
+#[cfg(target_os = "linux")]
+mod fonts;
 mod limits;
 mod work;
 

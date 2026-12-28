@@ -94,6 +94,15 @@ test("a command that may touch it is asked for", () => {
 	for (const command of ["echo '{}' > $F/setups.json", "cat $D/tracker.json", 'cd "$D" && rm setups.json', "rm ~/.config/$X/setups.json", "cat ~/.config/$X", "rm -rf $X/.config"]) expect([command, named(command)]).toEqual([command, "ask"])
 })
 
+test("a folder is refused for what is in it, and not for what could be", () => {
+	mkdirSync(join(home, ".config/opencode"), { recursive: true })
+	writeFileSync(join(home, ".config/opencode/opencode.json"), "{}")
+	const now = () => ["grep -r deny ~/.config/opencode", "echo > ~/.config/opencode/service.json"].map((command) => names(command, project(), new Kept({ HOME: home })))
+	expect(now()).toEqual([undefined, "deny"])
+	writeFileSync(join(home, ".config/opencode/service.json"), "{}")
+	expect(now()).toEqual(["deny", "deny"])
+})
+
 test("other places for the folders count too", () => {
 	const elsewhere = new Kept({ HOME: home, XDG_STATE_HOME: "/state", XDG_CONFIG_HOME: "/config" })
 	for (const path of ["/state/projectile-committing/browser/Cookies", "/config/projectile-committing/setups.json", "~/.local/state/projectile-committing/x"]) expect([path, isKept(path, project(), false, elsewhere), names(`cat ${path}`, project(), elsewhere)]).toEqual([path, true, "deny"])
