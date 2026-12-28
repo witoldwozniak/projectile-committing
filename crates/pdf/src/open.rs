@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rune::{El, Tx, Waker};
 
-use crate::{Pdf, PdfHost, Spot, view};
+use crate::{Copies, Pdf, PdfHost, Spot, view};
 
 /// How long a document that nobody sees stays open.
 pub const UNSEEN: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(180) };
@@ -56,9 +56,8 @@ pub struct Pdfs {
     spots: HashMap<String, Spot>,
     // What `draw` found. It can only look at the window, so `poll` does the rest.
     wanted: RefCell<Vec<Wanted>>,
-    /// What other programs read of closed ones.
-    #[cfg(not(target_arch = "wasm32"))]
-    copies: Vec<crate::reader::elsewhere::Copy>,
+    /// What other programs read.
+    copies: Copies,
     /// What earlier windows left was looked for.
     #[cfg(not(target_arch = "wasm32"))]
     cleaned: bool,
@@ -84,10 +83,8 @@ impl Pdfs {
     }
 
     /// Removes what other programs read of the documents. The window closes.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn quit(&mut self) {
         self.copies.clear();
-        self.open.iter_mut().for_each(|open| drop(open.pdf.take_copies()));
     }
 
     /// Runs before each frame. Returns whether something changed that is drawn.
@@ -105,7 +102,7 @@ impl Pdfs {
         for Wanted { key, session, path, bytes, version } in self.wanted.take() {
             let before = self.open.iter().position(|open| open.key == key).map(|at| self.open.remove(at).pdf);
             let mut pdf = before.unwrap_or_else(|| {
-                let mut pdf = Pdf::new(&session, &path, waker.clone());
+                let mut pdf = Pdf::new(&session, &path, self.copies.keeper(), waker.clone());
                 pdf.begin_at(self.spots.remove(&key));
                 pdf
             });
@@ -128,10 +125,7 @@ impl Pdfs {
         if self.spots.len() > SPOTS {
             self.spots.clear();
         }
-        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-        for mut closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
-            #[cfg(not(target_arch = "wasm32"))]
-            self.copies.extend(closed.pdf.take_copies());
+        for closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
             self.spots.extend(closed.pdf.spot().map(|spot| (closed.key, spot)));
         }
         let next = self.open.iter().filter_map(|open| open.pdf.unseen()).max();
