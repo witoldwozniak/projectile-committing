@@ -267,6 +267,114 @@ fn what_cannot_be_read_stays_and_what_is_typed_now_is_kept_beside_it() {
     assert!(names(&stage).is_empty() && says(&stage, "can't be kept"));
 }
 
+#[test]
+fn code_that_is_longer_than_its_room_scrolls() {
+    // To the lines that somebody named, by itself.
+    let mut named =
+        drawn(one(Look::dark(), Item::File { path: "src/lamp.rs".into(), lines: Some((23, 24)) }), (740.0, 300.0));
+    for _ in 0..10 {
+        named.update(|s, tx| {
+            poll(s, tx);
+        });
+        named.frame(1.0 / 60.0);
+    }
+    let top = |page: &Runtime<Window>| page.state.part.files.top(&id("src/lamp.rs"));
+    // And with the wheel.
+    let mut wheeled = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let first = top(&wheeled);
+    assert!(top(&named) < first, "{} {first}", top(&named));
+    wheeled.wheel(300.0, 200.0, -120.0);
+    for _ in 0..30 {
+        wheeled.frame(1.0 / 60.0);
+    }
+    assert!(top(&wheeled) < first, "the wheel moves it");
+    // And with the caret.
+    let mut typed = drawn(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    typed.pointer_down(300.0, 200.0);
+    typed.pointer_up(300.0, 200.0);
+    for _ in 0..25 {
+        typed.key(KeyEvent { key: rune::Key::Down, mods: rune::Mods::NONE });
+        typed.frame(1.0 / 60.0);
+    }
+    assert!(top(&typed) < first, "the caret stays in view");
+}
+
+#[test]
+fn below_a_short_text_is_still_the_text() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", b"use lamp;", "2");
+    let mut short = drawn(stage, LONE);
+    short.pointer_down(300.0, 700.0);
+    short.pointer_up(300.0, 700.0);
+    short.frame(1.0 / 60.0);
+    short.key(KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+    short.frame(1.0 / 60.0);
+    let text = short.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0;
+    assert_eq!(text, "use lamp;x");
+}
+
+/// Every view of something long gets to its end, by the wheel alone.
+#[test]
+fn each_kind_of_long_thing_scrolls_to_its_end() {
+    let long = |line: &dyn Fn(u32) -> String| (1..=80).map(line).collect::<String>() + &line(81).replace("81", "last");
+    let markdown = long(&|at| format!("Room {at}\n\n"));
+    let table = "Room,Lamp\n".to_owned() + &long(&|at| format!("Room {at},small\n"));
+    let changes_of = |s: &mut Window| {
+        let patch = "@@ -0,0 +1,81 @@\n".to_owned() + &long(&|at| format!("+Room {at}\n"));
+        let change = types::Change {
+            path: "docs/harbor.md".into(),
+            change: types::ChangeKind::Added,
+            added: 81,
+            removed: 0,
+            patch: Some(patch),
+        };
+        s.part.changes.arrived(&("/work/lighthouse".into(), Since::LastCommit), &[change]);
+    };
+    let folder_of = |s: &mut Window| {
+        let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
+        let entries: Vec<_> =
+            (1..=80).map(entry).chain([types::agents::Entry { path: "zz-last".into(), folder: false }]).collect();
+        s.part.folders.gap();
+        poll(s, &mut Tx::default());
+        s.part.folders.listed(&("/work/lighthouse".into(), String::new()), &entries);
+    };
+    type Fill<'a> = &'a dyn Fn(&mut Window);
+    let cases: [(Item, Fill); 4] = [
+        (a("docs/guide.md"), &|s| arrives(s, "docs/guide.md", markdown.as_bytes(), "2")),
+        (a("docs/rooms.csv"), &|s| arrives(s, "docs/rooms.csv", table.as_bytes(), "2")),
+        (changes(), &changes_of),
+        (Item::Folder { path: String::new() }, &folder_of),
+    ];
+    for (item, fill) in cases {
+        let mut stage = one(Look::dark(), item.clone());
+        fill(&mut stage);
+        let mut page = drawn(stage, (740.0, 300.0));
+        // Whether the last line is whole inside the window.
+        let ends = |page: &Runtime<Window>| {
+            let tree = page.accessibility_tree();
+            let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (id, node)).collect();
+            let above: HashMap<_, _> =
+                tree.nodes.iter().flat_map(|(id, node)| node.children().iter().map(move |child| (child, id))).collect();
+            let mut last = tree.nodes.iter().filter(|(_, node)| {
+                node.label().or(node.value()).is_some_and(|words| words.trim_end().ends_with("last"))
+            });
+            last.any(|(id, node)| {
+                // Each says where it stands in the one around it.
+                let around = std::iter::successors(Some(id), |id| above.get(id).copied());
+                let down: f64 = around.filter_map(|id| Some(nodes[id].transform()?.as_coeffs()[5])).sum();
+                node.bounds().is_some_and(|at| at.y0 + down > 0.0 && at.y1 + down <= 300.0)
+            })
+        };
+        assert!(!ends(&page), "{item:?} is longer than the window");
+        for _ in 0..80 {
+            page.wheel(300.0, 200.0, -120.0);
+            page.frame(1.0 / 60.0);
+        }
+        (0..60).for_each(|_| _ = page.frame(1.0 / 60.0));
+        assert!(ends(&page), "{item:?} gets to its end: {}", words(&mut page));
+    }
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {
