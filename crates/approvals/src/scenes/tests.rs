@@ -146,6 +146,22 @@ fn no_button_stands_there_without_a_line_of_its_command() {
     }
 }
 
+#[test]
+fn a_request_is_answered_once_until_the_answer_fails() {
+    let mut stage = approval(Look::dark());
+    stage.part.grow_old();
+    let request = first(&stage);
+    let answer = |stage: &mut Window| give(stage, LIGHTHOUSE_COORDINATOR, &request, Answer::Once);
+    let on_its_way = |sent| Update::Answering { request: request.clone(), sent };
+    answer(&mut stage);
+    stage.hear(on_its_way(true));
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 1);
+    stage.hear(on_its_way(false));
+    answer(&mut stage);
+    assert_eq!(stage.done.len(), 2);
+}
+
 // Two at once
 
 #[test]
