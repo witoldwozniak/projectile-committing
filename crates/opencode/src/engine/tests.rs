@@ -210,7 +210,9 @@ fn a_session_that_an_agent_may_have_made_is_looked_at_once_at_its_next_step() {
             );
             asked.has(code, &format!("guard {id}"))
         };
-        assert_eq!((step(&mut code), step(&mut code)), (id == "ses_made", false), "{id}");
+        assert_eq!(step(&mut code), id == "ses_made", "{id}");
+        code.hear_call(Heard::Guarded { session: id.into(), problem: None });
+        assert!(!step(&mut code), "{id}: its first message was there by then");
     }
 }
 
