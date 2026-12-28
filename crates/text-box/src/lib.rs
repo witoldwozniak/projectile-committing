@@ -55,6 +55,7 @@ pub struct State {
     drafts: HashMap<String, Draft>,
     /// The list that a button opened. There is one at a time.
     menu: Option<menu::Open>,
+    question: Option<menu::Question>,
     /// The row that Enter picks in the list for what is typed.
     at: usize,
     /// Escape closed that list, for this session and this text.
@@ -86,6 +87,7 @@ impl State {
         State {
             drafts: HashMap::new(),
             menu: None,
+            question: None,
             at: 0,
             closed: None,
             found: Found::default(),
@@ -666,7 +668,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 Some(Asked::Rewind { session, to }) => {
                     if let types::Refusal::Overwrites { files, unclear, .. } = why {
                         let (files, unclear) = (files.clone(), unclear.clone());
-                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear }, tx);
+                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear });
                     }
                 }
                 Some(Asked::Fork { .. }) | None => {}
@@ -680,6 +682,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
     let state = s.text_box_mut();
     state.copy.take_if(|copy| copy == session);
+    state.question.take_if(|question| question.session == session);
     let instead = state.drafts.values().find(|draft| draft.instead_of.as_deref() == Some(session));
     let instead = instead.map(|draft| draft.session.clone());
     if let Some(instead) = &instead {
@@ -762,7 +765,9 @@ pub fn hear_tracker<H: TextBoxHost>(s: &mut H, update: &tracker::Update, _: &mut
 /// Lets go of what was thrown away, and of clicks on rows that stand still again.
 fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
-    let ticks: Vec<_> = s.text_box_mut().drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    let state = s.text_box_mut();
+    let mut ticks: Vec<_> = state.drafts.values_mut().map(|draft| draft.tick(now)).collect();
+    ticks.extend(state.question.iter_mut().map(|question| (question.rows.tick(now), false)));
     if let Some(next) = ticks.iter().filter_map(|(next, _)| *next).min_by(f64::total_cmp) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
     }

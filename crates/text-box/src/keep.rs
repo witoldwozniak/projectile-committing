@@ -9,12 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use host::Place;
 use rune::{FileHandle, Tx};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::draft::{Draft, Saved};
+use crate::draft::{Comes, Draft, Saved};
 use crate::written::{Attached, Written};
 use crate::{TextBoxHost, files, window};
 
@@ -125,15 +126,35 @@ fn words_in(value: &Value) -> String {
             _ => {}
         }
     }
-    let inside = one::<Value>(value);
     let mut found = Vec::new();
-    texts(inside.as_ref().unwrap_or(value), &mut found);
-    found.retain(|text| !text.is_empty());
-    match (value.as_str(), &inside) {
-        // It isn't even whole, and the words may be somewhere in it.
-        (Some(text), Err(_)) => text.to_owned(),
-        _ => found.join("\n\n"),
+    match (value.as_str(), one::<Value>(value)) {
+        (_, Ok(inside)) => texts(&inside, &mut found),
+        // It was cut off. The words may still be in it, among files that nobody can read.
+        (Some(cut), Err(_)) if cut.trim_start().starts_with('{') => {
+            for part in cut.split("\"text\":\"").skip(1) {
+                found.push(read_as_far_as_possible(part));
+            }
+        }
+        (Some(plain), Err(_)) => found.push(plain.trim().to_owned()),
+        (None, Err(_)) => texts(value, &mut found),
     }
+    found.retain(|text| !text.is_empty());
+    found.join("\n\n")
+}
+
+/// The text of a JSON string that begins with `rest`, whether it ends or not.
+fn read_as_far_as_possible(rest: &str) -> String {
+    let mut escaped = false;
+    let end = rest.char_indices().find(|(_, letter)| {
+        let ends = *letter == '"' && !escaped;
+        escaped = *letter == '\\' && !escaped;
+        ends
+    });
+    let whole = end.map_or(rest, |(at, _)| &rest[..at]);
+    // An escaped letter can be cut in half.
+    let cuts = whole.char_indices().map(|(at, _)| at).chain([whole.len()]).rev().take(12);
+    let mut read = cuts.filter_map(|at| serde_json::from_str::<String>(&format!("\"{}\"", &whole[..at])).ok());
+    read.next().unwrap_or_default().trim().to_owned()
 }
 
 /// Puts `written` aside.
@@ -174,6 +195,8 @@ pub(crate) struct Keeping {
     since: Option<(f64, f64)>,
     /// Why nothing could be kept the last time. It is said once, and tried again.
     failed: Option<String>,
+    /// When it is tried again.
+    again: Option<f64>,
     /// All that was ever written, in the tests.
     #[cfg(test)]
     pub written: Vec<Value>,
@@ -191,6 +214,7 @@ impl Default for Keeping {
             changed: BTreeSet::new(),
             since: None,
             failed: None,
+            again: None,
             #[cfg(test)]
             written: Vec::new(),
         }
@@ -228,7 +252,7 @@ pub(crate) fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     let (first, last) = keeping.since.unwrap_or((now, now));
     let last = if touched { now } else { last };
-    let due = (last + AFTER).min(first + AT_MOST);
+    let due = (last + AFTER).min(first + AT_MOST).max(keeping.again.unwrap_or(now));
     if now >= due {
         save(s);
     } else {
@@ -281,12 +305,13 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
     });
     let keeping = &mut s.text_box_mut().keeping;
     match done {
-        Ok(()) => keeping.failed = None,
+        Ok(()) => (keeping.failed, keeping.again) = (None, None),
         Err(why) => {
             keeping.changed.extend(changed);
             keeping.taken.extend(taken);
             // Not with the next word that is typed: the disk may be full.
-            keeping.since = Some((now + AT_MOST, now + AT_MOST));
+            keeping.again = Some(now + AT_MOST);
+            keeping.since = Some((now, now));
             failed(s, why);
         }
     }
@@ -362,8 +387,13 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
         let state = s.text_box_mut();
         state.keeping.note(&session);
         let directory = saved.directory().to_owned();
+        let comes = match s.text_box().draft(&session) {
+            None if s.place() != Place::Session(session.clone()) => Comes::First,
+            _ => Comes::Beside(crate::choice::now(s, &session).permissions),
+        };
+        let state = s.text_box_mut();
         let draft = state.drafts.entry(session.clone()).or_insert_with(|| Draft::new(session.clone(), directory));
-        draft.load(saved);
+        draft.load(saved, comes);
         for files in draft.all_files() {
             files.retain_mut(|file| fill(file, &mut lost));
         }
@@ -402,4 +432,27 @@ fn fill(file: &mut Attached, lost: &mut Vec<String>) -> bool {
         Some(Err(_)) | None => lost.push(file.file.name.clone()),
     }
     file.file.data.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_words_are_read_from_what_can_not_be_read() {
+        let data = "QUJD".repeat(500_000);
+        let file = format!(r#"{{"written":{{"text":"See \"it\"\nżółw","files":[{{"name":"a.png","data":"{data}"#);
+        for (kept, words) in [
+            (Value::from(file), "See \"it\"\nżółw"),
+            (r#"{"written":{"text":"cut \u01"#.into(), "cut"),
+            (r#"{"written":{"text":"cut \"#.into(), "cut"),
+            (r#"{"window":"old"#.into(), ""),
+            (r#"{"written":{"text":"one"},"unsent":[{"written":{"text":" two "}}],"text":""}"#.into(), "one\n\ntwo"),
+            ("plain words".into(), "plain words"),
+            (json!({ "text": "not in a text" }), "not in a text"),
+            (json!(7), ""),
+        ] {
+            assert_eq!(words_in(&kept), words);
+        }
+    }
 }

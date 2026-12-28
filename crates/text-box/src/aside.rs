@@ -65,7 +65,8 @@ pub(crate) fn broken_rows<H: TextBoxHost>(s: &H, broken: &Broken) -> Vec<Row> {
         "It stays in the list until you throw it away",
         Does::Write(words.clone()),
     );
-    let shown = Row { head: Some("What can be read of it".into()), whole: true, ..Row::note("words", words, "") };
+    let shown =
+        Row { head: Some("What can be read of it".into()), whole: true, lines: true, ..Row::note("words", words, "") };
     vec![write, away, shown]
 }
 

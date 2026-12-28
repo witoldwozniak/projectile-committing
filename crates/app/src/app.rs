@@ -122,13 +122,16 @@ impl App {
             instead: None,
             waker: None,
         };
-        let mut draft = Draft::new(id, launch.directory);
+        // First, because in a conversation that is open already a draft brings no picks along.
+        text_box::restore(&mut app);
+        if app.text_box.state.draft(&id).is_none() {
+            app.text_box.state.insert(Draft::new(id, launch.directory));
+        }
+        let draft = app.writing_mut();
         draft.edit.focused = page == Page::Talk;
         if begun {
             draft.begin();
         }
-        app.text_box.state.insert(draft);
-        text_box::restore(&mut app);
         app.take_in();
         app
     }

@@ -81,6 +81,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
+        scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
         scene("text-box/overwrites", "Going back would overwrite files of the person", WIDE, overwrites),
         scene("text-box/rewind", "The messages to go back to", WIDE, rewind),
@@ -315,7 +316,21 @@ fn broken(look: Look) -> Window {
 fn overwrites(look: Look) -> Window {
     let files = vec!["src/lamp.rs".into(), "docs/a guide for everybody who keeps the lamp.md".into()];
     let kind = Kind::Overwrites { to: "msg_1".into(), files, unclear: vec!["notes.md".into()] };
-    opened(empty(look), SESSION, kind)
+    let mut stage = with(look, SESSION, "I am writing on");
+    menu::ask(&mut stage, SESSION, kind);
+    stage
+}
+
+/// A draft of a window that closed, with other picks.
+fn taken_over(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "And how many boats?");
+    let draft = serde_json::json!({
+        "session": SESSION, "window": "old", "written": { "text": "Is the lamp lit at dusk?" },
+        "pick": { "agent": "plan", "model": { "provider": "garden", "id": "wide", "effort": "low" }, "permissions": "ask_first" },
+    });
+    stage.kept.insert("text-box".into(), serde_json::json!({ "drafts": { "a": draft.to_string() } }));
+    crate::restore(&mut stage);
+    stage
 }
 
 fn rewind(look: Look) -> Window {
