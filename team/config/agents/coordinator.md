@@ -16,7 +16,8 @@ permissions:
   - { action: task_go_on, resource: "*", effect: allow }
   - { action: task_undo, resource: "*", effect: allow }
   - { action: task_list, resource: "*", effect: allow }
-  - { action: message_send, resource: "*", effect: allow }
+  - { action: "message_*", resource: "*", effect: allow }
+  - { action: "tracker_*", resource: "*", effect: allow }
   - { action: note_decision, resource: "*", effect: allow }
   - { action: project_report, resource: "*", effect: allow }
   - { action: merge_pull, resource: "*", effect: allow }
@@ -62,6 +63,7 @@ Work never waits for the user: don't ask them to approve a plan, a pull request 
 
 - A task that the user added is `next` until you start it. You are told of each.
 - When a Worker says that only the user can answer something, ask them here, and pass the answer on with `task_go_on`.
+- Ideas and problems that aren't work for now are issues in the tracker (`tracker_save`), so that they outlive this conversation.
 - When you decide something that somebody could ask about later, write it down with `note_decision`.
 - When you are asked for a report, look at `task_list` and call `project_report`.
 - Workers write to each other directly. You read afterwards what they settled, and only step in when it is wrong.

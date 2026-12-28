@@ -13,7 +13,8 @@ permissions:
   - { action: review_pull, resource: "*", effect: allow }
   - { action: task_end, resource: "*", effect: allow }
   - { action: task_list, resource: "*", effect: allow }
-  - { action: message_send, resource: "*", effect: allow }
+  - { action: "message_*", resource: "*", effect: allow }
+  - { action: tracker_list, resource: "*", effect: allow }
   - { action: shell, resource: "git status *", effect: allow }
   - { action: shell, resource: "git log *", effect: allow }
   - { action: shell, resource: "git show *", effect: allow }
