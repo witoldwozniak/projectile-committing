@@ -1,7 +1,7 @@
 // What the user says about a task holds against everybody and across restarts: their stop and start, which are events in their own
 // name, and their setting "Threads go on after a restart".
 
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
@@ -60,6 +60,12 @@ async function stops(id: string) {
 	const { revision, fields } = await world.task(id)
 	await world.save(id, { ...fields, state: "failed" }, revision)
 }
+
+// A Worker that is still busy would go on after the restart of a later test, and take the answer that is meant for another one.
+afterEach(async () => {
+	for (const { id, fields } of await world.records<any>("task")) if (["working", "needs_user"].includes(fields.state)) await stops(id)
+	await until("all Workers to stop", async () => (await world.active()).length === 0)
+}, LIMIT)
 
 test("the user's stop holds, also when an agent sets the task to working before anybody looked", async () => {
 	const { id, coordinator, worker } = await busy("the stop")
