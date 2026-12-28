@@ -27,13 +27,14 @@ What it does today:
   A narrow window shows the canvas or the chat, with a button to switch.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
-  messages. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+  messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
+  dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
   the conversation that started them.
 - **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
-  wasn't sent comes back into the text box.
+  wasn't sent comes back into the text box, or into a list above it while you write something else.
 
 A team of agents to use it with, a coordinator, a builder and a reviewer, is in [team/](team/README.md). It can be
 installed with an icon in the app menu, which starts the team and opens the window.
@@ -91,8 +92,8 @@ plugin's folder in the server's `opencode.json`:
 - A pane of code starts at its first line again after you looked at another conversation.
 - The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
   permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
-  text box, and a message that was refused comes back into it. `/task` and `/remind` wait for the tracker. OpenCode's own commands and skills
-  aren't in the list. They are in OpenCode's own app, which can be open on the same server.
+  text box, and a message that was refused comes back. `/task` and `/remind` wait for the tracker. OpenCode's own commands
+  and skills aren't in the list. They are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
   beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to

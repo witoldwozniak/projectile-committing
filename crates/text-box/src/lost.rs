@@ -273,11 +273,9 @@ impl World {
             _ => {}
         }
         // Whoever opens a list picks something or closes it.
-        if let Some(open) = self.s.part.menu.take() {
-            if let menu::Kind::Which(name) = open.kind {
-                let does = menu::Does::Run(commands::What::Shortcut("command:review".into()));
-                commands::meant(&mut self.s, &open.session, &name, does, tx);
-            }
+        if let Some(menu::Open { kind: menu::Kind::Which(name), session, .. }) = self.s.part.menu.take() {
+            let does = menu::Does::Run(commands::What::Shortcut("command:review".into()));
+            commands::meant(&mut self.s, &session, &name, does, tx);
         }
         self.look_at_what_was_done();
         self.s.clock += self.dice.upto(3) as f64 / 2.0;
