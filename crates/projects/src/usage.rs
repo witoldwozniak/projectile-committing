@@ -7,7 +7,7 @@ use host::Place;
 use look::{Look, corner, motion, size, space, text};
 use rune::{Align, Color, El, LocalTime, TextEdit, Tx, col, el, row, spacer};
 use types::tracker::Content;
-use types::{BankedReset, Command, Limit, Plan, Spent, Ticket, Time, Tokens, Update, UsageOf};
+use types::{BankedReset, Command, Limit, Plan, Refusal, Spent, Ticket, Time, Tokens, Update, UsageOf};
 
 use crate::ProjectsHost;
 use crate::bits::{self, DAY};
@@ -43,9 +43,28 @@ pub struct State {
     /// The provider that a banked reset is entered for, and its date.
     entering: Option<(String, TextEdit)>,
     wrong_date: bool,
+    limits: Limits,
 }
 
+/// How the limits are kept current without anybody asking.
+#[derive(Default)]
+struct Limits {
+    /// When to ask next. `None` before the harness was heard, and when it can't tell them.
+    next: Option<Time>,
+    asked: Option<Ticket>,
+    /// Why they aren't known.
+    refused: Option<String>,
+}
+
+/// How often the limits are read again while the window is in use.
+const AGAIN: Time = 5 * bits::MINUTE;
+
 impl State {
+    /// Whether this part shows itself what comes back for `ticket`.
+    pub fn asked_for(&self, ticket: Ticket) -> bool {
+        self.asked.contains_key(&ticket) || self.limits.asked == Some(ticket)
+    }
+
     #[cfg(test)]
     pub fn write_date(&mut self, date: &str) {
         self.entering.as_mut().expect("a reset is entered").1 = TextEdit::new(date);
@@ -73,11 +92,27 @@ pub fn ask<H: ProjectsHost>(s: &mut H) {
     let projects = &s.store().projects;
     let ids = projects.order().iter().filter_map(|home| projects.at(home)).map(|project| project.id.clone());
     let all: Vec<UsageOf> = std::iter::once(UsageOf::All).chain(ids.map(UsageOf::Project)).collect();
-    s.send(Command::Limits);
+    ask_limits(s);
     all.into_iter().for_each(|of| ask_for(s, of));
     if let Some(home) = s.projects().usage.open.clone() {
         ask_threads(s, &home);
     }
+}
+
+fn ask_limits<H: ProjectsHost>(s: &mut H) {
+    let next = Some(s.now() + AGAIN);
+    let asked = Some(s.send(Command::Limits));
+    s.projects_mut().usage.limits = Limits { next, asked, refused: None };
+}
+
+/// Reads the limits again after a while, as long as the user is at the window.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let Some(next) = s.projects().usage.limits.next.filter(|_| s.focused()) else { return };
+    if s.now() >= next {
+        ask_limits(s);
+    }
+    let left = s.projects().usage.limits.next.map_or(AGAIN, |next| next - s.now());
+    tx.wake_after(std::time::Duration::from_millis(left.max(1_000) as u64));
 }
 
 fn ask_for<H: ProjectsHost>(s: &mut H, of: UsageOf) {
@@ -111,6 +146,14 @@ fn ask_threads<H: ProjectsHost>(s: &mut H, home: &str) {
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     let usage = &mut s.projects_mut().usage;
     match update {
+        // At the start, and when the harness is back.
+        Update::Connected => usage.limits.next = Some(0),
+        Update::Refused { ticket, why } if usage.limits.asked == Some(*ticket) => {
+            usage.limits.refused = Some(why.words().to_owned());
+            if let Refusal::NotSupported(_) = why {
+                usage.limits.next = None;
+            }
+        }
         Update::Usage { ticket, spent } => {
             if let Some(name) = usage.asked.remove(ticket) {
                 usage.told.insert(name, Some(Ok(spent.clone())));
@@ -171,7 +214,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let state = &s.projects().usage;
     let limits = match &s.store().plans {
-        None => vec![bits::note(look, "The limits aren't known yet.")],
+        None => {
+            let why = state.limits.refused.as_ref().map(|why| format!("Unknown: {why}"));
+            vec![bits::note(look, why.unwrap_or_else(|| "The limits aren't known yet.".into())).wrap()]
+        }
         Some(plans) if plans.is_empty() => vec![bits::note(look, "No subscription is known.")],
         Some(plans) => plans.iter().map(|plan| view_plan(s, plan)).collect(),
     };

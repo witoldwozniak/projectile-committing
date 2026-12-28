@@ -31,8 +31,9 @@ pub struct Part {
 }
 
 impl Part {
-    /// Nothing here arrives from another thread.
-    pub fn attach(&mut self, _: &Waker) {}
+    pub fn attach(&mut self, waker: &Waker) {
+        self.state.attach(waker.clone());
+    }
 }
 
 impl ProjectsHost for App {
@@ -70,6 +71,9 @@ impl ProjectsHost for App {
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    if ::projects::shows_itself(s, update) {
+        s.problem = None;
+    }
     ::projects::hear(s, update, tx);
 }
 
@@ -138,6 +142,6 @@ impl PopupHost for App {
         self.clock
     }
     fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
-        Some(look::project(self.look(), self.store.projects.name(home), 16.0))
+        Some(::projects::icon(self, home, 16.0))
     }
 }

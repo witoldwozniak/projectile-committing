@@ -16,6 +16,9 @@ impl ProjectsHost for Window {
         &mut self.part
     }
     fn focused(&self) -> bool {
+        #[cfg(test)]
+        return !self.part.away;
+        #[cfg(not(test))]
         true
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
@@ -82,7 +85,9 @@ pub(crate) fn project(look: Look) -> Window {
     let known = stage.store.projects.order().to_vec();
     let kept = Kept { since: stage.now - bits::HOUR, looked: stage.now - 6 * bits::HOUR, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
+    stage.part.attach(std::sync::Arc::new(|| {}));
     poll(&mut stage, &mut Tx::default());
+    assert!(stage.part.pictures.wait(), "a scene's picture can be read");
     let harbor = Dragged::Project(sample::folder("Harbor"));
     keep(&mut stage, |kept| {
         kept.put(&known, &harbor, &Target::With(sample::folder("Garden")), 1);

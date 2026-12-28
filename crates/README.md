@@ -99,8 +99,8 @@ The phone draws the same views with `Look::for_touch`. So whatever can be presse
 height, and nothing is reachable only by hovering or a right click.
 
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
-`crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
-in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
+`crates/app/src/parts/`. It draws `projects`, but not the `view` of the other four yet: for those it shows OpenCode's views, connected in the
+same files. To put yours in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
 take the crates that are no longer used off `crates/app/Cargo.toml` and `opencode-crates.json`. OpenCode's text box and
 approvals build on its message view (`ComposerHost` and `DockHost` need `TimelineHost`), so `session-view` can only go
 with the last of the three. Until then, an implementation that another part's old view needs has to stay.
@@ -134,21 +134,20 @@ assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into())
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
-  `crates/app/src/view.rs`.
+  `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
+- `projects::show_note` shows a note in the window. Nothing calls it until the window is connected to the program of
+  "Delivery to agents", which decides which notes come.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
-- The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
-  "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
-  they aren't there yet.
-- `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
-  `Settings::go_on` sends it, and the window sends it once at its start.
+- The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
+  `Place::Setup` says that its page isn't there yet.
+- `Command::GoOnAfterRestart` is sent with each change of `Settings::go_on`, and once at the start when that is off. The
+  adapter still refuses it.
 
-Two things that are known and left to a part:
+One thing that is known and left to a part:
 
-- Two windows overwrite each other's settings, because each writes all of what it read at its start
-  (`crates/app/src/kept.rs`). "Projects, channels and home" makes the last change count for each setting.
 - One record of a kind that the window doesn't know makes a whole list unreadable (`tracker::List`). "Tracker" decides how
   a newer tracker and an older window get along.
 

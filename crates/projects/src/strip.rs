@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use host::Place;
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, corner, motion, size, space};
 use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
 use crate::bits::{self, count};
@@ -12,7 +12,7 @@ use crate::doing::{Sum, sums};
 use crate::finder::{self, Mode};
 use crate::kept::{Dragged, Folder, Spot, Target};
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, keep, open};
+use crate::{ProjectsHost, icons, keep, open};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -158,7 +158,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
             (false, false) => name.to_owned(),
         };
         let dragged = Dragged::Project(home.to_owned());
-        let icon = look::project(look, name, size::PROJECT);
+        let icon = icons::icon(self.s, home, size::PROJECT);
         let icon = if muted { icon.opacity(0.5) } else { icon };
         let icon = if self.aims(&Target::With(home.to_owned())) { icon.border(2.0, look.text) } else { icon };
         let (key, folder) = (format!("project-{home}"), home.to_owned());
@@ -182,12 +182,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let icon = if folder.open {
             icon.child(bits::glyph(look, &bits::FOLDER, 18.0).color(look.link))
         } else {
-            let small = folder.projects.iter().take(4).map(|home| {
-                let name = self.s.store().projects.name(home);
-                let letter = look::letters(name).chars().take(1).collect::<String>();
-                let letter = rune::text(letter).font(text::BADGE).color(look.on_fill);
-                el().size(14.0, 14.0).center().radius(3.0).fill(look.tint(name).fill).child(letter)
-            });
+            let small = folder.projects.iter().take(4).map(|home| icons::icon(self.s, home, 14.0));
             icon.fill(ground).child(row().flex_wrap().w(31.0).gap(3.0).children(small))
         };
         let id = folder.id;

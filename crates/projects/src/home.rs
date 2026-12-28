@@ -8,7 +8,7 @@ use types::{Message, State as Doing, Waits};
 
 use crate::bits::{self, count};
 use crate::doing::{Sum, going_on, sums, words};
-use crate::{Places, ProjectsHost, timeline};
+use crate::{Places, ProjectsHost, icons, timeline};
 
 /// The narrowest that a project's card gets before they stand in fewer columns.
 const CARD: f32 = 260.0;
@@ -88,7 +88,10 @@ fn waiting<H: ProjectsHost>(
         .padding(space::M)
         .fill(look.raised)
         .hover(look.selected)
-        .child(look::project(look, project, size::PROJECT))
+        .child(match home {
+            Some(home) => icons::icon(s, home, size::PROJECT),
+            None => look::project(look, project, size::PROJECT),
+        })
         .child(
             col()
                 .grow(1.0)
@@ -124,7 +127,7 @@ fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {
         .w_full()
         .gap(space::S)
         .padding(space::S)
-        .child(look::project(look, &name, size::PROJECT))
+        .child(icons::icon(s, home, size::PROJECT))
         .child(
             col()
                 .grow(1.0)

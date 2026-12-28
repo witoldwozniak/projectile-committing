@@ -10,6 +10,7 @@ mod columns;
 mod doing;
 mod finder;
 mod home;
+mod icons;
 mod kept;
 mod menu;
 mod notes;
@@ -30,6 +31,7 @@ use types::{Command, Update, tracker};
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, open as open_finder};
+pub use icons::icon;
 pub use notes::{Note, show as show_note, take_back as take_back_note};
 pub use scenes::scenes;
 
@@ -52,8 +54,12 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     notes: Vec<notes::Shown>,
+    pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
+    /// The user of a test is somewhere else.
+    #[cfg(test)]
+    away: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +73,11 @@ enum Page {
 impl State {
     fn kept(&self) -> &Kept {
         &self.kept
+    }
+
+    /// `waker` is called when something is ready that was read beside the window.
+    pub fn attach(&mut self, waker: rune::Waker) {
+        self.pictures.attach(waker);
     }
 }
 
@@ -227,6 +238,15 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
+    if let Update::Projects(_) | Update::AllSessions = update {
+        s.projects_mut().pictures.stale = true;
+    }
+}
+
+/// Whether `update` refuses something that this part asked by itself, or that a page shows in its place. Then the window
+/// needn't say it too.
+pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
+    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket))
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
@@ -239,7 +259,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed = true;
         read(s);
     }
+    changed |= icons::poll(s);
     changed |= timeline::poll(s);
+    usage::poll(s, tx);
     changed |= read_thread(s);
     changed | notes::poll(s, tx)
 }

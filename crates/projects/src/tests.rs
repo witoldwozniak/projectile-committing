@@ -576,3 +576,51 @@ fn a_finger_can_hit_everything_that_can_be_pressed() {
         assert!(found > 5, "{found} on {place:?}");
     }
 }
+
+#[test]
+fn a_project_keeps_the_color_that_was_chosen_and_the_picture_it_has() {
+    let mut stage = project(Look::dark());
+    assert_eq!(icons::color(&stage, &folder("Museum")), stage.look.tints[5].fill, "yellow, in our colors");
+    assert_eq!(icons::color(&stage, &folder("Orchard")), stage.look.tint("Orchard").fill);
+    let garden = folder("Garden");
+    assert!(icons::picture(&stage, &garden).is_some() && icons::picture(&stage, &folder("Harbor")).is_none());
+    // One that can't be read leaves the letters.
+    let mut broken = stage.store.projects.at(&garden).unwrap().clone();
+    broken.picture = Some("data:image/png;base64,aGk=".into());
+    let update = Update::Projects(vec![broken]);
+    stage.hear(update.clone());
+    hear(&mut stage, &update, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.pictures.wait());
+    assert!(icons::picture(&stage, &garden).is_none());
+}
+
+#[test]
+fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
+    let mut stage = project(Look::dark());
+    let tx = &mut Tx::default();
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Limits)).count();
+    assert_eq!(asked(&stage), 0, "nobody was heard yet");
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 1);
+    stage.now += 6 * bits::MINUTE;
+    stage.part.away = true;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 1, "nobody is at the window");
+    stage.part.away = false;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 2);
+    // A harness that has no way to tell isn't asked again, and the page says why.
+    let ticket = types::Ticket(stage.done.len() as u64);
+    let refused = Update::Refused { ticket, why: types::Refusal::NotSupported("Not yet.".into()) };
+    assert!(shows_itself(&stage, &refused));
+    hear(&mut stage, &refused, tx);
+    stage.now += bits::HOUR;
+    poll(&mut stage, tx);
+    assert_eq!(asked(&stage), 2);
+    stage.place = Place::Usage;
+    stage.part.page = Page::Usage;
+    assert!(words(&mut drawn(stage)).contains("Unknown: Not yet."));
+}

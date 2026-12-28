@@ -19,6 +19,12 @@ pub fn folder(project: &str) -> String {
     format!("/work/{}", project.to_lowercase())
 }
 
+/// A picture that a project has of its own: a flower.
+const PICTURE: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E\
+    %3Crect width='36' height='36' fill='%23285c3a'/%3E%3Cg fill='%23f2a7c3'%3E%3Ccircle cx='18' cy='10' r='6'/%3E\
+    %3Ccircle cx='10' cy='18' r='6'/%3E%3Ccircle cx='26' cy='18' r='6'/%3E%3Ccircle cx='18' cy='26' r='6'/%3E%3C/g%3E\
+    %3Ccircle cx='18' cy='18' r='5' fill='%23ffd54a'/%3E%3C/svg%3E";
+
 /// The time at which the recording ends. Everything here is told from there.
 fn now() -> Time {
     recordings::lighthouse().last().expect("the recording has updates").at
@@ -63,7 +69,8 @@ pub fn told() -> Vec<Told> {
         id: if name == PROJECTS[0] { lighthouse.clone() } else { format!("prj_{}", name.to_lowercase()) },
         name: name.into(),
         directory: folder(name),
-        ..Project::default()
+        picture: (name == PROJECTS[1]).then(|| PICTURE.to_owned()),
+        color: (name == PROJECTS[4]).then(|| "yellow".to_owned()),
     };
     let mut all = vec![Update::Projects(PROJECTS.iter().map(|name| project(name)).collect())];
     let done = Some(Outcome::Succeeded);

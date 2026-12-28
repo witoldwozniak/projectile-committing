@@ -6,7 +6,7 @@ use types::agents::When;
 use types::{Colors, Command, FileLinks, Model, ModelChoice, Notifications, Settings, Sound, WebLinks};
 
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, bits};
+use crate::{ProjectsHost, bits, icons};
 
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
@@ -192,7 +192,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             .min_h(44.0)
             .items_center()
             .gap(space::M)
-            .child(look::project(look, name, size::PROJECT))
+            .child(icons::icon(s, home, size::PROJECT))
             .child(words)
             .child(controls.shrink_by(0.0).child(mute))
     });
