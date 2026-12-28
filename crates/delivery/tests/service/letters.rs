@@ -41,6 +41,32 @@ fn waiting(world: &World) -> usize {
 }
 
 #[test]
+fn a_letter_right_after_the_start_waits_until_the_conversations_are_known() {
+    let mut world = World::silent(Settings::default());
+    world.agents(vec![Update::Connected]);
+    world.tracker(all(0, vec![]));
+    world.record(reaction(1, "ses_a", "👍"));
+    world.pass(1000);
+    assert_eq!(letters(world.sent()), [], "what it is about can't be looked up yet");
+    world.arrive(vec![session("ses_a")]);
+    let sent = world.sent();
+    assert!(sent.iter().any(|(_, command)| matches!(command, Command::Open { .. })), "{sent:?}");
+    world.messages("ses_a", vec![said("msg_1", "Light the lamp")]);
+    let sent = letters(world.sent());
+    assert!(sent[0].text.contains("to the user's message msg_1, which says:\n> Light the lamp"), "{sent:?}");
+
+    // When they don't come, it goes without.
+    let mut world = World::silent(Settings::default());
+    world.agents(vec![Update::Connected]);
+    world.tracker(all(0, vec![]));
+    world.record(reaction(1, "ses_a", "👍"));
+    world.pass(19_000);
+    assert_eq!(letters(world.sent()), []);
+    world.pass(2000);
+    assert_eq!(letters(world.sent()).len(), 1);
+}
+
+#[test]
 fn each_thing_that_is_done_with_a_message_reaches_the_right_agent() {
     let talk = vec![said("msg_1", "Light the lamp"), answered("msg_2", "It is lit.")];
     let forward = Forward { on: on("ses_a", "msg_2"), text: "It is lit.".into(), to: "ses_b".into(), note: "".into() };

@@ -52,6 +52,33 @@ struct Team {
     bus: String,
 }
 
+impl Drop for Team {
+    /// A test that fails says how far everything was. The folder is gone afterward.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        for file in [self.home.join("delivery.log"), self.data().join("delivery.json"), self.data().join("tracker.log")]
+        {
+            eprintln!("--- {}\n{}", file.display(), fs::read_to_string(&file).unwrap_or_else(|e| e.to_string()));
+        }
+        let get = |path: &str| {
+            let call =
+                Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, body: None, silence: PATIENCE };
+            http::send(&call).and_then(|answer| answer.text()).unwrap_or_else(|_| "no answer".into())
+        };
+        let sessions = get("/api/session");
+        eprintln!("--- sessions\n{sessions}\n--- active\n{}", get("/api/session/active"));
+        let sessions = serde_json::from_str::<Value>(&sessions).unwrap_or_default();
+        for id in sessions["data"].as_array().into_iter().flatten().filter_map(|session| session["id"].as_str()) {
+            for what in ["message?limit=200&order=asc", "inbox"] {
+                eprintln!("--- {id} {what}\n{}", get(&format!("/api/session/{id}/{what}")));
+            }
+        }
+        eprintln!("--- records\n{}", json!(self.records()));
+    }
+}
+
 impl Team {
     fn start(rules: Value) -> Team {
         let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin");
