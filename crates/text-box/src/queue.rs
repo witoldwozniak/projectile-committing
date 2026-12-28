@@ -52,10 +52,11 @@ fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, b
         draft(s, session).take_back_later(id);
     });
     let with = choice::words(s, session, &later.pick);
+    let when = if s.store().works(session) { "this is done" } else { "you go on" };
     let says = match (changing, with.is_empty()) {
         (true, _) => "In the text box".to_owned(),
-        (_, true) => "Goes out when this is done".into(),
-        (_, false) => format!("Goes out when this is done, with {with}"),
+        (_, true) => format!("Goes out when {when}"),
+        (_, false) => format!("Goes out when {when}, with {with}"),
     };
     let says = rune::text(says).font(text::SMALL).color(look.muted).wrap().w_full().min_w(0.0).pb(space::XS);
     let written = &later.written;

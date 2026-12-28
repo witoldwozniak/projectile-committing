@@ -675,7 +675,9 @@ fn turn_ends(drawn: &mut Drawn, outcome: Outcome, empty: bool) {
     if empty {
         hear(drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
     }
-    hear(drawn, Update::Session(Box::new(Session { outcome: Some(outcome), ..known })));
+    drawn.state.now += 60_000;
+    let idle = Some(drawn.state.now);
+    hear(drawn, Update::Session(Box::new(Session { outcome: Some(outcome), idle, ..known })));
     hear(drawn, Update::Works { session: HARBOR.into(), works: false });
     poll(drawn);
 }
@@ -702,9 +704,33 @@ fn texts(drawn: &Drawn) -> Vec<String> {
 
 fn on_harbor_with(model: ModelChoice) -> Drawn {
     let mut drawn = on(window(Look::dark(), HARBOR));
-    poll(&mut drawn);
+    works(&mut drawn);
     change(&mut drawn, |draft| draft.pick.model = Some(model));
     drawn
+}
+
+/// Somebody stopped the agent in another window. The server says that it stopped, and later how the turn ended.
+#[test]
+fn a_kept_message_waits_until_it_is_certain_how_the_turn_ended() {
+    for (outcome, goes) in [(Outcome::Stopped, false), (Outcome::Succeeded, true)] {
+        let mut drawn = on_harbor_with(model("garden", "wide"));
+        let known = drawn.state.store.session(HARBOR).unwrap().clone();
+        // The turn before this one ended well.
+        let before = Some(drawn.state.now - 1);
+        let runs = |outcome, idle| {
+            Update::Session(Box::new(Session { outcome: Some(outcome), idle, halted: None, ..known.clone() }))
+        };
+        hear(&mut drawn, runs(Outcome::Succeeded, before));
+        hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
+        queues(&mut drawn, "one");
+        hear(&mut drawn, Update::Works { session: HARBOR.into(), works: false });
+        wait(&mut drawn, 5.0);
+        assert_eq!(asked(&drawn).len(), 0, "nobody knows yet");
+        let ended = Some(drawn.state.now + 1);
+        hear(&mut drawn, runs(outcome, ended));
+        poll(&mut drawn);
+        assert_eq!(asked(&drawn).len(), usize::from(goes), "{outcome:?}");
+    }
 }
 
 /// The harness would change the model in the middle of the work that goes on.
@@ -753,18 +779,21 @@ fn after_a_stop_an_error_or_a_limit_it_waits_until_the_person_goes_on() {
     for (end, by_us) in
         [(ends(Some(Outcome::Stopped)), true), (ends(Some(Outcome::Failed)), true), (ends(None), true), (limit, false)]
     {
-        let mut drawn = on_harbor_with(model("garden", "wide"));
+        let mut drawn = on_harbor_with(model("garden", "large"));
         queues(&mut drawn, "one");
         let known = drawn.state.store.session(HARBOR).unwrap().clone();
         hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: Vec::new() });
-        let runs = Session { outcome: end.outcome, halted: end.halted, ..known };
+        let idle = Some(drawn.state.now + 1);
+        let runs = Session { outcome: end.outcome, halted: end.halted, idle, ..known };
         hear(&mut drawn, Update::Session(Box::new(runs)));
         hear(&mut drawn, Update::Works { session: HARBOR.into(), works: false });
         for _ in 0..5 {
             wait(&mut drawn, 1.0);
         }
         assert_eq!((asked(&drawn), texts(&drawn)), (vec![], vec!["one".to_owned()]));
-        assert!(words(&mut drawn).contains("The queue waits until you go on"));
+        let shown = words(&mut drawn);
+        assert!(shown.contains("The queue waits until you go on"), "{shown}");
+        assert!(shown.contains("Goes out when you go on, with Large through Garden API"), "{shown}");
         click(&mut drawn, "go-on-ses_harbor");
         let went = matches!(asked(&drawn).last(), Some(Ask::Send { .. }));
         assert_eq!((went, texts(&drawn).is_empty()), (by_us, by_us), "{:?}", asked(&drawn));
@@ -834,6 +863,7 @@ fn a_message_that_is_being_changed_does_not_go_out() {
 fn more_rights_hold_only_from_the_next_turn_on() {
     for (row, now) in [("now", true), ("later", false)] {
         let mut drawn = on(window(Look::dark(), HARBOR));
+        works(&mut drawn);
         change(&mut drawn, |draft| draft.pick.permissions = Some(PermissionMode::FullAccess));
         type_in(&mut drawn, "Go on");
         assert!(words(&mut drawn).contains("What you picked counts from the next turn."));
@@ -868,7 +898,7 @@ fn a_message_that_was_kept_does_not_go_out_in_the_next_window() {
     next.part.keeping.window = "next".into();
     next.part.keeping.is_open = |_| false;
     let mut next = draw(next, SIZE, crate::scenes::draw);
-    poll(&mut next);
+    works(&mut next);
     turn_ends(&mut next, Outcome::Succeeded, true);
     wait(&mut next, 5.0);
     assert_eq!((asked(&next).len(), beside(&next)), (0, vec!["one".to_owned()]));
@@ -1964,6 +1994,7 @@ fn one_model_can_be_picked_through_either_provider() {
 #[test]
 fn a_running_thread_gets_another_model_effort_and_permissions_with_the_next_message() {
     let mut drawn = on(with(Look::dark(), HARBOR, "Go on"));
+    works(&mut drawn);
     press_with(&mut drawn, Key::Command('m'), CTRL_SHIFT);
     let shown = words(&mut drawn);
     assert!(shown.contains("Small Holds 100k, and this thread has 148k"), "{shown}");
