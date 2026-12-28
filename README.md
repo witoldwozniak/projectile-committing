@@ -69,7 +69,7 @@ plugin's folder in the server's `opencode.json`:
 { "plugins": [{ "package": "/path/to/projectile-committing/team/config/canvas", "options": { "panes": 6 } }] }
 ```
 
-`panes` is the most a canvas may hold. Without the plugin everything else works, and the canvas says what is missing.
+`panes` is the most tabs that agents may open on a canvas. Without the plugin everything else works, and the canvas says what is missing.
 
 `projectile-committing --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
 
@@ -80,8 +80,8 @@ plugin's folder in the server's `opencode.json`:
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - Favorite models are forgotten when the window closes, and a new conversation starts with OpenCode's default model.
-- The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
-  Markdown file show only their description.
+- The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
+  description.
 - A pane of code starts at its first line again after you looked at another conversation.
 - No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
@@ -144,9 +144,11 @@ every day. The commits between releases can hold a Rune that crashes. To move:
 3. Replace `Cargo.lock` with that commit's `packages/desktop/Cargo.lock` and run `cargo build`, which trims it. A lock
    file made from nothing can pick library versions that OpenCode doesn't build with.
 4. Copy the toolchain version from its `rust-toolchain.toml`.
-5. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
+5. Bring the hashes of the browser engine in `.cargo/config.toml` up to date
+   ([crates/display/README.md](crates/display/README.md), "The browser").
+6. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
    ([crates/opencode/README.md](crates/opencode/README.md)). The version in `team/package.json` has to be the same.
-6. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
+7. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
    Pictures drawn without a screen don't show every crash.
 
 ## License

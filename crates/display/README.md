@@ -22,28 +22,32 @@ A PDF and an editor's file are files, so nothing changes in the format or the pl
 `crates/app/src/parts/display/mod.rs`, with three methods of `DisplayHost`:
 
 - `draws(path)` says that another part has a view for files with this name. It comes before the views here.
-- `draw(file)` makes the view. `file.content` is the text, as the user sees it, or the bytes of what isn't text.
+- `draw(file)` makes the view. `file.content` is the text or the bytes of what isn't text.
   `file.version` grows with every content that came from the disk, for a view that keeps something made from it.
-  `file.key` is for the view's keys.
+  `file.key` is for the view's keys, and `file.from` is the harness's version, for `Command::Write`.
 - `more(session)` gives buttons for the sheet behind "+", such as a new document. To make a file, send `Command::Write`
   with `from: None`, and `host.show` it after the answer.
 
-A file with text keeps its source behind the button "Source". A view that only reads is done with that.
+A view that only reads is done with that. One that changes the file:
+
+- **Calls `display::typing(s, file.file)` with every change that the user makes.** Agents then can't change the file with
+  their file tools, cover its tab or close it, until three to four minutes after the last call. Call it as often as you
+  like: the plugin hears of it once a minute.
+- **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
+  one of the two brings changes together.
 
 ## The user and an agent in one file
 
-A view that changes a file calls `display::typed(s, &id, text)` with the whole new text after every change, and draws what
-`file.content` says next. The rest is `Shared`:
+This is for the text and code that the display edits itself. All of it is in `Shared`, which knows neither window nor
+server:
 
-1. The view has the new text at once. The plugin hears that the user types, and until three minutes after the last change
-   it refuses `edit`, `write` and `patch` on this file, and doesn't let an agent cover or close its tab.
-2. One second after the last change the file is written, if it still is the version that the change was made from.
+1. The plugin hears that the user types, and until three minutes after the last key it refuses `edit`, `write` and `patch`
+   on this file, and doesn't let an agent cover or close its tab.
+2. One second after the last key the file is written, if it still is the version that the change was made from.
 3. If it isn't, because a shell command or another program changed it, the file is read again and both changes are brought
    together, line by line.
-4. If both changed the same lines, the user is asked whether to keep both, their own or the agent's. Nothing is written until then.
-
-Lines are what is compared. So a format for an editor keeps small things on lines of their own: JSON goes one field to a
-line, not all on one line. Only text can be saved this way.
+4. If both changed the same lines, the user is asked whether to keep both, their own or the agent's. Nothing is written
+   until then.
 
 ## The browser
 
@@ -53,13 +57,17 @@ repository or in the build. The first page downloads it from OpenCode's update s
 another folder, so the two share nothing.
 
 `.cargo/config.toml` names the server and the hashes of the only archives that are ever unpacked: version 158.0.7-76 for
-x86-64 and ARM. The server offers the newest version, so when it moves on, a computer without the engine refuses the new
-one, and says so in place of the page. To move, read the hashes. Those that end in `-cef` go into `OPENCODE_BROWSER_CEF_TRUST`, the other four into
+x86-64 and ARM. When the server has a newer one, the pane looks for ours in the server's list of earlier ones, which holds
+a few. When ours is no longer there, or anything else goes wrong, the pane says why, offers the page in the user's own
+browser, and links open there. Everything else goes on.
+
+The engine's version belongs to the commit of OpenCode in `Cargo.toml` (`ENGINE_REVISION` in `browser-pane`), so both move
+together. Read the hashes. Those that end in `-cef` go into `OPENCODE_BROWSER_CEF_TRUST`, the other four into
 `OPENCODE_BROWSER_ENGINE_TRUST`:
 
 ```sh
 curl -s https://opencode.ai/update/api/latest/browser-engine/opencode |
-  jq '.metadata.targets | with_entries(select(.key | startswith("linux"))) | map_values(.sha256)'
+  jq '.version, (.metadata.targets | with_entries(select(.key | startswith("linux"))) | map_values(.sha256))'
 ```
 
 Then run the test below. Three kinds of pages never mix: the user's own keep their sign-ins, each page of an agent has an
