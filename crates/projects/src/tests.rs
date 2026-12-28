@@ -624,3 +624,21 @@ fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
     stage.part.page = Page::Usage;
     assert!(words(&mut drawn(stage)).contains("Unknown: Not yet."));
 }
+
+#[test]
+fn a_card_is_never_wider_than_the_page() {
+    for width in [240.0, 390.0, 900.0] {
+        // The page alone, as the phone shows it, which large text makes narrower still.
+        let page = |s: &Window, _: &mut rune::Cx<Window>| view_page(s, Places::default());
+        let drawn = host::draw(start(Look::dark()), (width, 3000.0), page);
+        let tree = drawn.accessibility_tree();
+        let cards = tree.nodes.iter().filter(|(_, node)| node.label().is_some_and(|says| says.starts_with("Open ")));
+        let places: Vec<_> = cards.filter_map(|(_, node)| node.bounds()).collect();
+        assert_eq!(places.len(), 5);
+        let widths: Vec<f64> = places.iter().map(|at| at.width().round() + 2.0 * f64::from(look::space::XS)).collect();
+        let room = f64::from(width - 2.0 * look::space::XL);
+        assert!(widths.iter().all(|one| *one <= room), "{widths:?} in {room}");
+        assert!(widths[0] >= room.min(240.0), "squeezed: {widths:?} in {room}");
+        assert!(widths.iter().all(|one| *one == widths[0]), "all are as wide: {widths:?}");
+    }
+}

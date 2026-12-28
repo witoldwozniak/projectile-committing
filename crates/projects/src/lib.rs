@@ -28,12 +28,14 @@ use look::size;
 use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
+pub use channels::view as channels;
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, open as open_finder};
 pub use icons::icon;
 pub use notes::{Note, show as show_note, take_back as take_back_note};
 pub use scenes::scenes;
+pub use strip::view as strip;
 
 use kept::Kept;
 
@@ -200,8 +202,13 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     if open(s).is_some() {
         side = side.child(channels::view(s)).child(look::line_down(look));
     }
+    with_layers(s, side)
+}
+
+/// Hangs the menus, the palette and the notes on `on`, over the whole window.
+pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     let over = [menu::view(s), finder::view(s), notes::view(s)];
-    over.into_iter().flatten().fold(side, |side, layer| side.portal("over-the-window", layer))
+    over.into_iter().flatten().fold(on, |on, layer| on.portal("over-the-window", layer))
 }
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.

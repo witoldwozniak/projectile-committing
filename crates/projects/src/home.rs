@@ -10,8 +10,9 @@ use crate::bits::{self, count};
 use crate::doing::{Sum, going_on, sums, words};
 use crate::{Places, ProjectsHost, icons, timeline};
 
-/// The narrowest that a project's card gets before they stand in fewer columns.
+/// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
+const COLUMNS: usize = 3;
 /// How many channels a card names, and how many tasks the home page lists.
 const NAMED: usize = 4;
 const TASKS: usize = 8;
@@ -114,7 +115,11 @@ fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
     }
     let sums = sums(s);
     let cards = order.iter().map(|home| project(s, home, sums.get(home).copied().unwrap_or_default()));
-    vec![el().w_full().auto_fill_columns(CARD).gap(space::S).children(cards)]
+    // Not a grid: its columns are never narrower than a card, and with large text a phone is.
+    let share = |card: El| card.grow(1.0).flex_basis(CARD).min_w(0.0).max_w_frac(1.0);
+    // They keep the cards of the last row as wide as the others.
+    let fill = (1..COLUMNS).map(|_| share(el().h(0.0)));
+    vec![row().w_full().flex_wrap().gap(space::S).children(cards.map(share)).children(fill)]
 }
 
 fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {

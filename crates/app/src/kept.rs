@@ -58,10 +58,17 @@ impl Kept {
         self.parts.get(part)
     }
 
+    /// Costs a read and a write of the file, whatever the other parts keep, and nothing when `what` is the same as before.
     pub fn keep(&mut self, part: &str, what: Value) -> Result<(), String> {
-        let before = self.parts.clone();
-        self.parts.insert(part.to_owned(), what);
-        change(&self.folder, PARTS, &before, &self.parts).map(|_| ())
+        let before = self.parts.insert(part.to_owned(), what);
+        let after = &self.parts[part];
+        if before.as_ref() == Some(after) {
+            return Ok(());
+        }
+        // Only this part, so that nothing is said about the others.
+        let only = |value: Option<&Value>| value.map(|value| (part.to_owned(), value.clone())).into_iter().collect();
+        let (before, after): (Map<String, Value>, Map<String, Value>) = (only(before.as_ref()), only(Some(after)));
+        change(&self.folder, PARTS, &before, &after).map(|_| ())
     }
 }
 
@@ -218,6 +225,36 @@ pub mod tests {
         assert_eq!(next.settings(), &Settings { less_motion: true, muted, colors, ..Settings::default() });
         assert_eq!(next.part("projects"), Some(&json!({ "swapped": false, "strip": ["a"], "looked": 5 })));
         assert_eq!(next.part("text-box"), Some(&json!("a draft")));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn two_windows_keep_their_drafts_apart() {
+        let folder = nowhere();
+        let mut one = Kept::read(folder.clone()).unwrap();
+        one.keep("text-box", json!({ "ses_a": "old", "ses_b": "old" })).unwrap();
+        let mut two = Kept::read(folder.clone()).unwrap();
+        one.keep("text-box", json!({ "ses_a": "from one", "ses_b": "old" })).unwrap();
+        // The other sent what was in ses_b, and began something new.
+        two.keep("text-box", json!({ "ses_a": "old", "ses_c": "from two" })).unwrap();
+        one.keep("text-box", json!({ "ses_a": "from one, longer", "ses_b": "old" })).unwrap();
+        let next = Kept::read(folder.clone()).unwrap();
+        let drafts = json!({ "ses_a": "from one, longer", "ses_c": "from two" });
+        assert_eq!(next.part("text-box"), Some(&drafts));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn many_windows_at_once_lose_nothing() {
+        let folder = nowhere();
+        let write = |window: u32| {
+            let mut kept = Kept::read(folder.clone()).unwrap();
+            let drafts = |last: u32| (0..=last).map(|at| (format!("ses_{window}_{at}"), json!(at))).collect();
+            (0..20).for_each(|last| kept.keep("text-box", Value::Object(drafts(last))).unwrap());
+        };
+        std::thread::scope(|scope| (0..4).for_each(|window| _ = scope.spawn(move || write(window))));
+        let next = Kept::read(folder.clone()).unwrap();
+        assert_eq!(next.part("text-box").unwrap().as_object().unwrap().len(), 80);
         fs::remove_dir_all(folder).unwrap();
     }
 

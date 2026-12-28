@@ -88,6 +88,8 @@ pub(crate) fn project(look: Look) -> Window {
     stage.part.attach(std::sync::Arc::new(|| {}));
     poll(&mut stage, &mut Tx::default());
     assert!(stage.part.pictures.wait(), "a scene's picture can be read");
+    // Now it counts as there, whether or not it was ready the first time.
+    poll(&mut stage, &mut Tx::default());
     let harbor = Dragged::Project(sample::folder("Harbor"));
     keep(&mut stage, |kept| {
         kept.put(&known, &harbor, &Target::With(sample::folder("Garden")), 1);
