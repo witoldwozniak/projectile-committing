@@ -1,9 +1,9 @@
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "@playwright/test"
 import { connect } from "./frame"
-import { until } from "./test"
+import { sleep, until } from "./test"
 
 const real = { fetch: globalThis.fetch, document: globalThis.document }
-afterAll(() => void Object.assign(globalThis, real))
+test.afterAll(() => void Object.assign(globalThis, real))
 
 test("a change right behind a report of nothing new is sent, and others are still heard", async () => {
   const sent: string[] = []
@@ -22,7 +22,7 @@ test("a change right behind a report of nothing new is sent, and others are stil
       // The second turn comes once the change is there.
       if (next && (next.turn === 0 || sent.length)) return Response.json(next)
     }
-    await Bun.sleep(5)
+    await sleep(5)
     return new Response(null, { status: 204 })
   }
   const page = { documentElement: { dataset: {} }, getElementById: () => null }
@@ -31,7 +31,7 @@ test("a change right behind a report of nothing new is sent, and others are stil
   let text = ""
   const changed = connect({ show: (file) => void (text = file), text: () => text, busy: () => false })
   await until(() => text === "one", "the file is shown")
-  await Bun.sleep(20)
+  await sleep(20)
   // As Univer does, in one step.
   changed()
   text = "two"
@@ -39,6 +39,6 @@ test("a change right behind a report of nothing new is sent, and others are stil
   await until(() => sent.includes("two"), "the change is sent", 1000)
   await until(() => text === "theirs", "the next turn is shown", 1000)
   over = true
-  await Bun.sleep(100)
+  await sleep(100)
   expect(sent).toEqual(["two"])
 })

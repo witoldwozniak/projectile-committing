@@ -1,16 +1,21 @@
 // For the tests of the editors: the real page in Chromium, the real program behind it (../examples/open.rs), and files on
 // a disk that the test changes as an agent does.
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { setTimeout as sleep } from "node:timers/promises"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Browser, type Page, chromium } from "playwright-core"
+import { type Browser, type Page, chromium } from "@playwright/test"
 
 export interface Stands {
   stands: "reads" | "shut" | "saved" | "open" | "unsaved" | "torn" | "closed"
   why?: string
 }
 
-const program = join(import.meta.dir, "../../../target/debug/examples/open")
+const program = join(import.meta.dirname, "../../../target/debug/examples/open")
+/** What is open, for the words of a failure. */
+const files = new Set<() => string>()
 let browser: Promise<Browser> | undefined
 
 /** Opens the file `name` with `text`, or a new one, and its page. */
@@ -18,26 +23,24 @@ export async function open(name: string, text?: string) {
   const folder = mkdtempSync(join(tmpdir(), "editors-"))
   const path = join(folder, name)
   if (text !== undefined) writeFileSync(path, text)
-  const child = Bun.spawn([program, folder, name], { stdin: "pipe", stdout: "pipe", stderr: "inherit" })
+  const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"] })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
-  const listening = (async () => {
-    let rest = ""
-    const decoder = new TextDecoder()
-    for await (const chunk of child.stdout) {
-      const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n")
-      rest = lines.pop()!
-      for (const line of lines.map((line) => JSON.parse(line))) {
-        if (process.env.LOUD) console.log(line)
-        if (line.file) ({ file, address } = line)
-      }
-    }
-  })()
+  let ended: string | undefined
+  child.on("exit", (code, signal) => (ended = `the program ended: ${signal ?? code}`))
+  let rest = ""
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    const lines = (rest + chunk).split("\n")
+    rest = lines.pop()!
+    for (const line of lines.map((line) => JSON.parse(line))) if (line.file) ({ file, address } = line)
+  })
   browser ??= chromium.launch({ executablePath: process.env.CHROMIUM })
   const context = await (await browser).newContext({ viewport: { width: 960, height: 700 } })
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   const problems: string[] = []
   const outside: string[] = []
+  // When the page sent what, as cut out of the end of it.
+  const log: string[] = []
   const view = async () => {
     const page = await context.newPage()
     page.on("pageerror", (odd) => problems.push(String(odd)))
@@ -47,6 +50,7 @@ export async function open(name: string, text?: string) {
     })
     page.on("request", (request) => {
       const url = request.url()
+      if (url.includes("change?")) log.push(`${Math.round(performance.now())} sent ${request.postData()?.length}`)
       if (/^https?:/.test(url) && !url.startsWith(address!)) outside.push(url)
     })
     await page.goto(address!)
@@ -68,15 +72,23 @@ export async function open(name: string, text?: string) {
     write: (text: string) => writeFileSync(path, text),
     say(line: string) {
       child.stdin.write(`${line}\n`)
-      child.stdin.flush()
     },
     async close() {
+      files.delete(about)
       await context.close()
+      const gone = once(child, "exit")
       child.kill()
-      await listening
+      // It has to have lived until here.
+      if (ended) throw new Error(ended)
+      await gone
       rmSync(folder, { recursive: true })
     },
   }
+  const about = () => {
+    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", it.text(), ...log, ...problems]
+    return seen.join("\n")
+  }
+  files.add(about)
   if (address) it.page = await view()
   return it
 }
@@ -88,11 +100,16 @@ export async function stop() {
   await (await last)?.close()
 }
 
+export { sleep }
+
 export async function until(holds: () => unknown, what: string, ms = 10_000) {
   const end = Date.now() + ms
   while (!holds()) {
-    if (Date.now() > end) throw new Error(`It never came to be that ${what}.`)
-    await Bun.sleep(25)
+    if (Date.now() > end) {
+      const seen = [...files].map((about) => about())
+      throw new Error([`It never came to be that ${what}.`, ...seen].join("\n\n"))
+    }
+    await sleep(25)
   }
 }
 

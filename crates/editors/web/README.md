@@ -15,10 +15,12 @@ changed, and shows what somebody else did.
 bun install
 bun run build                                       # after every change here
 cargo build -p editors --example open               # the program that the tests run
-bun node_modules/playwright-core/cli.js install chromium   # or set CHROMIUM to the path of one
+bun run playwright install chromium                 # or set CHROMIUM to the path of one
 bun run check
 cargo run -p editors --example open -- ~/some/folder board.excalidraw   # says the address to open in any browser
 ```
+
+The tests need Node, because Playwright runs on it: with bun it lost what the browser and the program said.
 
 A page may load nothing but what comes with it: the policy in `server.rs` forbids the rest, and the tests fail when a page
 tries.

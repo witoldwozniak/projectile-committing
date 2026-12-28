@@ -1,7 +1,7 @@
-import { afterAll, expect, test } from "bun:test"
-import { open, stop, turned, until } from "../test"
+import { expect, test } from "@playwright/test"
+import { open, sleep, stop, turned, until } from "../test"
 
-afterAll(stop)
+test.afterAll(stop)
 
 type Sheet = Awaited<ReturnType<typeof open>>
 
@@ -53,7 +53,7 @@ async function press(sheet: Sheet, key: string) {
 }
 
 /** Univer needs a moment after each step. No person is faster than this. */
-const pause = () => Bun.sleep(200)
+const pause = () => sleep(200)
 
 async function type(sheet: Sheet, row: number, column: number, text: string) {
   await click(sheet, row, column)
@@ -84,7 +84,7 @@ test("a new sheet is a file at once, and keeps its formulas when it is opened ag
 
   const again = await open("again.sheet.json", text)
   await ready(again, 1)
-  await Bun.sleep(2500)
+  await sleep(2500)
   expect(again.text()).toBe(text)
   await type(again, 0, 0, "6")
   await until(() => cell(again, 2, 0)?.v === 37, "it still calculates")
@@ -94,7 +94,7 @@ test("a new sheet is a file at once, and keeps its formulas when it is opened ag
 test("only what the user changed changes in a file that an agent made", async () => {
   const sheet = await open("costs.sheet.json", JSON.stringify(written))
   await ready(sheet, 1)
-  await Bun.sleep(2500)
+  await sleep(2500)
   expect(sheet.text()).toBe(JSON.stringify(written))
   await type(sheet, 0, 1, "10")
   await until(() => cell(sheet, 0, 0, "other")?.v === 27, "both sheets are calculated")
@@ -118,7 +118,7 @@ test("the user and an agent change it at the same time", async () => {
   theirs.sheets.main.cellData[1][1] = { v: 20 }
   theirs.sheets.main.cellData[0][2] = { v: "lit" }
   sheet.write(JSON.stringify(theirs, null, 2))
-  await Bun.sleep(400)
+  await sleep(400)
   await sheet.page.keyboard.type("0")
   await press(sheet, "Enter")
   await until(() => cell(sheet, 2, 1)?.v === 120, "the total has both numbers")
@@ -153,12 +153,12 @@ test("the user is asked when both changed the same cell", async () => {
   const theirs = structuredClone(written)
   theirs.sheets.main.cellData[0][1] = { v: 99 }
   sheet.write(JSON.stringify(theirs))
-  await Bun.sleep(300)
+  await sleep(300)
   await press(sheet, "Enter")
   await until(() => sheet.stands().stands === "torn", "it asks")
   expect(sheet.stands().why).toContain("main › cellData › 0 › 1")
   expect(cell(sheet, 0, 1).v).toBe(99)
-  await Bun.sleep(300)
+  await sleep(300)
   sheet.say("keep mine costs.sheet.json")
   await saved(sheet)
   expect(cell(sheet, 0, 1).v).toBe(10)
