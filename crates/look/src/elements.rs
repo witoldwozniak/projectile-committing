@@ -28,7 +28,7 @@ pub fn badge(look: &Look, words: &str) -> El {
 /// A button with words on it. Add `on_press`.
 pub fn button(look: &Look, key: &str, words: &str) -> El {
     pressable(look, key, words)
-        .h(size::ROW)
+        .h(look.row)
         .px(space::M)
         .fill(look.raised)
         .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap())
@@ -36,7 +36,10 @@ pub fn button(look: &Look, key: &str, words: &str) -> El {
 
 /// A button with a picture on it. `says` is what it does, for the tooltip and for a screen reader. Add `on_press`.
 pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
-    pressable(look, key, says).size(28.0, 28.0).help(says.to_owned()).child(icon(glyph, 16.0).color(look.muted))
+    pressable(look, key, says)
+        .size(look.icon, look.icon)
+        .help(says.to_owned())
+        .child(icon(glyph, 16.0).color(look.muted))
 }
 
 fn pressable(look: &Look, key: &str, says: &str) -> El {

@@ -31,7 +31,7 @@ the server sends the patterns as `save`, but `opencode-kit` keeps only whether t
 
 `Update::Messages` holds the newest 80 messages at most, with `older` saying that there may be more. `Update::Older`,
 `Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Terminals`, `Written`, `Limits`,
-`Versions`, `Usage` and `Done` for the refused commands never come yet.
+`Versions`, `Usage`, `Setups` and `Done` for the refused commands never come yet.
 
 OpenCode's call to write a file takes no version (`fs.write` in `packages/protocol/src/groups/fs.ts`). So `Write` has to
 read the file and compare it first, and a change in the moment between the two is lost.

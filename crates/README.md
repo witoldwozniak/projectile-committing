@@ -95,6 +95,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
+The phone draws the same views with `Look::for_touch`. So whatever can be pressed gets `look.row` or `look.icon` as its
+height, and nothing is reachable only by hovering or a right click.
+
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
 `crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
 in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
@@ -137,7 +140,8 @@ What other parts fill or connect later:
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
-  "Projects, channels and home" makes the page. `Place::Usage` and `Place::Settings` say that they aren't there yet.
+  "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
+  they aren't there yet.
 - `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
   `Settings::go_on` sends it, and the window sends it once at its start.
 
