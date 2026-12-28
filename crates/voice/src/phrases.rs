@@ -12,6 +12,11 @@ struct Phrases {
     on_screen: String,
     more: String,
     check: String,
+    send: String,
+    not_sent: String,
+    /// All that counts as an answer to "Should I send it?". Whatever else is said is a message of its own.
+    yes: Vec<String>,
+    no: Vec<String>,
     approval: String,
     question: String,
     doing: BTreeMap<Doing, String>,
@@ -33,10 +38,27 @@ pub fn on_screen(language: &str) -> (&'static str, String) {
     (language, phrases.on_screen.clone())
 }
 
-/// After words that weren't sent, because their beginning may be missing.
-pub fn check(language: &str) -> (&'static str, String) {
+/// The user's words whose beginning may be missing, and the question whether to send them.
+pub fn check(language: &str, words: &str) -> (&'static str, String, String) {
     let (language, phrases) = phrases(language);
-    (language, phrases.check.clone())
+    (language, phrases.check.replace("{}", words), phrases.send.clone())
+}
+
+pub fn not_sent(language: &str) -> (&'static str, String) {
+    let (language, phrases) = phrases(language);
+    (language, phrases.not_sent.clone())
+}
+
+/// Whether this says yes or no to that question, in any of the languages, and nothing more.
+pub fn answer(text: &str) -> Option<bool> {
+    let plain = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> =
+        plain.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).collect();
+    let said = words.join(" ");
+    PHRASES.values().find_map(|phrases| {
+        let is = |all: &[String]| all.contains(&said);
+        if is(&phrases.no) { Some(false) } else { is(&phrases.yes).then_some(true) }
+    })
 }
 
 pub fn doing(language: &str, doing: Doing) -> (&'static str, String) {
@@ -67,6 +89,17 @@ mod tests {
                 assert!(phrases.doing.contains_key(&one), "{language}: {one:?}");
             }
             assert!(phrases.approval.contains("{}") && phrases.question.contains("{}"), "{language}");
+        }
+        for (said, expected) in [
+            ("Yes, send it.", Some(true)),
+            ("Tak, wyślij.", Some(true)),
+            ("No, don\u{2019}t send it.", Some(false)),
+            ("Nie, nie wysyłaj tego!", Some(false)),
+            ("Yes, but only the first test.", None),
+            ("Yes, delete it.", None),
+            ("", None),
+        ] {
+            assert_eq!(answer(said), expected, "{said}");
         }
         let cut = Reading::Approval { of: "cargo publish".into(), cut: true };
         assert!(reading("en", &cut).1.ends_with("cargo publish. There is more of it on the screen."));

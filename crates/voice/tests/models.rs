@@ -8,6 +8,7 @@
 #![cfg(all(feature = "models", not(target_arch = "wasm32")))]
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use voice::ears::Runtime;
@@ -23,7 +24,9 @@ fn store() -> Store {
 
 fn install(what: &str) -> Store {
     let store = store();
-    store.install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+    store
+        .install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &AtomicBool::new(false), &mut |_, _| {})
+        .unwrap();
     store
 }
 

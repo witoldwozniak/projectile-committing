@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -34,7 +35,14 @@ fn store() -> Store {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
         for what in ["listening", "phonon", "supertonic-f", "supertonic-m"] {
-            store.install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+            store
+                .install(
+                    &Catalog::read(),
+                    &Catalog::read().pack(what).unwrap(),
+                    &AtomicBool::new(false),
+                    &mut |_, _| {},
+                )
+                .unwrap();
         }
     });
     store
@@ -817,4 +825,44 @@ fn without_a_microphone_it_stops_and_says_so() {
         assert_eq!(told.last(), Some(&Tell::State { state: State::Off }), "{told:?}");
         assert_eq!(talking.room.open(), (false, false));
     }
+}
+
+/// `llama-server` runs beside this program, and any program can die or hang.
+#[test]
+fn a_voice_whose_program_dies_goes_on_and_one_that_hangs_is_silent_at_once() {
+    let (store, catalog) = (store(), Catalog::read());
+    store.install(&catalog, &catalog.pack("kokoro").unwrap(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    let mut voice = Voice::load(catalog.voice("kokoro").unwrap(), &catalog, &store, None).unwrap();
+    let signal = |signal: &str| {
+        let parent = std::process::id().to_string();
+        assert!(
+            std::process::Command::new("pkill")
+                .args([signal, "-P", &parent, "llama-server"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let mut say = |wanted: &dyn Fn() -> bool| {
+        let mut sound = Vec::new();
+        let mut add = |piece: &[f32]| {
+            sound.extend_from_slice(piece);
+            wanted()
+        };
+        voice.speak("All of the tests pass now.", &mut add).unwrap();
+        sound.len() as f32 / SPEAKS as f32
+    };
+    let whole = say(&|| true);
+    assert!(whole > 1.0);
+    signal("-KILL");
+    let again = say(&|| true);
+    assert!((again - whole).abs() < 0.2, "{again} s and not {whole} s");
+    signal("-STOP");
+    let begin = Instant::now();
+    say(&|| begin.elapsed() < Duration::from_millis(200));
+    assert!(begin.elapsed() < Duration::from_secs(1), "it took {:?} until it was silent", begin.elapsed());
+    signal("-CONT");
+    // It hangs, so it is started anew after a while.
+    signal("-STOP");
+    assert!((say(&|| true) - whole).abs() < 0.2);
 }

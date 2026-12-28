@@ -2,8 +2,8 @@
 //! sound, and what the window asks. All of it arrives here as one row of events.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -125,7 +125,8 @@ struct Program<'a> {
     watches_lock: bool,
     /// The user knows that a locked screen may not be noticed.
     warned: bool,
-    installing: Vec<String>,
+    /// The download that runs, and what cancels it.
+    installing: Option<(String, Arc<AtomicBool>)>,
     /// The voice of the last sample, which stays loaded beside those that are needed.
     sampled: Option<Entry>,
 }
@@ -139,6 +140,8 @@ enum Job {
 enum Say {
     /// These voices are needed. Others are closed, because each takes a lot of memory.
     Keep(Vec<Entry>, Box<(Catalog, Store, Option<Runtime>)>),
+    /// Nobody needs a voice for now. All are closed if that is so for this long.
+    Rest(Duration),
     Line {
         line: u64,
         voice: String,
@@ -184,7 +187,7 @@ impl Program<'_> {
             listens: false,
             watches_lock: false,
             warned: false,
-            installing: Vec::new(),
+            installing: None,
             sampled: None,
         })
     }
@@ -231,10 +234,11 @@ impl Program<'_> {
             },
             Event::Progress { what, done, total } => self.tells.push(Tell::Installing { what, done, total }),
             Event::Installed { what, result } => {
-                self.installing.retain(|one| *one != what);
-                if let Err(why) = result {
+                let cancelled = self.installing.take().is_some_and(|(_, cancelled)| cancelled.load(Ordering::SeqCst));
+                if let Err(why) = result.or_else(|why| if cancelled { Ok(()) } else { Err(why) }) {
                     self.problem(why);
                 }
+                self.tells.push(Tell::InstallEnded { what });
                 self.setup();
                 if self.listens {
                     self.load_voices();
@@ -255,8 +259,14 @@ impl Program<'_> {
             Ask::Doing { what } => self.talk.doing(what),
             Ask::Read { what } => self.talk.read(&what),
             Ask::Quiet => self.talk.quiet(),
+            Ask::Settled => self.talk.settled(),
             Ask::Choose { choices } => self.choose(choices)?,
             Ask::Install { what, licenses } => self.install(what, &licenses)?,
+            Ask::Cancel { what } => {
+                if let Some((_, cancelled)) = self.installing.as_ref().filter(|(running, _)| *running == what) {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+            }
             Ask::Remove { voice } => self.remove(&voice)?,
             Ask::Add { voice } => {
                 let voice: Entry =
@@ -387,6 +397,9 @@ impl Program<'_> {
         self.microphone = None;
         self.listens = false;
         self.sampled = None;
+        // A graphics card has better things to keep than a voice that nobody hears.
+        let after = Duration::from_secs_f32(self.policy.unloaded_after);
+        self.speaking.send(Say::Rest(after)).expect("it runs as long as this");
     }
 
     fn device(&mut self, sound: Sound) -> Result<(), String> {
@@ -573,18 +586,18 @@ impl Program<'_> {
         if let Some(unseen) = pack.licenses.iter().find(|license| !licenses.contains(&license.name)) {
             return Err(format!("The license {} of {} has to be shown first", unseen.name, unseen.of));
         }
-        if self.installing.contains(&what) {
-            return Ok(());
-        }
-        if !self.installing.is_empty() {
+        match &self.installing {
+            Some((running, _)) if *running == what => return Ok(()),
             // Two voices can share files, and only one may write them.
-            return Err("Another download is running. Try again when it is done.".into());
+            Some(_) => return Err("Another download is running. Try again when it is done.".into()),
+            None => {}
         }
-        self.installing.push(what.clone());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.installing = Some((what.clone(), cancelled.clone()));
         let (store, catalog, send) = (self.store.clone(), self.catalog.clone(), self.send.clone());
         thread::spawn(move || {
             let mut last = Instant::now();
-            let result = store.install(&catalog, &pack, &mut |done, total| {
+            let result = store.install(&catalog, &pack, &cancelled, &mut |done, total| {
                 if last.elapsed() > Duration::from_millis(200) || done == total {
                     last = Instant::now();
                     send.send(Event::Progress { what: what.clone(), done, total }).ok();
@@ -693,8 +706,22 @@ fn hear(jobs: &Receiver<Job>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>
 
 fn speak(jobs: &Receiver<Say>, out: &Sender<Event>, wanted: &AtomicU64) {
     let mut loaded: Vec<(String, Result<Voice, String>)> = Vec::new();
-    for job in jobs {
+    let mut rest = None;
+    loop {
+        let job = match rest.take() {
+            Some(after) => jobs.recv_timeout(after),
+            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let job = match job {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Timeout) => {
+                loaded.clear();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         match job {
+            Say::Rest(after) => rest = Some(after),
             Say::Keep(voices, tools) => {
                 loaded.retain(|(id, voice)| voice.is_ok() && voices.iter().any(|voice| voice.id == *id));
                 let (catalog, store, runtime) = *tools;
@@ -731,11 +758,16 @@ fn say(
     let begin = Instant::now();
     let (mut begins, mut samples) = (0.0, 0);
     voice.speak(text, &mut |sound| {
+        let wanted = wanted.load(Ordering::SeqCst) == line;
+        if sound.is_empty() {
+            // A voice that takes long only asks whether it should go on.
+            return wanted;
+        }
         if samples == 0 {
             begins = begin.elapsed().as_secs_f32();
         }
         samples += sound.len();
-        wanted.load(Ordering::SeqCst) == line && out.send(Event::Sound { line, sound: sound.to_vec() }).is_ok()
+        wanted && out.send(Event::Sound { line, sound: sound.to_vec() }).is_ok()
     })?;
     let seconds = samples as f32 / SPEAKS as f32;
     // A single word says little about the speed.

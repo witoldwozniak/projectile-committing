@@ -112,6 +112,8 @@ pub struct Talk {
     newest: Option<String>,
     /// What is said now, and after it.
     lines: VecDeque<Line>,
+    /// The words that the user was asked about aloud. Whatever is said after that ends the question.
+    asks: Option<Question>,
     /// What was said of the answer that is being read.
     heard: Option<Heard>,
     /// The language of what was said last.
@@ -130,6 +132,12 @@ pub struct Talk {
 struct Piece {
     answer: String,
     part: usize,
+}
+
+struct Question {
+    words: String,
+    /// They heard them to the end, so they know what they say yes to.
+    heard: bool,
 }
 
 struct Said {
@@ -170,6 +178,9 @@ enum Kind {
     Answer(String),
     /// Read out, but nothing that the agent wrote.
     Aside,
+    /// The user's own words, which they have to check, and the question after them.
+    Words,
+    Question,
 }
 
 struct Line {
@@ -210,6 +221,7 @@ impl Talk {
             dropped: BTreeSet::new(),
             newest: None,
             lines: VecDeque::new(),
+            asks: None,
             heard: None,
             language: "en".into(),
             gap: 0,
@@ -259,10 +271,27 @@ impl Talk {
     pub fn quiet(&mut self) {
         self.waits = false;
         self.doing = None;
+        self.asks = None;
         self.end_answers();
         self.forget(|_| true);
         self.heard = None;
         self.tell_state();
+    }
+
+    /// What was asked about the user's words is decided.
+    pub fn settled(&mut self) {
+        self.asks = None;
+        self.forget(|line| matches!(line.kind, Kind::Words | Kind::Question));
+        self.tell_state();
+    }
+
+    /// Reads the user's words back to them, and asks whether to send them.
+    fn ask_about(&mut self, words: String) {
+        let known = language::of(&words).map_or_else(|| self.fallback(), str::to_owned);
+        let (language, back, question) = phrases::check(&known, &words);
+        self.push(Kind::Words, back, language.into(), None, 0);
+        self.push(Kind::Question, question, language.into(), None, 1);
+        self.asks = Some(Question { words, heard: false });
     }
 
     /// Whether there is nothing left to play.
@@ -419,20 +448,44 @@ impl Talk {
             self.tell_state();
             return;
         }
+        // They were asked something, and this answers it. An answer whose own beginning may be missing doesn't count.
+        let asked = self.asks.take().filter(|_| !said.check && self.to.as_ref() == Some(&said.to));
+        if let Some(question) = asked
+            && let Some(yes) = phrases::answer(&text)
+        {
+            self.forget(|line| matches!(line.kind, Kind::Words | Kind::Question));
+            match (yes, question.heard) {
+                // They don't know yet what they would send.
+                (true, false) => self.ask_about(question.words),
+                (true, true) => self.waits = true,
+                (false, _) => {
+                    let known = language::of(&text).map_or_else(|| self.fallback(), str::to_owned);
+                    let (language, text) = phrases::not_sent(&known);
+                    self.push(Kind::Aside, text, language.into(), None, 0);
+                }
+            }
+            if !yes || question.heard {
+                self.todo.push(Do::Tell(Tell::Checked { send: yes }));
+            }
+            self.tell_state();
+            return;
+        }
         if self.to.as_ref() == Some(&said.to) {
             if let Some(heard) = &said.over {
                 self.drop_answer(&heard.answer.clone());
             }
             // What was read out and talked over isn't repeated either.
-            self.forget(|line| line.kind == Kind::Aside && line.played > 0);
+            self.forget(|line| match line.kind {
+                Kind::Answer(_) => false,
+                Kind::Aside => line.played > 0,
+                Kind::Words | Kind::Question => true,
+            });
             self.heard = None;
             // What isn't sent gets no answer.
             self.waits = !said.check;
             if said.check {
                 // Who only talks may not look at the screen, where their words are now.
-                let known = language::of(&text).map_or_else(|| self.fallback(), str::to_owned);
-                let (language, text) = phrases::check(&known);
-                self.push(Kind::Aside, text, language.into(), None, 0);
+                self.ask_about(text.clone());
             }
         }
         self.todo.push(Do::Tell(Tell::Turn { to: said.to, text, heard: said.over, check: said.check }));
@@ -484,6 +537,7 @@ impl Talk {
                 self.forget(|line| line.voice.is_none());
                 self.lines.retain(|known| known.id != line);
                 self.heard = None;
+                self.asks = None;
                 self.waits = false;
             }
         }
@@ -682,6 +736,10 @@ impl Talk {
     }
 
     fn push(&mut self, kind: Kind, text: String, language: String, voice: Option<String>, at: usize) {
+        if kind == Kind::Aside {
+            // A "yes" after this could mean something else, such as an approval.
+            self.settled();
+        }
         self.count += 1;
         self.language.clone_from(&language);
         let line = Line {
@@ -695,7 +753,7 @@ impl Talk {
             sound: Vec::new(),
             played: 0,
         };
-        self.lines.insert(at, line);
+        self.lines.insert(at.min(self.lines.len()), line);
         self.waits = false;
         self.ask_for_sound();
         self.tell_state();
@@ -754,6 +812,10 @@ impl Talk {
                 continue;
             }
             let Some(line) = self.lines.front_mut() else { break };
+            if line.played == 0 && matches!(line.kind, Kind::Answer(_)) {
+                // Whatever they say now is about this.
+                self.asks = None;
+            }
             let ready = &line.sound[line.played..];
             if ready.is_empty() {
                 if !line.complete {
@@ -786,6 +848,9 @@ impl Talk {
     }
 
     fn was_heard(&mut self, line: Line) {
+        if let (Kind::Words, Some(question)) = (&line.kind, &mut self.asks) {
+            question.heard = true;
+        }
         let Kind::Answer(id) = line.kind else { return };
         if self.heard.as_ref().is_none_or(|heard| heard.answer != id) {
             self.heard = Some(Heard { answer: id, text: String::new() });

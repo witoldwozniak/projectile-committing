@@ -16,5 +16,6 @@
   "between_sentences": 0.12,
   "ahead": 2,
   "doing_after": 20.0,
+  "unloaded_after": 300.0,
   "keeps_up": { "begins": 1.5, "speed": 1.1 }
 }
