@@ -77,7 +77,7 @@ impl Chart {
     /// The columns that it needs, `x` first.
     pub fn columns(&self) -> Vec<String> {
         let y = if self.how == How::Count && self.form != Form::Dots { &[] } else { &self.y[..] };
-        [&[self.x.clone()], y].concat()
+        [std::slice::from_ref(&self.x), y].concat()
     }
 
     pub fn draw(&self, rows: &mut Rows) -> Result<Value, String> {

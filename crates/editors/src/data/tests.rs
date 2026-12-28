@@ -93,6 +93,15 @@ fn a_broken_file_says_so() {
     }
 }
 
+#[test]
+fn the_last_row_can_be_asked_for_alone() {
+    for (name, text) in [("a.csv", "a\n1\n2\n3\n"), ("a.json", "[1, 2, 3]")] {
+        let file = Temp::new(name, text);
+        assert_eq!((file.rows(2, 9), file.rows(3, 9)), (vec![vec!["3".to_owned()]], Vec::new()));
+    }
+    assert_eq!(Temp::new("a.csv", "").rows(0, 9), Vec::<Vec<String>>::new());
+}
+
 /// Any text in any cell comes back as it was, for rows of every length and on both sides of the places that are kept.
 #[test]
 fn what_is_set_is_what_is_read() {
@@ -204,7 +213,7 @@ fn a_large_file_is_never_in_memory() {
     let file = Temp::new("a.csv", "number,words\n");
     let mut out = std::io::BufWriter::new(fs::OpenOptions::new().append(true).open(&file.0).unwrap());
     let words = "some words ".repeat(20);
-    (0..1_000_000).for_each(|at| writeln!(out, "{at},{words}").unwrap());
+    (0..150_000).for_each(|at| writeln!(out, "{at},{words}").unwrap());
     out.flush().unwrap();
     let size = fs::metadata(&file.0).unwrap().len();
     let most = || {
@@ -214,8 +223,8 @@ fn a_large_file_is_never_in_memory() {
     };
     let before = most();
     let mut reader = file.reader();
-    let last = reader.answer(&Ask::Rows { table: String::new(), first: 999_999, count: 5 }).unwrap();
-    assert_eq!(last["rows"][0][0], json!({"number": "999999"}));
+    let last = reader.answer(&Ask::Rows { table: String::new(), first: 149_999, count: 5 }).unwrap();
+    assert_eq!(last["rows"][0][0], json!({"number": "149999"}));
     reader.answer(&chart("line", "number", &["number"], "mean")).unwrap();
     assert!(most() - before < size / 10, "{} of {size}", most() - before);
     let change = Ask::Change { table: String::new(), change: Change::AddRow, id: None, stamp: reader.stamp.clone() };

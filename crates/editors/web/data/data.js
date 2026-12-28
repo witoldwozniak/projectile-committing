@@ -1,0 +1,481 @@
+// Data: the rows of a table, of which only those on the screen are here, and a chart over them. The reader beside the
+// window (`src/data.rs`) has the file. This page asks it.
+
+import { draw } from "./chart.js";
+
+const ROW = 28;
+const BLOCK = 100;
+const BLOCKS = 40;
+/** Browsers stop at about twice this height. Beyond it, the scroll bar moves by more than one row at a time. */
+const TALLEST = 8_000_000;
+
+const make = (name, kind = "", text) => {
+  const one = document.createElement(name);
+  if (kind) one.className = kind;
+  if (text !== undefined) one.textContent = text;
+  return one;
+};
+const kindOf = (cell) => (typeof cell === "string" ? "null" : Object.keys(cell)[0]);
+const wordsOf = (cell) => (typeof cell === "string" ? "" : Object.values(cell)[0]);
+
+export function data(root, port) {
+  root.innerHTML = `
+    <header>
+      <select data-do="table" aria-label="Table" hidden></select>
+      <span class="where" role="status"></span>
+      <button data-do="row">Add row</button>
+      <button data-do="column">Add column</button>
+      <button data-do="remove" disabled>Remove row</button>
+      <button data-do="comment" disabled>Comment</button>
+      <span class="gap"></span>
+      <button data-do="chart" aria-pressed="false">Chart</button>
+    </header>
+    <section class="chart" aria-label="Chart" hidden>
+      <form>
+        <select name="form" aria-label="Kind of chart">
+          <option value="bars">Bars</option><option value="line">Line</option><option value="dots">Dots</option></select>
+        <select name="how" aria-label="How rows are counted up">
+          <option value="count">Number of rows</option><option value="sum">Sum of</option><option value="mean">Mean of</option></select>
+        <span class="ys"></span>
+        <span class="by">by</span><select name="x" aria-label="Along"></select>
+      </form>
+      <div class="drawn"></div>
+    </section>
+    <div class="table" tabindex="0" role="grid" aria-label="Rows"><div class="names" role="row"></div><div class="tall"></div></div>
+    <form class="bar" hidden><textarea rows="2" aria-label="Comment" placeholder="What about this?"></textarea>
+      <button>Add to message</button></form>`;
+  const find = (what) => root.querySelector(what);
+  const button = (what) => find(`[data-do=${what}]`);
+  const [table, names, tall, controls, drawn, bar] = [".table", ".names", ".tall", ".chart form", ".drawn", ".bar"].map(find);
+
+  let open = { table: "", tables: [], columns: [], count: 0, stamp: "", changes: false };
+  let widths = [];
+  let blocks = new Map();
+  let turn = 0;
+  /** The cell that is picked: its row, or -1 for the names, and its column. */
+  let picked;
+  let field;
+  const kept = port.kept ?? {};
+
+  /** Opens the file again. What is picked and where the table stands stay. */
+  async function load(name = open.table) {
+    const mine = ++turn;
+    let answer;
+    try {
+      answer = await port.ask({ ask: "open", table: name || null });
+    } catch (problem) {
+      return port.say(problem.message);
+    }
+    if (mine !== turn) return;
+    const same = answer.table === open.table && answer.columns.length === open.columns.length;
+    open = answer;
+    blocks = new Map();
+    if (!same) widths = [];
+    const tables = button("table");
+    tables.hidden = open.tables.length < 2;
+    tables.replaceChildren(...open.tables.map((one) => new Option(one, one, false, one === open.table)));
+    if (picked && (!same || picked.row >= open.count)) picked = undefined;
+    for (const what of ["row", "column"]) button(what).hidden = !open.changes;
+    button("remove").hidden = !open.changes;
+    // The first rows say how wide the columns are.
+    await rowsAt(0);
+    if (mine !== turn) return;
+    measure();
+    place();
+    fillControls();
+    if (!find(".chart").hidden) chart();
+  }
+
+  function measure() {
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = getComputedStyle(root).font;
+    const wide = (text) => pen.measureText(text.slice(0, 60)).width + 22;
+    const first = blocks.get(0)?.rows ?? [];
+    open.columns.forEach((column, at) => {
+      const cells = first.slice(0, 50).map((row) => wide(wordsOf(row[at])));
+      widths[at] = Math.round(Math.min(320, Math.max(64, wide(column.name) + 6, ...cells, widths[at] ?? 0)));
+    });
+  }
+
+  const number = () => String(Math.max(open.count, 100)).length * 8 + 20;
+  const layout = () => `${number()}px ${widths.map((width) => `${width}px`).join(" ")}`;
+
+  /** The rows of a block, once they are here. Those that weren't looked at for long are forgotten. */
+  function rowsAt(block) {
+    const known = blocks.get(block);
+    if (known) {
+      blocks.delete(block);
+      blocks.set(block, known);
+      return known.wait;
+    }
+    const entry = {};
+    const from = blocks;
+    entry.wait = port.ask({ ask: "rows", table: open.table, first: block * BLOCK, count: BLOCK }).then(
+      (answer) => {
+        Object.assign(entry, { rows: answer.rows, ids: answer.ids, stamp: answer.stamp });
+        if (from === blocks) paint();
+        // The file has changed since it was opened, and nobody said so yet.
+        if (from === blocks && answer.stamp !== open.stamp) load();
+      },
+      (problem) => {
+        from.delete(block);
+        port.say(problem.message);
+      },
+    );
+    blocks.set(block, entry);
+    if (blocks.size > BLOCKS) blocks.delete(blocks.keys().next().value);
+    return entry.wait;
+  }
+
+  const cellAt = (row, column) => blocks.get(Math.floor(row / BLOCK))?.rows?.[row % BLOCK]?.[column];
+  const height = () => Math.min(open.count * ROW, TALLEST);
+  const visible = () => Math.max(1, table.clientHeight - ROW);
+
+  /** The number of the first row on the screen, and how far it is scrolled out of it. */
+  function first() {
+    if (open.count * ROW <= TALLEST) return table.scrollTop / ROW;
+    const share = table.scrollTop / Math.max(1, height() - visible());
+    return share * (open.count - visible() / ROW);
+  }
+
+  function place() {
+    const all = widths.reduce((sum, width) => sum + width, number());
+    tall.style.height = `${height()}px`;
+    tall.style.width = names.style.width = `${all}px`;
+    const count = new Intl.NumberFormat("en-US").format(open.count);
+    find(".where").textContent = `${count} ${open.count === 1 ? "row" : "rows"}`;
+    names.style.gridTemplateColumns = layout();
+    names.replaceChildren(make("div", "corner"), ...open.columns.map((column, at) => {
+      const one = make("div", "name", column.name);
+      one.title = column.kind ? `${column.name} (${column.kind})` : column.name;
+      one.setAttribute("role", "columnheader");
+      Object.assign(one.dataset, { row: -1, column: at });
+      const grip = make("i");
+      grip.onpointerdown = (event) => widen(event, at);
+      one.append(grip);
+      return one;
+    }));
+    paint();
+  }
+
+  function paint() {
+    if (field) return;
+    const start = first();
+    const from = Math.max(0, Math.floor(start) - 5);
+    const to = Math.min(open.count, Math.ceil(start + visible() / ROW) + 5);
+    const top = table.scrollTop - start * ROW;
+    const rows = [];
+    for (let block = Math.floor(from / BLOCK); block * BLOCK < to; block++) rowsAt(block);
+    for (let at = from; at < to; at++) {
+      const row = make("div", "row");
+      row.setAttribute("role", "row");
+      row.setAttribute("aria-rowindex", at + 2);
+      row.style.cssText = `top:${top + at * ROW}px;grid-template-columns:${layout()}`;
+      row.append(make("div", "number", at + 1));
+      open.columns.forEach((_, column) => {
+        const cell = cellAt(at, column);
+        const kind = cell === undefined ? "waits" : kindOf(cell);
+        const one = make("div", `cell ${kind}`, cell === undefined ? "" : wordsOf(cell).replace(/\s*\n\s*/g, " ↵ "));
+        one.setAttribute("role", "gridcell");
+        Object.assign(one.dataset, { row: at, column });
+        row.append(one);
+      });
+      rows.push(row);
+    }
+    tall.replaceChildren(...rows);
+    mark();
+  }
+
+  function mark() {
+    root.querySelectorAll(".picked").forEach((one) => one.classList.remove("picked"));
+    if (picked) shownAt(picked)?.classList.add("picked");
+    button("remove").disabled = !picked || picked.row < 0;
+    button("comment").disabled = !picked;
+  }
+
+  const shownAt = ({ row, column }) => root.querySelector(`[data-row="${row}"][data-column="${column}"]`);
+
+  function pick(row, column) {
+    if (open.columns.length === 0) return;
+    picked = {
+      row: Math.max(-1, Math.min(open.count - 1, row)),
+      column: Math.max(0, Math.min(open.columns.length - 1, column)),
+    };
+    bar.hidden = true;
+    if (picked.row >= 0) {
+      const [start, room] = [first(), visible() / ROW];
+      const to = picked.row < start ? picked.row : picked.row + 1 > start + room ? picked.row + 1 - room : start;
+      if (to !== start) {
+        const share = to / (open.count - room);
+        table.scrollTop = open.count * ROW <= TALLEST ? to * ROW : share * (height() - visible());
+      }
+    }
+    const left = number() + widths.slice(0, picked.column).reduce((sum, width) => sum + width, 0);
+    if (left - number() < table.scrollLeft) table.scrollLeft = left - number();
+    const right = left + widths[picked.column] - table.clientWidth;
+    if (right > table.scrollLeft) table.scrollLeft = right;
+    paint();
+  }
+
+  /** Opens a field over the cell that is picked. `typed` replaces what is in it. */
+  function edit(typed) {
+    const cell = picked.row < 0 ? { text: open.columns[picked.column].name } : cellAt(picked.row, picked.column);
+    if (!open.changes || cell === undefined) return;
+    if (kindOf(cell) === "odd") return port.say("This cell can't be changed here. Ask the agent.");
+    const place = shownAt(picked);
+    if (!place) return;
+    const before = wordsOf(cell);
+    field = make("textarea");
+    field.value = typed ?? before;
+    field.setAttribute("aria-label", "Cell");
+    place.append(field);
+    place.classList.add("typed");
+    field.focus();
+    if (typed === undefined) field.select();
+    port.typing?.(true);
+    const now = field;
+    const at = { ...picked, id: idOf(picked.row), stamp: open.stamp };
+    const done = (keep) => {
+      if (field !== now) return;
+      field = undefined;
+      const text = now.value;
+      now.remove();
+      place.classList.remove("typed");
+      port.typing?.(false);
+      table.focus({ preventScroll: true });
+      if (keep && text !== before) {
+        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at);
+      } else paint();
+    };
+    now.addEventListener("blur", () => done(true));
+    now.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === "Escape") done(false);
+      else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault();
+        done(true);
+        if (event.key === "Tab") pick(picked.row, picked.column + (event.shiftKey ? -1 : 1));
+        else pick(picked.row + 1, picked.column);
+      }
+    });
+  }
+
+  const idOf = (row) => blocks.get(Math.floor(row / BLOCK))?.ids?.[row % BLOCK] ?? null;
+
+  let last = Promise.resolve();
+  /** One change after the other, because each is made from the file as the one before left it. */
+  function change(what, { id = null, stamp = open.stamp } = {}) {
+    const from = open.stamp;
+    last = last.then(async () => {
+      try {
+        // Our own change before this one has moved the file on, and nobody else's.
+        const now = stamp === from && ours.has(stamp) ? ours.get(stamp) : stamp;
+        const answer = await port.ask({ ask: "change", table: open.table, change: what, id, stamp: now });
+        if (answer.stamp) for (const one of [now, stamp]) ours.set(one, answer.stamp);
+      } catch (problem) {
+        port.say(problem.message);
+      }
+      await load();
+    });
+    return last;
+  }
+  const ours = new Map();
+
+  function widen(event, at) {
+    event.preventDefault();
+    event.stopPropagation();
+    const [start, width] = [event.clientX, widths[at]];
+    const grip = event.target;
+    grip.setPointerCapture(event.pointerId);
+    grip.onpointermove = (event) => {
+      widths[at] = Math.max(40, Math.min(1200, width + event.clientX - start));
+      [names, ...tall.children].forEach((row) => (row.style.gridTemplateColumns = layout()));
+      tall.style.width = names.style.width = `${widths.reduce((sum, width) => sum + width, number())}px`;
+    };
+    grip.onpointerup = () => (grip.onpointermove = null);
+  }
+
+  // The chart
+
+  function fillControls() {
+    const columns = open.columns.map((column) => column.name);
+    const first = blocks.get(0)?.rows ?? [];
+    const numbers = columns.filter((_, at) => first.some((row) => kindOf(row[at]) === "number"));
+    const mine = kept[open.table] ?? {};
+    const x = columns.includes(mine.x) ? mine.x : (columns.find((name) => !numbers.includes(name)) ?? columns[0]);
+    const y = (mine.y ?? []).filter((name) => columns.includes(name));
+    if (y.length === 0 && numbers.length) y.push(numbers.find((name) => name !== x) ?? numbers[0]);
+    controls.x.replaceChildren(...columns.map((name) => new Option(name, name, false, name === x)));
+    controls.form.value = mine.form ?? "bars";
+    controls.how.value = mine.how ?? (y.length ? "sum" : "count");
+    const ys = find(".ys");
+    ys.replaceChildren(...[0, 1, 2].map((at) => {
+      const one = make("select");
+      one.setAttribute("aria-label", at ? `Column ${at + 1} of numbers` : "Column of numbers");
+      one.replaceChildren(...(at ? [new Option("+ column", "")] : []), ...columns.map((name) => new Option(name, name, false, name === y[at])));
+      return one;
+    }));
+    showControls();
+  }
+
+  function showControls() {
+    const dots = controls.form.value === "dots";
+    controls.how.hidden = dots;
+    const ys = [...find(".ys").children];
+    const counts = !dots && controls.how.value === "count";
+    ys.forEach((one, at) => (one.hidden = counts || (at > 0 && !ys[at - 1].value)));
+    find(".by").textContent = controls.form.value === "bars" ? "by" : "along";
+  }
+
+  const wanted = () => ({
+    form: controls.form.value,
+    x: controls.x.value,
+    y: [...new Set([...find(".ys").children].map((one) => one.value).filter(Boolean))],
+    how: controls.how.value,
+  });
+
+  let asked = 0;
+  let answered;
+  async function chart() {
+    const mine = ++asked;
+    const chart = wanted();
+    drawn.setAttribute("aria-busy", "true");
+    try {
+      answered = { answer: await port.ask({ ask: "chart", table: open.table, chart }), chart };
+    } catch (problem) {
+      answered = { problem: problem.message };
+    }
+    if (mine !== asked) return;
+    drawn.removeAttribute("aria-busy");
+    redraw();
+  }
+
+  function redraw() {
+    if (!answered || find(".chart").hidden) return;
+    if (answered.problem) return drawn.replaceChildren(make("p", "none", answered.problem));
+    draw(drawn, answered.answer, answered.chart, drawn.clientWidth, drawn.clientHeight);
+  }
+
+  function showChart(on) {
+    find(".chart").hidden = !on;
+    button("chart").setAttribute("aria-pressed", on);
+    if (on) chart();
+    paint();
+  }
+
+  const keep = () => {
+    kept[open.table] = { ...wanted(), open: !find(".chart").hidden };
+    port.keep(kept);
+  };
+
+  controls.onsubmit = (event) => event.preventDefault();
+  controls.onchange = () => {
+    showControls();
+    keep();
+    chart();
+  };
+  button("chart").onclick = () => {
+    showChart(find(".chart").hidden);
+    keep();
+  };
+  button("table").onchange = async (event) => {
+    picked = undefined;
+    table.scrollTop = table.scrollLeft = 0;
+    await load(event.target.value);
+    showChart(kept[open.table]?.open ?? false);
+  };
+  button("row").onclick = async () => {
+    await change("add_row");
+    pick(open.count - 1, 0);
+  };
+  button("column").onclick = async () => {
+    const names = open.columns.map((column) => column.name);
+    let at = names.length + 1;
+    while (names.includes(`Column ${at}`)) at++;
+    await change({ add_column: { name: `Column ${at}` } });
+    if (!open.columns.length) return;
+    pick(-1, open.columns.length - 1);
+    edit();
+  };
+  button("remove").onclick = () => change({ remove_row: { row: picked.row } }, { id: idOf(picked.row) });
+  button("comment").onclick = () => {
+    bar.hidden = false;
+    bar.querySelector("textarea").focus();
+  };
+  bar.onsubmit = (event) => {
+    event.preventDefault();
+    const words = bar.querySelector("textarea");
+    const text = words.value.trim();
+    if (!text) return;
+    const column = open.columns[picked.column].name;
+    const where = picked.row < 0 ? `Column "${column}"` : `Row ${picked.row + 1}, "${column}"`;
+    port.comment({ lines: undefined, about: open.table ? `${where} in "${open.table}"` : where, text });
+    words.value = "";
+    bar.hidden = true;
+    table.focus();
+  };
+  bar.onkeydown = (event) => {
+    event.stopPropagation();
+    if (event.key === "Escape") bar.hidden = true;
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      bar.requestSubmit();
+    }
+  };
+
+  const place_ = (event) => event.target.closest("[data-row]")?.dataset;
+  table.addEventListener("mousedown", (event) => {
+    const at = place_(event);
+    if (at && event.target !== field && event.target.localName !== "i") pick(Number(at.row), Number(at.column));
+  });
+  table.addEventListener("dblclick", (event) => {
+    if (place_(event) && !field) edit();
+  });
+  table.addEventListener("keydown", (event) => {
+    if (field || !picked || event.isComposing) return;
+    const page = Math.floor(visible() / ROW) - 1;
+    const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], PageUp: [-page, 0],
+      PageDown: [page, 0], Tab: [0, event.shiftKey ? -1 : 1] }[event.key];
+    const control = event.ctrlKey || event.metaKey;
+    if (step && !(event.key === "Tab" && picked.column + step[1] !== Math.max(0, Math.min(open.columns.length - 1, picked.column + step[1])))) {
+      event.preventDefault();
+      pick(picked.row + step[0], picked.column + step[1]);
+    } else if (control && event.key === "Home") pick(0, 0);
+    else if (control && event.key === "End") pick(open.count - 1, picked.column);
+    else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(shownText());
+    else if (event.key === "Enter" || event.key === "F2") {
+      event.preventDefault();
+      edit();
+    } else if (event.key === "Delete" || event.key === "Backspace") {
+      const cell = picked.row >= 0 && cellAt(picked.row, picked.column);
+      if (cell && open.changes && wordsOf(cell) !== "" && kindOf(cell) !== "odd") {
+        change({ set: { row: picked.row, column: picked.column, was: cell, to: "" } }, { id: idOf(picked.row) });
+      }
+    } else if (event.key.length === 1 && !control && !event.altKey) {
+      event.preventDefault();
+      edit(event.key);
+    }
+  });
+  const shownText = () =>
+    picked.row < 0 ? open.columns[picked.column].name : wordsOf(cellAt(picked.row, picked.column) ?? "null");
+  table.addEventListener("scroll", () => {
+    if (field) return;
+    paint();
+  });
+  new ResizeObserver(() => {
+    paint();
+    redraw();
+  }).observe(root);
+
+  const ready = load().then(() => showChart(kept[open.table]?.open ?? false));
+  return {
+    ready,
+    /** The file may have changed. A cell that is being typed in stays open. */
+    changed: () => (field ? undefined : load()),
+    finish: () => {
+      field?.blur();
+      return last;
+    },
+  };
+}

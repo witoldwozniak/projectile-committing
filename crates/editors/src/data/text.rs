@@ -43,11 +43,10 @@ impl Text {
                 }
             }
         };
-        let mut index = Index::of(path, start as u64, shape).map_err(say)?;
+        let index = Index::of(path, start as u64, shape).map_err(say)?;
         let columns = match shape {
             Shape::Csv(between) => {
                 let first = index.read(path, 0, 1).map_err(say)?;
-                index.count = index.count.saturating_sub(1);
                 first.first().map(|row| fields(&row.bytes, between).into_iter().map(|field| field.text).collect())
             }
             Shape::Object => Some(vec![KEY.to_owned(), VALUE.to_owned()]),
@@ -80,7 +79,7 @@ impl Text {
     }
 
     pub fn count(&self) -> u64 {
-        self.index.count
+        self.index.count.saturating_sub(self.names())
     }
 
     /// The row of names is a record too.
