@@ -1,7 +1,9 @@
-//! The icons of projects: the picture that a project has, in the color that someone chose for it, or letters.
+//! The icons of projects: the picture that a project has, or the icon in its folder, or letters in a color that someone
+//! chose for it or that its name always gets.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -24,6 +26,8 @@ const SMALL: f32 = 16.0;
 pub struct Pictures {
     cache: Option<ImageCache>,
     all: HashMap<String, (u64, Image)>,
+    /// The icons that the window found in the folders of projects.
+    files: HashMap<String, Arc<[u8]>>,
     /// How many of them could be drawn the last time.
     ready: usize,
     /// The projects changed, so there may be others.
@@ -42,26 +46,52 @@ impl Pictures {
     }
 }
 
+/// The window found an icon in the folder of the project `home`: `bytes` is what the file holds. It shows where the project
+/// has no picture of its own and nobody chose a color for its letters.
+pub fn found<H: ProjectsHost>(s: &mut H, home: &str, bytes: Arc<[u8]>) {
+    let pictures = &mut s.projects_mut().pictures;
+    pictures.files.insert(home.to_owned(), bytes);
+    pictures.stale = true;
+}
+
+/// What the picture of a project is read from.
+enum Source {
+    Address(String),
+    File(Arc<[u8]>),
+}
+
 /// Reads the pictures that are new. Returns whether there is more to draw than before.
 pub fn poll<H: ProjectsHost>(s: &mut H) -> bool {
     if s.projects().pictures.stale {
-        let projects = &s.store().projects;
-        let known =
-            projects.order().iter().filter_map(|home| Some((home.clone(), projects.at(home)?.picture.clone()?)));
-        let known: Vec<(String, String)> = known.collect();
+        let (projects, files) = (&s.store().projects, &s.projects().pictures.files);
+        let known = projects.order().iter().filter_map(|home| {
+            let project = projects.at(home);
+            let picture = project.and_then(|project| project.picture.clone()).map(Source::Address);
+            let chosen = project.is_some_and(|project| project.color.is_some());
+            let file = || files.get(home).filter(|_| !chosen).cloned().map(Source::File);
+            Some((home.clone(), picture.or_else(file)?))
+        });
+        let known: Vec<(String, Source)> = known.collect();
         let pictures = &mut s.projects_mut().pictures;
         if let Some(cache) = &pictures.cache {
             pictures.stale = false;
             pictures.all.retain(|home, _| known.iter().any(|(known, _)| known == home));
-            for (home, address) in known {
+            for (home, source) in known {
                 let mut hash = DefaultHasher::new();
-                address.hash(&mut hash);
+                match &source {
+                    Source::Address(address) => address.hash(&mut hash),
+                    Source::File(bytes) => bytes.hash(&mut hash),
+                }
                 let hash = hash.finish();
                 if pictures.all.get(&home).is_some_and(|(before, _)| *before == hash) {
                     continue;
                 }
                 pictures.all.remove(&home);
-                if let Some(bytes) = content(&address) {
+                let bytes = match source {
+                    Source::Address(address) => content(&address),
+                    Source::File(bytes) => Some(bytes.to_vec()),
+                };
+                if let Some(bytes) = bytes {
                     pictures.all.insert(home, (hash, cache.load_scaled(bytes, size::PROJECT, SHARP)));
                 }
             }
