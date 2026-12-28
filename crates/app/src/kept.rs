@@ -3,7 +3,7 @@
 //! setting the last change counts.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -40,6 +40,14 @@ impl Kept {
     /// next change would overwrite it. A setting whose value this version doesn't know has the value it starts with, and
     /// stays in the file as it is.
     pub fn read(folder: PathBuf) -> Result<Kept, String> {
+        // An earlier version may have let others read them.
+        for file in [SETTINGS, PARTS].map(|name| folder.join(name)) {
+            if let Err(problem) = only_ours(&file)
+                && problem.kind() != ErrorKind::NotFound
+            {
+                return Err(format!("{} can't be kept from others: {problem}", file.display()));
+            }
+        }
         let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
         let parts = read(&folder.join(PARTS))?.unwrap_or_default();
         let problem = (!unknown.is_empty()).then(|| {
@@ -72,6 +80,10 @@ impl Kept {
         self.parts.get(part)
     }
 
+    /// Keeps `what` for `part`. What another window changed since stays: objects are merged key by key, all the way down,
+    /// and lists entry by entry. So whatever has to stay whole, such as a text with its attachments, must be one value,
+    /// a text for example. Otherwise it can end up with one half from each window.
+    ///
     /// Costs a read and a write of the file, whatever the other parts keep, and nothing when `what` is the same as before.
     pub fn keep(&mut self, part: &str, what: Value) -> Result<(), String> {
         let before = self.parts.insert(part.to_owned(), what);
@@ -184,12 +196,22 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {
     what.map(Some).map_err(|problem| format!("{} has a mistake in it: {problem}", file.display()))
 }
 
+/// Lets nobody but the user read `file`: it can hold everything that they type.
+fn only_ours(file: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
+}
+
 /// Writes beside the old file first, so that a crash leaves either the old one or the new one.
 fn write(folder: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
     let text = serde_json::to_string_pretty(what).expect("all keys are text") + "\n";
     let written = fs::create_dir_all(folder)
         .and_then(|()| File::create(&new))
+        .and_then(|to| only_ours(&new).map(|()| to))
         .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, &file));
     written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
@@ -271,6 +293,24 @@ pub mod tests {
         assert_eq!(next.settings(), &settings);
         assert_eq!(next.part("projects"), Some(&json!({ "swapped": false, "strip": ["a"], "looked": 5 })));
         assert_eq!(next.part("text-box"), Some(&json!("a draft")));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_what_is_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = nowhere();
+        let files = [SETTINGS, PARTS].map(|name| folder.join(name));
+        let rights = || files.each_ref().map(|file: &PathBuf| fs::metadata(file).unwrap().permissions().mode() & 0o777);
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        kept.change_settings(Settings { sounds: false, ..Settings::default() }).unwrap();
+        kept.keep("text-box", json!("a draft")).unwrap();
+        assert_eq!(rights(), [0o600; 2]);
+        // Files that are open to others are closed when the window starts.
+        files.iter().for_each(|file| fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap());
+        Kept::read(folder.clone()).unwrap();
+        assert_eq!(rights(), [0o600; 2]);
         fs::remove_dir_all(folder).unwrap();
     }
 
