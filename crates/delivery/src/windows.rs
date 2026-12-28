@@ -22,7 +22,8 @@ pub const SOCKET: &str = "delivery.sock";
 const PATIENCE: Duration = Duration::from_secs(1);
 /// The sign of life, a line of its own. [`Connection`] keeps it to itself.
 const ALIVE: &str = "alive";
-/// How long the other end of a [`Connection`] may say nothing. It gives a sign of life every [`crate::policy::ALIVE`].
+/// How long the other end of a [`Connection`] may say nothing, at the start and once it has given a sign of life. That comes
+/// every [`crate::policy::ALIVE`]. A program from before the sign may be silent for as long as it likes.
 const SILENCE: Duration = Duration::from_secs(30);
 
 /// What a window says, at its start and with each change. All of it is forgotten when the connection ends.
@@ -249,8 +250,15 @@ impl Connection {
         stream.set_write_timeout(Some(PATIENCE))?;
         let read = stream.try_clone()?;
         thread::spawn(move || {
-            for line in BufReader::new(&read).lines() {
+            let mut lives = false;
+            for (number, line) in BufReader::new(&read).lines().enumerate() {
                 let Ok(line) = line else { break };
+                let sign = serde_json::from_str::<String>(&line).is_ok_and(|line| line == ALIVE);
+                if number == 0 || sign && !lives {
+                    lives = sign;
+                    // This fails only when the connection is over, which the next line says.
+                    read.set_read_timeout(lives.then_some(silence)).ok();
+                }
                 // The sign of life and what a newer program says are skipped.
                 if let Ok(told) = serde_json::from_str(&line) {
                     tell(Some(told));
@@ -317,6 +325,10 @@ mod tests {
         let silence = Duration::from_millis(600);
         let _window = Connection::open_with(&folder, silence, move |what| drop(told.send(what))).unwrap();
         assert_eq!(heard.recv_timeout(LONG), Ok(News::Came(1)));
+        // As one from before the sign of life: it may be silent after its first word.
+        listener.tell(1, &Told::Rests(true));
+        assert_eq!(hears.recv_timeout(LONG), Ok(Some(Told::Rests(true))));
+        assert!(hears.recv_timeout(silence * 2).is_err(), "nobody expects a sign that never came");
         for _ in 0..12 {
             listener.alive();
             thread::sleep(silence / 6);
