@@ -237,7 +237,7 @@ pub mod tests {
     fn a_removed_phone_is_nobody() {
         let folder = Folder::new();
         let mut phones = Phones::read(&folder.0).unwrap();
-        let mut pair = |phones: &mut Phones| {
+        let pair = |phones: &mut Phones| {
             let code = phones.new_code(0);
             phones.pair(&code, "\u{1b}[31miPhone", 1).unwrap().unwrap()
         };

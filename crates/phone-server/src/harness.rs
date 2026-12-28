@@ -126,7 +126,7 @@ struct Listener {
 fn connect(opencode: &mut Opencode) -> Receiver<()> {
     let (ring, rings) = channel();
     // Nobody listens any more when another address was found.
-    opencode.connect(Arc::new(move || drop(ring.send(()))));
+    opencode.connect(Arc::new(move || ring.send(()).unwrap_or(())));
     rings
 }
 

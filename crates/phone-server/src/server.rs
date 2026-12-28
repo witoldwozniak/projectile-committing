@@ -231,7 +231,7 @@ impl Server {
 
         let path = self.addresses.inside(request.uri().path()).to_owned();
         if reads && let Some(file) = self.page.file(&path) {
-            return Ok(self.file(file, headers, path == "/" || path == "/index.html"));
+            return Ok(self.file(file, headers));
         }
         // A browser says so by itself, and a page can't change it.
         let from = HeaderName::from_static("sec-fetch-site");
@@ -285,16 +285,14 @@ impl Server {
         }
     }
 
-    fn file(&self, file: &crate::page::File, headers: &HeaderMap, first: bool) -> Answer {
+    fn file(&self, file: &crate::page::File, headers: &HeaderMap) -> Answer {
         let accepted = text(headers, &header::ACCEPT_ENCODING).unwrap_or_default();
         let (bytes, packed) = file.best(accepted);
         let mut answer = answer(StatusCode::OK, file.mime, PAGE_POLICY, Content::Whole(Full::new(bytes)));
         let headers = answer.headers_mut();
         packed.map(|packed| headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(packed)));
         headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
-        // The first page names the others with their version, so the others never change under their name. The worker
-        // keeps them (`crates/phone/page/worker.js`).
-        let _ = first;
+        // The page's worker keeps the files (`crates/phone/page/worker.js`), and asks again when there is another version.
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         answer
     }

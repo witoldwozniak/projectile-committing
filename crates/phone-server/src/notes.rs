@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use types::settings::Notifications;
+use types::Notifications;
 use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
