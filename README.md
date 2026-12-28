@@ -82,6 +82,8 @@ plugin's folder in the server's `opencode.json`:
 - Favorite models are forgotten when the window closes, and a new conversation starts with OpenCode's default model.
 - The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
   description.
+- The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
+  is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A pane of code starts at its first line again after you looked at another conversation.
 - No attachments, `@` mentions or `/` commands: those are in OpenCode's own app, which can be open on the same server.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
