@@ -4,10 +4,16 @@
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
-use projects::{Places, ProjectsHost};
+use projects::{Offered, Places, ProjectsHost};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
+use session_view::dock;
+use text_box::commands::{self, Own, What};
 use types::{State, Update, tracker};
+
+mod icons;
+
+use host::Host as _;
 
 use crate::app::App;
 use crate::view::{button, troubles};
@@ -26,11 +32,13 @@ pub struct Part {
     pub popup: Popup<App>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
+    icons: icons::Files,
 }
 
 impl Part {
     pub fn attach(&mut self, waker: &Waker) {
         self.state.attach(waker.clone());
+        self.icons.attach(waker.clone());
     }
 }
 
@@ -60,15 +68,58 @@ impl ProjectsHost for App {
         // What can't be read now can't be written either, and that says so.
         self.kept.again(projects::PART).ok().flatten()
     }
-    fn write_here(&mut self, tx: &mut Tx) {
-        self.projects.canvas_first = false;
-        if !super::approvals::focus(self, tx) {
-            if self.writes() {
-                tx.focus("prompt", false);
-            } else {
-                tx.focus_next_in("chat-column", true);
-            }
+    fn commands(&self, session: &str) -> Vec<Offered> {
+        if self.text_box.state.draft(session).is_none() {
+            return Vec::new();
         }
+        let covered = dock::shown(self).is_some();
+        // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
+        let writes = self.store.family.parent(session).is_none();
+        let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
+        let all = commands::all(self, session).into_iter().filter(|one| fits(&one.what));
+        let offered = all.map(|one| {
+            let says = match one.what {
+                What::Own(_) => one.says,
+                What::Shortcut(_) => format!("{} ({})", one.says, one.from),
+            };
+            let why_not = (covered && in_text_box(&one.what)).then(|| "Answer what waits here first.".to_owned());
+            Offered { id: id_of(&one.what), name: one.name, says, why_not }
+        });
+        offered.collect()
+    }
+    fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx) {
+        if self.text_box.state.draft(session).is_none() {
+            return self.say("This conversation or thread was deleted.".into());
+        }
+        let offered = self.commands(session).into_iter().find(|one| one.id == id);
+        if let Some(why) = offered.and_then(|one| one.why_not) {
+            return self.say(why);
+        }
+        // It was there when the palette opened.
+        let Some(one) = commands::all(self, session).into_iter().find(|one| id_of(&one.what) == id) else {
+            return self.say("This command can't do anything here any more.".into());
+        };
+        if in_text_box(&one.what) {
+            // A window that is too narrow for both may show the display.
+            self.projects.canvas_first = false;
+        }
+        commands::run(self, session, &one.what, tx);
+    }
+}
+
+/// Whether the command goes on in the text box, or in a list above it.
+fn in_text_box(what: &What) -> bool {
+    match what {
+        What::Own(Own::Usage | Own::Compact | Own::Clear | Own::Fork | Own::Stop) => false,
+        What::Own(Own::Task | Own::Remind | Own::Model | Own::Effort | Own::Rewind | Own::Open) => true,
+        What::Shortcut(_) => true,
+    }
+}
+
+fn id_of(what: &What) -> String {
+    match what {
+        What::Own(own) => format!("own {}", own.name()),
+        What::Shortcut(id) => format!("shortcut {id}"),
     }
 }
 
@@ -85,6 +136,11 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let homes = s.store.projects.order().to_vec();
+    s.projects.icons.look_in(&homes);
+    for (home, bytes) in s.projects.icons.found() {
+        projects::found_icon(s, &home, bytes);
+    }
     ::projects::poll(s, tx)
 }
 
