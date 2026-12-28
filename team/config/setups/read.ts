@@ -1,0 +1,217 @@
+// Reads a shell command into its simple commands, as far as that is possible without running it. It is careful in one
+// direction: what it can't be sure of it says so, and never guesses that something is harmless.
+
+export interface Word {
+	/** What the shell makes of it, without quotes. Where only running it would tell, there is a `\0`. */
+	text: string
+	/** Whether `text` is all that the shell can make of it. */
+	fixed: boolean
+}
+
+export interface Simple {
+	words: Word[]
+	/** It writes to a file, or reads one, beside what its words say. Sending output to `/dev/null` or to the other output isn't that. */
+	redirects: boolean
+	/** Variables are set in front of it. */
+	assigns: boolean
+	/** What it is given as input in the command itself (`<<` and `<<<`). */
+	input: string[]
+}
+
+export interface Script {
+	commands: Simple[]
+	/** Something in it has no end, or is nested too deep to be read. */
+	broken: boolean
+}
+
+const DEPTH = 12
+/** Words in front of a command that aren't the command. */
+const RESERVED = new Set(["!", "{", "}", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "time", "coproc", "((", "[["])
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v" }
+
+export function read(source: string, depth = 0): Script {
+	const script: Script = { commands: [], broken: false }
+	if (depth > DEPTH) return { commands: [], broken: true }
+	const inner = (text: string) => {
+		const found = read(text, depth + 1)
+		script.commands.push(...found.commands)
+		script.broken ||= found.broken
+	}
+	let simple = empty()
+	/** The word being read, if one has begun. */
+	let word: Word | undefined
+	/** What the next word is, when it isn't a word of the command. */
+	let next: "target" | "input" | "delimiter" | undefined
+	const waiting: { delimiter: string; of: Simple }[] = []
+	let at = 0
+
+	const add = (text: string, fixed = true) => {
+		word ??= { text: "", fixed: true }
+		word.text += text
+		word.fixed &&= fixed
+	}
+	const endWord = () => {
+		if (!word) return
+		const done = word
+		word = undefined
+		if (next === "delimiter") waiting.push({ delimiter: done.text, of: simple })
+		else if (next === "input") simple.input.push(done.fixed ? done.text : "\0")
+		else if (next === "target") simple.redirects ||= !(done.fixed && (done.text === "/dev/null" || /^(\d+|-)$/.test(done.text)))
+		else if (simple.words.length === 0 && done.fixed && RESERVED.has(done.text)) return
+		else if (simple.words.length === 0 && /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/.test(done.text)) simple.assigns = true
+		else simple.words.push(done)
+		next = undefined
+	}
+	const endCommand = () => {
+		endWord()
+		next = undefined
+		if (simple.words.length > 0 || simple.redirects || simple.assigns) script.commands.push(simple)
+		simple = empty()
+	}
+	/** The text up to the bracket that closes the one before `at`, and moves behind it. */
+	const upTo = (open: string, close: string) => {
+		const from = at
+		let level = 1
+		for (; at < source.length; at++) {
+			const char = source[at]!
+			if (char === "\\") at++
+			else if (char === "'") {
+				const end = source.indexOf("'", at + 1)
+				if (end < 0) break
+				at = end
+			} else if (char === '"') {
+				at++
+				while (at < source.length && source[at] !== '"') at += source[at] === "\\" ? 2 : 1
+			} else if (char === open) level++
+			else if (char === close && --level === 0) return source.slice(from, at++)
+		}
+		script.broken = true
+		at = source.length
+		return source.slice(from)
+	}
+	/** What follows a `$` or is a backtick. `at` stands on it. */
+	const expansion = () => {
+		if (source[at] === "`") {
+			at++
+			const end = source.indexOf("`", at)
+			script.broken ||= end < 0
+			inner(source.slice(at, end < 0 ? undefined : end))
+			at = end < 0 ? source.length : end + 1
+			return add("\0", false)
+		}
+		const after = source[at + 1]
+		if (after === "(") {
+			at += 2
+			inner(upTo("(", ")"))
+			return add("\0", false)
+		}
+		if (after === "{") {
+			at += 2
+			const inside = upTo("{", "}")
+			for (const nested of inside.matchAll(/\$\((.*)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
+			return add("\0", false)
+		}
+		const name = /^\$([A-Za-z_]\w*|[0-9@*#?$!-])/.exec(source.slice(at, at + 200))
+		at += name ? name[0].length : 1
+		return name ? add("\0", false) : add("$")
+	}
+	const heredocs = () => {
+		for (const { delimiter, of } of waiting.splice(0)) {
+			const lines: string[] = []
+			for (;;) {
+				if (at >= source.length) break
+				const end = source.indexOf("\n", at)
+				const line = source.slice(at, end < 0 ? undefined : end)
+				at = end < 0 ? source.length : end + 1
+				if (line.replace(/^\t+/, "") === delimiter) break
+				lines.push(line)
+			}
+			const body = lines.join("\n")
+			of.input.push(body)
+			for (const nested of body.matchAll(/\$\((.*?)\)|`([^`]*)`/gs)) inner(nested[1] ?? nested[2] ?? "")
+		}
+	}
+
+	while (at < source.length) {
+		const char = source[at]!
+		if (char === "\\") {
+			// A line that goes on behind it.
+			if (source[at + 1] !== "\n") add(source[at + 1] ?? "")
+			at += 2
+		} else if (char === "'") {
+			const end = source.indexOf("'", at + 1)
+			script.broken ||= end < 0
+			add(source.slice(at + 1, end < 0 ? undefined : end))
+			at = end < 0 ? source.length : end + 1
+		} else if (char === "$" && source[at + 1] === "'") {
+			at += 2
+			add("")
+			while (at < source.length && source[at] !== "'") at += escaped(source, at, add)
+			script.broken ||= at >= source.length
+			at++
+		} else if (char === '"' || (char === "$" && source[at + 1] === '"')) {
+			at += char === "$" ? 2 : 1
+			add("")
+			while (at < source.length && source[at] !== '"') {
+				if (source[at] === "\\" && '$`"\\\n'.includes(source[at + 1] ?? "")) {
+					if (source[at + 1] !== "\n") add(source[at + 1]!)
+					at += 2
+				} else if (source[at] === "$" || source[at] === "`") expansion()
+				else add(source[at++]!)
+			}
+			script.broken ||= at >= source.length
+			at++
+		} else if (char === "$" || char === "`") expansion()
+		else if (char === "#" && !word) {
+			const end = source.indexOf("\n", at)
+			at = end < 0 ? source.length : end
+		} else if (char === "\n") {
+			endCommand()
+			at++
+			heredocs()
+		} else if (char === " " || char === "\t" || char === "\r") {
+			endWord()
+			at++
+		} else if ((char === "<" || char === ">") && source[at + 1] === "(") {
+			at += 2
+			inner(upTo("(", ")"))
+			add("\0", false)
+		} else if (char === "<" || char === ">" || (char === "&" && source[at + 1] === ">")) {
+			// The number in front of it says which file, and isn't a word.
+			if (word?.fixed && /^\d+$/.test(word.text)) word = undefined
+			endWord()
+			const sign = /^(&>>?|<<<|<<-?|<>|[<>]&|>\||>>|[<>])/.exec(source.slice(at, at + 3))![0]
+			at += sign.length
+			next = sign === "<<<" ? "input" : sign.startsWith("<<") ? "delimiter" : "target"
+		} else if (";&|()".includes(char)) {
+			endCommand()
+			at++
+		} else {
+			// What the shell replaces by names of files or by several words, and a `~`, which matters to nobody here.
+			add(char, !"*?[".includes(char) && !(char === "{" && /^\{[^\s}]*(,|\.\.)/.test(source.slice(at, at + 200))))
+			at++
+		}
+	}
+	endCommand()
+	return script
+}
+
+function empty(): Simple {
+	return { words: [], redirects: false, assigns: false, input: [] }
+}
+
+/** Adds the character at `at` in `$'…'`, and returns how long it was written. */
+function escaped(source: string, at: number, add: (text: string) => void): number {
+	if (source[at] !== "\\") {
+		add(source[at]!)
+		return 1
+	}
+	const code = /^\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(source.slice(at, at + 10))
+	if (code) {
+		const value = code[2] ? Number.parseInt(code[2], 8) : Number.parseInt((code[1] ?? code[3] ?? code[4])!, 16)
+		add(value <= 0x10ffff ? String.fromCodePoint(value) : "")
+		return code[0].length
+	}
+	add(ESCAPES[source[at + 1]!] ?? source[at + 1] ?? "")
+	return 2
+}
