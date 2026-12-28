@@ -1,0 +1,267 @@
+{
+  "about": "Everything the tracker keeps: one record of each kind.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records",
+    "headers": {
+      "authorization": "Bearer window-token"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "revision": 11,
+      "records": [
+        {
+          "id": "project_1",
+          "revision": 1,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "project",
+          "fields": {
+            "name": "Lighthouse",
+            "directory": "/work/lighthouse",
+            "state": "active"
+          }
+        },
+        {
+          "id": "issue_1",
+          "revision": 2,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "issue",
+          "fields": {
+            "project": "project_1",
+            "title": "Light the second room",
+            "description": "It has no lamp yet.",
+            "size": "small",
+            "priority": "high",
+            "status": "open",
+            "position": 1.5
+          }
+        },
+        {
+          "id": "task_1",
+          "revision": 3,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "kind": "task",
+          "fields": {
+            "project": "project_1",
+            "issue": "issue_1",
+            "goal": "Put a lamp into the second room",
+            "agent": "builder",
+            "model": {
+              "provider": "standin",
+              "id": "standin",
+              "effort": "high"
+            },
+            "permissions": "accept_edits",
+            "place": {
+              "new_worktree": {
+                "of": "/work/lighthouse",
+                "branch": "lamp"
+              }
+            },
+            "check": "The guide names the lamp and the tests pass",
+            "state": "working",
+            "session": "ses_first_room",
+            "position": 1.0
+          }
+        },
+        {
+          "id": "report_1",
+          "revision": 4,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "kind": "report",
+          "fields": {
+            "project": "project_1",
+            "now": "A Worker checks the lamp.",
+            "waits": "Which pictures the guide should have",
+            "next": "The harbor"
+          }
+        },
+        {
+          "id": "reaction_1",
+          "revision": 5,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "reaction",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "emoji": "👍"
+          }
+        },
+        {
+          "id": "reply_1",
+          "revision": 6,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "reply",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "message": "msg_answer"
+          }
+        },
+        {
+          "id": "bookmark_1",
+          "revision": 7,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "bookmark",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "note": "The first room"
+          }
+        },
+        {
+          "id": "reminder_1",
+          "revision": 8,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "reminder",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "at": 1798555000000,
+            "note": "Look at the harbor",
+            "done": false
+          }
+        },
+        {
+          "id": "edit_1",
+          "revision": 9,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "edit",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "text": "The guide is on the display. The harbor is next."
+          }
+        },
+        {
+          "id": "forward_1",
+          "revision": 10,
+          "made": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "forward",
+          "fields": {
+            "on": {
+              "session": "ses_lighthouse",
+              "message": "msg_guide"
+            },
+            "text": "The guide is on the display.",
+            "to": "ses_first_room",
+            "note": "This is what I meant"
+          }
+        },
+        {
+          "id": "post_1",
+          "revision": 11,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "kind": "post",
+          "fields": {
+            "to": {
+              "project": "project_1"
+            },
+            "text": "We changed the map format today."
+          }
+        }
+      ]
+    }
+  }
+}

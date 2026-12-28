@@ -1,0 +1,45 @@
+{
+  "about": "Makes a record. The one who makes it chooses its id, and says with revision 0 that it is new.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/records/reaction_2",
+    "headers": {
+      "authorization": "Bearer window-token",
+      "content-type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "kind": "reaction",
+      "fields": {
+        "on": {
+          "session": "ses_lighthouse",
+          "message": "msg_guide"
+        },
+        "emoji": "👀"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "reaction_2",
+      "revision": 12,
+      "made": {
+        "by": "user",
+        "at": 1798468545000
+      },
+      "changed": {
+        "by": "user",
+        "at": 1798468545000
+      },
+      "kind": "reaction",
+      "fields": {
+        "on": {
+          "session": "ses_lighthouse",
+          "message": "msg_guide"
+        },
+        "emoji": "👀"
+      }
+    }
+  }
+}

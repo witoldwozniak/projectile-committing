@@ -1,0 +1,45 @@
+{
+  "about": "A tool call that doesn't say which agent makes it is refused.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer agents-token",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "tracker_save",
+        "arguments": {
+          "kind": "report",
+          "fields": {
+            "project": "project_1",
+            "now": "The lamp is lit.",
+            "waits": "",
+            "next": "The harbor"
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "This call doesn't say which agent makes it, so nothing was saved."
+          }
+        ],
+        "isError": true
+      }
+    }
+  }
+}

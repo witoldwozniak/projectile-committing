@@ -1,0 +1,47 @@
+{
+  "about": "An agent makes a record. Without an id the tracker chooses one. The record names the session that OpenCode put into _meta.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer agents-token",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "tracker_save",
+        "arguments": {
+          "kind": "report",
+          "fields": {
+            "project": "project_1",
+            "now": "The lamp is lit.",
+            "waits": "",
+            "next": "The harbor"
+          }
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_first_room"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"id\":\"report_2\",\"revision\":15,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"kind\":\"report\",\"fields\":{\"project\":\"project_1\",\"now\":\"The lamp is lit.\",\"waits\":\"\",\"next\":\"The harbor\"}}"
+          }
+        ]
+      }
+    }
+  }
+}

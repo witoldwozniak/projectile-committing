@@ -1,0 +1,149 @@
+//! The examples in `format/` are what the window reads and writes. The tracker's own tests read the same files.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use types::tracker::{
+    Access, Change, Content, Event, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
+};
+use types::{Item, recordings};
+
+fn folder(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../format").join(name)
+}
+
+fn example(name: &str) -> Value {
+    let text = std::fs::read_to_string(folder(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Reads `value` as a `T`, and makes sure that a `T` holds all of it and is written the same way.
+fn same<T: DeserializeOwned + Serialize>(name: &str, value: &Value) -> T {
+    let read: T = serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(serde_json::to_value(&read).unwrap(), *value, "{name}");
+    read
+}
+
+/// The text of a tool's answer.
+fn told(name: &str) -> Value {
+    let answer = example(name);
+    let text = answer["response"]["body"]["result"]["content"][0]["text"].as_str().expect("a text").to_owned();
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn there_is_an_example_of_every_kind_of_record() {
+    let list: List = same("list", &example("tracker/list.json")["response"]["body"]);
+    let kinds: Vec<&str> = list.records.iter().map(|record| record.content.kind()).collect();
+    assert_eq!(kinds, KINDS);
+    for record in &list.records {
+        assert!(record.id.starts_with(record.content.kind()), "{}", record.id);
+    }
+}
+
+#[test]
+fn changes_and_their_answers_are_read() {
+    let some: List = same("list-some", &example("tracker/list-some.json")["response"]["body"]);
+    assert!(some.records.iter().all(|record| record.content.project() == Some("project_1")));
+    for name in ["get", "create", "change"] {
+        same::<Record>(name, &example(&format!("tracker/{name}.json"))["response"]["body"]);
+    }
+    for name in ["create", "change", "conflict"] {
+        same::<Save>(name, &example(&format!("tracker/{name}.json"))["request"]["body"]);
+    }
+    let invalid = example("tracker/invalid.json")["request"]["body"].clone();
+    assert!(serde_json::from_value::<Save>(invalid).is_err(), "half an issue is none");
+}
+
+#[test]
+fn every_problem_has_its_status() {
+    for name in ["conflict", "signed-out", "not-allowed", "unknown", "invalid"] {
+        let example = example(&format!("tracker/{name}.json"));
+        let problem: Problem = same(name, &example["response"]["body"]);
+        assert_eq!(example["response"]["status"], problem.error.status(), "{name}");
+    }
+}
+
+#[test]
+fn events_go_on_where_a_list_ends() {
+    let example = example("tracker/events.json");
+    let text = example["response"]["text"].as_str().unwrap();
+    let mut seen = Vec::new();
+    for event in text.split_terminator("\n\n").filter(|event| !event.starts_with(':')) {
+        let line = |name: &str| event.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+        let data: Event = same("events", &serde_json::from_str(line("data: ")).unwrap());
+        assert_eq!((line("id: "), line("event: ")), (&*data.revision.to_string(), "change"));
+        seen.push(data);
+    }
+    assert!(seen[0].record.is_some() && seen[1].record.is_none());
+
+    let list: List = same("list", &self::example("tracker/list.json")["response"]["body"]);
+    assert!(seen.iter().all(|event| event.revision > list.revision));
+    let mut records = Records::default();
+    records.apply(Update::All(list.records));
+    records.apply(Update::Record(Box::new(seen[0].record.clone().unwrap())));
+    let reactions = |records: &Records| {
+        records.on("ses_lighthouse", "msg_guide").filter(|r| matches!(r.content, Content::Reaction(_))).count()
+    };
+    assert_eq!(reactions(&records), 2);
+    records.apply(Update::Removed(seen[1].id.clone()));
+    assert_eq!(reactions(&records), 1);
+    assert_eq!(records.project_at("/work/lighthouse").unwrap().id, "project_1");
+    assert_eq!(records.of_project("project_1").count(), 3);
+}
+
+#[test]
+fn a_tool_call_names_its_agent() {
+    for name in ["tool-list", "tool-save", "tool-remove", "tool-nobody"] {
+        let call = example(&format!("tracker/{name}.json"));
+        let agent = call["request"]["body"]["params"]["_meta"][SESSION_META].as_str();
+        let refused = call["response"]["body"]["result"]["isError"] == true;
+        assert_eq!(agent.is_none(), refused, "{name}");
+    }
+    same::<List>("tool-list", &told("tracker/tool-list.json"));
+    let saved: Record = same("tool-save", &told("tracker/tool-save.json"));
+    assert_eq!(saved.made.by, types::tracker::Author::Agent("ses_first_room".into()));
+}
+
+#[test]
+fn the_sign_in_and_the_items_are_read() {
+    same::<Access>("access", &example("tracker/access.json")["file"]);
+    let items: Vec<Item> = same("items", &example("display/items.json")["items"]);
+    let kinds: BTreeSet<String> =
+        items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "file", "folder", "terminal", "web"]);
+}
+
+#[test]
+fn the_format_describes_every_example() {
+    let words = std::fs::read_to_string(folder("README.md")).unwrap();
+    for group in ["tracker", "display"] {
+        for entry in std::fs::read_dir(folder(group)).unwrap() {
+            let name = format!("{group}/{}", entry.unwrap().file_name().into_string().unwrap());
+            assert!(words.contains(&name), "format/README.md doesn't mention {name}");
+        }
+    }
+}
+
+#[test]
+fn a_recording_is_written_as_it_is_read() {
+    let told = recordings::lighthouse();
+    assert_eq!(recordings::read(&recordings::write(&told)), told);
+    let store = recordings::store(&told);
+    assert!(store.talk(recordings::LIGHTHOUSE_COORDINATOR).unwrap().loaded);
+    assert_eq!(store.threads(recordings::LIGHTHOUSE_COORDINATOR).len(), 1);
+}
+
+#[test]
+fn ids_are_made_after_their_kind() {
+    let List { records, .. } =
+        serde_json::from_value(example("tracker/list.json")["response"]["body"].clone()).unwrap();
+    for record in records {
+        let id = types::tracker::new_id(&record.content);
+        let change = Change::Save { id: id.clone(), content: record.content.clone(), revision: 0 };
+        assert!(id.starts_with(&format!("{}_", record.content.kind())), "{change:?}");
+    }
+}

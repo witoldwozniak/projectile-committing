@@ -1,0 +1,17 @@
+{
+  "about": "The agents' token opens /mcp only.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records",
+    "headers": {
+      "authorization": "Bearer agents-token"
+    }
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "error": "not_allowed",
+      "message": "This token is for the tools of agents only."
+    }
+  }
+}

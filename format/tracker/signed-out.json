@@ -1,0 +1,14 @@
+{
+  "about": "A call without a token, or with a wrong one.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/records"
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "error": "signed_out",
+      "message": "Sign in with the token from tracker.json."
+    }
+  }
+}

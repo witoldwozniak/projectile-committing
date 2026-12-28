@@ -1,0 +1,28 @@
+{
+  "about": "The person opens a file. The first one fills the canvas.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse",
+        "file": "docs/guide.md"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "revision": 1,
+        "next": 2,
+        "root": {
+          "kind": "pane",
+          "id": "1",
+          "shown": 1,
+          "file": "docs/guide.md"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "about": "The canvas of a session that nothing was shown in.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/read?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "revision": 0,
+        "next": 1,
+        "root": null
+      }
+    }
+  }
+}

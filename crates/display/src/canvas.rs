@@ -361,6 +361,28 @@ mod tests {
         assert_eq!(Canvas::parse(&canvas(0, Value::Null)).unwrap().root, None);
     }
 
+    /// The same files are tried on the plugin itself (`team/config/canvas/format.test.ts`).
+    #[test]
+    fn the_examples_of_the_format_are_what_the_window_says_and_reads() {
+        let asks = [
+            ("read", Ask::Read, 0),
+            ("show", Ask::Show { file: "docs/guide.md".into() }, 1),
+            ("show-beside", Ask::Show { file: "docs/rooms.md".into() }, 2),
+            ("resize", Ask::Resize { split: "3".into(), ratio: 0.25 }, 2),
+            ("close", Ask::Close { pane: "1".into() }, 1),
+        ];
+        for (name, ask, panes) in asks {
+            let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+            let example: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let question = Canvases::default().ask("ses_lighthouse", "/work/lighthouse", ask);
+            let Command::Display { method, input, .. } = question.command() else { unreachable!() };
+            assert_eq!(input, example["request"]["body"]["input"], "{name}");
+            assert!(example["request"]["path"].as_str().unwrap().contains(&format!("canvas/{method}?")), "{name}");
+            let canvas = Canvas::parse(&example["response"]["body"]["output"]).unwrap();
+            assert_eq!(canvas.panes().len(), panes, "{name}");
+        }
+    }
+
     #[test]
     fn says_so_when_a_canvas_has_an_unknown_shape() {
         let mut sideways = split(0.5);

@@ -1,0 +1,41 @@
+{
+  "about": "Everything that the display will be able to show, as crates/types/src/item.rs has it. Files only are shown so far.",
+  "items": [
+    {
+      "kind": "file",
+      "path": "docs/guide.md"
+    },
+    {
+      "kind": "file",
+      "path": "src/lamp.rs",
+      "lines": [
+        18,
+        24
+      ]
+    },
+    {
+      "kind": "folder",
+      "path": "docs"
+    },
+    {
+      "kind": "changes",
+      "since": "last_commit"
+    },
+    {
+      "kind": "changes",
+      "since": "main_branch"
+    },
+    {
+      "kind": "web",
+      "address": "https://example.org/lamps"
+    },
+    {
+      "kind": "terminal",
+      "name": "Terminal 1"
+    },
+    {
+      "kind": "chat",
+      "session": "ses_first_room"
+    }
+  ]
+}

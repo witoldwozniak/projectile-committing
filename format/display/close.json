@@ -1,0 +1,28 @@
+{
+  "about": "The person closed a pane.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/close?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse",
+        "pane": "1"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "revision": 4,
+        "next": 4,
+        "root": {
+          "kind": "pane",
+          "id": "2",
+          "shown": 2,
+          "file": "docs/rooms.md"
+        }
+      }
+    }
+  }
+}
