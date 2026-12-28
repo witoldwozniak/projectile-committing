@@ -504,7 +504,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
     let state = s.display_mut();
     state.web.not_brought(ticket, why.words());
     match state.asked.remove(&ticket) {
-        Some(Asked::Read(id)) => state.files.unread(&id, why.words()),
+        Some(Asked::Read(id)) => state.files.unread(&id, why),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
@@ -677,9 +677,7 @@ fn left<H: DisplayHost>(s: &mut H) {
         names if names.is_empty() => {
             to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
-        names => {
-            s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
-        }
+        names => s.say(format!("What you typed last time isn't saved yet. Decide under \"+\": {}", names.join(", "))),
     }
 }
 

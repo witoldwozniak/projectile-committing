@@ -309,6 +309,37 @@ fn the_next_window_shows_pages_where_they_were_last() {
     assert_eq!(kept_as(&next, PART)["moved"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn what_was_typed_in_a_deleted_file_is_found_and_decided() {
+    let writes = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Write { .. }))).count();
+    for (button, written) in [("file-again", 1), ("file-discard", 0)] {
+        let mut page = drawn(deleted(Look::dark()), LONE);
+        click(&mut page, "open-left-docs/night.md");
+        page.update(|s, tx| {
+            s.now += 60_000;
+            poll(s, tx);
+        });
+        let says = words(&mut page);
+        assert!(says.contains("This file was deleted") && says.contains("The lamp is lit at eight"), "{says}");
+        assert_eq!(writes(&page.state), 0, "not by itself");
+        click(&mut page, button);
+        page.update(|s, tx| {
+            poll(s, tx);
+        });
+        assert!(!words(&mut page).contains("This file was deleted"));
+        assert_eq!(writes(&page.state), written, "{button}");
+        assert_eq!(words(&mut page).contains("The lamp is lit at eight"), written == 1);
+    }
+    // What another window left of it isn't discarded with it.
+    let mut stage = deleted(Look::dark());
+    let left = |text: &str| json!([{"directory": "/work/lighthouse", "path": "docs/night.md", "text": text, "base": "", "version": "1"}]);
+    stage.part.files.restore(serde_json::from_value(left("theirs")).unwrap(), 0);
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "open-left-docs/night.md");
+    click(&mut page, "file-discard");
+    assert_eq!(page.state.part.files.to_keep().len(), 1);
+}
+
 /// OpenCode's terminals hold back all input until they were told a size.
 #[test]
 fn a_terminal_is_told_its_size_when_it_opens() {

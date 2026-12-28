@@ -119,7 +119,10 @@ fn serve(s: &mut Window) {
                         let file = Attachment { name: path, mime: String::new(), data };
                         Update::File { ticket, file, version: "1".into() }
                     }
-                    None => Update::Refused { ticket, why: Refusal::Failed(format!("There is no file {path}.")) },
+                    None => {
+                        let why = format!("There is no file {path}.");
+                        Update::Refused { ticket, why: Refusal::NoFile { why, path: path.clone() } }
+                    }
                 },
                 Command::List { path, .. } => {
                     let entry =
@@ -232,6 +235,26 @@ fn clash(look: Look) -> Window {
     stage
 }
 
+/// The user typed in a file that somebody deleted, and closed its tab.
+fn deleted(look: Look) -> Window {
+    let mut stage = one(look, a("src/lamp.rs"));
+    let id = ("/work/lighthouse".to_owned(), "docs/night.md".to_owned());
+    let file = Attachment { data: Some(kind::base64(b"# The night\n")), ..Attachment::default() };
+    stage.part.files.arrived(&id, &file, "1", false, std::sync::Arc::new(|| {}));
+    files::typed(&mut stage, &id, "# The night\n\nThe lamp is lit at eight.\n");
+    let why = Refusal::NoFile { why: "There is no file docs/night.md.".into(), path: id.1.clone() };
+    stage.part.files.unread(&id, &why);
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    stage
+}
+
+/// The same, once the user opened it.
+fn deleted_over(look: Look) -> Window {
+    let mut stage = deleted(look);
+    show(&mut stage, ROOT, a("docs/night.md"), Beside::Over, &mut Tx::default());
+    stage
+}
+
 fn picture(look: Look) -> Window {
     let stage = one(look, a("docs/map.svg"));
     stage.part.files.wait();
@@ -295,6 +318,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/narrow", "The same in a window without room for both", (900.0, 760.0), split, draw),
         Scene::new("display/code", "Code at the lines an agent named, and a comment on it", ONE, code, draw),
         Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
+        Scene::new("display/left", "What isn't saved and has no tab, under \"+\"", ONE, deleted, draw),
+        Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),

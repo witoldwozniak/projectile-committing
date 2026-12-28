@@ -138,14 +138,14 @@ impl Files {
         known.content = Some(Content { kind, text, raw, picture, version: number, from: version.to_owned() });
     }
 
-    pub fn unread(&mut self, id: &Id, why: &str) {
+    pub fn unread(&mut self, id: &Id, why: &Refusal) {
         let known = self.known.entry(id.clone()).or_default();
         known.asked = false;
         match known.words_mut().filter(|words| words.shared.unsaved()) {
-            // What the user typed makes a deleted file again. Any other failure says nothing about what is in the file.
-            Some(words) if why == missing(&id.1) => _ = words.shared.gone(),
-            Some(words) => words.shared.unread(why.to_owned()),
-            None => (known.problem, known.content) = (Some(why.to_owned()), None),
+            // Any other failure says nothing about what is in the file.
+            Some(words) if matches!(why, Refusal::NoFile { .. }) => _ = words.shared.gone(),
+            Some(words) => words.shared.unread(why.words().to_owned()),
+            None => (known.problem, known.content) = (Some(why.words().to_owned()), None),
         }
     }
 
@@ -169,7 +169,7 @@ impl Files {
     pub fn restore(&mut self, left: Vec<Left>, now: Time) {
         for Left { directory, path, unsaved } in left {
             let known = self.known.entry((directory, path.clone())).or_default();
-            self.left = true;
+            (self.left, known.problem) = (true, None);
             // Two windows may have left something of the same file.
             if let Some(words) = known.words_mut().filter(|words| words.shared.keeps()) {
                 words.shared.left_too(unsaved);
@@ -188,6 +188,14 @@ impl Files {
         self.unsaved().filter(|(_, shared)| shared.stuck().is_some()).map(|((_, path), _)| path.clone()).collect()
     }
 
+    /// Those of them in the folder `directory`, by their names.
+    pub fn stuck_in(&self, directory: &str) -> Vec<String> {
+        let stuck = self.unsaved().filter(|((one, _), shared)| one == directory && shared.stuck().is_some());
+        let mut names: Vec<String> = stuck.map(|((_, path), _)| path.clone()).collect();
+        names.sort();
+        names
+    }
+
     /// Writes at once what rests, because the window closes.
     pub fn hurry(&mut self) {
         self.known.values_mut().filter_map(File::words_mut).for_each(|words| words.shared.hurry());
@@ -201,6 +209,16 @@ impl Files {
     /// Why what the user typed in `id` isn't saved, when nothing goes on without them.
     pub fn stuck(&self, id: &Id) -> Option<&str> {
         self.known.get(id)?.content.as_ref()?.text.as_ref()?.shared.stuck()
+    }
+
+    /// The user doesn't want what they typed in the deleted file `id`. What other windows left of it is asked about next.
+    fn discard(&mut self, id: &Id, now: Time) {
+        let Some(words) = self.words_mut(id) else { return };
+        let left = words.shared.to_keep().into_iter().skip(1);
+        let left = left.map(|unsaved| Left { directory: id.0.clone(), path: id.1.clone(), unsaved }).collect();
+        let known = self.known.get_mut(id).expect("it was here");
+        (known.content, known.problem) = (None, Some(format!("There is no file {}.", id.1)));
+        self.restore(left, now);
     }
 
     /// Takes in what another window left of `id`, one after the other.
@@ -229,6 +247,7 @@ impl Files {
         let Some(words) = self.words_mut(id) else { return };
         match why {
             Refusal::Changed(_) => words.shared.refused(),
+            Refusal::NoFile { .. } => _ = words.shared.gone(),
             why => words.shared.not_written(why.words().to_owned()),
         }
     }
@@ -291,11 +310,6 @@ pub struct Left {
     path: String,
     #[serde(flatten)]
     unsaved: Unsaved,
-}
-
-/// What the harness says of a file that isn't there.
-fn missing(path: &str) -> String {
-    format!("There is no file {path}.")
 }
 
 impl Words {
@@ -397,7 +411,7 @@ pub fn closes<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
     let Item::File { path, .. } = item else { return };
     let id = (s.directory(session).unwrap_or_default(), path.clone());
     let Some(why) = s.display().files.stuck(&id).map(str::to_owned) else { return };
-    s.say(format!("What you typed in {path} isn't saved: {why}. It's still there when you open the file again."));
+    s.say(format!("What you typed in {path} isn't saved: {why}. You find it under \"+\"."));
 }
 
 /// Scrolls to the lines that somebody named, once the text is drawn.
@@ -526,6 +540,9 @@ fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
 
 /// Asks what becomes of lines that both changed.
 fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
+    if words.shared.deleted() {
+        return Some(deleted::<H>(look, id));
+    }
     let clash = words.shared.clash()?;
     let places = clash.places();
     let (who, theirs_is) = if words.shared.from_another() {
@@ -565,6 +582,28 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
         .child(choice("keep-mine", "Keep mine", Keep::Mine))
         .child(choice("keep-theirs", theirs_is, Keep::Theirs));
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
+}
+
+/// Asks what becomes of what the user typed in a file that somebody deleted.
+fn deleted<H: DisplayHost>(look: &Look, id: &Id) -> El {
+    let choice = |key: &str, words: &str, act: fn(&mut Files, &Id, Time)| {
+        let id = id.clone();
+        look::button(look, key, words).h(look.icon).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.now();
+            act(&mut s.display_mut().files, &id, now);
+        })
+    };
+    let again = |files: &mut Files, id: &Id, now| {
+        files.words_mut(id).into_iter().for_each(|words| words.shared.again(now));
+    };
+    let words = "This file was deleted. What you typed is still here, but isn't saved.";
+    let words = rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0);
+    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    bar.key("file-deleted")
+        .role("alert")
+        .child(words)
+        .child(choice("file-again", "Make it again", again))
+        .child(choice("file-discard", "Discard", Files::discard))
 }
 
 fn picture(look: &Look, content: &Content) -> El {

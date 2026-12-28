@@ -280,6 +280,19 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
             crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
         })
     };
+    // Over the window, because a deleted file can't have a tab.
+    let left = s.directory(session).map(|directory| s.display().files.stuck_in(&directory)).unwrap_or_default();
+    let left = left.into_iter().map(|path| {
+        let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
+        look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::show(s, &session, item.clone(), host::Beside::Over, tx);
+        })
+    });
+    let left: Vec<El> = left.collect();
+    let left = (!left.is_empty()).then(|| {
+        let words = rune::text("Not saved, waits for you").font(text::SMALL).color(look.muted);
+        col().w_full().gap(space::S).child(words).child(row().w_full().flex_wrap().gap(space::XS).children(left))
+    });
     let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
     let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
     let new = {
@@ -332,6 +345,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         .child(rune::text("Open").font(text::SMALL).color(look.muted))
         .child(buttons)
         .child(row().w_full().max_w(420.0).child(address.w_full()))
+        .children(left)
         .transition(motion::arrive())
 }
 
