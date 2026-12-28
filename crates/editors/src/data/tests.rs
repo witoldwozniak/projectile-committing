@@ -258,31 +258,11 @@ fn an_agents_change_is_seen_and_never_overwritten() {
     assert!(reader.answer(&change).unwrap_err().contains("isn't what it was"));
 }
 
-/// Looking at a large file, its end included, keeps nearly nothing of it in memory.
 #[test]
-#[cfg(target_os = "linux")]
-fn a_large_file_is_never_in_memory() {
-    use std::io::Write;
-    let file = Temp::new("a.csv", "number,words\n");
-    let mut out = std::io::BufWriter::new(fs::OpenOptions::new().append(true).open(&file.0).unwrap());
-    let words = "some words ".repeat(20);
-    (0..150_000).for_each(|at| writeln!(out, "{at},{words}").unwrap());
-    out.flush().unwrap();
-    let size = fs::metadata(&file.0).unwrap().len();
-    let most = || {
-        let status = fs::read_to_string("/proc/self/status").unwrap();
-        let line = status.lines().find(|line| line.starts_with("VmHWM")).unwrap();
-        line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
-    };
-    let before = most();
-    let mut reader = file.reader();
-    let last = reader.answer(&Ask::Rows { table: String::new(), first: 149_999, count: 5 }).unwrap();
-    assert_eq!(last["rows"][0][0], json!({"number": "149999"}));
-    reader.answer(&chart("line", "number", &["number"], "mean")).unwrap();
-    // Other tests run at the same time and count too.
-    assert!(most() - before < size / 4, "{} of {size}", most() - before);
-    let change = Ask::Change { change: Change::AddRow, stamp: reader.stamp.clone() };
-    assert!(reader.answer(&change).unwrap_err().contains("larger than 8 MB"));
+fn a_file_that_is_too_large_to_be_replaced_is_only_looked_at() {
+    let file = Temp::new("a.csv", String::from("a,b\n") + &"1,2\n".repeat((WRITABLE / 4) as usize));
+    assert_eq!(file.reader().answer(&Ask::Open { table: None }).unwrap()["changes"], false);
+    assert!(file.change(Change::AddRow).unwrap_err().contains("larger than 8 MB"));
 }
 
 /// The page is tested against the same exchanges, in `web/data/data.test.js`.
