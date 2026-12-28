@@ -3,8 +3,9 @@
 use delivery::desktop;
 use delivery::service::Heard;
 use delivery::windows::{self, Said, Told};
+use types::Author as By;
 use types::tracker::{Address, Author, Content, Post, Reaction};
-use types::{Command, Message, Notifications, Session, Settings, Update, UserMessage};
+use types::{Command, Ended, Message, Notifications, Session, Settings, Update, UserMessage};
 
 use crate::world::{Did, HOME, World, asks, on, record, said, session};
 
@@ -65,6 +66,17 @@ fn write(world: &mut World, revisions: std::ops::Range<u64>, messages: &[Message
     let (more, did) = settle(world, messages);
     all.extend(did);
     (started + more, all)
+}
+
+fn ends(world: &mut World, request: &str, how: Ended) {
+    world.agents(vec![Update::Ended { request: request.into(), how }, Update::Answered(request.into())]);
+}
+
+/// The user answers a request.
+fn answer(world: &mut World, request: &str, session: &str) {
+    world.agents(vec![Update::Asked(asks(request, Some(session)))]);
+    ends(world, request, Ended::Elsewhere);
+    world.pass(2000);
 }
 
 fn asked(did: &[Did]) -> usize {
@@ -133,8 +145,7 @@ fn something_from_the_user_starts_the_count_again() {
     // An answer, and a reaction.
     let mut world = two();
     write(&mut world, 1..16, &[]);
-    world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
-    world.agents(vec![Update::Answered("per_1".into())]);
+    answer(&mut world, "per_1", "ses_b");
     world.pass(1000);
     assert_eq!(write(&mut world, 16..31, &[]).0, 15);
     let reaction = Content::Reaction(Reaction { on: on("ses_a", "msg_1"), emoji: "👍".into() });
@@ -200,32 +211,168 @@ fn the_question_with_its_buttons_is_in_every_window_whatever_the_settings_are() 
     }
 }
 
-/// An agent can write to a thread that it started, and that looks as if the user had written there.
+/// Who wrote a message says the harness. Without a name it can be the user in another app, and in a thread also the agent
+/// that started it.
 #[test]
-fn what_is_written_to_a_thread_does_not_count_as_the_user() {
-    let mut world = World::new(Settings::default());
-    let thread = Session { parent: Some("ses_a".into()), ..session("ses_b") };
-    world.agents(vec![Update::Session(Box::new(thread))]);
-    world.done();
-    let mut started = 0;
-    for round in 0..6 {
-        let prompt = UserMessage { id: format!("msg_{round}"), created: Some(world.now), ..Default::default() };
+fn only_what_the_user_may_have_written_starts_the_count_again() {
+    let by = |by: By| (by.clone(), by);
+    for (thread, (name, by), counts) in [
+        (false, by(By::User), true),
+        (false, by(By::Unknown), true),
+        (false, by(By::Agent("ses_a".into())), false),
+        (false, by(By::Program("timer".into())), false),
+        (true, by(By::User), true),
+        (true, by(By::Unknown), false),
+        (true, by(By::Parent("ses_a".into())), false),
+    ] {
+        let mut world = World::new(Settings::default());
+        let parent = thread.then(|| "ses_a".to_owned());
+        world.agents(vec![Update::Session(Box::new(Session { parent, ..session("ses_b") }))]);
+        world.done();
+        write(&mut world, 1..16, &[]);
+        let prompt = Message::User(UserMessage { created: Some(world.now), by, ..Default::default() });
         world.pass(1000);
-        // Its parent's own conversation has nothing from the user.
-        for revision in round * 19 + 1..=(round + 1) * 19 {
+        let mut started = 0;
+        for revision in 16..36 {
             let (from, to) = if revision % 2 == 0 { ("ses_a", "ses_b") } else { ("ses_b", "ses_a") };
             post(&mut world, revision, from, to);
-            started += settle_with(&mut world, |session| match session {
-                "ses_b" => vec![Message::User(prompt.clone())],
-                _ => vec![],
-            })
-            .0;
+            let messages = |session: &str| if session == "ses_b" { vec![prompt.clone()] } else { vec![] };
+            started += settle_with(&mut world, messages).0;
             world.pass(1000);
         }
+        assert_eq!(started, if counts { 20 } else { 5 }, "by {name:?}, in a thread: {thread}");
     }
-    assert_eq!(started, 20);
-    // An answer there is the user's.
-    world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
-    world.agents(vec![Update::Answered("per_1".into())]);
-    assert!(settle(&mut world, &[]).0 > 0);
+}
+
+#[test]
+fn a_request_that_only_goes_away_is_no_answer() {
+    // Its run was stopped, or it was gone when the connection came back.
+    for (how, started) in [(Ended::Unanswered, 5), (Ended::Unknown, 5), (Ended::Here, 15), (Ended::Elsewhere, 15)] {
+        let mut world = two();
+        write(&mut world, 1..16, &[]);
+        world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
+        ends(&mut world, "per_1", how);
+        world.pass(2000);
+        assert_eq!(write(&mut world, 16..31, &[]).0, started, "{how:?}");
+    }
+}
+
+#[test]
+fn let_them_go_on_and_what_the_user_did_survive_a_restart() {
+    let mut world = two();
+    write(&mut world, 1..22, &[]);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    // Killed before it heard that what waited has arrived.
+    world.done();
+    world.kill();
+    world.pass(1000);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[]).0, 1);
+    world.pass(1000);
+    assert_eq!(write(&mut world, 22..50, &[]).0, 20 - 1);
+}
+
+fn told_text(did: &[Did]) -> Vec<String> {
+    let texts = did.iter().filter_map(|did| match did {
+        Did::Sent(_, Command::Tell { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[test]
+fn only_so_many_letters_are_kept_and_the_rest_is_told_as_a_number() {
+    let kept = |world: &World| {
+        let kept = std::fs::read_to_string(world.folder.join("delivery.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&kept).unwrap()["waiting"].as_array().unwrap().len()
+    };
+    let flood = |world: &mut World, revisions: std::ops::Range<u64>| {
+        for revision in revisions {
+            post(world, revision, "ses_a", "ses_b");
+            settle(world, &[]);
+        }
+    };
+    let mut world = two();
+    flood(&mut world, 1..21);
+    flood(&mut world, 21..521);
+    assert_eq!(kept(&world), 20);
+    world.kill();
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    settle(&mut world, &[]);
+    world.pass(1000);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    let (started, did) = settle(&mut world, &[]);
+    let texts = told_text(&did);
+    assert_eq!((started, texts.len(), kept(&world)), (21, 21, 0));
+    let last = texts.last().unwrap();
+    assert!(last.starts_with("From: a program") && last.contains("480 more messages from the agent ses_a"), "{last}");
+    world.pass(HOUR);
+    assert_eq!(told_text(&settle(&mut world, &[]).1), [] as [&str; 0], "it is said once");
+
+    // Stopped, nobody hears of them.
+    let mut world = two();
+    flood(&mut world, 1..60);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "stop".into() });
+    let (_, did) = settle(&mut world, &[]);
+    assert_eq!((told_text(&did).len(), kept(&world)), (0, 0));
+    world.pass(1000);
+    answer(&mut world, "per_1", "ses_b");
+    flood(&mut world, 60..61);
+    assert_eq!(told_text(&settle(&mut world, &[]).1), [] as [&str; 0]);
+}
+
+#[test]
+fn after_a_restart_nothing_is_decided_about_a_stopped_pair_before_the_conversations_are_known() {
+    let mut world = two();
+    write(&mut world, 1..22, &[]);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "stop".into() });
+    settle(&mut world, &[]);
+    world.pass(1000);
+    // While the program is away, the user writes to one of them.
+    let written = Message::User(UserMessage { created: Some(world.now), ..Default::default() });
+    world.pass(1000);
+    world.kill();
+    world.agents(vec![Update::Connected]);
+    post(&mut world, 22, "ses_a", "ses_b");
+    world.pass(30_000);
+    assert_eq!(settle(&mut world, &[]).0, 0);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[written]).0, 1, "it isn't dropped");
+}
+
+/// Letters that are dropped before anything is decided must not each become one that says so.
+#[test]
+fn what_was_dropped_is_said_only_when_the_agents_may_go_on() {
+    let flood = |world: &mut World, revisions: std::ops::Range<u64>| {
+        let mut sent = Vec::new();
+        for revision in revisions {
+            post(world, revision, "ses_a", "ses_b");
+            for did in world.done() {
+                if let Did::Sent(ticket, Command::Tell { text, .. }) = did {
+                    world.agents(vec![Update::Done(ticket)]);
+                    sent.push(text);
+                }
+            }
+        }
+        sent
+    };
+    // The messages of both are asked for, and nobody answers yet.
+    let mut world = two();
+    assert_eq!(flood(&mut world, 1..81).len(), 20);
+    world.messages("ses_a", vec![]);
+    world.messages("ses_b", vec![]);
+    let (started, did) = settle(&mut world, &[]);
+    assert_eq!((started, asked(&did)), (0, 1), "now the user is asked");
+
+    // After a restart the conversations aren't known yet.
+    world.kill();
+    world.agents(vec![Update::Connected]);
+    assert_eq!(flood(&mut world, 81..141), [] as [&str; 0]);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[]).0, 0);
+    world.pass(1000);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "go_on".into() });
+    let texts = told_text(&settle(&mut world, &[]).1);
+    assert_eq!(texts.len(), 21);
+    assert!(texts[20].contains("100 more messages from the agent ses_a"), "{}", texts[20]);
 }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { match, type Rule } from "../setups/denied.ts"
-import { granted, type Mode, MODES, modeOf, OWN, rules } from "./modes.ts"
+import { END, granted, type Mode, MODES, modeOf, OWN, rules } from "./modes.ts"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const decide = (all: readonly Rule[], action: string, resource: string) => all.findLast((one) => match(action, one.action) && match(resource, one.resource))?.effect ?? "ask"
@@ -16,6 +16,11 @@ test("the modes are those of the window", () => {
 		expect([mode, theirs]).toEqual([mode, OWN[mode]])
 	}
 	expect(source).toContain('const MODE: &str = "projectile-committing-mode"')
+	// Without the end of our rules, the window would deny again what a role denies before it allows some of it.
+	expect(source).toContain(`const WHOSE: &str = "${END.action}"`)
+	expect(source).toContain(`const END: &str = "${END.resource}"`)
+	expect(source).toContain('own(mode).into_iter().chain(denied(mode, agents)).chain([rule(WHOSE, END, "deny")])')
+	expect(rules("ask_first", []).at(-1)).toEqual(END)
 })
 const plain = (word: string) => (word === "ALL" ? "*" : word.replaceAll('"', ""))
 

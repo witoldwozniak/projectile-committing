@@ -114,8 +114,15 @@ class Tracker {
 			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
 			if (params.name === "list") {
 				const found = all.filter((one) => !kind || one.kind === kind)
+				if (kind === "event") found.sort((a, b) => (a.fields as any).at - (b.fields as any).at || (a.id < b.id ? -1 : 1))
 				const end = skip + Math.min(limit, 100)
 				return say({ history: this.history, revision: this.revision, ...(found.length > limit && { total: found.length, ...(end < found.length && { next: { skip: end } }) }), records: found.slice(skip, end) })
+			}
+			if (params.name === "remove") {
+				const there = this.records.get(record)
+				if (JSON.stringify(there?.made.by) !== JSON.stringify({ agent: session }) || there!.revision !== revision) return say("You didn't make this record, or it was changed since.", true)
+				this.records.delete(record)
+				return say({ removed: ++this.revision })
 			}
 			const saved = this.save({ agent: session }, record, revision, fields)
 			if (this.away) return new Response("away", { status: 503 })
