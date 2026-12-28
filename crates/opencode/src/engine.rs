@@ -3,13 +3,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use opencode_kit::async_task::{AsyncQueue, block_on_fast, spawn_boxed_after};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
+use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
 use opencode_kit::client::{self, Incoming, Prompt as TheirPrompt, Request as Read, Server, Write};
 use opencode_kit::model::{self as theirs, Pending, SessionInfo, parse_form, parse_permission};
 use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::WireError;
+use rune_core::time::{Instant, UNIX_EPOCH, system_now};
 use serde_json::Value;
 use types::agents::{Agents, Command, Place, Prompt, Refusal, Start, Ticket, Update, Waker, When};
 use types::{Answer, Ask, Family, Message, Part, ThreadsNote, Time, Waits};
@@ -19,7 +22,9 @@ use crate::display::{self, Question};
 use crate::flights::Flights;
 use crate::requests::{GLOBAL, Requests};
 use crate::runs::Runs;
-use crate::server::{address, encode};
+use crate::server::address;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::server::encode;
 use crate::sessions::Sessions;
 use crate::talk::Talk;
 use crate::translate;
@@ -36,7 +41,7 @@ pub(crate) fn plain(error: &WireError) -> String {
 }
 
 pub(crate) fn now() -> Time {
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let since = system_now().duration_since(UNIX_EPOCH);
     since.expect("the clock is before 1970").as_millis() as Time
 }
 
@@ -222,7 +227,9 @@ impl Opencode {
         }
     }
 
-    /// The latest conversation in `directory`, before the connection is made. Waits for the server's answer.
+    /// The latest conversation in `directory`, before the connection is made. Waits for the server's answer, which a
+    /// browser can't do.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn latest_session(&mut self, directory: &str) -> Result<Option<String>, String> {
         let path =
             format!("/api/session?parentID=null&archived=false&limit=1&order=desc&directory={}", encode(directory));

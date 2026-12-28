@@ -3,7 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async};
 use opencode_kit::client::Server;
@@ -11,6 +11,7 @@ use opencode_kit::integration::location_query;
 use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
+use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::Ticket;
 use types::agents::DisplayRefusal;

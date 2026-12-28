@@ -97,6 +97,7 @@ plugin's folder in the server's `opencode.json`:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --features opencode/live --locked -- -D warnings
 cargo test --workspace --locked
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cd team && bun run check
 ```

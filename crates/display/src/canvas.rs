@@ -2,7 +2,9 @@
 //! plugin (team/config/canvas/), so it stays when the window closes.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use rune_core::time::Instant;
 
 use serde_json::{Value, json};
 use types::agents::DisplayRefusal;

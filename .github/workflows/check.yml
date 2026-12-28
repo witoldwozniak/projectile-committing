@@ -37,6 +37,26 @@ jobs:
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
 
+  # The phone runs the app in its browser, so everything that draws, the types and the adapter have to build for one.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: browser-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: browser-
+      # All but the window, the gallery, and programs that run beside the window.
+      - run: >
+          cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery
+          --locked -- -D warnings
+
   # A real OpenCode server with the stand-in model. It waits for the job above, to start from what that has built.
   live:
     needs: check

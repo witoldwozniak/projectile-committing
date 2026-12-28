@@ -39,9 +39,14 @@ terminal = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8
 # The features are all that the app gets, including those that only OpenCode's crates ask for. Named here, they stay when
 # those crates go, and building one of our crates by itself doesn't build Rune anew.
 rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "animated", "animated-icons", "app-drag", "bmp", "cpu-boot", "dbus", "desktop-shell", "devtools", "gif", "hunspell", "icc", "ico", "jpeg", "layer-effects", "media", "memory-inspect", "native-surface", "partial-damage", "png", "retained-paint", "spellcheck", "svg", "terminal-grid", "webp", "x11"] }
+# Its clocks work in a browser too, where those of the standard library panic. Its default
+# feature `jspi` has to stay off for Safari.
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", features = ["markdown", "math", "mermaid", "shell-layout", "syntax"] }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+# In a browser, `wasm_js` gets the random numbers from it.
+getrandom = { version = "0.4", features = ["wasm_js"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 

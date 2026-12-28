@@ -17,6 +17,7 @@ a change elsewhere asks the coordinator.
 | `crates/tracker/`, `tracker/` (the program in Blood), `format/tracker/` | Tracker |
 | `crates/delivery/` | Delivery to agents |
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
+| `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |
 | `crates/duel/` | Duel |
 | `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
@@ -62,6 +63,21 @@ flowchart TD
   asked of it.
 - **`opencode`** is the only crate that turns OpenCode's words into ours. [Its README](opencode/README.md) says what it
   can do and what it refuses so far.
+
+## In a browser
+
+The phone runs the app in its browser, so all crates but `app`, `gallery` and programs that run beside the window have to
+build for one. GitHub checks it (the job `browser` in `check.yml`). What compiles can still fail there while it runs:
+
+- `Instant::now` and `SystemTime::now` of the standard library panic. `rune_core::time` has both for everywhere.
+- There are no threads and nothing can wait: use `opencode_kit::async_task` in the adapter, and nothing of it elsewhere.
+- Files and processes belong behind an interface that `app` carries out, as `host::Host` does with the settings.
+
+Nothing has run in a browser yet. That begins with the part "Phone".
+
+```sh
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery -- -D warnings
+```
 
 ## Building a part
 

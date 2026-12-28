@@ -403,12 +403,9 @@ pub enum Change {
 
 /// An id for a new record. Whoever makes a record chooses its id, so sending it again makes no second one.
 pub fn new_id(content: &Content) -> String {
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let now = since.expect("the clock is before 1970").as_millis();
-    // Each `RandomState` has other random keys.
-    let random = RandomState::new().build_hasher().finish();
-    format!("{}_{now:012x}{random:016x}", content.kind())
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).expect("the system has random numbers");
+    format!("{}_{:032x}", content.kind(), u128::from_le_bytes(random))
 }
 
 /// The connection to the tracker, as the window uses it. Like [`crate::Agents`], it never waits.

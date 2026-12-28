@@ -162,6 +162,7 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-core",
  "serde_json",
  "types",
 ]
@@ -530,6 +531,7 @@ dependencies = [
  "opencode",
  "opencode-kit",
  "rune",
+ "rune-core",
  "serde_json",
  "types",
 ]
@@ -2056,6 +2058,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 name = "types"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "serde",
  "serde_json",
 ]
