@@ -1,0 +1,223 @@
+use super::*;
+use std::fs;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A file that is gone after the test.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str, text: impl AsRef<[u8]>) -> Temp {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!("editors-data-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, text).unwrap();
+        Temp(path)
+    }
+    fn reader(&self) -> Reader {
+        Reader::open(&self.0).unwrap()
+    }
+    /// The words of all cells, as the page gets them.
+    fn rows(&self, first: u64, count: usize) -> Vec<Vec<String>> {
+        let rows = self.reader().answer(&Ask::Rows { table: String::new(), first, count }).unwrap();
+        let rows: Vec<Vec<Cell>> = serde_json::from_value(rows["rows"].clone()).unwrap();
+        rows.iter().map(|row| row.iter().map(|cell| cell.words().to_owned()).collect()).collect()
+    }
+    fn change(&self, change: Change) -> Result<String, String> {
+        let mut reader = self.reader();
+        let stamp = reader.stamp.clone();
+        let answer = reader.answer(&Ask::Change { table: String::new(), change, id: None, stamp })?;
+        Ok(answer["text"].as_str().unwrap().to_owned())
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+    }
+}
+
+fn set(row: Option<u64>, column: usize, to: &str) -> Change {
+    Change::Set { row, column, was: Cell::Null, to: to.into() }
+}
+
+#[test]
+fn csv_with_quotes_and_line_ends_inside_reads_right() {
+    let text = "\u{feff}name;note\r\n\"Smith; Jo\";\"two\r\nlines\"\r\n\r\nplain;\"say \"\"hi\"\"\"\r\nshort\r\n";
+    let file = Temp::new("a.csv", text);
+    let open = file.reader().answer(&Ask::Open { table: None }).unwrap();
+    assert_eq!((&open["columns"][0]["name"], &open["count"]), (&json!("name"), &json!(3)));
+    assert_eq!(file.rows(0, 9), [["Smith; Jo", "two\r\nlines"], ["plain", "say \"hi\""], ["short", ""]]);
+}
+
+#[test]
+fn a_change_to_csv_leaves_everything_else_as_it_was() {
+    let file = Temp::new("a.csv", "a,b\n 1 ,\"x\"\n2,y");
+    assert_eq!(file.change(set(Some(0), 0, "one, two")).unwrap(), "a,b\n\"one, two\",\"x\"\n2,y");
+    assert_eq!(file.change(set(None, 1, "c")).unwrap(), "a,c\n 1 ,\"x\"\n2,y");
+    assert_eq!(file.change(Change::AddRow).unwrap(), "a,b\n 1 ,\"x\"\n2,y\n,\n");
+    assert_eq!(file.change(Change::RemoveRow { row: 0 }).unwrap(), "a,b\n2,y");
+    assert_eq!(file.change(Change::AddColumn { name: "c".into() }).unwrap(), "a,b,c\n 1 ,\"x\",\n2,y,");
+}
+
+#[test]
+fn a_change_to_json_leaves_everything_else_as_it_was() {
+    let text = "[\n  {\"id\": 1.50, \"name\": \"A\\u0042\"},\n  {\"id\": 2, \"tags\": [1, 2]}\n]\n";
+    let file = Temp::new("a.json", text);
+    assert_eq!(file.rows(0, 9), [["1.50", "AB", ""], ["2", "", "[1, 2]"]]);
+    assert_eq!(file.change(set(Some(0), 0, "3")).unwrap(), text.replace("1.50", "3"));
+    // A text stays one.
+    assert_eq!(file.change(set(Some(0), 1, "7")).unwrap(), text.replace("\"A\\u0042\"", "\"7\""));
+    assert_eq!(file.change(set(Some(1), 1, "C")).unwrap(), text.replace("2]}", "2], \"name\": \"C\"}"));
+    assert_eq!(file.change(Change::AddRow).unwrap(), text.replace("2]}", "2]},\n  {}"));
+    assert_eq!(file.change(Change::RemoveRow { row: 0 }).unwrap(), "[\n  {\"id\": 2, \"tags\": [1, 2]}\n]\n");
+    let gone = file.change(Change::RemoveRow { row: 1 }).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&gone).unwrap(), json!([{"id": 1.5, "name": "AB"}]));
+}
+
+#[test]
+fn objects_and_lines_are_tables_too() {
+    let object = Temp::new("a.json", "{\"a\\\"b\": {\"x\": \"}\"}, \"c\": 1}");
+    assert_eq!(object.rows(0, 9), [["a\"b", "{\"x\": \"}\"}"], ["c", "1"]]);
+    assert_eq!(object.change(set(Some(1), 1, "2")).unwrap(), "{\"a\\\"b\": {\"x\": \"}\"}, \"c\": 2}");
+    assert_eq!(object.change(set(Some(1), 0, "d")).unwrap(), "{\"a\\\"b\": {\"x\": \"}\"}, \"d\": 1}");
+    let lines = Temp::new("a.jsonl", "{\"a\": 1}\n5\nnot json\n");
+    assert_eq!(lines.rows(0, 9), [["1", ""], ["", "5"], ["", "not json"]]);
+}
+
+#[test]
+fn a_broken_file_says_so() {
+    for (name, text) in [("a.json", "[1, 2"), ("a.json", "12"), ("a.csv", "a\n\"open"), ("a.sqlite", "no database, but long enough to look at")] {
+        let file = Temp::new(name, text);
+        assert!(Reader::open(&file.0).is_err(), "{name}: {text}");
+    }
+}
+
+/// Any text in any cell comes back as it was, for rows of every length and on both sides of the places that are kept.
+#[test]
+fn what_is_set_is_what_is_read() {
+    let odd = ["", " ", "a", "\"", "\"\"", ",", "\n", "\r\n", "a\"b,c\nd", "żółw", "1e5", "\\", "]", "}", "null", "\t"];
+    let mut state = 7_u64;
+    let mut next = move |below: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % below
+    };
+    for (name, start) in [
+        ("a.csv", String::from("x,y,z\n") + &"1,2,3\n".repeat(600)),
+        ("a.json", format!("[{}]", vec!["{\"x\": \"1\", \"y\": \"2\", \"z\": \"3\"}"; 600].join(",\n"))),
+    ] {
+        let file = Temp::new(name, start);
+        let mut wanted = file.rows(0, 500);
+        wanted.extend(file.rows(500, 500));
+        for _ in 0..60 {
+            let (row, column, to) = (next(600), next(3), odd[next(odd.len())]);
+            fs::write(&file.0, file.change(set(Some(row as u64), column, to)).unwrap()).unwrap();
+            wanted[row][column] = to.to_owned();
+            let from = row.saturating_sub(1);
+            assert_eq!(file.rows(from as u64, 3), wanted[from..(from + 3).min(600)], "{name}, row {row}: {to:?}");
+        }
+        let all = [file.rows(0, 500), file.rows(500, 500)].concat();
+        assert_eq!(all, wanted);
+    }
+}
+
+fn database() -> Temp {
+    let file = Temp::new("a.sqlite", "");
+    let connection = rusqlite::Connection::open(&file.0).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE \"odd \"\"name\" (id INTEGER PRIMARY KEY, code TEXT, size, raw BLOB);
+             INSERT INTO \"odd \"\"name\" VALUES (3, '007', 1.5, x'00ff'), (9, NULL, 2, NULL);
+             CREATE VIEW small AS SELECT code FROM \"odd \"\"name\";",
+        )
+        .unwrap();
+    file
+}
+
+#[test]
+fn a_database_is_changed_one_cell_at_a_time() {
+    let file = database();
+    let mut reader = file.reader();
+    let open = reader.answer(&Ask::Open { table: None }).unwrap();
+    assert_eq!((&open["tables"], &open["count"]), (&json!(["odd \"name", "small"]), &json!(2)));
+    let table = "odd \"name".to_owned();
+    let mut ask = |change, id| reader.answer(&Ask::Change { table: table.clone(), change, id, stamp: String::new() });
+    let change = |column, was: Cell, to: &str| Change::Set { row: Some(0), column, was, to: to.into() };
+    ask(change(1, Cell::Text("007".into()), "008"), Some(3)).unwrap();
+    ask(change(1, Cell::Null, "009"), Some(9)).unwrap();
+    ask(change(2, Cell::Number("2".into()), "4"), Some(9)).unwrap();
+    // Somebody else was faster.
+    assert!(ask(change(2, Cell::Number("2".into()), "5"), Some(9)).unwrap_err().contains("somebody else"));
+    ask(Change::AddRow, None).unwrap();
+    ask(Change::RemoveRow { row: 0 }, Some(10)).unwrap();
+    let rows = reader.answer(&Ask::Rows { table: table.clone(), first: 0, count: 9 }).unwrap();
+    assert_eq!(rows["ids"], json!([3, 9]));
+    assert_eq!(rows["rows"][0], json!([{"number": "3"}, {"text": "008"}, {"number": "1.5"}, {"odd": "2 bytes"}]));
+    assert_eq!(rows["rows"][1], json!([{"number": "9"}, {"text": "009"}, {"number": "4"}, "null"]));
+    let gone = Ask::Rows { table: "x; DROP TABLE y".into(), first: 0, count: 1 };
+    assert!(reader.answer(&gone).unwrap_err().contains("no table"));
+    let view = Ask::Change { table: "small".into(), change: Change::AddRow, id: None, stamp: String::new() };
+    assert!(reader.answer(&view).is_err());
+}
+
+fn chart(form: &str, x: &str, y: &[&str], how: &str) -> Ask {
+    let chart = json!({"ask": "chart", "table": "", "chart": {"form": form, "x": x, "y": y, "how": how}});
+    serde_json::from_value(chart).unwrap()
+}
+
+#[test]
+fn charts_count_up_the_whole_file() {
+    let mut text = String::from("day,kind,size\n");
+    for at in 0..3000 {
+        text.push_str(&format!("{},k{},{}\n", at, at % 40, at % 3));
+    }
+    let file = Temp::new("a.csv", text);
+    let mut reader = file.reader();
+    let bars = reader.answer(&chart("bars", "kind", &[], "count")).unwrap();
+    assert_eq!((bars["bars"].as_array().unwrap().len(), &bars["rest"]), (30, &json!({"count": 10, "y": [750.0]})));
+    let line = reader.answer(&chart("line", "day", &["size"], "sum")).unwrap();
+    let points = line["points"].as_array().unwrap();
+    let sum: f64 = points.iter().map(|point| point["y"][0].as_f64().unwrap()).sum();
+    assert_eq!((points.len(), sum, &line["joined"]), (400, 3000.0, &json!(true)));
+    let dots = reader.answer(&chart("dots", "day", &["size"], "sum")).unwrap();
+    assert_eq!((dots["points"].as_array().unwrap().len(), &dots["seen"]), (2000, &json!(3000)));
+    assert!(reader.answer(&chart("line", "kind", &["size"], "sum")).unwrap_err().contains("no numbers or dates"));
+    assert!(reader.answer(&chart("bars", "gone", &["size"], "sum")).is_err());
+}
+
+#[test]
+fn an_agents_change_is_seen_and_never_overwritten() {
+    let file = Temp::new("a.csv", "a,b\n1,2\n");
+    let mut reader = file.reader();
+    let stamp = reader.stamp.clone();
+    fs::write(&file.0, "a,b\n1,2\n3,4\n").unwrap();
+    let change = Ask::Change { table: String::new(), change: set(Some(0), 0, "9"), id: None, stamp };
+    assert!(reader.answer(&change).unwrap_err().contains("somebody else"));
+    assert_eq!(reader.answer(&Ask::Open { table: None }).unwrap()["count"], 2);
+}
+
+/// Looking at a large file, its end included, keeps nearly nothing of it in memory.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_large_file_is_never_in_memory() {
+    use std::io::Write;
+    let file = Temp::new("a.csv", "number,words\n");
+    let mut out = std::io::BufWriter::new(fs::OpenOptions::new().append(true).open(&file.0).unwrap());
+    let words = "some words ".repeat(20);
+    (0..1_000_000).for_each(|at| writeln!(out, "{at},{words}").unwrap());
+    out.flush().unwrap();
+    let size = fs::metadata(&file.0).unwrap().len();
+    let most = || {
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|line| line.starts_with("VmHWM")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
+    };
+    let before = most();
+    let mut reader = file.reader();
+    let last = reader.answer(&Ask::Rows { table: String::new(), first: 999_999, count: 5 }).unwrap();
+    assert_eq!(last["rows"][0][0], json!({"number": "999999"}));
+    reader.answer(&chart("line", "number", &["number"], "mean")).unwrap();
+    assert!(most() - before < size / 10, "{} of {size}", most() - before);
+    let change = Ask::Change { table: String::new(), change: Change::AddRow, id: None, stamp: reader.stamp.clone() };
+    assert!(reader.answer(&change).unwrap_err().contains("larger than 8 MB"));
+}
