@@ -250,6 +250,8 @@ fn each_problem_says_what_it_is_about() {
     ["sounds", "awake", delivery::service::TRACKER].into_iter().for_each(|part| hear(&mut world, part));
     world.hear(Heard::Desktop(News::Problem(Some("no notifications".into()))));
     world.agents(vec![Update::Offline("not connected".into())]);
+    // One bad record keeps nothing else from the agents.
+    world.tracker(delivery::tracker::News::Unreadable { id: "post_1".into(), why: "a bad record".into() });
     let last = world.done().into_iter().rev().find_map(|did| match did {
         Did::Told(1, Told::Wrong(problems)) => Some(problems),
         _ => None,
@@ -258,6 +260,7 @@ fn each_problem_says_what_it_is_about() {
         last.unwrap().into_iter().map(|problem| (problem.words, problem.about)).collect();
     told.sort_by(|one, other| one.0.cmp(&other.0));
     let expected = [
+        ("a bad record", About::Other),
         ("awake is broken", About::Sleep),
         ("keeper is broken", About::Tracker),
         ("no notifications", About::Notifications),
