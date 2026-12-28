@@ -1,41 +1,103 @@
-//! As much HTTP as the tracker needs, which is always on this computer: one call for each connection after the tracker has
-//! proved that it is the one, and an answer that
-//! is read as it comes. An idle limit for each read is what the libraries at hand don't offer for a stream of events.
+//! As much HTTP as the tracker needs, which is always on this computer: one call for each connection, after the tracker has
+//! proved that it is the one, and an answer that is read as it comes. An idle limit for each read is what the libraries at
+//! hand don't offer for a stream of events.
+//!
+//! It is the only code that sends a token to the tracker. Whoever calls names the token, and it goes out only on a
+//! connection that [`open`] gave back:
+//!
+//! ```no_run
+//! # fn list(access: &types::tracker::Access) -> Result<(), tracker::http::Broken> {
+//! let (line, _health) = tracker::http::open(access)?;
+//! let answer = line.call(&access.tokens.delivery, "GET", "/v1/records", "")?;
+//! # Ok(())
+//! # }
+//! ```
 
+use std::fmt;
 use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ring::hmac;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use types::tracker::Access;
 
+/// What the tracker calls itself in `GET /v1/health`.
+const PROGRAM: &str = "projectile-committing-tracker";
 /// Nobody answers for this long when the tracker is gone. On `/v1/changes` it says something every 15 seconds.
 const SILENCE: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(2);
-/// How long the proof may take.
+/// How long the whole answer with the proof may take, from the first byte of its head to the last of its body.
 const ANSWER: Duration = Duration::from_secs(5);
-/// The longest answer with a proof that is read.
+/// How long that answer may be, with its head.
 const LONGEST_HEALTH: u64 = 10_000;
 
 #[derive(Debug)]
 pub enum Broken {
     /// Somebody is at the address, but it isn't the tracker. It got no token, and nothing else.
-    Stranger,
+    Stranger {
+        /// It says that it is the tracker, and gives no proof at all, as one from before the proof would.
+        older: bool,
+    },
     /// Nobody is at the address, so nothing was sent.
     Nobody(io::Error),
     /// It broke later: the call may have arrived.
     Midway(io::Error),
 }
 
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Broken::Stranger { older } => {
+                f.write_str("Another program answers where the work tracker should be. It got nothing from this one.")?;
+                if *older {
+                    f.write_str(" It may be an older version of the tracker, which has to be updated.")?;
+                }
+                Ok(())
+            }
+            Broken::Nobody(e) => write!(f, "The work tracker can't be reached: {e}."),
+            Broken::Midway(e) => write!(f, "The connection to the work tracker broke: {e}."),
+        }
+    }
+}
+
+impl std::error::Error for Broken {}
+
+/// What the tracker answered. A status that isn't a success is an answer too.
 pub struct Answer {
     pub status: u16,
     body: Body,
 }
 
 struct Body {
-    from: BufReader<TcpStream>,
+    from: BufReader<Guarded>,
     left: Left,
+}
+
+/// A connection that may be a stranger's. Until the tracker has proved itself, it can neither send without an end nor take
+/// for ever.
+struct Guarded {
+    stream: TcpStream,
+    /// How much may still come, and until when. `None` once the tracker has proved itself.
+    limit: Option<(u64, Instant)>,
+}
+
+impl Read for Guarded {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let Some((left, until)) = &mut self.limit else { return self.stream.read(into) };
+        if *left == 0 {
+            return Err(wrong("the answer is too long".into()));
+        }
+        let time = until.saturating_duration_since(Instant::now());
+        if time.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the answer took too long"));
+        }
+        self.stream.set_read_timeout(Some(time))?;
+        let most = into.len().min(*left as usize);
+        let read = self.stream.read(&mut into[..most])?;
+        *left -= read as u64;
+        Ok(read)
+    }
 }
 
 /// How much of the body is still to come.
@@ -47,17 +109,16 @@ enum Left {
     All,
 }
 
-/// A connection to the tracker, which has proved that it is the one. Each takes one more call.
-pub struct Line<'a> {
-    from: BufReader<TcpStream>,
+/// A connection to the tracker, which has proved that it is the one. It takes one more call.
+pub struct Line {
+    from: BufReader<Guarded>,
     address: SocketAddr,
-    token: &'a str,
 }
 
 /// Connects, and lets the tracker prove that it is the one. Another program can take the port of a tracker that crashed,
 /// so nobody gets a token before that, and the proof counts for this connection only. Gives back what
 /// `GET /v1/health` answered too.
-pub fn open(access: &Access) -> Result<(Line<'_>, String), Broken> {
+pub fn open(access: &Access) -> Result<(Line, String), Broken> {
     let address = access.url.strip_prefix("http://").and_then(|address| address.parse::<SocketAddr>().ok());
     let address = address.ok_or_else(|| Broken::Nobody(wrong(format!("{} is no address of a tracker", access.url))))?;
     let stream = TcpStream::connect_timeout(&address, CONNECT).map_err(Broken::Nobody)?;
@@ -65,24 +126,28 @@ pub fn open(access: &Access) -> Result<(Line<'_>, String), Broken> {
     SystemRandom::new().fill(&mut challenge).expect("the system has random numbers");
     let challenge: String = challenge.iter().map(|byte| format!("{byte:02x}")).collect();
     // Whatever breaks until here has changed nothing.
-    let (from, status, health) = ask(stream, &address, &challenge).map_err(Broken::Nobody)?;
+    let (from, status, health) = ask(stream, &address, &challenge).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => Broken::Stranger { older: false },
+        _ => Broken::Nobody(e),
+    })?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, access.proof.as_bytes());
     let proven = status == 200
         && proof(&health).is_some_and(|proof| {
             hmac::verify(&key, format!("{}:{challenge}", address.port()).as_bytes(), &proof).is_ok()
         });
     if !proven {
-        return Err(Broken::Stranger);
+        let said: serde_json::Value = serde_json::from_str(&health).unwrap_or_default();
+        return Err(Broken::Stranger { older: said["program"] == PROGRAM && said["proof"].is_null() });
     }
-    Ok((Line { from, address, token: &access.tokens.window }, health))
+    Ok((Line { from, address }, health))
 }
 
 /// Asks for the proof, and leaves the connection open for one more call.
-fn ask(stream: TcpStream, address: &SocketAddr, challenge: &str) -> io::Result<(BufReader<TcpStream>, u16, String)> {
-    stream.set_read_timeout(Some(ANSWER))?;
+fn ask(stream: TcpStream, address: &SocketAddr, challenge: &str) -> io::Result<(BufReader<Guarded>, u16, String)> {
     stream.set_write_timeout(Some(SILENCE))?;
     let request = format!("GET /v1/health?challenge={challenge} HTTP/1.1\r\nhost: {address}\r\n\r\n");
-    let mut answer = send(BufReader::new(stream), &request)?;
+    let guarded = Guarded { stream, limit: Some((LONGEST_HEALTH, Instant::now() + ANSWER)) };
+    let mut answer = send(BufReader::new(guarded), &request)?;
     // One without an end would never leave the connection to the next call.
     if !matches!(answer.body.left, Left::Bytes(0..=LONGEST_HEALTH)) {
         return Ok((answer.body.from, 0, String::new()));
@@ -99,11 +164,12 @@ fn proof(health: &str) -> Option<Vec<u8>> {
     proof.map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()).collect()
 }
 
-impl Line<'_> {
-    /// Sends the call that this connection was opened for.
-    pub fn call(self, method: &str, path: &str, body: &str) -> Result<Answer, Broken> {
-        let Line { from, address, token } = self;
-        from.get_ref().set_read_timeout(Some(SILENCE)).map_err(Broken::Nobody)?;
+impl Line {
+    /// Sends the call that this connection was opened for, signed in with `token`. `body` is JSON, or empty.
+    pub fn call(self, token: &str, method: &str, path: &str, body: &str) -> Result<Answer, Broken> {
+        let Line { mut from, address } = self;
+        from.get_mut().limit = None;
+        from.get_ref().stream.set_read_timeout(Some(SILENCE)).map_err(Broken::Nobody)?;
         let request = format!(
             "{method} {path} HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\
              content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
@@ -113,8 +179,8 @@ impl Line<'_> {
     }
 }
 
-fn send(mut from: BufReader<TcpStream>, request: &str) -> io::Result<Answer> {
-    from.get_mut().write_all(request.as_bytes())?;
+fn send(mut from: BufReader<Guarded>, request: &str) -> io::Result<Answer> {
+    from.get_mut().stream.write_all(request.as_bytes())?;
     let first = line(&mut from)?;
     let status = first.split(' ').nth(1).and_then(|status| status.parse().ok());
     let status = status.ok_or_else(|| wrong(format!("not an answer of the tracker: {first}")))?;
@@ -146,7 +212,7 @@ fn wrong(what: String) -> io::Error {
 }
 
 /// A line without its end. One that ends early is an error.
-fn line(from: &mut BufReader<TcpStream>) -> io::Result<String> {
+fn line(from: &mut BufReader<Guarded>) -> io::Result<String> {
     let mut line = String::new();
     from.read_line(&mut line)?;
     let line = line.strip_suffix('\n').ok_or(io::ErrorKind::UnexpectedEof)?;
@@ -160,6 +226,7 @@ impl Answer {
         Ok(text)
     }
 
+    /// Line by line as they come. When nothing comes for 30 seconds, the last one is an error.
     pub fn lines(self) -> io::Lines<impl io::BufRead> {
         BufReader::new(self.body).lines()
     }

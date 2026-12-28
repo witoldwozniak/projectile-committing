@@ -380,6 +380,50 @@ fn nobody_without_a_token_gets_it_to_wait_for_a_body() {
 }
 
 #[test]
+fn a_program_that_asks_the_real_tracker_for_the_proof_gets_no_token() {
+    let tracker = Running::start();
+    history(&tracker);
+    let mut access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();
+    let real = access.url.strip_prefix("http://").unwrap().to_owned();
+    // The one in between passes on everything, both ways, and writes down what it hears.
+    let between = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = between.local_addr().unwrap().port();
+    let passes_on = std::thread::spawn(move || {
+        let (mut ours, _) = between.accept().unwrap();
+        let mut theirs = TcpStream::connect(real).unwrap();
+        let (mut back, mut to_ours) = (theirs.try_clone().unwrap(), ours.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut back, &mut to_ours));
+        let mut heard = Vec::new();
+        let mut some = [0; 4096];
+        while let Ok(read @ 1..) = ours.read(&mut some) {
+            heard.extend(&some[..read]);
+            theirs.write_all(&some[..read]).unwrap();
+        }
+        String::from_utf8(heard).unwrap()
+    });
+    // The user's file still names the port that the tracker had before it crashed.
+    access.url = format!("http://127.0.0.1:{port}");
+    assert!(matches!(tracker::http::open(&access), Err(tracker::http::Broken::Stranger { older: false })));
+    let heard = passes_on.join().unwrap();
+    assert!(heard.starts_with("GET /v1/health?challenge=") && !heard.contains("authorization"), "{heard}");
+}
+
+/// The other programs use the same code with their own token.
+#[test]
+fn whoever_calls_chooses_the_token() {
+    let tracker = Running::start();
+    history(&tracker);
+    let access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();
+    let project = serde_json::to_string(&types::tracker::Save { revision: 0, content: project() }).unwrap();
+    for (token, status) in [(&access.tokens.agents, 403), (&access.tokens.delivery, 200)] {
+        let (line, _) = tracker::http::open(&access).unwrap();
+        let answer = line.call(token, "PUT", "/v1/records/project_1", &project).unwrap();
+        assert_eq!(answer.status, status);
+        assert_eq!(answer.text().unwrap().contains(r#"{"program":"delivery"}"#), status == 200);
+    }
+}
+
+#[test]
 fn idle_connections_do_not_keep_others_out_for_long() {
     let tracker = Running::start();
     let access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();

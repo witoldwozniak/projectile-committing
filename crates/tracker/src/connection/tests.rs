@@ -211,9 +211,68 @@ fn a_program_that_took_the_port_gets_neither_a_token_nor_a_change() {
         // It would wait for a second call, and fail if one came.
         let (folder, asked) = proving(proves, vec![None]);
         let access = read(&folder.access()).unwrap();
-        assert!(matches!(http::open(&access), Err(Broken::Stranger)));
+        assert!(matches!(http::open(&access), Err(Broken::Stranger { older: false })));
         asked.join().unwrap();
     }
+}
+
+/// What comes of the proof when `answer` writes to whoever asks, and how long that takes.
+fn asked_of(answer: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> (Broken, Duration) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut caller, _) = listener.accept().unwrap();
+        let mut asked = [0; 4096];
+        assert!(caller.read(&mut asked).unwrap() > 0);
+        answer(&mut caller);
+    });
+    let (start, access) = (Instant::now(), Access { url, tokens: tokens(), proof: "p".into() });
+    (http::open(&access).err().expect("nobody proved anything"), start.elapsed())
+}
+
+#[test]
+fn a_stranger_cannot_send_without_an_end() {
+    // In the first line, in a header, in ever more headers and in the body.
+    let body = "HTTP/1.1 200 OK\r\nContent-Length: 9000000000\r\n\r\n";
+    for (begins, goes_on) in
+        [("", "a"), ("HTTP/1.1 200 OK\r\nA: ", "a"), ("HTTP/1.1 200 OK\r\n", "A: a\r\n"), (body, "a")]
+    {
+        let (sent, count) = (Arc::new(Mutex::new(0)), 100_000 / goes_on.len());
+        let counted = sent.clone();
+        let (broken, took) = asked_of(move |caller| {
+            caller.write_all(begins.as_bytes()).ok();
+            // Until the window ends the connection.
+            while caller.write_all(goes_on.repeat(count).as_bytes()).is_ok() {
+                *counted.lock().unwrap() += 1;
+            }
+        });
+        assert!(matches!(broken, Broken::Stranger { older: false }), "{begins:?}: {broken:?}");
+        assert!(took < Duration::from_secs(2), "{begins:?}: {took:?}");
+        // What the system holds for a connection is a few megabytes at most.
+        assert!(*sent.lock().unwrap() < 200, "{begins:?}: it was read on");
+    }
+}
+
+#[test]
+fn a_stranger_cannot_take_for_ever() {
+    // Each byte comes soon after the one before, so that no single read waits for long.
+    let (broken, took) = asked_of(|caller| {
+        while caller.write_all(b"a").is_ok() {
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+    assert!(matches!(broken, Broken::Nobody(_)), "{broken:?}");
+    assert!(took > Duration::from_secs(4) && took < Duration::from_secs(7), "{took:?}");
+}
+
+#[test]
+fn a_tracker_from_before_the_proof_is_said_to_be_one() {
+    let health = whole(200, &json!({"program": "projectile-committing-tracker", "format": 1}));
+    let (broken, _) = asked_of(move |caller| caller.write_all(health.as_bytes()).unwrap());
+    assert!(broken.to_string().contains("older version"), "{broken:?}");
+    let other = whole(200, &json!({"program": "another"}));
+    let (broken, _) = asked_of(move |caller| caller.write_all(other.as_bytes()).unwrap());
+    assert!(!broken.to_string().contains("older version"), "{broken:?}");
 }
 
 #[test]
