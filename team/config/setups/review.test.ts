@@ -147,6 +147,7 @@ test("a call of `gh api` that changes something counts like the command that it 
 	])
 		expect([rest, api(rest)]).toEqual([rest, "deny"])
 	for (const rest of ['-X PUT "repos/a/b/pulls/$N/merge"', '-X PUT "repos/$REPOSITORY/pulls/$N/merge"', '"repos/$OWNER/$NAME/releases" -f tag_name=v1']) expect([rest, api(rest)]).toEqual([rest, "deny"])
+	for (const command of ["git bisect run gh pr merge 7", "corepack gh pr merge 7"]) expect([command, inside(command)]).toEqual([command, "deny"])
 	expect(inside("env gh -R a/b api -X PUT repos/a/b/pulls/7/merge")).toBe("deny")
 	for (const rest of ["-X $M repos/a/b/pulls/7/merge", "-X PUT $URL", '-X PUT "repos/a/b/pulls/$REST"', '-X PUT "$BASE/comments"', "graphql --input query.json", "repos/a/b/git/refs --input ref.json", "graphql -f query='mutation { x }'"]) expect([rest, api(rest)]).toEqual([rest, "ask"])
 	for (const rest of [

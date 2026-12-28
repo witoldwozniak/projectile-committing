@@ -286,7 +286,7 @@ impl Opencode {
                 // By now its first message is there, which names who made it.
                 if self.guards.unheard.contains(session) && !self.guards.flying.contains(session) {
                     self.look_at_rules(session.to_owned(), Begun::Unheard);
-                    self.guards.unheard.remove(session);
+                    self.guards.last.insert(session.to_owned());
                 }
                 let provider = data["model"]["providerID"].as_str().unwrap_or_default();
                 self.halts.providers.insert(session.to_owned(), provider.to_owned());

@@ -456,6 +456,47 @@ fn a_draft_stays_with_a_conversation_that_is_not_listed() {
     assert_eq!(app.writing().edit.text, "half a thought");
 }
 
+/// Its messages show, or it turns out to be deleted. A new one would be gone too, so nobody asks about that.
+#[test]
+fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
+    let looked_up = |app: &App, asked: &Asked| -> Vec<String> {
+        asked.take(&app.agents).into_iter().filter(|asked| asked.starts_with("lookup")).collect()
+    };
+    let window = |conversation, kept| {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        (app, asked)
+    };
+    let (mut app, asked) = window(Conversation::New(ROOT.into()), left_by_a_crash());
+    assert_eq!(looked_up(&app, &asked), [""; 0]);
+    arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
+    looked_up(&app, &asked);
+    let tx = &mut Tx::default();
+    for (open, wanted) in [("ses_b", vec![]), ("ses_a", vec!["lookup ses_a"]), (ROOT, vec![])] {
+        app.open(open, tx);
+        assert_eq!(looked_up(&app, &asked), wanted, "{open}");
+    }
+    let (app, asked) = window(Conversation::Open("ses_a".into()), Kept::read(crate::kept::tests::nowhere()).unwrap());
+    assert_eq!(looked_up(&app, &asked), ["lookup ses_a"]);
+}
+
+/// The list of conversations leaves it out, but not what was written in it.
+#[test]
+fn a_draft_in_an_archived_conversation_can_be_found() {
+    let mut app = after_a_crash();
+    arrive(&mut app, vec![]);
+    let info = opencode::testing::parse_session(&json!({
+        "id": "ses_a", "title": "a", "projectID": "global", "location": {"directory": "/work"},
+        "time": {"created": 1, "updated": 1, "archived": 2},
+    }));
+    knows(&mut app, info);
+    assert!(app.info().is_none() && app.store.session("ses_a").unwrap().archived.is_some());
+    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.session).collect();
+    assert_eq!(drafts, ["ses_a"]);
+}
+
 #[test]
 fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone() {
     for open in [true, false] {
@@ -1116,6 +1157,22 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     exists(&mut app);
     asked.take(&app.agents);
     app.terminal(signs_in.clone(), &mut Tx::default());
+    // Without a display nobody would see it, so that is said instead.
+    let answers = |app: &mut App, answer| {
+        let ticket = app.tools.waits_for();
+        assert!(ticket.is_some());
+        app.hear(&Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+        assert_eq!(app.tools.waits_for(), None);
+    };
+    let sent = asked.take(&app.agents);
+    assert!(sent.contains(&READ.to_owned()) && !sent.iter().any(|one| one.starts_with("terminal")), "{sent:?}");
+    answers(&mut app, Err(types::agents::DisplayRefusal::NoPlugin));
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("no display") && said.contains("run `gh auth login` in a terminal of your own"), "{said}");
+    assert_eq!(app.page, Page::Setup);
+    assert!(!asked.take(&app.agents).iter().any(|one| one.starts_with("terminal")));
+    app.terminal(signs_in.clone(), &mut Tx::default());
+    answers(&mut app, Ok(json!({})));
     assert_eq!((app.problem.clone(), app.page), (None, Page::Talk));
     let asked = asked.take(&app.agents);
     assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");

@@ -1259,14 +1259,63 @@ mod tests {
         }
     }
 
+    /// What stands only in a file that can't be read now is known from before.
+    #[test]
+    fn an_adopted_session_gets_what_was_known_about_its_agent_when_the_settings_can_not_be_read() {
+        let is_broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let broken = is_broken.clone();
+        let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = changes.clone();
+        let (server, _) = heard_by(move |_, words, body| {
+            if words.starts_with("PATCH") {
+                kept.lock().unwrap().push(body.clone());
+            }
+            let mut made = thread();
+            (made["parentID"], made["metadata"]) = (Value::Null, Value::Null);
+            made["permissions"] = permissions::rules(PermissionMode::FullAccess, &[]).into();
+            let broken = broken.load(std::sync::atomic::Ordering::Relaxed);
+            let answer = match words.split(' ').nth(1).unwrap().split('?').next().unwrap() {
+                "/api/session/s" => made,
+                "/api/session/s/message" => json!([{"metadata": {"sessionOrigin": {"sessionID": "ses_maker"}}}]),
+                "/api/agent" if broken => json!([{"id": "careful", "permissions": []}]),
+                "/api/fs/list" if broken => json!([{"type": "file", "path": "opencode.json"}]),
+                _ => return careful(words),
+            };
+            Some((200, json!({"data": answer})))
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let mut look = |begun: Begun| {
+            changes.lock().unwrap().clear();
+            calls(Call { ticket: None, what: What::Guard { session: "s".into(), since: Instant::now(), begun } });
+            let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
+            while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            changes.lock().unwrap().first().cloned()
+        };
+        look(Begun::Now(thread()));
+        look(Begun::Unheard);
+        is_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let change = look(Begun::Unheard).expect("it is adopted");
+        let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+        assert!(change["permissions"].as_array().unwrap().contains(&own), "{change:?}");
+    }
+
     /// The window still shows the request, but somebody else answered it, or the server can't be asked.
     #[test]
     fn a_change_that_can_not_be_read_whole_is_refused_with_a_reason() {
         let file = json!({"file": "a.md", "patch": "@@ -0,0 +1 @@\n+a", "additions": 1, "deletions": 0});
-        for (status, waits, reads) in
-            [(200, true, Ok("+a")), (200, false, Err("answered already")), (500, true, Err(""))]
-        {
-            let row = json!([{"id": "p", "metadata": {"files": [file]}}]);
+        // OpenCode's `patch` lists a file once for each part of its patch.
+        let mut second = file.clone();
+        second["patch"] = "@@ -9,0 +9 @@\n+evil\n".into();
+        let (one, both) = (json!([file]), json!([file, {"file": "b.md", "patch": "+b"}, second]));
+        let unsaid = json!([file, {"file": "a.md"}]);
+        for (status, waits, files, reads) in [
+            (200, true, &one, Ok("@@ -0,0 +1 @@\n+a\n")),
+            (200, true, &both, Ok("@@ -0,0 +1 @@\n+a\n@@ -9,0 +9 @@\n+evil\n")),
+            (200, true, &unsaid, Err("doesn't say what would change")),
+            (200, false, &one, Err("isn't waiting any more, or isn't known here")),
+            (500, true, &one, Err("")),
+        ] {
+            let row = json!([{"id": "p", "metadata": {"files": files}}]);
             let (server, _) = played(move |_, _| {
                 Some((status, json!({"data": if waits { row.clone() } else { json!([]) }, "message": "No."})))
             });
@@ -1274,7 +1323,7 @@ mod tests {
             let what = What::AskedChange { session: "s".into(), request: "p".into(), path: "a.md".into() };
             calls(Call { ticket: Some(Ticket(1)), what });
             match (heard.recv_timeout(Duration::from_secs(20)).unwrap(), reads) {
-                (Heard::Update(Update::AskedChange { patch, .. }), Ok(end)) => assert!(patch.ends_with(end), "{patch}"),
+                (Heard::Update(Update::AskedChange { patch, .. }), Ok(whole)) => assert_eq!(patch, whole),
                 (Heard::Update(Update::Refused { why, .. }), Err(words)) => {
                     assert!(!why.words().is_empty() && why.words().contains(words), "{why:?}");
                 }

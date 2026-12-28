@@ -1561,7 +1561,38 @@ fn the_whole_of_a_large_change_can_be_read_while_it_waits() {
     assert_eq!(refused(&mut live, "other.md"), "This request doesn't change other.md.");
     live.carry_out(Command::Answer { request: request.clone(), answer: types::Answer::Reject });
     live.until("the end of the request", |live| live.store.requests().is_empty());
-    assert!(refused(&mut live, "README.md").contains("answered already"));
+    assert!(refused(&mut live, "README.md").contains("isn't waiting any more"));
+}
+
+/// The `patch` tool, which OpenCode gives to some models only, lists a file once for each part of its patch.
+#[test]
+fn the_whole_of_a_change_has_every_part_that_a_patch_makes_in_a_file() {
+    let more = "+Harmless\n".repeat(25_000);
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: notes.md\n@@\n-One\n+First\n*** Update File: notes.md\n@@\n Two\n{more}+The last line\n*** End Patch"
+    );
+    let rules = json!({"rules": [
+        {"said": "Do it", "turns": [{"tools": [{"name": "patch", "input": {"patchText": patch}}]}, {"text": "Done."}]},
+    ]});
+    let settings = json!({
+        "permissions": [{"action": "edit", "resource": "*", "effect": "ask"}], "model": "standin/gpt-standin",
+        "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+    });
+    let mut live =
+        Live::start(&rules, "project", &[("notes.md", "One\nTwo\n"), ("opencode.json", &settings.to_string())]);
+    live.say_first("Do it");
+    live.until("the approval", |live| !live.store.requests().is_empty());
+    let request = live.store.requests()[0].id.clone();
+    live.send(Command::AskedChange { request, path: "notes.md".into() });
+    let whole = |live: &Live| {
+        live.told.iter().find_map(|told| match &told.update {
+            Update::AskedChange { patch, .. } => Some(patch.clone()),
+            _ => None,
+        })
+    };
+    live.until("the whole change", |live| whole(live).is_some());
+    let whole = whole(&live).unwrap();
+    assert!(whole.contains("+First") && whole.contains("+The last line"), "{} bytes", whole.len());
 }
 
 #[test]
