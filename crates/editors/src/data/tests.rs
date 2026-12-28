@@ -88,6 +88,16 @@ fn a_change_to_json_leaves_everything_else_as_it_was() {
 }
 
 #[test]
+fn emptying_a_cell_never_takes_a_row_away_or_makes_a_text() {
+    let short = Temp::new("a.csv", "a,b,c\n1,2,3\n5\n");
+    assert_eq!(short.change(set(Some(1), 0, "")).unwrap(), "a,b,c\n1,2,3\n\"\"\n");
+    let numbers = Temp::new("a.json", r#"[{"a": 5, "b": "x", "c": [1]}]"#);
+    assert_eq!(numbers.change(set(Some(0), 0, "")).unwrap(), r#"[{"a": null, "b": "x", "c": [1]}]"#);
+    assert_eq!(numbers.change(set(Some(0), 1, "")).unwrap(), r#"[{"a": 5, "b": "", "c": [1]}]"#);
+    assert_eq!(numbers.change(set(Some(0), 2, "")).unwrap(), r#"[{"a": 5, "b": "x", "c": null}]"#);
+}
+
+#[test]
 fn objects_and_lines_are_tables_too() {
     let object = Temp::new("a.json", "{\"a\\\"b\": {\"x\": \"}\"}, \"c\": 1}");
     assert_eq!(object.rows(0, 9), [["a\"b", "{\"x\": \"}\"}"], ["c", "1"]]);

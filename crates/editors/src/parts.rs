@@ -133,7 +133,7 @@ fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) {
             };
             s.insert(&session, insert, tx);
         }
-        (Told::Link(link), Some(session)) => match foreign(&link) {
+        (Told::Link(link), Some(session)) => match foreign(&link, path) {
             true => {
                 s.say(format!("This link was left alone, because it leads outside the web and the project: {link}"))
             }
@@ -143,17 +143,37 @@ fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) {
     }
 }
 
-/// Whether `link` leads to neither the web, mail, nor a file by its place beside this one. A link in a file that an agent
-/// wrote could otherwise start a program or show any file of this computer.
-fn foreign(link: &str) -> bool {
+/// Whether `link`, in the file at `path`, leads to neither the web, mail, nor a file in the project's folder. A link in a file that an agent wrote could otherwise start a program or show any file of this computer. This
+/// looks at the words only: a file there can still be a link to one elsewhere, which whoever opens it has to see.
+fn foreign(link: &str, path: &str) -> bool {
     // Browsers leave these out, so "java\nscript:" is a scheme too.
     let link: String = link.chars().filter(|c| !c.is_control()).collect();
-    let link = link.trim().to_lowercase();
-    if ["http://", "https://", "mailto:"].iter().any(|web| link.starts_with(web)) {
+    let link = link.trim();
+    let small = link.to_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|web| small.starts_with(web)) {
         return false;
     }
-    let scheme = link.split(['/', '?', '#']).next().is_some_and(|first| first.contains(':'));
-    link.is_empty() || scheme || link.starts_with(['/', '\\', '~'])
+    let file = link.split(['?', '#']).next().unwrap_or_default().replace("%2e", ".").replace("%2E", ".");
+    if file.is_empty()
+        || file.starts_with(['/', '~'])
+        || file.contains(['\\', ':'])
+        || ["%2f", "%5c", "%25", "%3a"].iter().any(|code| small.contains(code))
+    {
+        return true;
+    }
+    let mut depth = path.split('/').count() - 1;
+    file.split('/').any(|step| match step {
+        "" | "." => false,
+        ".." if depth == 0 => true,
+        ".." => {
+            depth -= 1;
+            false
+        }
+        _ => {
+            depth += 1;
+            false
+        }
+    })
 }
 
 fn name((directory, path): &At) -> String {
@@ -197,11 +217,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_web_mail_and_the_files_beside_it_are_followed() {
-        for good in
-            ["https://example.com/a?b=c:d", "HTTP://EXAMPLE.COM", "mailto:a@example.com", "notes.md", "../a/b.md#x"]
-        {
-            assert!(!foreign(good), "{good}");
+    fn only_the_web_mail_and_the_files_of_the_project_are_followed() {
+        for good in [
+            "https://example.com/a?b=c:d",
+            "HTTP://EXAMPLE.COM",
+            "mailto:a@example.com",
+            "notes.md",
+            "../other/b.md#x:y",
+            "../../top.md",
+            "a%20b.md?c",
+            "%2e%2e/b.md",
+        ] {
+            assert!(!foreign(good, "docs/talks/a.slides.html"), "{good}");
         }
         for bad in [
             "file:///etc/passwd",
@@ -216,8 +243,16 @@ mod tests {
             "data:text/html,x",
             "",
             "c:\\x",
+            "#x",
+            "../../../etc/passwd",
+            "../x/../../../b.md",
+            "%2e%2e/%2E%2E/%2e./b.md",
+            "..%2f..%2f..%2fetc",
+            "..\\..\\..\\b.md",
+            "%252e%252e/b.md",
         ] {
-            assert!(foreign(bad), "{bad}");
+            assert!(foreign(bad, "docs/talks/a.slides.html"), "{bad}");
         }
+        assert!(foreign("../b.md", "a.slides.html"));
     }
 }

@@ -84,7 +84,7 @@ export function design(root, port) {
 
   function arrive(text) {
     if (sheet.editing) return sheet.show(text);
-    if (text === source && sheet.paper) return;
+    if (text === source && sheet.paper && !sheet.stale) return;
     // Going back past somebody else's change would take it away.
     if (text !== source) before.length = 0;
     return show(text);

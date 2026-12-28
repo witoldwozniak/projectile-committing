@@ -9,6 +9,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -153,6 +154,38 @@ pub struct Build {
     stamp: Option<String>,
     /// Baku has no graphics card.
     slow: bool,
+    /// The objects as they were last seen.
+    known: Vec<Value>,
+    touched: Vec<Touched>,
+    /// The file as the user last left it.
+    mine: Option<Folder>,
+}
+
+/// An object that the user changed: what it was before the first change, and is since the last. `None`: it was removed.
+struct Touched {
+    before: Value,
+    after: Option<Value>,
+}
+
+impl Touched {
+    /// Whether `now` has what was before in place of what the user made of it. Then somebody saved a build that they had
+    /// opened before that. Anything else was done on purpose.
+    fn is_lost(&self, now: &[Value]) -> bool {
+        let named = |wanted: &Value| now.iter().find(|one| one["name"] == wanted["name"]);
+        let Some(after) = &self.after else { return named(&self.before).is_some() };
+        let Some(one) = named(after) else {
+            return after["name"] != self.before["name"] && named(&self.before).is_some();
+        };
+        // Baku keeps numbers with fewer digits than it is given.
+        let same = |a: &Value, b: &Value| {
+            let numbers =
+                |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>();
+            let (a, b) = (numbers(a), numbers(b));
+            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(1.0))
+        };
+        let mut parts = ["location", "rotation", "scale"].into_iter();
+        parts.any(|part| !same(&self.before[part], &after[part]) && same(&self.before[part], &one[part]))
+    }
 }
 
 impl Build {
@@ -163,7 +196,16 @@ impl Build {
         let sum =
             sum.fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
         let session = format!("projectile-{}-{sum:x}", std::process::id());
-        Build { program: program.to_owned(), session, path, stamp: None, slow: false }
+        Build {
+            program: program.to_owned(),
+            session,
+            path,
+            stamp: None,
+            slow: false,
+            known: Vec::new(),
+            touched: Vec::new(),
+            mine: None,
+        }
     }
 
     /// Makes a new file with a cube and a light. One that is there already stays as it is.
@@ -198,25 +240,89 @@ impl Build {
             ));
         }
         if self.stamp.as_ref() != Some(&now) {
-            self.run("session.open", &["--path", &self.path.to_string_lossy()]).map_err(fresh)?;
+            // What the file carries never runs: no scripts, and no drivers in Python.
+            self.run("session.open", &["--path", &self.path.to_string_lossy(), "--run_scripts", "false"])
+                .map_err(fresh)?;
             self.stamp = Some(now.clone());
         }
         match ask {
-            Ask::Open => self.objects(&now),
+            Ask::Open => {
+                let mut answer = self.objects(&now)?;
+                self.known = answer["objects"].as_array().cloned().unwrap_or_default();
+                if let Some(words) = self.rescue() {
+                    answer["lost"] = json!(words);
+                }
+                Ok(answer)
+            }
             Ask::Picture { view, light, width, height } => self.picture(view, *light, (*width, *height), &now),
-            Ask::Change { change, .. } => {
-                let change = serde_json::to_string(change).expect("a change can be written");
+            Ask::Change { change: asked, .. } => {
+                let change = serde_json::to_string(asked).expect("a change can be written");
                 // JSON is JavaScript too, so no text of the user can become a part of the program.
-                self.run("script.run", &["--code", &format!("const change = {change};\n{CHANGE}")]).map_err(fresh)?;
-                if let Err(why) = self.save(Some(&now)) {
-                    // The session has what the file hasn't, so the file is opened anew.
+                let ran = self.run("script.run", &["--code", &format!("const change = {change};\n{CHANGE}")]);
+                if let Err(why) = ran.and_then(|_| self.save(Some(&now))) {
+                    // The session may have what the file hasn't, so the file is opened anew.
                     self.stamp = None;
                     return Err(fresh(why));
                 }
                 let now = self.stamp.clone().expect("it was just saved");
-                self.objects(&now)
+                match self.objects(&now) {
+                    Ok(answer) => {
+                        self.remember(asked, &answer);
+                        Ok(answer)
+                    }
+                    // It is saved. Doing it again would be refused.
+                    Err((true, _)) => {
+                        self.stamp = None;
+                        self.try_answer(&Ask::Open)
+                    }
+                    Err(why) => Err(why),
+                }
             }
         }
+    }
+
+    /// The user's `change` was saved, and led to `answer`.
+    fn remember(&mut self, change: &Change, answer: &Value) {
+        let before = self.known.iter().find(|one| one["name"] == *change.object).cloned();
+        self.known = answer["objects"].as_array().cloned().unwrap_or_default();
+        let name = change.name.as_ref().unwrap_or(&change.object);
+        let after = self.known.iter().find(|one| one["name"] == **name).cloned();
+        let again =
+            |touched: &&mut Touched| touched.after.as_ref().is_some_and(|after| after["name"] == *change.object);
+        match (self.touched.iter_mut().find(again), before) {
+            (Some(touched), _) => touched.after = after,
+            (None, Some(before)) => self.touched.push(Touched { before, after }),
+            (None, None) => {}
+        }
+        // Without a copy there is nothing to rescue, and the change itself is saved.
+        self.mine = Folder::new().ok().filter(|folder| std::fs::copy(&self.path, folder.0.join("mine")).is_ok());
+    }
+
+    /// Keeps the user's build beside the file when somebody saved one without their changes. Returns what to say.
+    fn rescue(&mut self) -> Option<String> {
+        let lost = self.touched.iter().any(|touched| touched.is_lost(&self.known));
+        if !lost {
+            return None;
+        }
+        self.touched.clear();
+        let mine = self.mine.take()?;
+        let name = self.path.file_stem()?.to_string_lossy().into_owned();
+        for number in 1.. {
+            let number = if number == 1 { String::new() } else { format!(" {number}") };
+            let kept = self.path.with_file_name(format!("{name} (yours{number}).blend"));
+            if kept.exists() {
+                continue;
+            }
+            let written = replace(&kept, None, |beside| {
+                std::fs::copy(mine.0.join("mine"), beside).map(drop).map_err(|error| error.to_string())
+            });
+            let gone = "Somebody saved this build over your changes, probably from an older version.";
+            return Some(match written {
+                Ok(_) => format!("{gone} Your version is kept as {}.", kept.file_name()?.to_string_lossy()),
+                Err(why) => format!("{gone} Your version couldn't be kept: {why}"),
+            });
+        }
+        unreachable!("there is always another number")
     }
 
     fn objects(&self, stamp: &str) -> Result<Value, (bool, String)> {
@@ -290,8 +396,8 @@ impl Build {
                 _ => format!("Baku didn't start: {error}"),
             })?;
         // An answer comes on one of them, and an error on the other. Both are read, so that neither gets full.
-        let out = reads(child.stdout.take().expect("it is piped"));
-        let errors = reads(child.stderr.take().expect("it is piped"));
+        let out = Reads::start(child.stdout.take().expect("it is piped"));
+        let errors = Reads::start(child.stderr.take().expect("it is piped"));
         let start = Instant::now();
         while child.try_wait().map_err(|error| error.to_string())?.is_none() {
             if start.elapsed() > LONGEST {
@@ -300,8 +406,7 @@ impl Build {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let [out, errors] = [out, errors].map(|one| one.join().expect("reading doesn't panic"));
-        let (out, errors) = (out.map_err(|error| error.to_string())?, errors.map_err(|error| error.to_string())?);
+        let (out, errors) = (out.end(), errors.end());
         let said = if out.trim().is_empty() { errors } else { out };
         let said: Value =
             serde_json::from_str(&said).map_err(|_| format!("Baku said something odd: {}", said.trim()))?;
@@ -321,11 +426,32 @@ impl Drop for Build {
     }
 }
 
-fn reads(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<std::io::Result<String>> {
-    std::thread::spawn(move || {
-        let mut said = String::new();
-        from.read_to_string(&mut said).map(|_| said)
-    })
+/// What a program says, as it comes in.
+struct Reads {
+    said: Arc<Mutex<Vec<u8>>>,
+    ended: mpsc::Receiver<()>,
+}
+
+impl Reads {
+    fn start(mut from: impl Read + Send + 'static) -> Reads {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let (ends, ended) = mpsc::channel();
+        let into = said.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0; 8192];
+            while let Ok(read @ 1..) = from.read(&mut chunk) {
+                into.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(&chunk[..read]);
+            }
+            drop(ends);
+        });
+        Reads { said, ended }
+    }
+
+    /// All of it, once the program has ended. One that it left behind may keep the pipe open, and isn't waited for.
+    fn end(self) -> String {
+        let _ = self.ended.recv_timeout(Duration::from_secs(1));
+        String::from_utf8_lossy(&self.said.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+    }
 }
 
 /// A folder of the picture's own, which goes with it.

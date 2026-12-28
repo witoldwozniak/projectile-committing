@@ -161,17 +161,24 @@ export function slides(root, port) {
     return paper.nodes[paper.slides()[now].number].sourceCodeLocation;
   };
 
+  /** Changes the file to `next`, which should have `count` slides. In a broken file it can come out otherwise. */
+  function changeSlides(next, count, open) {
+    if (new Paper(next).slides().length !== count) {
+      return port.say("The file's HTML is broken around this slide, so changing it here would change more. Ask the agent.");
+    }
+    now = open;
+    change(next);
+  }
   button("add").onclick = () => {
-    const empty = list.children.length === 0;
+    const count = list.children.length;
     const body = source.search(/<\/body\s*>/i);
-    const at = empty ? (body < 0 ? source.length : body) : place().endOffset;
-    if (!empty) now += 1;
-    change(source.slice(0, at) + NEW + source.slice(at));
+    const at = count ? place().endOffset : body < 0 ? source.length : body;
+    changeSlides(source.slice(0, at) + NEW + source.slice(at), count + 1, count ? now + 1 : 0);
   };
   button("remove").onclick = () => {
     const { startOffset, endOffset } = place();
     const start = source.slice(0, startOffset).trimEnd().length;
-    change(source.slice(0, start) + source.slice(endOffset));
+    changeSlides(source.slice(0, start) + source.slice(endOffset), list.children.length - 1, now);
   };
   button("undo").onclick = undo;
   button("present").onclick = () => present(true);
@@ -190,7 +197,7 @@ export function slides(root, port) {
 
   function arrive(text) {
     if (sheet.editing) return sheet.show(text);
-    if (text === source && sheet.paper) return;
+    if (text === source && sheet.paper && !sheet.stale) return;
     // Going back past somebody else's change would take it away.
     if (text !== source) before.length = 0;
     return draw(text);

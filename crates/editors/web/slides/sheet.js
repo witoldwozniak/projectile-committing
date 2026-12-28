@@ -8,6 +8,8 @@ const MARKS = `
   [data-paper-picked] { outline: 2px solid #5aa7f0 !important; outline-offset: 2px !important; }
   [contenteditable] { outline: 2px solid #4fb477 !important; outline-offset: 2px !important; cursor: text !important; }
   * { cursor: default; }
+  /* CSS can make a page editable too. */
+  :not([contenteditable], [contenteditable] *) { -webkit-user-modify: read-only !important; }
 `;
 
 export class Sheet {
@@ -37,7 +39,7 @@ export class Sheet {
       this.waiting = source;
       return;
     }
-    if (this.paper?.source === source) return;
+    if (this.paper?.source === source && !this.stale) return;
     const [left, top] = [this.frame.contentWindow?.scrollX ?? 0, this.frame.contentWindow?.scrollY ?? 0];
     const number = this.picked && this.paper?.numbers.get(this.paper.at(this.picked));
     this.unpick();
@@ -48,6 +50,7 @@ export class Sheet {
     await loaded;
     if (turn !== this.turn) return;
     this.paper = paper;
+    this.stale = false;
     paper.bind(this.page);
     this.#listen();
     this.on.drawn?.();
@@ -180,7 +183,8 @@ export class Sheet {
   /** Draws what came while someone typed, or else the page as it was before. */
   #anew() {
     const source = this.waiting ?? this.paper.source;
-    this.paper = undefined;
+    // The page isn't what the file says any more, so it is drawn again also when the file is the same.
+    this.stale = true;
     this.#as(source);
   }
 

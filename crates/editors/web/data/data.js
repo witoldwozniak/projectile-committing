@@ -271,6 +271,8 @@ export function data(root, port) {
   const ours = new Map();
   /** One change after the other. Each is made from the file as the one before it left it. */
   function change(what, stamp = open.stamp) {
+    // What the person saw around the cell, to find it again if somebody else changes the file first.
+    const seen = what.set && { names: columnNames(), row: what.set.row === null ? undefined : rowAt(what.set.row) };
     last = last.then(async () => {
       let from = stamp;
       let refused = false;
@@ -285,10 +287,32 @@ export function data(root, port) {
       }
       await load();
       if (!refused || !what.set || field) return;
-      pick(what.set.row ?? -1, what.set.column);
+      const row = what.set.row === null ? -1 : await findRow(seen.row, what.set.row);
+      if (field) return;
+      if (row === undefined || seen.names[what.set.column] !== columnNames()[what.set.column]) {
+        // Writing it into a cell that only stands in the same place would be worse than typing it again.
+        return port.say(`What you wrote has no clear place any more, because the rows changed: ${what.set.to}`);
+      }
+      pick(row, what.set.column);
       edit(what.set.to, true);
     });
     return last;
+  }
+
+  const columnNames = () => open.columns.map((column) => column.name);
+  const rowAt = (row) => blocks.get(Math.floor(row / BLOCK))?.rows?.[row % BLOCK];
+
+  /** Where the row `seen` is now, near where it was. `undefined`: it isn't there, or there are several like it. */
+  async function findRow(seen, was) {
+    if (!seen) return undefined;
+    const wanted = JSON.stringify(seen);
+    const near = [-1, 0, 1].map((step) => Math.floor(was / BLOCK) + step);
+    const there = near.filter((block) => block >= 0 && block * BLOCK < open.count);
+    await Promise.all(there.map(rowsAt));
+    const found = there.flatMap((block) =>
+      (blocks.get(block)?.rows ?? []).flatMap((row, at) => (JSON.stringify(row) === wanted ? [block * BLOCK + at] : [])),
+    );
+    return found.length === 1 ? found[0] : undefined;
   }
 
   function widen(event, at) {

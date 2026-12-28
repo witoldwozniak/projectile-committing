@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
@@ -13,7 +14,10 @@ use super::{Cell, Column};
 
 /// More of one cell than this isn't read.
 const LONGEST: usize = 10_000;
-const LONGEST_QUERY: Duration = Duration::from_secs(20);
+/// Another program that writes may have to wait this long for us.
+const LONGEST_QUERY: Duration = Duration::from_secs(5);
+/// The most bytes of one value. A view could make up a larger one than the memory holds.
+const LARGEST: i32 = 64 << 20;
 
 #[derive(Debug)]
 pub struct Database {
@@ -127,12 +131,51 @@ fn open(path: &Path) -> Result<Limited, String> {
     limited(path, LONGEST_QUERY)
 }
 
+fn beside(path: &Path, what: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(what);
+    name.into()
+}
+
+/// How to open the file so that nothing is made beside it. SQLite makes two files for a database with a write-ahead log,
+/// also for somebody who only reads.
+fn address(path: &Path) -> Result<String, String> {
+    let mut head = [0; 20];
+    let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head));
+    // https://sqlite.org/fileformat2.html#file_format_version_numbers
+    let has_log = read.map_err(|error| error.to_string())? == 20 && head[19] == 2;
+    let mut address = String::from("file:");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' => address.push(char::from(*byte)),
+            _ => address.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    if has_log {
+        match (beside(path, "-wal").exists(), beside(path, "-shm").exists()) {
+            // Nobody has it open, so it doesn't change under us, and SQLite doesn't have to look.
+            (false, _) => address.push_str("?immutable=1"),
+            // Somebody has, and made both.
+            (true, true) => {}
+            (true, false) => {
+                return Err(
+                    "This database has changes in a file beside it (-wal) that no program has taken in yet. Ask \
+                            the agent to open it once and to close it."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    Ok(address)
+}
+
 fn limited(path: &Path, longest: Duration) -> Result<Limited, String> {
-    let access = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let connection = Connection::open_with_flags(path, access).map_err(say)?;
+    let access = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+    let connection = Connection::open_with_flags(address(path)?, access).map_err(say)?;
     connection.busy_timeout(Duration::from_secs(2)).map_err(say)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false).map_err(say)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true).map_err(say)?;
+    connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, LARGEST).map_err(say)?;
     let (_clock, stopped) = mpsc::channel();
     let handle = connection.get_interrupt_handle();
     std::thread::spawn(move || {
@@ -163,6 +206,7 @@ fn quote(name: &str) -> String {
 fn say(error: rusqlite::Error) -> String {
     match error.sqlite_error_code() {
         Some(ErrorCode::OperationInterrupted) => "This took too long, so it was stopped.".to_owned(),
+        Some(ErrorCode::TooBig) => "A value in it is larger than 64 MB, which is too much to look at here.".to_owned(),
         _ => error.to_string(),
     }
 }
@@ -170,6 +214,68 @@ fn say(error: rusqlite::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Temp(std::path::PathBuf);
+
+    impl Temp {
+        fn new(name: &str, sql: &str) -> Temp {
+            let folder = std::env::temp_dir().join(format!("editors-{name} #?%-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("a.db");
+            Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+            Temp(path)
+        }
+        fn beside(&self) -> usize {
+            std::fs::read_dir(self.0.parent().unwrap()).unwrap().count() - 1
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn it_can_only_be_read_and_what_it_defines_is_not_trusted() {
+        for log in ["", "PRAGMA journal_mode = wal;"] {
+            let file = Temp::new("locked", &format!("{log} CREATE TABLE t (a); INSERT INTO t VALUES (1);"));
+            let connection = open(&file.0).unwrap();
+            for sql in ["INSERT INTO t VALUES (2)", "DROP TABLE t", "PRAGMA user_version = 7"] {
+                let refused = connection.execute_batch(sql).map_err(|error| error.sqlite_error_code());
+                assert_eq!(refused, Err(Some(ErrorCode::ReadOnly)), "{sql}");
+            }
+            assert!(!connection.db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA).unwrap());
+            assert!(connection.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+        }
+    }
+
+    #[test]
+    fn looking_leaves_nothing_beside_the_file() {
+        let file = Temp::new("log", "PRAGMA journal_mode = wal; CREATE TABLE t (a); INSERT INTO t VALUES (1);");
+        assert_eq!(file.beside(), 0);
+        let database = Database::open(&file.0).unwrap();
+        assert_eq!(database.shown(&file.0, "t").unwrap().count, 1);
+        assert_eq!(file.beside(), 0);
+        // While another program has it open, what that has written is there too, and its files stay.
+        let other = Connection::open(&file.0).unwrap();
+        other.execute_batch("INSERT INTO t VALUES (2)").unwrap();
+        assert_eq!((database.shown(&file.0, "t").unwrap().count, file.beside()), (2, 2));
+        // A log without the program that wrote it.
+        std::fs::copy(beside(&file.0, "-wal"), file.0.with_file_name("kept")).unwrap();
+        drop(other);
+        std::fs::rename(file.0.with_file_name("kept"), beside(&file.0, "-wal")).unwrap();
+        assert!(database.shown(&file.0, "t").err().unwrap().contains("-wal"));
+        assert_eq!(file.beside(), 1);
+    }
+
+    #[test]
+    fn a_value_that_is_larger_than_the_memory_is_refused() {
+        let file = Temp::new("large", "CREATE VIEW large AS SELECT hex(zeroblob(200000000)) AS a;");
+        let database = Database::open(&file.0).unwrap();
+        let columns = database.shown(&file.0, "large").unwrap().columns;
+        assert!(database.rows(&file.0, "large", &columns, 0, 1).unwrap_err().contains("64 MB"));
+    }
 
     /// A view can count forever.
     #[test]

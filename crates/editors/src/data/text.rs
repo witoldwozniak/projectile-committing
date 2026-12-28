@@ -293,7 +293,8 @@ impl Text {
         let all = fields(&record.bytes, between);
         let start = record.at as usize;
         let mut new = quoted(to, between);
-        if new.is_empty() && self.columns.len() == 1 {
+        // An empty line would be no row.
+        if new.is_empty() && all.len() == 1 {
             new = "\"\"".to_owned();
         }
         match all.get(column) {
@@ -388,6 +389,10 @@ fn entry(bytes: &[u8]) -> Option<(String, usize, &str)> {
 /// What a person typed as a JSON value. A text stays a text, also when it looks like a number.
 fn as_json(typed: &str, before: Option<&str>) -> String {
     let was_text = before.is_some_and(|before| before.starts_with('"'));
+    // Emptying a number or a list leaves nothing, and not a text.
+    if typed.is_empty() && before.is_some() && !was_text {
+        return "null".to_owned();
+    }
     match serde_json::from_str::<&RawValue>(typed) {
         Ok(raw) if !was_text => raw.get().to_owned(),
         _ => Value::from(typed).to_string(),

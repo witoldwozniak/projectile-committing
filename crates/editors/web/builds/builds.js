@@ -329,6 +329,7 @@ export function builds(root, port) {
 
   function take(answer) {
     ({ objects, stamp } = answer);
+    if (answer.lost) port.say(answer.lost);
     list.replaceChildren(...objects.map((one) => {
       const [row, name] = [document.createElement("li"), document.createElement("button")];
       name.textContent = one.name;

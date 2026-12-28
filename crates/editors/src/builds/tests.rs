@@ -113,7 +113,7 @@ fn a_session_that_was_lost_is_opened_again() {
     build
         .run(
             "session.open",
-            &["--path", &{
+            &["--run_scripts", "false", "--path", &{
                 let other = bench.folder.0.join("other.blend");
                 fs::write(&other, "[]").unwrap();
                 other.to_string_lossy().into_owned()
@@ -182,5 +182,73 @@ fn an_agent_that_is_as_fast_is_not_overlooked() {
             let _ = build.answer(&Ask::Change { change: mine, stamp });
         });
         assert_eq!(build.answer(&Ask::Open).unwrap()["objects"][0]["name"], "Theirs");
+    }
+}
+
+#[test]
+fn a_change_that_breaks_in_the_middle_leaves_nothing_behind() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let open = build.answer(&Ask::Open).unwrap();
+    fs::write(bench.folder.0.join("breaks"), "").unwrap();
+    let (mut mine, stamp) = change("Cube", &open["stamp"]);
+    mine.location = Some([Some(5.0), None, None]);
+    assert!(build.answer(&Ask::Change { change: mine, stamp }).unwrap_err().contains("in the middle"));
+    // Neither on the screen nor in the file, also not with the next change.
+    assert_eq!(build.answer(&Ask::Open).unwrap()["objects"][0]["name"], "Cube");
+}
+
+#[test]
+fn a_program_that_is_left_behind_is_not_waited_for() {
+    let bench = Bench::new();
+    fs::write(bench.folder.0.join("lingers"), "").unwrap();
+    let start = Instant::now();
+    bench.build().run("session.reset", &[]).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+/// What the agent does to the file, and whether the user's changes are lost by it.
+#[test]
+fn a_build_that_is_saved_over_the_users_changes_is_noticed() {
+    type Does = fn(&mut Value);
+    let cases: [(&str, Does, bool); 5] = [
+        (
+            "saves the older one with a change of its own",
+            |all| {
+                all[0] = json!({"name": "Cube", "type": "MESH", "location": [0, 0, 1], "rotation_euler": [0, 0, 0],
+                "scale": [1, 1, 1], "hide_render": false});
+                all[1]["name"] = json!("Moon");
+            },
+            true,
+        ),
+        ("puts only the place back", |all| all[0]["location"] = json!([0, 0, 1]), true),
+        ("changes something else", |all| all[1]["name"] = json!("Moon"), false),
+        ("moves it on", |all| all[0]["location"] = json!([9, 9, 9]), false),
+        ("takes it away", |all| drop(all.as_array_mut().unwrap().remove(0)), false),
+    ];
+    for (what, does, lost) in cases {
+        let bench = Bench::new();
+        let mut build = bench.build();
+        build.create().unwrap();
+        let open = build.answer(&Ask::Open).unwrap();
+        let (mut mine, stamp) = change("Cube", &open["stamp"]);
+        (mine.name, mine.location) = (Some("Plinth".into()), Some([None, None, Some(3.5)]));
+        build.answer(&Ask::Change { change: mine, stamp }).unwrap();
+        assert_eq!(build.answer(&Ask::Open).unwrap()["lost"], Value::Null, "{what}");
+        let mine = fs::read(bench.path()).unwrap();
+        let mut all: Value = serde_json::from_slice(&mine).unwrap();
+        does(&mut all);
+        fs::write(bench.path(), all.to_string()).unwrap();
+        let said = build.answer(&Ask::Open).unwrap()["lost"].clone();
+        let kept = fs::read(bench.path().with_file_name("a (yours).blend")).ok();
+        if lost {
+            assert!(said.as_str().unwrap().contains("a (yours).blend"), "{what}: {said}");
+            assert_eq!(kept, Some(mine), "{what}");
+        } else {
+            assert_eq!((said, kept), (Value::Null, None), "{what}");
+        }
+        // It is said once.
+        assert_eq!(build.answer(&Ask::Open).unwrap()["lost"], Value::Null);
     }
 }

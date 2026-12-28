@@ -39,6 +39,8 @@ pub fn replace(
     let beside = path.with_file_name(format!(".{}-{:x}-{name}", std::process::id(), rand()));
     let put = |error: std::io::Error| format!("{} couldn't be replaced: {error}", path.display());
     let done = write(&beside).and_then(|()| {
+        // On the disk before it has the name, or a power cut could leave an empty file.
+        fs::File::open(&beside).and_then(|file| file.sync_all()).map_err(put)?;
         let Some(from) = from else {
             // Unlike a rename, this never replaces a file.
             let new = stamp(&beside)?;

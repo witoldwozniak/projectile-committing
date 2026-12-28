@@ -52,7 +52,6 @@ pub const EDITORS: &[&dyn Editor] = &[
     &design::Design,
     #[cfg(not(target_arch = "wasm32"))]
     &builds::Builds,
-    // Last, because any other editor's ending can have ".json" behind it.
     #[cfg(not(target_arch = "wasm32"))]
     &data::Data,
 ];
@@ -64,6 +63,11 @@ pub trait Editor: Sync {
 
     /// How the names of its files end, such as ".md". A new one gets the first.
     fn endings(&self) -> &'static [&'static str];
+
+    /// How the names of files end that it can open too, but doesn't by itself: something else suits most of them better.
+    fn also(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     /// What is in a new file. An agent can start from the same.
     fn blank(&self) -> String;
@@ -140,6 +144,13 @@ pub fn editor(path: &str) -> Option<&'static dyn Editor> {
     EDITORS.iter().find(ends).copied()
 }
 
+/// The editor that can be offered for the file at `path`, besides what opens it by itself. [`open`] takes it too.
+pub fn also(path: &str) -> Option<&'static dyn Editor> {
+    let small = path.to_lowercase();
+    let ends = |editor: &&&dyn Editor| editor.also().iter().any(|ending| small.ends_with(ending));
+    EDITORS.iter().find(ends).copied().filter(|_| editor(path).is_none())
+}
+
 /// What the editors keep: every file that is open in one, by its folder and its path there.
 #[derive(Default)]
 pub struct State {
@@ -202,7 +213,7 @@ pub trait EditorsHost: Host {
 
 /// Opens a file for [`view`]. Does nothing when it is open.
 pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
-    let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
+    let Some(editor) = editor(path).or(also(path)) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
     #[cfg(not(target_arch = "wasm32"))]
     if parts::open(s, editor, &place, false) {
@@ -215,7 +226,7 @@ pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx)
 
 /// Makes a new file at `path` and opens it. If there is one already, that one is opened and stays as it is.
 pub fn create<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
-    let Some(editor) = editor(path) else { panic!("no editor for {path}: ask editor() first") };
+    let Some(editor) = editor(path).or(also(path)) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
     #[cfg(not(target_arch = "wasm32"))]
     if parts::open(s, editor, &place, true) {

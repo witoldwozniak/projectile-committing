@@ -31,6 +31,9 @@ function* walk(node) {
 
 function leftOut(node) {
   if (!isElement(node)) return false;
+  // Animation can give a link another address than the one it has here.
+  const animates = attribute(node, "attributeName")?.toLowerCase().endsWith("href");
+  if (animates) return true;
   return OUT.has(node.tagName) || (node.tagName === "meta" && attribute(node, "http-equiv") !== undefined);
 }
 
@@ -79,10 +82,16 @@ export class Paper {
       );
       node.childNodes.forEach(clean);
       if (!isElement(node)) return;
-      node.attrs = node.attrs.filter(({ name }) => !name.startsWith("on") && !name.startsWith(NUMBER));
-      // A link keeps its look and leads nowhere, whichever button opens it.
+      // What somebody typed into a part that the file itself makes editable would go nowhere.
+      const out = (name) => name.startsWith("on") || name.startsWith(NUMBER) || name === "contenteditable";
+      node.attrs = node.attrs.filter(({ name }) => !out(name));
+      // On paper, an address that isn't whole would become one of this page, which nobody else may know.
+      if (!numbered && ["a", "area"].includes(node.tagName)) {
+        node.attrs = node.attrs.filter(({ name, value }) => name !== "href" || /^(https?:\/\/|mailto:)/i.test(value.trim()));
+      }
+      // A link keeps its look and leads nowhere, whichever button opens it. Its address says nothing about this page.
       const isLink = numbered && ["a", "area"].includes(node.tagName);
-      for (const one of isLink ? node.attrs : []) if (one.name === "href") one.value = "#";
+      for (const one of isLink ? node.attrs : []) if (one.name === "href") one.value = "about:invalid";
       if (isLink) node.attrs = node.attrs.filter(({ name }) => !["ping", "target", "download"].includes(name));
       const mark = marks.get(numbers.get(node));
       if (mark) node.attrs.push({ name: mark, value: "" });

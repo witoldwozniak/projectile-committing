@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 HERE = os.path.dirname(os.path.abspath(sys.argv[0]))
@@ -31,9 +32,15 @@ def main():
     kept = os.path.join(HERE, session)
     state = json.load(open(kept)) if os.path.exists(kept) else {"path": None, "objects": []}
     answer = {}
+    if os.path.exists(os.path.join(HERE, "lingers")):
+        # Leaves a program behind that keeps the output open.
+        if os.fork() == 0:
+            time.sleep(8)
+            os._exit(0)
     if command == "session.reset":
         state = {"path": None, "objects": []}
     elif command == "session.open":
+        assert given["run_scripts"] == "false"
         try:
             state = {"path": given["path"], "objects": json.load(open(given["path"]))}
         except ValueError:
@@ -61,6 +68,10 @@ def main():
             one = next((one for one in state["objects"] if one["name"] == change["object"]), None)
             if one is None:
                 fail("<program>:3:20: Error: This object is not there any more.")
+            if os.path.exists(os.path.join(HERE, "breaks")):
+                one["name"] = "Half"
+                json.dump(state, open(kept, "w"))
+                fail("<program>:5:1: Error: it broke in the middle.")
             if change["remove"]:
                 state["objects"].remove(one)
             for ours, theirs in {"name": "name", "location": "location", "rotation": "rotation_euler", "scale": "scale"}.items():

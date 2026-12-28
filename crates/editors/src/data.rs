@@ -31,7 +31,11 @@ impl Editor for Data {
         "table of data"
     }
     fn endings(&self) -> &'static [&'static str] {
-        &[".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".sqlite", ".sqlite3", ".db"]
+        &[".csv", ".tsv", ".jsonl", ".ndjson", ".sqlite", ".sqlite3", ".db"]
+    }
+    /// Most people open JSON to read or change its text.
+    fn also(&self) -> &'static [&'static str] {
+        &[".json"]
     }
     fn blank(&self) -> String {
         "Name,Value\nFirst,1\n".to_owned()
