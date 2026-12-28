@@ -1,45 +1,93 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use rune::TextEdit;
+use serde::{Deserialize, Serialize};
 use types::agents::PermissionMode;
-use types::{Attachment, ModelChoice, Prompt, Refusal};
+use types::{ModelChoice, Prompt, Refusal, Session};
 
-use crate::written::{self, Written};
+use crate::written::{Attached, Written};
 
-/// What the person is writing in one conversation. It stays with the conversation while they look at another, and a
-/// message that didn't get to the harness comes back here.
+/// What the person is writing in one conversation. It stays with the conversation while they look at another.
+///
+/// Everything that changes what somebody wrote goes through here, and keeps to this:
+///
+/// - What is in the text box is replaced by what the person does there, and by nothing else.
+/// - A message that comes back while the text box is in use waits in [`Self::unsent`], as a message of its own.
+/// - A message of the queue that is being changed has a text area of its own. What comes in meanwhile goes to the
+///   person's own message, which is kept with its caret and its undo steps until the change is over.
 pub struct Draft {
     pub session: String,
     /// The folder the session works in, or will.
     pub directory: String,
+    /// The text area as it is on screen.
     pub edit: TextEdit,
     /// What goes out with the text.
-    pub files: Vec<Attachment>,
+    pub files: Vec<Attached>,
     /// What was picked for the next message.
     pub pick: Picked,
-    /// Why the last message wasn't sent.
+    /// Why the message in the text box wasn't sent.
     pub problem: Option<String>,
     /// Something to know until the person sends a message or looks elsewhere.
     pub notice: Option<String>,
-    /// The message in the queue that is being changed, and what was in the text box before that.
-    pub(crate) changing: Option<(String, Written)>,
+    /// The words of a dictation go into the text area.
+    pub(crate) listens: bool,
+    /// Something was written since it was last kept for the next window.
+    pub(crate) touched: bool,
+    /// The conversation that this one stands in for, because the harness no longer has it.
+    pub(crate) instead_of: Option<String>,
+    /// What went out with a message and isn't confirmed by [`types::Update::Session`] yet.
+    unconfirmed: Picked,
+    change: Option<Change>,
     /// The earlier message that was brought back, as its id and its text. Any change to it makes it a draft.
-    pub(crate) recalled: Option<(String, String)>,
-    /// Messages on their way to the harness, by id.
-    outbox: HashMap<String, Written>,
-    /// The unsent messages at the start of the text box, so that the next one lands behind them.
-    returned: String,
-    /// One of those may have arrived after all.
-    maybe_arrived: bool,
+    recalled: Option<(String, String)>,
+    /// Messages on their way to the harness, by id. The ids grow.
+    outbox: BTreeMap<String, Written>,
+    unsent: Vec<Unsent>,
 }
 
 /// Who answers the next message, and with what. `None` leaves it as it is.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Picked {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionMode>,
 }
+
+/// A message of the queue that is being changed. Its text is in [`Draft::edit`], and here is what was there before.
+struct Change {
+    message: String,
+    /// Its text in the queue.
+    was: String,
+    edit: TextEdit,
+    files: Vec<Attached>,
+}
+
+/// Something written that isn't in the text box and didn't get anywhere else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unsent {
+    pub written: Written,
+    /// Why it stands here, in a sentence.
+    pub why: String,
+}
+
+/// What stays when the window closes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Saved {
+    directory: String,
+    written: Written,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<Unsent>,
+    pick: Picked,
+}
+
+/// Why something can't be done with the text box now.
+pub(crate) const CHANGES: &str = "Finish the change to the message that waits first.";
+pub(crate) const LISTENS: &str = "Finish the dictation first.";
 
 impl Draft {
     pub fn new(session: String, directory: String) -> Draft {
@@ -51,37 +99,31 @@ impl Draft {
             pick: Picked::default(),
             problem: None,
             notice: None,
-            changing: None,
+            listens: false,
+            touched: false,
+            instead_of: None,
+            unconfirmed: Picked::default(),
+            change: None,
             recalled: None,
-            outbox: HashMap::new(),
-            returned: String::new(),
-            maybe_arrived: false,
+            outbox: BTreeMap::new(),
+            unsent: Vec::new(),
         }
     }
 
-    /// The same for the new conversation `session`, because the harness no longer has this one: what is on its way, what
-    /// is in the text box, and what was picked.
-    pub fn moved_to(&self, session: String) -> Draft {
-        let mut moved = Draft::new(session, self.directory.clone());
-        // The queue goes with the conversation, so a message of it that is being changed counts too.
-        let changed = self.changing.as_ref().map(|_| self.written());
-        moved.set(written::join([self.on_the_way()].into_iter().chain(changed).chain([self.before_change()])));
-        moved.pick = self.pick.clone();
-        moved
-    }
-
-    /// Whether a message that didn't get to the harness is back in the text box.
-    pub fn unsent(&self) -> bool {
-        self.problem.is_some() && self.has_text()
-    }
+    // What there is
 
     pub fn has_text(&self) -> bool {
         !self.edit.text.trim().is_empty()
     }
 
-    /// Whether there is something to send.
-    pub fn is_empty(&self) -> bool {
+    /// Whether there is nothing in the text box to send.
+    pub fn box_is_empty(&self) -> bool {
         !self.has_text() && self.files.is_empty()
+    }
+
+    /// Whether nothing is here that the person wrote and nobody received.
+    pub fn is_empty(&self) -> bool {
+        self.box_is_empty() && self.change.is_none() && self.outbox.is_empty() && self.unsent.is_empty()
     }
 
     /// Whether a message is on its way.
@@ -89,83 +131,275 @@ impl Draft {
         !self.outbox.is_empty()
     }
 
+    /// Whether a message didn't get to the harness.
+    pub fn unsent(&self) -> bool {
+        !self.unsent.is_empty() || self.problem.is_some() && !self.box_is_empty()
+    }
+
+    /// The messages that wait here because the text box was in use when they came back.
+    pub fn waiting(&self) -> &[Unsent] {
+        &self.unsent
+    }
+
     /// What is in the text box.
     pub fn written(&self) -> Written {
         Written::of(&self.edit, &self.files)
     }
 
-    /// Replaces what is in the text box. The caret goes to its end.
-    pub(crate) fn set(&mut self, written: Written) {
-        let focused = self.edit.focused;
-        self.edit = written.edit();
-        self.edit.focused = focused;
+    /// The message of the queue that is being changed.
+    pub fn changing(&self) -> Option<&str> {
+        self.change.as_ref().map(|change| &*change.message)
+    }
+
+    /// The message that was brought back, as long as nobody changed it.
+    pub(crate) fn recalled(&self) -> Option<&str> {
+        let (id, text) = self.recalled.as_ref()?;
+        (self.files.is_empty() && *text == self.edit.text).then_some(id)
+    }
+
+    /// Everything the person wrote that isn't in the conversation, in order: messages that came back, those on their way,
+    /// and what is in the text box. A message that is being changed is in the queue, so only a change to it counts.
+    pub fn unarrived(&self) -> Vec<Written> {
+        let unsent = self.unsent.iter().map(|unsent| unsent.written.clone());
+        let mut all: Vec<Written> = unsent.chain(self.outbox.values().cloned()).chain(self.changed()).collect();
+        all.push(self.own());
+        all.retain(|written| !written.is_empty());
+        all
+    }
+
+    pub fn unarrived_text(&self) -> String {
+        self.unarrived().into_iter().map(|written| written.text).collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// What other parts of the window need to know of it.
+    pub fn summary(&self) -> types::Draft {
+        let all = self.unarrived();
+        let line =
+            |written: &Written| written.text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
+        let file = || all.iter().flat_map(|written| &written.files).next().map(|file| file.name.clone());
+        types::Draft {
+            session: self.session.clone(),
+            directory: self.directory.clone(),
+            words: all.iter().find_map(line).or_else(file),
+            unsent: self.unsent(),
+        }
+    }
+
+    /// The person's own message, whatever is on screen.
+    fn own(&self) -> Written {
+        match &self.change {
+            Some(change) => Written::of(&change.edit, &change.files),
+            None => self.written(),
+        }
+    }
+
+    /// What was made of the message of the queue, when it is another than before.
+    fn changed(&self) -> Option<Written> {
+        let change = self.change.as_ref()?;
+        Some(self.written()).filter(|written| written.text != change.was || !written.chips.is_empty())
+    }
+
+    /// Whether the person's own message can be handled as a whole: put aside, replaced by another, or started with a
+    /// command. Otherwise why not.
+    pub(crate) fn ready(&self) -> Result<(), &'static str> {
+        match (&self.change, self.listens) {
+            (_, true) => Err(LISTENS),
+            (Some(_), _) => Err(CHANGES),
+            _ => Ok(()),
+        }
+    }
+
+    // What the person does
+
+    /// Puts `written` into the empty text area. It can be undone, and what was undone before still can.
+    fn fill(&mut self, written: Written) {
+        debug_assert!(self.box_is_empty() || self.recalled.is_some());
+        self.edit.undo_group(|edit| {
+            edit.set_selection(0, edit.text.len());
+            edit.insert("");
+            written.write_into(edit);
+        });
         self.files = written.files;
         self.recalled = None;
+        self.touched = true;
     }
 
     /// Empties the text box, and returns what was in it.
     pub(crate) fn take(&mut self) -> Written {
         let written = self.written();
-        self.set(Written::default());
-        self.returned.clear();
+        let focused = self.edit.focused;
+        self.edit = TextEdit::new("");
+        self.edit.focused = focused;
+        self.files.clear();
+        (self.problem, self.recalled) = (None, None);
+        self.touched = true;
         written
     }
 
-    /// The messages that are on their way.
-    fn on_the_way(&self) -> Written {
-        let mut going: Vec<(&String, &Written)> = self.outbox.iter().collect();
-        // The ids grow.
-        going.sort_unstable_by_key(|(id, _)| *id);
-        written::join(going.into_iter().map(|(_, written)| written.clone()))
+    /// Takes a command that was typed out of the text box. The files stay.
+    pub(crate) fn clear_text(&mut self) {
+        self.edit.undo_group(|edit| {
+            edit.set_selection(0, edit.text.len());
+            edit.insert("");
+        });
+        self.recalled = None;
+        self.touched = true;
     }
 
-    /// What is in the text box, or was before a message of the queue took its place.
-    fn before_change(&self) -> Written {
-        self.changing.as_ref().map_or_else(|| self.written(), |(_, before)| before.clone())
+    /// The text area was changed by hand, or by what stands for it.
+    pub(crate) fn typed(&mut self) {
+        if self.recalled.is_some() && self.recalled().is_none() {
+            self.recalled = None;
+        }
+        self.touched = true;
     }
 
-    /// Everything the person wrote that isn't in the conversation: what's on its way, then what's in the text box. A
-    /// message that is being changed is in the queue.
-    fn unarrived(&self) -> Written {
-        written::join([self.on_the_way(), self.before_change()])
+    /// Shows an earlier message in place of nothing or of another earlier one. `None` leaves nothing.
+    pub(crate) fn recall(&mut self, message: Option<(String, String)>) {
+        assert!(self.box_is_empty() || self.recalled().is_some(), "it would replace what was written");
+        self.fill(message.as_ref().map(|(_, text)| Written::plain(text)).unwrap_or_default());
+        self.recalled = message;
     }
 
-    /// The text of that.
-    pub fn unarrived_text(&self) -> String {
-        self.unarrived().text
+    /// Brings `written` into the text box. What is there makes room, and waits beside it.
+    pub(crate) fn bring(&mut self, written: Written) -> Result<(), &'static str> {
+        self.ready()?;
+        if self.recalled().is_none() && !self.box_is_empty() {
+            let problem = self.problem.take();
+            let here = self.take();
+            let why = problem.unwrap_or_else(|| "You put it back to write something else.".into());
+            self.unsent.push(Unsent { written: here, why });
+        }
+        self.fill(written);
+        Ok(())
     }
 
-    /// What other parts of the window need to know of it.
-    pub fn summary(&self) -> types::Draft {
-        let written = self.unarrived();
-        let line = written.text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
-        types::Draft {
-            session: self.session.clone(),
-            directory: self.directory.clone(),
-            words: line.or_else(|| written.files.first().map(|file| file.name.clone())),
-            unsent: self.unsent(),
+    /// Takes the message at `at` out of those that wait here.
+    pub(crate) fn take_unsent(&mut self, at: usize) -> Option<Unsent> {
+        self.touched = true;
+        (at < self.unsent.len()).then(|| self.unsent.remove(at))
+    }
+
+    /// Brings the message at `at` of those that wait here into the text box.
+    pub(crate) fn bring_unsent(&mut self, at: usize) -> Result<(), &'static str> {
+        self.ready()?;
+        match self.take_unsent(at) {
+            Some(unsent) => {
+                self.bring(unsent.written)?;
+                self.problem = Some(unsent.why);
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 
-    /// Takes what's in the text box to send it as the message `id`. `None` when there's nothing to send.
-    pub fn post(&mut self, id: String) -> Option<Prompt> {
-        if self.is_empty() {
+    /// Sends what is in the text box as the message `id`. `None` when there's nothing to send.
+    pub(crate) fn post(&mut self, id: String, with: Picked, runs: Option<&Session>) -> Option<Prompt> {
+        if self.box_is_empty() {
             return None;
         }
-        let written = self.take().trimmed();
-        let (shortcut, text) = written.words();
-        let prompt = Prompt { id: id.clone(), text, shortcut, files: written.files.clone(), ..Prompt::default() };
-        self.problem = None;
         self.notice = None;
-        self.outbox.insert(id, written);
-        self.maybe_arrived = false;
+        let written = self.take();
         self.edit.focused = true;
-        Some(prompt)
+        Some(self.send(id, written, with, runs))
     }
 
+    /// Sends `written`, which is nowhere else any more. It stays here until the harness has it.
+    pub(crate) fn send(&mut self, id: String, written: Written, with: Picked, runs: Option<&Session>) -> Prompt {
+        let written = written.trimmed();
+        let (shortcut, text) = written.words();
+        let files = written.files.iter().map(|file| file.file.clone()).collect();
+        self.expect(&with, runs);
+        self.outbox.insert(id.clone(), written);
+        self.touched = true;
+        let Picked { agent, model, permissions } = with;
+        Prompt { id, text, shortcut, files, agent, model, permissions }
+    }
+
+    // Changing a message of the queue
+
+    /// Shows the message `id` of the queue, whose text is `text`, to change it.
+    pub(crate) fn start_change(&mut self, id: &str, text: &str) -> Result<(), &'static str> {
+        if self.listens {
+            return Err(LISTENS);
+        }
+        if self.changing() == Some(id) {
+            return Ok(());
+        }
+        if self.changed().is_some() {
+            return Err(CHANGES);
+        }
+        let mut edit = Written::plain(text).edit();
+        edit.focused = true;
+        match &mut self.change {
+            Some(change) => {
+                (change.message, change.was) = (id.to_owned(), text.to_owned());
+                self.edit = edit;
+            }
+            None => {
+                let (edit, files) = (std::mem::replace(&mut self.edit, edit), std::mem::take(&mut self.files));
+                self.change = Some(Change { message: id.to_owned(), was: text.to_owned(), edit, files });
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes back to the person's own message. Returns the message of the queue, and what was made of it.
+    pub(crate) fn end_change(&mut self) -> Option<(String, Option<Written>)> {
+        let changed = self.changed();
+        let Change { message, edit, files, .. } = self.change.take()?;
+        let focused = self.edit.focused;
+        self.edit = edit;
+        self.edit.focused = focused;
+        self.files = files;
+        self.touched = true;
+        Some((message, changed))
+    }
+
+    /// The queue has only the messages `ids` now. When the one that is being changed isn't among them, the agent has it:
+    /// what was made of it is a message of its own.
+    pub(crate) fn queue_is(&mut self, ids: &[&str]) {
+        if self.changing().is_none_or(|message| ids.contains(&message)) {
+            return;
+        }
+        if self.changed().is_none() && !self.listens {
+            self.end_change();
+            self.notice = Some("The agent has that message already.".into());
+            return;
+        }
+        // It stays where the person writes it, and their own message makes room.
+        let own = self.own();
+        self.change = None;
+        self.files.clear();
+        if !own.is_empty() {
+            self.unsent
+                .push(Unsent { written: own, why: "You wrote this before you changed the other message.".into() });
+        }
+        self.notice = Some("The agent has that message already. What you wrote would go out as a new one.".into());
+        self.touched = true;
+    }
+
+    // What comes in
+
     /// The harness took message `id`.
-    pub fn sent(&mut self, id: &str) {
-        self.outbox.remove(id);
+    pub(crate) fn sent(&mut self, id: &str) {
+        self.touched |= self.outbox.remove(id).is_some();
+    }
+
+    /// Message `id` didn't get to the harness.
+    pub(crate) fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
+        // One that this window didn't send has only its text.
+        let back = self.outbox.remove(id).unwrap_or_else(|| Written::plain(text));
+        let words = why.words();
+        let why = if matches!(why, Refusal::Unsure(_)) {
+            // It may run with what went out with it.
+            let advice = "Look for it in the conversation before you send it again.";
+            format!("This message may have arrived, although the server didn't confirm it ({words}). {advice}")
+        } else {
+            self.unconfirmed = Picked::default();
+            format!("Your message wasn't sent: {words}")
+        };
+        self.keep(back, why);
     }
 
     /// The harness refused to take message `id`.
@@ -176,155 +410,379 @@ impl Draft {
         }
     }
 
-    /// Message `id` didn't get to the harness. It goes back into the text box, before anything typed since and behind
-    /// those that came back earlier.
-    pub fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
-        // One that this window didn't send has only its text.
-        let back = self.outbox.remove(id).unwrap_or_else(|| Written::plain(text));
-        self.maybe_arrived |= matches!(why, Refusal::Unsure(_));
-        let why = why.words();
-        self.problem = Some(if self.maybe_arrived {
-            let advice = "Look for it in the conversation before you send it again.";
-            format!("A message may have arrived, although the server didn't confirm it ({why}). {advice}")
+    /// Something that was written comes back, and why: into the text box when nothing is there, or else beside it.
+    pub(crate) fn keep(&mut self, written: Written, why: String) {
+        self.touched = true;
+        if self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing() {
+            self.fill(written);
+            self.problem = Some(why);
         } else {
-            format!("Your message wasn't sent: {why}")
+            self.unsent.push(Unsent { written, why });
+        }
+    }
+
+    /// A file for the person's own message.
+    pub(crate) fn attach(&mut self, file: Attached) {
+        self.touched = true;
+        match &mut self.change {
+            Some(change) => change.files.push(file),
+            None => self.files.push(file),
+        }
+    }
+
+    /// Writes something behind the person's own message. The caret stays, unless it was at the end.
+    pub(crate) fn write_behind(&mut self, write: impl FnOnce(&mut TextEdit)) {
+        let edit = self.change.as_mut().map_or(&mut self.edit, |change| &mut change.edit);
+        let (anchor, focus) = (edit.anchor, edit.focus);
+        let end = edit.text.len();
+        edit.undo_group(|edit| {
+            edit.set_caret(end);
+            if end > 0 && !edit.text.ends_with('\n') {
+                edit.insert("\n");
+            }
+            write(edit);
         });
-        // It mustn't mix with a message of the queue that is being changed.
-        if let Some((_, before)) = &mut self.changing {
-            *before = written::join([back, std::mem::take(before)]);
-            return;
+        if (anchor, focus) != (end, end) {
+            edit.set_selection(anchor, focus);
         }
-        let here = self.written();
-        let is_there = here.text.strip_prefix(self.returned.as_str());
-        if !is_there.is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')) {
-            self.returned.clear();
+        self.recalled = None;
+        self.touched = true;
+        if self.change.is_some() {
+            self.notice = Some("It is in your own message, which comes back after this change.".into());
         }
-        let (before, since) = here.split_at(self.returned.len());
-        let before = written::join([before, back]);
-        self.returned = before.text.clone();
-        self.set(written::join([before, since]));
+    }
+
+    // Who answers
+
+    /// Notes what goes out, because the harness confirms it later.
+    fn expect(&mut self, with: &Picked, runs: Option<&Session>) {
+        let expected = &mut self.unconfirmed;
+        note(&mut expected.agent, &with.agent, runs.map(|runs| &runs.agent));
+        note(&mut expected.model, &with.model, runs.map(|runs| &runs.model));
+        note(&mut expected.permissions, &with.permissions, runs.map(|runs| &runs.permissions));
+    }
+
+    /// The session runs with this. What was picked and holds now is let go of, so that a later change made elsewhere shows.
+    pub(crate) fn settle(&mut self, runs: &Session) {
+        let before = self.pick.clone();
+        let (pick, expected) = (&mut self.pick, &mut self.unconfirmed);
+        settle(&mut pick.agent, &mut expected.agent, &runs.agent);
+        settle(&mut pick.model, &mut expected.model, &runs.model);
+        settle(&mut pick.permissions, &mut expected.permissions, &runs.permissions);
+        self.touched |= before != self.pick;
+    }
+
+    // Leaving
+
+    /// The same for the new conversation `session`, because the harness no longer has this one: all that nobody received,
+    /// and what was picked.
+    pub fn moved_to(&self, session: String) -> Draft {
+        let mut moved = Draft::new(session, self.directory.clone());
+        moved.load(self.saved("Its conversation was deleted before it arrived."));
+        moved.instead_of = Some(self.session.clone());
+        moved.touched = true;
+        moved
+    }
+
+    /// What to keep for the next window, or `None` when there is nothing.
+    pub(crate) fn to_save(&self) -> Option<Saved> {
+        let why = "The window closed before the server confirmed it. Look for it in the conversation before you send it again.";
+        let saved = self.saved(why);
+        let nothing = saved.written.is_empty() && saved.unsent.is_empty() && saved.pick == Picked::default();
+        (!nothing).then_some(saved)
+    }
+
+    /// `why`: what to say about a message that is on its way.
+    fn saved(&self, why: &str) -> Saved {
+        let going = self.outbox.values().map(|written| Unsent { written: written.clone(), why: why.to_owned() });
+        let changed = self.changed().map(|written| {
+            let why = "This change to a message that waited wasn't taken over.".to_owned();
+            Unsent { written, why }
+        });
+        Saved {
+            directory: self.directory.clone(),
+            // An earlier message that is only looked at isn't written.
+            written: if self.recalled().is_some() { Written::default() } else { self.own() },
+            unsent: self.unsent.iter().cloned().chain(going).chain(changed).collect(),
+            pick: self.pick.clone(),
+        }
+    }
+
+    /// Takes in what was kept, beside what is here already.
+    pub(crate) fn load(&mut self, saved: Saved) {
+        self.unsent.extend(saved.unsent);
+        if self.box_is_empty() && self.ready().is_ok() {
+            self.fill(saved.written);
+        } else if !saved.written.is_empty() {
+            self.unsent.push(Unsent { written: saved.written, why: "You wrote it in an earlier window.".into() });
+        }
+        if self.pick == Picked::default() {
+            self.pick = saved.pick;
+        }
+    }
+
+    /// Every message here with files, to read those again that were kept by their path only.
+    pub(crate) fn all_files(&mut self) -> impl Iterator<Item = &mut Vec<Attached>> {
+        let unsent = self.unsent.iter_mut().map(|unsent| &mut unsent.written.files);
+        let parked = self.change.iter_mut().map(|change| &mut change.files);
+        [&mut self.files].into_iter().chain(parked).chain(unsent)
+    }
+}
+
+impl Saved {
+    pub fn directory(&self) -> &str {
+        &self.directory
+    }
+
+    pub fn all_files(&mut self) -> impl Iterator<Item = &mut Attached> {
+        self.written.files.iter_mut().chain(self.unsent.iter_mut().flat_map(|unsent| &mut unsent.written.files))
+    }
+}
+
+fn note<T: Clone + PartialEq>(expected: &mut Option<T>, with: &Option<T>, runs: Option<&Option<T>>) {
+    // Even what it runs with now has to be confirmed when something else is on its way.
+    if with.is_some() && (expected.is_some() || runs != Some(with)) {
+        expected.clone_from(with);
+    }
+}
+
+fn settle<T: PartialEq>(pick: &mut Option<T>, expected: &mut Option<T>, runs: &Option<T>) {
+    if expected == runs {
+        *expected = None;
+    }
+    // While something else is on its way, what is picked is the only word on what comes after it.
+    if expected.is_none() && pick == runs {
+        *pick = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::written::Chip;
+    use types::Attachment;
 
     fn draft() -> Draft {
         Draft::new("ses_root".into(), "/work".into())
     }
 
+    fn write(draft: &mut Draft, text: &str) {
+        draft.edit.insert(text);
+        draft.typed();
+    }
+
     /// Sends `text`, under itself as the id.
     fn say(draft: &mut Draft, text: &str) {
-        draft.edit = TextEdit::new(text);
-        assert_eq!(draft.post(text.into()).map(|prompt| prompt.text).as_deref(), Some(text));
+        write(draft, text);
+        assert_eq!(post(draft, text).as_deref(), Some(text));
+    }
+
+    fn post(draft: &mut Draft, id: &str) -> Option<String> {
+        draft.post(id.into(), Picked::default(), None).map(|prompt| prompt.text)
     }
 
     fn refused() -> Refusal {
         Refusal::Failed("connection refused".into())
     }
 
+    fn picture() -> Attached {
+        let file = Attachment { name: "lamp.png".into(), mime: "image/png".into(), data: Some("AAAA".into()) };
+        Attached { file, path: None }
+    }
+
+    fn texts(draft: &Draft) -> Vec<String> {
+        draft.waiting().iter().map(|unsent| unsent.written.text.clone()).collect()
+    }
+
     #[test]
-    fn unsent_messages_come_back_in_order_and_before_what_was_typed_since() {
+    fn a_message_comes_back_into_an_empty_text_box_and_otherwise_beside_it() {
         let mut draft = draft();
-        say(&mut draft, "one");
-        say(&mut draft, "two");
-        draft.edit = TextEdit::new("three");
-        assert_eq!(draft.unarrived_text(), "one\n\ntwo\n\nthree");
+        ["one", "two", "three"].into_iter().for_each(|text| say(&mut draft, text));
         draft.give_back("one", "one", &refused());
-        assert_eq!(draft.edit.text, "one\n\nthree");
-        assert!(draft.sending());
+        assert_eq!((&*draft.edit.text, texts(&draft).len()), ("one", 0));
+        assert!(draft.problem.as_ref().is_some_and(|problem| problem.contains("wasn't sent")));
         draft.give_back("two", "two", &refused());
-        assert_eq!(draft.edit.text, "one\n\ntwo\n\nthree");
-        assert!(!draft.sending() && draft.unsent());
+        assert_eq!((&*draft.edit.text, texts(&draft)), ("one", vec!["two".to_owned()]));
+        assert!(draft.sending() && draft.unsent());
+        assert_eq!(draft.unarrived_text(), "two\n\nthree\n\none");
+        draft.sent("three");
+        assert_eq!(draft.summary().words.as_deref(), Some("two"));
+        // Each stays a message of its own.
+        assert_eq!(post(&mut draft, "again").as_deref(), Some("one"));
+        assert_eq!(texts(&draft), ["two"]);
     }
 
     #[test]
-    fn unsent_messages_survive_an_edit_of_what_came_back() {
+    fn a_message_that_comes_back_leaves_the_caret_and_the_undo_steps() {
         let mut draft = draft();
-        for typed in ["changed", "one more thing"] {
-            say(&mut draft, "one");
-            say(&mut draft, "two");
-            draft.give_back("one", "one", &refused());
-            draft.edit = TextEdit::new(typed);
-            draft.give_back("two", "two", &refused());
-            assert_eq!(draft.edit.text, format!("two\n\n{typed}"));
-        }
+        ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
+        write(&mut draft, "typed since");
+        draft.edit.set_caret(3);
+        draft.give_back("one", "one", &refused());
+        assert_eq!((draft.edit.range(), &*draft.edit.text), ((3, 3), "typed since"));
+        draft.edit.undo();
+        assert_eq!(draft.edit.text, "");
+        // In an empty one what was undone can be redone after what came back is undone.
+        draft.give_back("two", "two", &refused());
+        assert_eq!(draft.edit.text, "two");
+        draft.edit.undo();
+        assert_eq!(draft.edit.text, "");
     }
 
     #[test]
-    fn a_message_that_may_have_arrived_is_never_called_unsent() {
+    fn a_message_that_may_have_arrived_says_so() {
         let mut draft = draft();
-        say(&mut draft, "one");
-        say(&mut draft, "two");
+        ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
         draft.give_back("one", "one", &Refusal::Unsure("no answer".into()));
         draft.give_back("two", "two", &refused());
-        assert!(draft.problem.as_ref().is_some_and(|p| p.contains("may have arrived")), "{:?}", draft.problem);
-
-        say(&mut draft, "three");
-        assert_eq!(draft.problem, None);
-        draft.give_back("three", "three", &refused());
-        assert!(draft.problem.as_ref().is_some_and(|p| p.contains("wasn't sent")), "{:?}", draft.problem);
-    }
-
-    fn picture() -> Attachment {
-        Attachment { name: "lamp.png".into(), mime: "image/png".into(), data: Some("AAAA".into()) }
+        assert!(draft.problem.as_ref().is_some_and(|problem| problem.contains("may have arrived")));
+        assert!(draft.waiting()[0].why.contains("wasn't sent"));
     }
 
     #[test]
     fn a_message_that_was_not_sent_comes_back_with_its_chips_and_files() {
         let mut draft = draft();
-        draft.edit.insert("See ");
-        draft.edit.insert_pill("file:docs/guide.md", "@guide.md");
-        draft.files.push(picture());
+        write(&mut draft, "See ");
+        draft.edit.insert_pill(Chip::File("docs/guide.md".into()).id(), "@guide.md");
+        draft.attach(picture());
         let was = draft.written();
-        let prompt = draft.post("one".into()).unwrap();
+        let prompt = draft.post("one".into(), Picked::default(), None).unwrap();
         assert_eq!((&*prompt.text, prompt.files.len()), ("See @docs/guide.md", 1));
-        assert!(draft.is_empty());
-        draft.edit = TextEdit::new("and since");
+        assert!(draft.box_is_empty() && !draft.is_empty());
         draft.give_back("one", &prompt.text, &refused());
-        assert_eq!(draft.edit.text, "See @guide.md\n\nand since");
-        assert_eq!((draft.written().chips, draft.files.clone()), (was.chips, was.files));
-        assert_eq!(draft.post("two".into()).unwrap().text, "See @docs/guide.md\n\nand since");
+        assert_eq!(draft.written(), was);
     }
 
     #[test]
     fn files_alone_are_a_message() {
         let mut draft = draft();
-        assert_eq!(draft.post("one".into()), None);
-        draft.files.push(picture());
+        assert_eq!(post(&mut draft, "one"), None);
+        draft.attach(picture());
         assert_eq!(draft.summary().words.as_deref(), Some("lamp.png"));
-        assert_eq!(draft.post("one".into()).unwrap().files, [picture()]);
+        assert_eq!(post(&mut draft, "one").as_deref(), Some(""));
     }
 
     #[test]
-    fn a_new_conversation_takes_over_all_that_did_not_arrive() {
+    fn what_comes_in_during_a_change_goes_to_the_own_message() {
         let mut draft = draft();
-        draft.files.push(picture());
+        say(&mut draft, "sent");
+        write(&mut draft, "mine");
+        draft.edit.set_caret(2);
+        draft.start_change("msg_1", "queued").unwrap();
+        draft.attach(picture());
+        draft.write_behind(|edit| edit.insert("a comment"));
+        draft.give_back("sent", "sent", &refused());
+        write(&mut draft, ", and more");
+        assert_eq!((draft.written().text.as_str(), draft.files.len()), ("queued, and more", 0));
+        assert_eq!(draft.bring(Written::plain("put aside")), Err(CHANGES));
+        let (message, changed) = draft.end_change().unwrap();
+        assert_eq!((&*message, changed.unwrap().text.as_str()), ("msg_1", "queued, and more"));
+        assert_eq!((&*draft.edit.text, draft.edit.range(), draft.files.len()), ("mine\na comment", (2, 2), 1));
+        assert_eq!(texts(&draft), ["sent"]);
+    }
+
+    #[test]
+    fn a_change_is_not_lost_to_another_one() {
+        let mut draft = draft();
+        write(&mut draft, "mine");
+        draft.start_change("msg_1", "one").unwrap();
+        // Nothing was changed yet, so another can take its place.
+        draft.start_change("msg_2", "two").unwrap();
+        write(&mut draft, "!");
+        assert_eq!(draft.start_change("msg_2", "two"), Ok(()));
+        assert_eq!(draft.start_change("msg_1", "one"), Err(CHANGES));
+        assert_eq!(draft.edit.text, "two!");
+        draft.end_change();
+        assert_eq!(draft.edit.text, "mine");
+    }
+
+    #[test]
+    fn a_change_that_comes_too_late_becomes_a_message() {
+        let mut draft = draft();
+        write(&mut draft, "mine");
+        draft.start_change("msg_1", "queued").unwrap();
+        draft.queue_is(&["msg_1"]);
+        assert_eq!(draft.changing(), Some("msg_1"));
+        write(&mut draft, "!");
+        draft.queue_is(&[]);
+        assert_eq!((draft.changing(), &*draft.edit.text, texts(&draft)), (None, "queued!", vec!["mine".to_owned()]));
+
+        draft.start_change("msg_2", "other").unwrap();
+        draft.queue_is(&[]);
+        assert_eq!((draft.changing(), &*draft.edit.text), (None, "queued!"), "nothing was changed");
+    }
+
+    #[test]
+    fn what_is_written_makes_room_and_waits() {
+        let mut draft = draft();
+        ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
+        write(&mut draft, "mine");
+        ["one", "two"].into_iter().for_each(|text| draft.give_back(text, text, &refused()));
+        draft.bring_unsent(1).unwrap();
+        assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned(), "mine".to_owned()]));
+        assert!(draft.problem.is_some());
+        draft.listens = true;
+        assert_eq!(draft.bring_unsent(0), Err(LISTENS));
+        assert_eq!(texts(&draft).len(), 2);
+    }
+
+    #[test]
+    fn all_that_did_not_arrive_goes_to_a_new_conversation_and_to_the_next_window() {
+        let mut draft = draft();
+        draft.attach(picture());
         say(&mut draft, "on its way");
-        draft.edit.insert_pill("thread:ses_a", "#first-room");
+        draft.edit.insert_pill(Chip::Thread("ses_a".into()).id(), "#first-room");
         draft.pick.agent = Some("plan".into());
-        let moved = draft.moved_to("ses_new".into());
-        assert_eq!(moved.edit.text, "on its way\n\n#first-room");
-        assert_eq!((moved.files.len(), moved.written().chips.len(), moved.pick), (1, 1, draft.pick));
+        draft.start_change("msg_1", "queued").unwrap();
+        write(&mut draft, ", and changed");
+        let mut next = Draft::new("ses_root".into(), "/work".into());
+        let kept = serde_json::to_value(draft.to_save().unwrap()).unwrap();
+        next.load(serde_json::from_value(kept).unwrap());
+        for after in [draft.moved_to("ses_new".into()), next] {
+            assert_eq!((&*after.edit.text, after.written().chips.len()), ("#first-room", 1));
+            assert_eq!(texts(&after), ["on its way", "queued, and changed"]);
+            assert_eq!((after.waiting()[0].written.files.len(), &after.pick), (1, &draft.pick));
+        }
+        assert_eq!(super::Draft::new("a".into(), "/".into()).to_save(), None);
+    }
+
+    fn runs(permissions: PermissionMode) -> Session {
+        Session { permissions: Some(permissions), ..Session::default() }
+    }
+
+    /// Whatever the harness still confirms, the last thing that was picked is what the next message goes out with.
+    #[test]
+    fn a_permission_that_is_picked_back_holds() {
+        use PermissionMode::{AskFirst, FullAccess};
+        let mut draft = draft();
+        let pick = |draft: &mut Draft, mode, now| {
+            draft.pick.permissions = Some(mode);
+            draft.settle(&runs(now));
+        };
+        pick(&mut draft, FullAccess, AskFirst);
+        write(&mut draft, "one");
+        let with = draft.pick.clone();
+        draft.post("one".into(), with, Some(&runs(AskFirst))).unwrap();
+        // It isn't confirmed yet, and the session still says that it asks.
+        pick(&mut draft, AskFirst, AskFirst);
+        assert_eq!(draft.pick.permissions, Some(AskFirst));
+        draft.settle(&runs(FullAccess));
+        assert_eq!(draft.pick.permissions, Some(AskFirst));
+        // Once it holds, a change made elsewhere shows.
+        write(&mut draft, "two");
+        let with = draft.pick.clone();
+        draft.post("two".into(), with, Some(&runs(FullAccess))).unwrap();
+        draft.settle(&runs(AskFirst));
+        assert_eq!(draft.pick.permissions, None);
     }
 
     #[test]
-    fn a_change_to_a_message_of_the_queue_is_handed_over_too() {
+    fn only_what_the_session_runs_with_is_let_go_of() {
+        let model = |id: &str| Some(ModelChoice { provider: "p".into(), id: id.into(), effort: None });
+        let all = Picked { agent: Some("plan".into()), model: model("a"), permissions: Some(PermissionMode::AskFirst) };
         let mut draft = draft();
-        draft.changing = Some(("msg_queued".into(), Written::plain("half a thought")));
-        draft.edit = TextEdit::new("queued, and changed");
-        assert_eq!(draft.moved_to("ses_new".into()).edit.text, "queued, and changed\n\nhalf a thought");
-    }
-
-    #[test]
-    fn a_message_that_comes_back_does_not_mix_with_one_that_is_being_changed() {
-        let mut draft = draft();
-        say(&mut draft, "one");
-        draft.changing = Some(("msg_queued".into(), Written::plain("half a thought")));
-        draft.edit = TextEdit::new("queued");
-        draft.give_back("one", "one", &refused());
-        assert_eq!(draft.edit.text, "queued");
-        assert_eq!(draft.changing.as_ref().unwrap().1.text, "one\n\nhalf a thought");
+        draft.pick = all.clone();
+        draft.settle(&Session { model: model("b"), agent: Some("plan".into()), ..Session::default() });
+        assert_eq!(draft.pick, Picked { agent: None, ..all });
     }
 }

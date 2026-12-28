@@ -190,7 +190,7 @@ fn chips(look: Look) -> Window {
     chip(Chip::Thread("ses_first_room".into()), "#first-room", " made. Let ");
     chip(Chip::Model(model("harbor", "small")), "@Small", " do the pictures.");
     let notes = Attachment { name: "notes.txt".into(), mime: "text/plain".into(), data: Some("A".repeat(400)) };
-    draft.files = vec![picture(), notes];
+    draft.files = vec![picture().into(), notes.into()];
     stage
 }
 
@@ -242,7 +242,7 @@ fn put_aside(look: Look) -> Window {
     let mut stage = chips(look);
     aside::put(&mut stage, SESSION);
     for text in ["Ask the keeper about the **fog horn**", "Which boats come in winter?"] {
-        stage.part.draft_mut(SESSION).expect("it has one").edit = TextEdit::new(text);
+        stage.part.draft_mut(SESSION).expect("it has one").edit.insert(text);
         aside::put(&mut stage, SESSION);
     }
     opened(stage, SESSION, Kind::Aside)

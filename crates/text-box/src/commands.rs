@@ -7,9 +7,9 @@ use types::agents::{Place as Folder, Since};
 use types::tracker::{Change, Content, MessageRef, Reminder, Task, TaskState, new_id};
 use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, ShortcutKind, Time};
 
-use crate::menu::{self, Kind};
+use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, focus};
+use crate::{Asked, TextBoxHost, focus, ready, submit};
 
 /// The app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,19 +80,16 @@ impl Own {
         matches!(self, Own::Task | Own::Remind | Own::Model | Own::Effort | Own::Open)
     }
 
-    pub(crate) fn named(name: &str) -> Option<Own> {
-        OWN.into_iter().find(|own| own.name() == name)
-    }
-
-    /// Whether it can do something in `session` now.
-    fn fits<H: TextBoxHost>(self, s: &H, session: &str) -> bool {
-        match self {
-            Own::Stop => s.store().works(session),
-            Own::Compact | Own::Fork => s.store().session(session).is_some(),
-            Own::Rewind => !messages(s, session).is_empty(),
-            Own::Remind => latest(s, session).is_some(),
-            _ => true,
-        }
+    /// Whether it can do something in `session` now, or why not.
+    fn fits<H: TextBoxHost>(self, s: &H, session: &str) -> Result<(), &'static str> {
+        let (fits, why) = match self {
+            Own::Stop => (s.store().works(session), "The agent isn't working."),
+            Own::Compact | Own::Fork => (s.store().session(session).is_some(), "This conversation hasn't begun yet."),
+            Own::Rewind => (!messages(s, session).is_empty(), "There is no message to go back to yet."),
+            Own::Remind => (latest(s, session).is_some(), "There is no message to bring back yet."),
+            _ => (true, ""),
+        };
+        if fits { Ok(()) } else { Err(why) }
     }
 }
 
@@ -116,7 +113,20 @@ pub enum What {
 
 /// All that can be done in `session` now, the app's own first.
 pub fn all<H: TextBoxHost>(s: &H, session: &str) -> Vec<Command> {
-    let own = OWN.into_iter().filter(|own| own.fits(s, session)).map(|own| Command {
+    let fits = |command: &Command| match command.what {
+        What::Own(own) => own.fits(s, session).is_ok(),
+        What::Shortcut(_) => true,
+    };
+    every(s, session).into_iter().filter(fits).collect()
+}
+
+/// Those with this name, also when they can't do anything now.
+pub(crate) fn named<H: TextBoxHost>(s: &H, session: &str, name: &str) -> Vec<What> {
+    every(s, session).into_iter().filter(|command| command.name == name).map(|command| command.what).collect()
+}
+
+pub(crate) fn every<H: TextBoxHost>(s: &H, session: &str) -> Vec<Command> {
+    let own = OWN.into_iter().map(|own| Command {
         what: What::Own(own),
         name: own.name().to_owned(),
         says: own.says().to_owned(),
@@ -157,18 +167,31 @@ pub(crate) fn search<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<C
 
 /// Carries out `what`, or puts it into the text box when more has to be written behind it. What was written there stays.
 pub fn run<H: TextBoxHost>(s: &mut H, session: &str, what: &What, tx: &mut Tx) {
+    if let What::Own(own) = what
+        && let Err(why) = own.fits(s, session)
+    {
+        return s.say(why.into());
+    }
+    // These begin the message, so it has to be there.
+    let begins = match what {
+        What::Own(own) => own.takes_words() && !matches!(own, Own::Model | Own::Effort),
+        What::Shortcut(_) => true,
+    };
+    if begins && !ready(s, session) {
+        return;
+    }
     match what {
         What::Own(Own::Model) => menu::open(s, session, Kind::Model, tx),
         What::Own(Own::Effort) => menu::open(s, session, Kind::Effort, tx),
         What::Own(own) if own.takes_words() => {
             let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
             // What is there is what the command is about.
-            let before = draft.edit.text.clone();
-            draft.edit.set_caret(0);
-            draft.edit.insert(&format!("/{} ", own.name()));
-            draft.edit.set_caret(draft.edit.text.len());
-            draft.recalled = None;
-            debug_assert!(draft.edit.text.ends_with(&before));
+            draft.edit.undo_group(|edit| {
+                edit.set_caret(0);
+                edit.insert(&format!("/{} ", own.name()));
+                edit.set_caret(edit.text.len());
+            });
+            draft.typed();
             focus(session, tx);
         }
         What::Own(own) => run_own(s, session, *own, tx),
@@ -182,12 +205,14 @@ pub fn run<H: TextBoxHost>(s: &mut H, session: &str, what: &What, tx: &mut Tx) {
             // One at a time: the harness runs the one at the start.
             let old = draft.edit.pills().find(|(at, id)| at.start == 0 && id.starts_with("shortcut:"));
             let end = old.map_or(0, |(at, _)| at.end);
-            draft.edit.replace_with_pill(0..end, Chip::Shortcut(id.clone()).id(), &format!("/{name}"));
-            if end == 0 {
-                draft.edit.insert(" ");
-            }
-            draft.edit.set_caret(draft.edit.text.len());
-            draft.recalled = None;
+            draft.edit.undo_group(|edit| {
+                edit.replace_with_pill(0..end, Chip::Shortcut(id.clone()).id(), &format!("/{name}"));
+                if end == 0 {
+                    edit.insert(" ");
+                }
+                edit.set_caret(edit.text.len());
+            });
+            draft.typed();
             focus(session, tx);
         }
     }
@@ -210,11 +235,73 @@ fn run_own<H: TextBoxHost>(s: &mut H, session: &str, own: Own, tx: &mut Tx) {
         Own::Rewind => menu::open(s, session, Kind::Rewind, tx),
         Own::Fork => {
             let ticket = s.send(Ask::Fork { session: here.clone(), before: None });
-            s.text_box_mut().asked.insert(ticket, Asked::Fork);
+            s.text_box_mut().asked.insert(ticket, Asked::Fork { from: here });
         }
         Own::Stop => _ = s.send(Ask::Stop { session: here }),
         Own::Task | Own::Remind | Own::Model | Own::Effort | Own::Open => unreachable!("{own:?} takes words"),
     }
+}
+
+/// One of the app's own was typed, with `rest` behind it. What was typed stays until it is carried out.
+pub(crate) fn typed<H: TextBoxHost>(s: &mut H, session: &str, own: Own, rest: &Written, tx: &mut Tx) {
+    if let Err(why) = own.fits(s, session) {
+        return s.say(why.into());
+    }
+    let words = rest.words().1;
+    if !own.takes_words() {
+        if !words.is_empty() {
+            let name = own.name();
+            let more = "To send this as a message, write something before the slash.";
+            return s.say(format!("/{name} takes nothing behind it. {more}"));
+        }
+        s.text_box_mut().draft_mut(session).expect("it was typed there").clear_text();
+        return run_own(s, session, own, tx);
+    }
+    // What Enter picks from the list for it.
+    match menu::word_rows(s, session, own, &words).into_iter().next() {
+        Some(Row { does: Some(does), .. }) => {
+            if fits_files(s, session, &does) {
+                s.text_box_mut().draft_mut(session).expect("it was typed there").clear_text();
+                menu::act(s, session, does, tx);
+            }
+        }
+        Some(row) => s.say(format!("{}: {}", row.title, row.says)),
+        None => s.say(format!("/{} has nothing with this name.", own.name())),
+    }
+}
+
+/// `does` is the one that was meant of several commands with the name `name`, which was typed out.
+pub(crate) fn meant<H: TextBoxHost>(s: &mut H, session: &str, name: &str, does: Does, tx: &mut Tx) {
+    let Does::Run(what) = does else { unreachable!("the list has only commands") };
+    let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
+    let written = draft.written();
+    let Some((_, rest)) = submit::command(&written).filter(|(typed, _)| *typed == name) else { return };
+    match what {
+        What::Own(own) => typed(s, session, own, &rest, tx),
+        What::Shortcut(id) => {
+            let end = name.len() + 1;
+            draft.edit.undo_group(|edit| {
+                edit.replace_with_pill(0..end, Chip::Shortcut(id).id(), &format!("/{name}"));
+                if rest.text.is_empty() {
+                    edit.insert(" ");
+                }
+                edit.set_caret(edit.text.len());
+            });
+            draft.typed();
+            focus(session, tx);
+        }
+    }
+}
+
+/// A task has no place for files, and they shouldn't stay behind in silence. Returns whether all is well, and says so
+/// otherwise.
+pub(crate) fn fits_files<H: TextBoxHost>(s: &mut H, session: &str, does: &Does) -> bool {
+    let draft = s.text_box().draft(session).expect("it was typed there");
+    let fits = draft.files.is_empty() || !matches!(does, Does::Task(_));
+    if !fits {
+        s.say("A task can't hold files. Take them off first, or name them with an @.".into());
+    }
+    fits
 }
 
 /// Adds a task that says `goal`, for whoever hands out the work.
@@ -226,8 +313,8 @@ pub(crate) fn task<H: TextBoxHost>(s: &mut H, session: &str, goal: &str) {
     };
     let records = &s.store().records;
     let Some(project) = records.project_at(&home).map(|project| project.id.clone()) else {
-        put_back(s, session, &format!("/task {goal}"));
-        return s.say("The tracker doesn't know this project, so the task wasn't added.".into());
+        let why = "The tracker doesn't know this project, so the task wasn't added.";
+        return put_back(s, session, Written::plain(&format!("/task {goal}")), why);
     };
     let places = records.of_project(&project).filter_map(|record| match &record.content {
         Content::Task(task) => Some(task.position),
@@ -267,11 +354,11 @@ fn save<H: TextBoxHost>(s: &mut H, session: &str, content: Content, written: Str
     s.text_box_mut().saving.insert(ticket, (session.to_owned(), written, done));
 }
 
-/// A command that didn't work goes back into the text box, before what was typed since.
-pub(crate) fn put_back<H: TextBoxHost>(s: &mut H, session: &str, written: &str) {
-    if let Some(draft) = s.text_box_mut().draft_mut(session) {
-        let since = draft.written();
-        draft.set(crate::written::join([Written::plain(written), since]));
+/// Something that didn't work goes back to where it was written.
+pub(crate) fn put_back<H: TextBoxHost>(s: &mut H, session: &str, written: Written, why: &str) {
+    match s.text_box_mut().draft_mut(session) {
+        Some(draft) => draft.keep(written, why.to_owned()),
+        None => s.say(why.to_owned()),
     }
 }
 
@@ -314,7 +401,9 @@ pub(crate) fn openable<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec
         ("changes", "What changed since the last commit", Item::Changes { since: Since::LastCommit }),
         ("files", "The files of this folder", Item::Folder { path: String::new() }),
     ];
-    let search = words.trim().to_lowercase();
+    // A chip for a file stands here as an @ and its path.
+    let words = words.trim().trim_start_matches('@');
+    let search = words.to_lowercase();
     let fits = |name: &str| name.to_lowercase().contains(search.trim_start_matches('#'));
     let mut found: Vec<(String, &'static str, Item)> = always
         .into_iter()
@@ -327,10 +416,10 @@ pub(crate) fn openable<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec
     found.extend(threads.map(|(name, id)| (format!("#{name}"), "Thread", Item::Chat { session: id })));
     if ["https://", "http://"].iter().any(|start| search.len() > start.len() && search.starts_with(start)) {
         // The user asked for it, so it opens with the user's sign-ins.
-        let item = Item::Web { address: words.trim().to_owned(), profile: Profile::User };
-        found.push((words.trim().to_owned(), "Web page", item));
+        let item = Item::Web { address: words.to_owned(), profile: Profile::User };
+        found.push((words.to_owned(), "Web page", item));
     } else if !search.is_empty() {
-        let files = s.text_box().found.paths(&directory(s, session), words.trim());
+        let files = s.text_box().found.paths(&directory(s, session), words);
         let file = |path: &String| (path.clone(), "File", Item::File { path: path.clone(), lines: None });
         found.extend(files.iter().map(file));
     }
@@ -379,25 +468,17 @@ pub(crate) fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert) {
     let Some(draft) = s.text_box_mut().draft_mut(session) else {
         return s.say("Open the conversation before you add something to its message.".into());
     };
-    if let Insert::Attachment(file) = insert {
-        return draft.files.push(file);
-    }
-    draft.recalled = None;
-    draft.edit.set_caret(draft.edit.text.len());
-    if !draft.edit.text.is_empty() && !draft.edit.text.ends_with('\n') {
-        draft.edit.insert("\n");
-    }
     match insert {
-        Insert::Text(text) => draft.edit.insert(&text),
-        Insert::File(path) => {
+        Insert::Text(text) => draft.write_behind(|edit| edit.insert(&text)),
+        Insert::File(path) => draft.write_behind(|edit| {
             let name = file_label(&path);
-            draft.edit.insert_pill(Chip::File(path).id(), &name);
-            draft.edit.insert(" ");
-        }
+            edit.insert_pill(Chip::File(path).id(), &name);
+            edit.insert(" ");
+        }),
         Insert::Comment { path, lines: (first, last), text } => {
-            draft.edit.insert(&format!("{path}:{first}-{last}: {text}"));
+            draft.write_behind(|edit| edit.insert(&format!("{path}:{first}-{last}: {text}")));
         }
-        Insert::Attachment(_) => unreachable!("it was taken above"),
+        Insert::Attachment(file) => draft.attach(file.into()),
     }
 }
 

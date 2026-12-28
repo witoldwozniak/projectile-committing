@@ -11,7 +11,7 @@ use types::{Command as Ask, Item, ModelChoice, Time};
 
 use crate::commands::{self, Own, What};
 use crate::written::{Chip, Written};
-use crate::{TextBoxHost, aside, choice, focus, least, submit};
+use crate::{TextBoxHost, aside, choice, focus, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub enum Kind {
     Rewind,
     /// Whether the files go back too, for this message.
     RewindFiles(String),
-    /// Commands with this name, when what was typed fits several.
+    /// Commands with this name, when what was typed fits several of them.
     Which(String),
 }
 
@@ -98,7 +98,7 @@ pub(crate) enum Does {
     Menu(Kind),
     PickFiles,
     PutAside,
-    BringBack(usize),
+    BringBack(String),
     /// Writes this into the text box, behind what is there.
     Write(String),
     Rewind(String, bool),
@@ -115,20 +115,27 @@ pub(crate) enum Typed {
     Mention(std::ops::Range<usize>, String),
 }
 
-pub(crate) fn typed(edit: &TextEdit) -> Option<Typed> {
+pub(crate) fn typed<H: TextBoxHost>(s: &H, session: &str) -> Option<Typed> {
+    let draft = s.text_box().draft(session)?;
+    let edit = &draft.edit;
     let (from, to) = edit.range();
     if from != to || edit.is_composing() {
         return None;
     }
-    let begins_with_chip = edit.pills().any(|(at, _)| at.start == 0);
-    if let Some(line) = edit.text.strip_prefix('/').filter(|_| !begins_with_chip) {
-        match line.split_once(char::is_whitespace) {
-            None => return Some(Typed::Slash(line.to_owned())),
-            Some((name, words)) => {
-                if let Some(own) = Own::named(name).filter(|own| own.takes_words()) {
-                    return Some(Typed::Words(own, words.trim().to_owned()));
+    // A message that waits can't become a command.
+    if draft.changing().is_none() {
+        let written = Written::of(edit, &[]);
+        match submit::command(&written) {
+            None if edit.text == "/" => return Some(Typed::Slash(String::new())),
+            Some((name, rest)) if rest.text.is_empty() => return Some(Typed::Slash(name.to_owned())),
+            Some((name, rest)) => {
+                if let [What::Own(own)] = commands::named(s, session, name)[..]
+                    && own.takes_words()
+                {
+                    return Some(Typed::Words(own, rest.words().1));
                 }
             }
+            None => {}
         }
     }
     let before = &edit.text[..to];
@@ -143,12 +150,12 @@ pub(crate) fn typed(edit: &TextEdit) -> Option<Typed> {
 fn typed_rows<H: TextBoxHost>(s: &H, session: &str) -> Option<Vec<Row>> {
     let state = s.text_box();
     let draft = state.draft(session)?;
-    let listens = state.listening.as_ref().is_some_and(|listening| listening.session == session);
     let closed = state.closed.as_ref().is_some_and(|(closed, text)| closed == session && *text == draft.edit.text);
-    if state.menu.is_some() || !draft.edit.focused || closed || listens || draft.recalled.is_some() {
+    let opened = state.menu.as_ref().is_some_and(|open| open.session == session);
+    if opened || closed || draft.listens || draft.recalled().is_some() {
         return None;
     }
-    let rows = match typed(&draft.edit)? {
+    let rows = match typed(s, session)? {
         Typed::Slash(name) => commands::search(s, session, &name).into_iter().map(command_row).collect(),
         Typed::Words(own, words) => word_rows(s, session, own, &words),
         Typed::Mention(_, word) => mentions(s, session, &word),
@@ -165,7 +172,7 @@ fn command_row(command: commands::Command) -> Row {
     Row { tag: command.from.to_owned(), ..row }
 }
 
-fn word_rows<H: TextBoxHost>(s: &H, session: &str, own: Own, words: &str) -> Vec<Row> {
+pub(crate) fn word_rows<H: TextBoxHost>(s: &H, session: &str, own: Own, words: &str) -> Vec<Row> {
     match own {
         Own::Task if words.is_empty() => vec![Row::note("say", "Say what is to be done", "/task Draw the map")],
         Own::Task => vec![Row::new("task", format!("Add the task “{words}”"), "", Does::Task(words.to_owned()))],
@@ -270,7 +277,7 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             ]
         }
         Kind::Which(name) => {
-            let same = commands::all(s, session).into_iter().filter(|command| command.name == *name);
+            let same = commands::every(s, session).into_iter().filter(|command| command.name == *name);
             same.map(command_row).collect()
         }
     }
@@ -285,8 +292,26 @@ fn shown<H: TextBoxHost>(s: &H, session: &str) -> Option<(Vec<Row>, usize)> {
     let state = s.text_box();
     let (rows, at) = match state.menu.as_ref().filter(|open| open.session == session) {
         Some(open) => (opened_rows(s, open), open.at),
+        // It belongs to the text box that has the keyboard.
+        None if !state.draft(session)?.edit.focused => return None,
         None => (typed_rows(s, session)?, state.at),
     };
+    chosen(rows, at)
+}
+
+/// Picks what is chosen in the list for what is typed, for the button to send. With a mouse the text box has lost the
+/// keyboard by then. Returns whether there was a list.
+pub(crate) fn pick_shown<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    let rows = typed_rows(s, session);
+    let Some((mut rows, at)) = rows.and_then(|rows| chosen(rows, s.text_box().at)) else { return false };
+    match rows.swap_remove(at) {
+        Row { does: Some(does), .. } => pick(s, session, does, tx),
+        row => s.say(format!("{}: {}", row.title, row.says)),
+    }
+    true
+}
+
+fn chosen(rows: Vec<Row>, at: usize) -> Option<(Vec<Row>, usize)> {
     let at = at.min(rows.len().saturating_sub(1));
     // A row that only says something can't be picked.
     let next = (at..rows.len()).chain(0..at).find(|at| rows[*at].does.is_some());
@@ -295,6 +320,10 @@ fn shown<H: TextBoxHost>(s: &H, session: &str) -> Option<(Vec<Row>, usize)> {
 
 /// Opens `kind`, or closes it when it is open.
 pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
+    // What these offer changes the message as a whole.
+    if matches!(kind, Kind::Add | Kind::Aside | Kind::Earlier | Kind::Which(_)) && !ready(s, session) {
+        return;
+    }
     let was = s.text_box_mut().menu.take();
     if was.is_some_and(|open| open.session == session && open.kind == kind) {
         return focus(session, tx);
@@ -324,7 +353,7 @@ fn searches(kind: &Kind) -> bool {
 }
 
 pub(crate) fn close<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
-    if s.text_box_mut().menu.take().is_some() {
+    if s.text_box_mut().menu.take_if(|open| open.session == session).is_some() {
         focus(session, tx);
     }
 }
@@ -343,7 +372,7 @@ pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &
         Key::Up => back(at),
         Key::Escape => {
             let state = s.text_box_mut();
-            if state.menu.is_some() {
+            if state.menu.as_ref().is_some_and(|open| open.session == session) {
                 close(s, session, tx);
             } else {
                 let text = state.draft(session).expect("its list shows").edit.text.clone();
@@ -360,7 +389,7 @@ pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &
     };
     if let Some(to) = to {
         let state = s.text_box_mut();
-        match &mut state.menu {
+        match state.menu.as_mut().filter(|open| open.session == session) {
             Some(open) => open.at = to,
             None => state.at = to,
         }
@@ -370,32 +399,38 @@ pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &
 }
 
 pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
-    // What was typed for it goes.
-    if s.text_box().menu.is_none() {
-        let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
-        match (typed(&draft.edit), &does) {
-            (Some(Typed::Mention(at, _)), Does::Chip(chip, label)) => {
-                draft.edit.replace_with_pill(at, chip.id(), label);
-                draft.edit.insert(" ");
-                return;
-            }
-            (Some(Typed::Slash(_) | Typed::Words(..)), _) => {
-                let files = std::mem::take(&mut draft.files);
-                draft.set(Written { files, ..Written::default() });
-            }
-            _ => {}
+    // The list of another text box may be open.
+    let opened = s.text_box().menu.as_ref().filter(|open| open.session == session).map(|open| open.kind.clone());
+    match (opened, typed(s, session)) {
+        (Some(Kind::Which(name)), _) => {
+            close(s, session, tx);
+            return commands::meant(s, session, &name, does, tx);
         }
-    } else if let Some(Open { kind: Kind::Which(name), .. }) = &s.text_box().menu {
-        // The name was typed, and the one that was meant takes its place.
-        let end = name.len() + 1;
-        let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
-        draft.edit.set_selection(0, end + usize::from(draft.edit.text[end..].starts_with(' ')));
-        draft.edit.insert("");
+        (Some(_), _) | (None, None) => {}
+        (None, Some(Typed::Mention(at, _))) => {
+            let Does::Chip(chip, label) = does else { unreachable!("only chips are offered for an @") };
+            let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
+            draft.edit.undo_group(|edit| {
+                edit.replace_with_pill(at, chip.id(), &label);
+                edit.insert(" ");
+            });
+            draft.typed();
+            return;
+        }
+        (None, Some(Typed::Words(..))) if !commands::fits_files(s, session, &does) => return,
+        // What was typed for it goes.
+        (None, Some(Typed::Slash(_) | Typed::Words(..))) => {
+            s.text_box_mut().draft_mut(session).expect("its list shows").clear_text();
+        }
     }
     s.text_box_mut().at = 0;
     if !matches!(does, Does::Menu(_)) {
         close(s, session, tx);
     }
+    act(s, session, does, tx);
+}
+
+pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
     match does {
         Does::Run(what) => commands::run(s, session, &what, tx),
         Does::Task(goal) => commands::task(s, session, &goal),
@@ -410,7 +445,7 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mu
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
         Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
-        Does::BringBack(at) => aside::bring_back(s, session, at),
+        Does::BringBack(name) => aside::bring_back(s, session, &name),
         Does::Rewind(to, files) => _ = s.send(Ask::Rewind { session: session.to_owned(), to, files }),
     }
 }
@@ -423,7 +458,7 @@ fn row_key(session: &str, row: &str) -> String {
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let (rows, at) = shown(s, session)?;
     let look = s.look();
-    let open = s.text_box().menu.as_ref();
+    let open = s.text_box().menu.as_ref().filter(|open| open.session == session);
     let title = open.map(|open| match &open.kind {
         Kind::Add => "Add",
         Kind::Model => "Model",

@@ -7,11 +7,13 @@ use rune::{ClipboardContent, FileHandle, Waker};
 use types::Attachment;
 
 use crate::TextBoxHost;
+use crate::draft::CHANGES;
+use crate::written::Attached;
 
 /// What the server takes in one file.
 const MOST: u64 = 20 << 20;
 
-type Read = (String, Result<Attachment, String>);
+type Read = (String, Result<Attached, String>);
 
 /// The files that are being read.
 #[derive(Default)]
@@ -19,12 +21,43 @@ pub struct Reading {
     read: Arc<Mutex<Vec<Read>>>,
     /// The sessions they are for, one entry for each.
     going: Vec<String>,
+    /// Conversations that were deleted, and those that stand in for them.
+    moved: Vec<(String, String)>,
 }
 
 impl Reading {
     /// How many are still being read for `session`.
     pub fn of(&self, session: &str) -> usize {
         self.going.iter().filter(|going| *going == session).count()
+    }
+}
+
+impl Reading {
+    /// A file that is read for `session` and never arrives.
+    #[cfg(test)]
+    pub(crate) fn stuck(session: &str) -> Reading {
+        Reading { going: vec![session.to_owned()], ..Reading::default() }
+    }
+
+    /// A file that was read for `session`, and is taken in with the next frame.
+    #[cfg(test)]
+    pub(crate) fn arrives(&mut self, session: &str, file: Attached) {
+        self.going.push(session.to_owned());
+        self.read.lock().unwrap().push((session.to_owned(), Ok(file)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arriving(&self) -> Vec<String> {
+        self.read.lock().unwrap().iter().filter_map(|(_, file)| Some(file.as_ref().ok()?.name.clone())).collect()
+    }
+
+    /// What is read for `gone` goes to `session`.
+    pub(crate) fn move_to(&mut self, gone: &str, session: &str) {
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = read.iter_mut().map(|(session, _)| session);
+        // Those that are still being read say the old name, and `take_in` looks it up.
+        read.chain(&mut self.going).filter(|going| *going == gone).for_each(|going| session.clone_into(going));
+        self.moved.push((gone.to_owned(), session.to_owned()));
     }
 }
 
@@ -42,8 +75,8 @@ pub fn attach<H: TextBoxHost>(s: &mut H, session: &str, files: Vec<FileHandle>) 
 }
 
 fn refuses<H: TextBoxHost>(s: &H, session: &str, name: &str, size: Option<u64>) -> Option<String> {
-    if s.text_box().draft(session).is_some_and(|draft| draft.changing.is_some()) {
-        return Some(format!("{name} can't be added to a message that waits already. Send it with the next one."));
+    if s.text_box().draft(session).is_some_and(|draft| draft.changing().is_some()) {
+        return Some(format!("{name} can't be added to a message that waits already. {CHANGES}"));
     }
     size.filter(|size| *size > MOST)
         .map(|_| format!("{name} is larger than 20 MB, which is the most a message can hold."))
@@ -67,7 +100,8 @@ fn finish(file: &FileHandle, bytes: std::io::Result<Vec<u8>>, session: String, r
         Ok(bytes) if bytes.len() as u64 > MOST => Err(format!("{name} is larger than 20 MB.")),
         Ok(bytes) => {
             let mime = file.mime().map_or_else(|| mime(&name, &bytes).to_owned(), str::to_owned);
-            Ok(attachment(name, mime, &bytes))
+            let path = file.path().and_then(|path| path.to_str()).map(str::to_owned);
+            Ok(Attached { file: attachment(name, mime, &bytes), path })
         }
         Err(problem) => Err(format!("{name} can't be read: {problem}")),
     };
@@ -80,13 +114,16 @@ pub fn take_in<H: TextBoxHost>(s: &mut H) -> bool {
     let reading = &mut s.text_box_mut().reading;
     let read = std::mem::take(&mut *reading.read.lock().unwrap_or_else(PoisonError::into_inner));
     let any = !read.is_empty();
-    for (session, file) in read {
+    for (mut session, file) in read {
+        while let Some((_, to)) = s.text_box().reading.moved.iter().find(|(gone, _)| *gone == session) {
+            session.clone_from(to);
+        }
         let going = &mut s.text_box_mut().reading.going;
         let at = going.iter().position(|going| *going == session).expect("it was noted when it started");
         going.remove(at);
         match file {
             Ok(file) => match s.text_box_mut().draft_mut(&session) {
-                Some(draft) => draft.files.push(file),
+                Some(draft) => draft.attach(file),
                 None => s.say(format!("{} wasn't added, because its conversation was deleted.", file.name)),
             },
             Err(why) => s.say(why),
@@ -110,7 +147,7 @@ pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent
     let draft = s.text_box_mut().draft_mut(session).expect("the text box it was pasted into");
     let taken = |name: &String| draft.files.iter().any(|file| file.name == *name);
     let name = (1..).map(|n| format!("pasted-{n}.png")).find(|name| !taken(name)).expect("numbers don't run out");
-    draft.files.push(attachment(name, "image/png".into(), picture.png()));
+    draft.attach(attachment(name, "image/png".into(), picture.png()).into());
     true
 }
 
@@ -131,7 +168,7 @@ fn mime(name: &str, bytes: &[u8]) -> &'static str {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for three in bytes.chunks(3) {

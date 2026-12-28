@@ -3,20 +3,20 @@
 //!
 //! | File | What it holds |
 //! |---|---|
-//! | `draft.rs`, `written.rs` | What was written for each session, and its way to the harness and back |
+//! | `draft.rs`, `written.rs` | What was written for each session, and its way to the harness and back. Every change to it goes through here |
+//! | `keep.rs`, `aside.rs` | What stays when the window closes, and drafts that were put aside |
 //! | `submit.rs`, `keyboard.rs` | Sending, and the keys |
 //! | `menu.rs` | The lists above the text box, for what is typed and for the buttons |
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
 //! | `choice.rs` | Agent, provider, model, effort and permission mode |
-//! | `queue.rs` | The messages that wait |
-//! | `aside.rs` | Drafts that were put aside |
+//! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
 
 use host::{Host, Insert, Place, Scene};
 use look::{Look, corner, size, space, text};
-use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Tx, Waker, col, el, icon, row};
+use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Mark, MarkRange, Tx, Waker, col, el, icon, row};
 use rune_kit::TextArea;
 use rune_theme_opencode::icons;
 use types::agents::When;
@@ -28,7 +28,10 @@ pub mod commands;
 pub mod dictation;
 mod draft;
 mod files;
+mod keep;
 mod keyboard;
+#[cfg(test)]
+mod lost;
 mod markdown;
 mod menu;
 mod queue;
@@ -39,11 +42,12 @@ mod tests;
 mod written;
 
 pub use choice::now as choice;
-pub use draft::{Draft, Picked};
+pub use draft::{Draft, Picked, Unsent};
+pub use keep::save;
 pub use menu::{Kind, open};
 pub use scenes::scenes;
 pub use submit::send;
-pub use written::{Chip, Written};
+pub use written::{Attached, Chip, Written};
 
 /// What the text box itself keeps, for every session it is drawn for.
 pub struct State {
@@ -64,6 +68,9 @@ pub struct State {
     listening: Option<dictation::Listening>,
     /// Why nothing listens, for the session where the microphone was pressed.
     deaf: Option<(String, String)>,
+    /// A copy of a conversation that is ready, while the user looks at another one.
+    copy: Option<String>,
+    keeping: keep::Keeping,
 }
 
 impl Default for State {
@@ -87,6 +94,8 @@ impl State {
             ears,
             listening: None,
             deaf: None,
+            copy: None,
+            keeping: keep::Keeping::default(),
         }
     }
 
@@ -104,11 +113,13 @@ impl State {
     }
 
     pub fn insert(&mut self, draft: Draft) {
+        self.keeping.note(&draft.session);
         self.drafts.insert(draft.session.clone(), draft);
     }
 
     pub fn remove(&mut self, session: &str) -> Option<Draft> {
         self.menu.take_if(|open| open.session == session);
+        self.keeping.note(session);
         self.drafts.remove(session)
     }
 }
@@ -118,10 +129,10 @@ enum Asked {
     /// If the harness refuses the command, the message goes back into the text box. [`Update::NotSent`] tells of one that
     /// it took and then couldn't deliver.
     Send { session: String, message: String },
-    /// The copy opens.
-    Fork,
-    /// If the harness refuses, the text goes back into the text box.
-    Rewrite { session: String, text: String },
+    /// The copy opens, if the user is still where they asked for it.
+    Fork { from: String },
+    /// If the harness refuses, what was written comes back as a message of its own.
+    Rewrite { session: String, written: Written },
 }
 
 /// The files that were found for the last words.
@@ -165,6 +176,15 @@ pub trait TextBoxHost: Host {
 
     /// The message `message` left the text box of `session` just now, whose key is `text-box-` and the session.
     fn sent(&mut self, _session: &str, _message: &str, _tx: &mut Tx) {}
+}
+
+/// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
+fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
+    let ready = s.text_box().draft(session).expect("an open session has a text box").ready();
+    if let Err(why) = ready {
+        s.say(why.into());
+    }
+    ready.is_ok()
 }
 
 /// Gives the keyboard to the text box of `session`.
@@ -227,25 +247,51 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
+        .children(copy(s, session))
+        .children(queue::unsent(s, session))
         .children(queue::view(s, session))
         .children(menu)
         .child(field)
         .children(below(s, draft))
 }
 
+/// The copy that the user asked for before they went elsewhere.
+fn copy<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+    let copy = s.text_box().copy.clone().filter(|_| s.place() == Place::Session(session.to_owned()))?;
+    let look = s.look();
+    let words = rune::text("The copy of the conversation is ready.").font(text::SMALL).color(look.muted).truncate();
+    let open = small_button(look, &format!("copy-open-{session}"), "Open").on_press(move |s: &mut H, tx: &mut Tx| {
+        s.text_box_mut().copy = None;
+        s.go(Place::Session(copy.clone()), tx);
+    });
+    let close =
+        glyph_button(look, &format!("copy-close-{session}"), "Close this note", &icons::CLOSE_SMALL, look.muted)
+            .on_press(|s: &mut H, _: &mut Tx| s.text_box_mut().copy = None);
+    let line = row().key(format!("copy-{session}")).role("status").w_full().items_center().px(space::S).gap(space::XS);
+    Some(line.child(words.shrink().min_w(0.0)).child(rune::spacer()).child(open).child(close))
+}
+
 fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
     let caret = draft.edit.focused.then(|| draft.edit.range());
-    let drawn = markdown::draw(look, &draft.edit.text, caret);
-    let listens = s.text_box().listening.as_ref().is_some_and(|listening| listening.session == *session);
-    let placeholder = match (&draft.changing, listens) {
+    let chips: Vec<_> = draft.edit.pills().map(|(at, _)| at).collect();
+    let drawn = markdown::draw(look, &draft.edit.text, &chips, caret);
+    // A text area strikes out only what is marked. The marks are on what is drawn, and never in the text itself.
+    let struck = (!drawn.struck.is_empty()).then(|| {
+        let mut edit = draft.edit.view_snapshot();
+        let strikes = drawn.struck.iter().map(|at| MarkRange { start: at.start, end: at.end, mark: Mark::Strike });
+        edit.set_marks(draft.edit.marks().iter().cloned().chain(strikes).collect());
+        edit
+    });
+    let listens = draft.listens;
+    let placeholder = match (draft.changing(), listens) {
         (_, true) => "Speak now".to_owned(),
         (Some(_), _) => "Change the message that waits".to_owned(),
         _ => format!("Message #{}", s.name(session)),
     };
     let [edits, submits, changes, keys, pastes] = [(); 5].map(|()| session.clone());
-    let area = TextArea::new(&draft.edit)
+    let area = TextArea::new(struck.as_ref().unwrap_or(&draft.edit))
         .plain()
         .auto_grow(1, 10)
         .scroll_bar(true)
@@ -291,6 +337,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 let draft = s.text_box_mut().draft_mut(&session).expect("it is drawn");
                 draft.files.remove(at);
+                draft.typed();
                 focus(&session, tx);
             });
         row()
@@ -461,21 +508,21 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
 fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let session = draft.session.clone();
     let key = format!("other-{session}");
-    if s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session) {
+    if draft.listens {
         let button = small_button(s.look(), &key, "Discard").shrink_by(0.0).help("Take the spoken words out again");
         return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
             dictation::discard(s);
             focus(&session, tx);
         }));
     }
-    if draft.changing.is_some() {
+    if draft.changing().is_some() {
         let button = small_button(s.look(), &key, "Cancel").shrink_by(0.0).help("Leave the message as it was");
         return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
             submit::stop_change(s, &session);
             focus(&session, tx);
         }));
     }
-    if draft.is_empty() || !s.store().works(&session) {
+    if draft.box_is_empty() || !s.store().works(&session) {
         return None;
     }
     let (words, help) = match submit::when(s, &session, true) {
@@ -490,8 +537,8 @@ fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let session = draft.session.clone();
-    if !draft.is_empty() {
-        let says = match (&draft.changing, submit::when(s, &session, false)) {
+    if !draft.box_is_empty() {
+        let says = match (draft.changing(), submit::when(s, &session, false)) {
             (Some(_), _) => "Take the change over",
             (None, When::Now) => "Send",
             (None, When::Queued) => "Send it into the queue",
@@ -512,7 +559,7 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let (words, problem) = if let Some(words) = dictation::words(s, &draft.session) {
         words
-    } else if draft.changing.is_some() {
+    } else if draft.changing().is_some() {
         let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
         (format!("{enter} changes the message that waits. {escape} leaves it as it was."), false)
     } else if s.store().works(&draft.session) {
@@ -544,8 +591,8 @@ pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut 
 
 /// Takes in what the store doesn't keep, such as a message that comes back.
 pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
-    dictation::hear(s, update);
     match update {
+        Update::Gone(session) => gone(s, session),
         Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {
             forget_sending(s, message);
@@ -559,9 +606,12 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Session(runs) => {
             let draft = s.text_box_mut().draft_mut(&runs.id);
-            draft.into_iter().for_each(|draft| choice::settle(&mut draft.pick, runs));
+            draft.into_iter().for_each(|draft| draft.settle(runs));
         }
-        Update::Queue { session, .. } => submit::left_queue(s, session),
+        Update::Queue { session, waiting } => {
+            let ids: Vec<&str> = waiting.iter().map(|waiting| &*waiting.message.id).collect();
+            s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.queue_is(&ids));
+        }
         Update::Found { ticket, paths } => {
             let found = &mut s.text_box_mut().found;
             if let Some((_, directory, words)) = found.asked.take_if(|(asked, _, _)| asked == ticket) {
@@ -569,8 +619,12 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         Update::Forked { ticket, session } => {
-            if s.text_box_mut().asked.remove(ticket).is_some() {
-                s.go(Place::Session(session.clone()), tx);
+            if let Some(Asked::Fork { from }) = s.text_box_mut().asked.remove(ticket) {
+                if s.place() == Place::Session(from) {
+                    s.go(Place::Session(session.clone()), tx);
+                } else {
+                    s.text_box_mut().copy = Some(session.clone());
+                }
             }
         }
         Update::Done(ticket) => _ = s.text_box_mut().asked.remove(ticket),
@@ -580,17 +634,44 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 state.found.refused = true;
             }
             match state.asked.remove(ticket) {
-                Some(Asked::Rewrite { session, text }) => commands::put_back(s, &session, &text),
+                Some(Asked::Rewrite { session, written }) => {
+                    let why = format!("The message that waits wasn't changed: {}", why.words());
+                    commands::put_back(s, &session, written, &why);
+                }
                 Some(Asked::Send { session, message }) => {
                     // A conversation that was deleted handed its messages on.
                     let draft = state.draft_mut(&session);
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
                 }
-                Some(Asked::Fork) | None => {}
+                Some(Asked::Fork { .. }) | None => {}
             }
         }
         _ => {}
     }
+}
+
+/// The conversation `session` was deleted. What still comes in for it goes to the one that stands in for it.
+fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
+    let state = s.text_box_mut();
+    state.copy.take_if(|copy| copy == session);
+    let instead = state.drafts.values().find(|draft| draft.instead_of.as_deref() == Some(session));
+    let instead = instead.map(|draft| draft.session.clone());
+    if let Some(instead) = &instead {
+        state.reading.move_to(session, instead);
+        state
+            .saving
+            .values_mut()
+            .filter(|(saving, ..)| saving == session)
+            .for_each(|(saving, ..)| saving.clone_from(instead));
+        for asked in state.asked.values_mut() {
+            if let Asked::Rewrite { session: asked, .. } = asked
+                && asked == session
+            {
+                asked.clone_from(instead);
+            }
+        }
+    }
+    dictation::move_to(s, session, instead.as_deref());
 }
 
 /// The harness said what became of `message`, so its command has nothing more to tell.
@@ -607,17 +688,17 @@ pub fn hear_tracker<H: TextBoxHost>(s: &mut H, update: &tracker::Update, _: &mut
             let draft = s.text_box_mut().draft_mut(&session);
             draft.into_iter().for_each(|draft| draft.notice = Some(done.clone()));
         }
-        tracker::Update::Refused { ticket, .. } => {
+        tracker::Update::Refused { ticket, why } => {
             let Some((session, written, _)) = s.text_box_mut().saving.remove(ticket) else { return };
-            commands::put_back(s, &session, &written);
+            commands::put_back(s, &session, Written::plain(&written), why.words());
         }
         _ => {}
     }
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: TextBoxHost>(s: &mut H, _: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s)
+pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
+    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

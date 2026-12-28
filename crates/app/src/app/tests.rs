@@ -286,7 +286,8 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     app.writing_mut().edit = TextEdit::new("half a thought");
     delete(&mut app, ROOT);
     assert_ne!(app.here(), ROOT);
-    assert_eq!(app.writing().edit.text, "on its way\n\nhalf a thought");
+    assert_eq!(app.writing().unarrived_text(), "on its way\n\nhalf a thought");
+    assert_eq!(app.writing().edit.text, "half a thought", "the other one stays a message of its own");
     assert_eq!(app.chat_trouble().len(), 1);
     hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
     assert!(app.info().is_none(), "the next message starts it");
@@ -296,14 +297,15 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     app.writing_mut().edit = TextEdit::new("another thought");
     app.open_new("/elsewhere".into(), &mut Tx::default());
     delete(&mut app, ROOT);
-    let drafts: Vec<&str> = app.drafts_in("/work").into_iter().map(|draft| &*draft.edit.text).collect();
+    let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
 }
 
 #[test]
 fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
-    let file =
-        |name: &str| types::Attachment { name: name.into(), mime: "text/plain".into(), data: Some("Zm9v".into()) };
+    let file = |name: &str| {
+        types::Attachment { name: name.into(), mime: "text/plain".into(), data: Some("Zm9v".into()) }.into()
+    };
     for open in [true, false] {
         let mut app = app();
         exists(&mut app);
@@ -321,16 +323,17 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
         delete(&mut app, ROOT);
         let moved = app.drafts_in("/work")[0];
         assert_ne!(moved.session, ROOT);
-        let names: Vec<&str> = moved.files.iter().map(|file| &*file.name).collect();
+        let all = moved.unarrived();
+        let names: Vec<&str> = all.iter().flat_map(|written| &written.files).map(|file| &*file.name).collect();
         assert_eq!(names, ["sent.txt", "written.txt"]);
-        assert_eq!(moved.edit.text, "#first-room\n\nsee @guide.md");
-        let chips: Vec<_> = moved.written().chips.into_iter().map(|(_, _, chip)| chip).collect();
+        assert_eq!(moved.unarrived_text(), "#first-room\n\nsee @guide.md");
+        let chips: Vec<_> = all.iter().flat_map(|written| &written.chips).map(|(_, _, chip)| chip.clone()).collect();
         assert_eq!(chips, [text_box::Chip::Thread("ses_a".into()), text_box::Chip::File("docs/guide.md".into())]);
         assert_eq!(moved.pick.agent.as_deref(), Some("plan"));
         // What the server says about it later changes nothing.
         let id = moved.session.clone();
         hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id: sent, error: refused() });
-        assert_eq!(app.text_box.state.draft(&id).unwrap().files.len(), 2);
+        assert_eq!(app.text_box.state.draft(&id).unwrap().unarrived().len(), 2);
     }
 }
 

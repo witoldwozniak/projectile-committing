@@ -1,6 +1,6 @@
 //! What is in a text box: Markdown with chips in it, and files.
 
-use rune::{Mark, MarkRange, TextEdit};
+use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use types::{Attachment, ModelChoice};
 
@@ -13,7 +13,30 @@ pub struct Written {
     /// Where the chips are in the text, in bytes, and what each of them is.
     pub chips: Vec<(usize, usize, Chip)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<Attachment>,
+    pub files: Vec<Attached>,
+}
+
+/// A file that goes out with a message.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attached {
+    #[serde(flatten)]
+    pub file: Attachment,
+    /// Where it is on this computer, when it was read from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl From<Attachment> for Attached {
+    fn from(file: Attachment) -> Attached {
+        Attached { file, path: None }
+    }
+}
+
+impl std::ops::Deref for Attached {
+    type Target = Attachment;
+    fn deref(&self) -> &Attachment {
+        &self.file
+    }
 }
 
 /// Something named in a message.
@@ -72,22 +95,37 @@ impl Written {
         Written { text: text.to_owned(), ..Written::default() }
     }
 
-    pub fn of(edit: &TextEdit, files: &[Attachment]) -> Written {
+    pub fn of(edit: &TextEdit, files: &[Attached]) -> Written {
         let chips = edit.pills().filter_map(|(at, id)| Some((at.start, at.end, Chip::read(id)?))).collect();
         Written { text: edit.text.clone(), chips, files: files.to_vec() }
     }
 
+    /// Whether nobody wrote anything.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
+
     /// A text area with it, and the caret at the end.
     pub fn edit(&self) -> TextEdit {
-        let mut edit = TextEdit::new(self.text.clone());
-        let mark = |(start, end, chip): &(usize, usize, Chip)| MarkRange {
-            start: *start,
-            end: *end,
-            mark: Mark::Pill(chip.id()),
-        };
-        edit.set_marks(self.chips.iter().map(mark).collect());
-        edit.set_caret(self.text.len());
+        let mut edit = TextEdit::new("");
+        self.write_into(&mut edit);
+        // It starts like this, so there is nothing to undo.
+        let marks = edit.marks().to_vec();
+        let mut edit = TextEdit::new(edit.text.clone());
+        edit.set_marks(marks);
+        edit.set_caret(edit.text.len());
         edit
+    }
+
+    /// Writes it at the caret of `edit`, which stands behind it then.
+    pub(crate) fn write_into(&self, edit: &mut TextEdit) {
+        let mut at = 0;
+        for (start, end, chip) in &self.chips {
+            edit.insert(&self.text[at..*start]);
+            edit.insert_pill(chip.id(), &self.text[*start..*end]);
+            at = *end;
+        }
+        edit.insert(&self.text[at..]);
     }
 
     /// Without the empty space around it.
@@ -98,16 +136,13 @@ impl Written {
         written
     }
 
-    /// What stands before the byte `at`, with the files, and what stands behind it.
+    /// What stands before the byte `at`, and what stands behind it, with the files.
     pub(crate) fn split_at(self, at: usize) -> (Written, Written) {
         let (before, behind) = self.text.split_at(at);
         let (first, second): (Vec<_>, Vec<_>) = self.chips.into_iter().partition(|(_, end, _)| *end <= at);
         let second = second.into_iter().map(|(start, end, chip)| (start.saturating_sub(at), end - at, chip)).collect();
-        let files = if at == 0 { (Vec::new(), self.files) } else { (self.files, Vec::new()) };
-        (
-            Written { text: before.to_owned(), chips: first, files: files.0 },
-            Written { text: behind.to_owned(), chips: second, files: files.1 },
-        )
+        let before = Written { text: before.to_owned(), chips: first, files: Vec::new() };
+        (before, Written { text: behind.to_owned(), chips: second, files: self.files })
     }
 
     /// The command or skill to run, when it starts with one, and the words for the agent.
@@ -126,26 +161,6 @@ impl Written {
         words.push_str(&self.text[at..]);
         (shortcut, words.trim().to_owned())
     }
-}
-
-/// One after another, with an empty line between them.
-pub(crate) fn join(all: impl IntoIterator<Item = Written>) -> Written {
-    all.into_iter().fold(Written::default(), |mut whole, next| {
-        whole.files.extend(next.files);
-        if next.text.trim().is_empty() {
-            return whole;
-        }
-        let next_text = if whole.text.is_empty() {
-            next.text.as_str()
-        } else {
-            whole.text.push_str("\n\n");
-            next.text.trim_start_matches('\n')
-        };
-        let (at, cut) = (whole.text.len(), next.text.len() - next_text.len());
-        whole.text.push_str(next_text);
-        whole.chips.extend(next.chips.into_iter().map(|(start, end, chip)| (start + at - cut, end + at - cut, chip)));
-        whole
-    })
 }
 
 #[cfg(test)]
@@ -190,13 +205,16 @@ mod tests {
     }
 
     #[test]
-    fn chips_stay_in_place_when_texts_are_joined_and_cut() {
-        let both = join([Written::plain("ą first"), full(), Written::plain(" "), full()]);
-        let label = |(start, end, _): &(usize, usize, Chip)| both.text[*start..*end].to_owned();
-        let labels: Vec<String> = both.chips.iter().map(label).collect();
-        assert_eq!(labels[..4], ["/review", "@żółty przewodnik.md", "#first-room", "@Large"]);
-        assert_eq!(labels[..4], labels[4..]);
-        let at = both.text.find("/review").unwrap();
-        assert_eq!(both.split_at(at).1.words().0.as_deref(), Some("command:review"));
+    fn chips_stay_in_place_when_a_text_is_cut() {
+        let written = full();
+        let at = written.text.find("@żółty").unwrap();
+        let (before, behind) = written.clone().split_at(at);
+        assert_eq!((before.chips.len(), before.words().1.as_str()), (1, "and"));
+        assert!(behind.words().1.starts_with("@docs/żółty przewodnik.md and"));
+        let spaced = Written { text: format!(" \n{}", written.text), ..Written::default() };
+        let chips = written.chips.iter().map(|(start, end, chip)| (start + 2, end + 2, chip.clone())).collect();
+        let files = vec![Attached::from(Attachment { name: "lamp.png".into(), ..Attachment::default() })];
+        let trimmed = Written { chips, files: files.clone(), ..spaced }.trimmed();
+        assert_eq!((trimmed.words(), trimmed.files), (written.words(), files));
     }
 }

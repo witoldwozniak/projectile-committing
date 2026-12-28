@@ -2,7 +2,7 @@
 //! asking.
 
 use types::agents::PermissionMode;
-use types::{Model, ModelChoice, Session};
+use types::{Model, ModelChoice};
 
 use crate::draft::Picked;
 use crate::menu::{Does, Kind, Row};
@@ -44,25 +44,14 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, change: impl FnOnce
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
     change(&mut draft.pick);
-    runs.iter().for_each(|runs| settle(&mut draft.pick, runs));
+    draft.touched = true;
+    // Picking what it runs with is picking nothing.
+    runs.iter().for_each(|runs| draft.settle(runs));
 }
 
 pub(crate) fn pick_effort<H: TextBoxHost>(s: &mut H, session: &str, effort: Option<String>) {
     let model = now(s, session).model.expect("only a model has efforts");
     pick(s, session, |pick| pick.model = Some(ModelChoice { effort, ..model }));
-}
-
-/// Lets go of what the session runs with now, so that a later change made elsewhere shows.
-pub(crate) fn settle(pick: &mut Picked, runs: &Session) {
-    if pick.agent == runs.agent {
-        pick.agent = None;
-    }
-    if pick.model == runs.model {
-        pick.model = None;
-    }
-    if pick.permissions == runs.permissions {
-        pick.permissions = None;
-    }
 }
 
 fn is(model: &Model, choice: &ModelChoice) -> bool {
@@ -245,16 +234,5 @@ mod tests {
         for (count, wanted) in all.into_iter().chain([(1_048_576, "1M"), (1_500_000, "1.5M")]) {
             assert_eq!(tokens(count), wanted, "{count}");
         }
-    }
-
-    #[test]
-    fn only_what_the_session_runs_with_is_let_go_of() {
-        let model = |id: &str| Some(ModelChoice { provider: "p".into(), id: id.into(), effort: None });
-        let all = Picked { agent: Some("plan".into()), model: model("a"), permissions: Some(PermissionMode::AskFirst) };
-        let mut pick = all.clone();
-        settle(&mut pick, &Session { model: model("b"), agent: Some("plan".into()), ..Session::default() });
-        assert_eq!(pick, Picked { agent: None, ..all });
-        settle(&mut pick, &Session { model: model("a"), ..Session::default() });
-        assert_eq!(pick, Picked { model: None, agent: None, permissions: Some(PermissionMode::AskFirst) });
     }
 }

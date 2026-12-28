@@ -2,7 +2,6 @@
 //! knows it: the text box knows [`Ears`], and tests give it their own.
 
 use rune::Waker;
-use types::Update;
 
 use crate::{TextBoxHost, keyboard};
 
@@ -52,7 +51,7 @@ pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
         return;
     }
     let draft = state.draft_mut(session).expect("an open session has a text box");
-    draft.recalled = None;
+    draft.listens = true;
     let at = draft.edit.range().1;
     let (session, words) = (session.to_owned(), String::new());
     state.listening = Some(Listening { session, at, words, ready: false, ending: false });
@@ -64,7 +63,7 @@ pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
 pub fn discard<H: TextBoxHost>(s: &mut H) {
     let state = s.text_box_mut();
     write(state, "");
-    state.listening = None;
+    end(state);
     state.ears.discard();
 }
 
@@ -81,16 +80,21 @@ pub fn take_in<H: TextBoxHost>(s: &mut H) -> bool {
             Heard::SoFar(words) => write(state, &words),
             Heard::All(words) => {
                 write(state, &words);
-                state.listening = None;
+                end(state);
             }
             Heard::Failed(why) => {
                 // The words that came before stay.
                 state.deaf = Some((listening.session.clone(), why));
-                state.listening = None;
+                end(state);
             }
         }
     }
     any
+}
+
+fn end(state: &mut crate::State) {
+    let Some(listening) = state.listening.take() else { return };
+    state.drafts.get_mut(&listening.session).into_iter().for_each(|draft| draft.listens = false);
 }
 
 /// Puts `words` where the last ones are.
@@ -104,18 +108,25 @@ fn write(state: &mut crate::State, words: &str) {
     let at = if there(listening.at) { Some(listening.at) } else { text.rfind(&listening.words) };
     let (at, end) = at.map_or((text.len(), text.len()), |at| (at, at + listening.words.len()));
     let apart = !words.is_empty() && text[..at].ends_with(|c: char| !c.is_whitespace());
-    let words = format!("{}{}", if apart { " " } else { "" }, words.trim());
+    let before_word = !words.is_empty() && text[end..].starts_with(char::is_alphanumeric);
+    let space = |there: bool| if there { " " } else { "" };
+    let words = format!("{}{}{}", space(apart), words.trim(), space(before_word));
     draft.edit.set_selection(at, end);
     draft.edit.insert(&words);
+    draft.typed();
     (listening.at, listening.words) = (at, words);
 }
 
-/// Nothing listens for a conversation that is gone.
-pub(crate) fn hear<H: TextBoxHost>(s: &mut H, update: &Update) {
-    if let Update::Gone(session) = update
-        && s.text_box().listening.as_ref().is_some_and(|listening| listening.session == *session)
-    {
-        discard(s);
+/// The conversation `gone` was deleted, and `session` stands in for it. Without one, nobody listens any more.
+pub(crate) fn move_to<H: TextBoxHost>(s: &mut H, gone: &str, session: Option<&str>) {
+    let state = s.text_box_mut();
+    let Some(listening) = state.listening.as_mut().filter(|listening| listening.session == gone) else { return };
+    match session {
+        Some(session) => {
+            session.clone_into(&mut listening.session);
+            state.drafts.get_mut(session).into_iter().for_each(|draft| draft.listens = true);
+        }
+        None => discard(s),
     }
 }
 

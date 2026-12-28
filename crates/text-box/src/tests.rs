@@ -15,7 +15,7 @@ use types::{
 
 use crate::dictation::Heard;
 use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
-use crate::{Chip, Draft, State, commands};
+use crate::{Attached, Chip, Draft, Picked, State, Written, commands};
 
 const SIZE: (f32, f32) = (760.0, 700.0);
 const CTRL: Mods = Mods { cmd: true, ctrl: true, ..Mods::NONE };
@@ -81,6 +81,11 @@ fn change(drawn: &mut Drawn, change: impl FnOnce(&mut Draft)) {
     let session = here(drawn);
     drawn.update(|s, _| change(s.part.draft_mut(&session).unwrap()));
     drawn.frame(FRAME);
+}
+
+/// The messages that wait beside the text box.
+fn beside(drawn: &Drawn) -> Vec<String> {
+    draft(drawn).waiting().iter().map(|unsent| unsent.written.text.clone()).collect()
 }
 
 /// What the harness was asked for, without the reading of lists.
@@ -194,7 +199,7 @@ fn what_another_part_inserts_goes_behind_what_was_written() {
     crate::insert(&mut stage, SESSION, Insert::Attachment(picture()), tx);
     let draft = stage.part.draft_mut(SESSION).unwrap();
     assert_eq!(draft.edit.text, "Is the lamp lit at dusk?\nguide.md:3-4: Which one?\n@guide.md ");
-    let prompt = draft.post("msg_1".into()).unwrap();
+    let prompt = draft.post("msg_1".into(), Picked::default(), None).unwrap();
     assert!(prompt.text.ends_with("@docs/guide.md"), "{}", prompt.text);
     assert_eq!(prompt.files, [picture()]);
 }
@@ -220,19 +225,115 @@ fn a_message_that_is_refused_comes_back_with_everything() {
         stage.place = Place::Session(session.into());
         let writes = stage.part.draft_mut(session).unwrap();
         writes.edit.insert_pill("file:docs/guide.md", "@guide.md");
-        writes.files.push(picture());
+        writes.attach(picture().into());
         let written = writes.written();
         let mut drawn = on(stage);
         press_with(&mut drawn, Key::Enter, CTRL);
         let ticket = Ticket(drawn.state.done.len() as u64);
-        assert!(draft(&drawn).is_empty() && draft(&drawn).sending());
-        type_in(&mut drawn, "since");
+        assert!(draft(&drawn).box_is_empty() && draft(&drawn).sending());
         hear(&mut drawn, Update::Refused { ticket, why: Refusal::NotSupported("not yet".into()) });
         let back = draft(&drawn);
-        assert_eq!(back.edit.text, "@guide.md\n\nsince");
-        assert_eq!((back.written().chips, back.files.clone()), (written.chips, written.files));
+        assert_eq!(back.written(), written);
         assert!(back.unsent() && !back.sending());
     }
+}
+
+/// However a command goes out, it never goes to the agent.
+#[test]
+fn an_own_command_is_never_a_message() {
+    let ways: [fn(&mut Drawn); 3] = [
+        |drawn| press(drawn, Key::Enter),
+        |drawn| press_with(drawn, Key::Enter, CTRL),
+        |drawn| click(drawn, &format!("send-{}", here(drawn))),
+    ];
+    for way in ways {
+        for written in ["/stop", "/stop ", "  /stop"] {
+            let mut drawn = on(window(Look::dark(), HARBOR));
+            type_in(&mut drawn, written);
+            way(&mut drawn);
+            assert_eq!(asked(&drawn), [Ask::Stop { session: HARBOR.into() }], "{written:?}");
+            assert_eq!(text(&drawn), "");
+        }
+        let mut stage = window(Look::dark(), SESSION);
+        knows_project(&mut stage);
+        let mut drawn = on(stage);
+        type_in(&mut drawn, "/task Draw the map");
+        way(&mut drawn);
+        assert!(matches!(last(&drawn), Done::Saved(_)), "{:?}", last(&drawn));
+        // What can't be done now is said, and stays to be changed.
+        for written in ["/stop", "/remind tomorrow", "/clear the table"] {
+            let mut drawn = on(window(Look::dark(), SESSION));
+            type_in(&mut drawn, written);
+            way(&mut drawn);
+            // The list says it already when it shows.
+            let said = matches!(drawn.state.done.last(), Some(Done::Said(_))) || words(&mut drawn).contains("Say when");
+            assert!(said, "{written}: {:?}", drawn.state.done);
+            assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, written));
+        }
+    }
+}
+
+#[test]
+fn messages_that_came_back_can_be_sent_changed_and_thrown_away() {
+    let mut drawn = on(with(Look::dark(), SESSION, "mine"));
+    change(&mut drawn, |draft| {
+        for text in ["one", "two", "three"] {
+            draft.keep(Written::plain(text), "Your message wasn't sent: no connection".into());
+        }
+    });
+    let said = words(&mut drawn);
+    assert!(said.contains("Not sent") && said.contains("no connection"), "{said}");
+    click(&mut drawn, "discard-ses_lighthouse-1");
+    click(&mut drawn, "again-ses_lighthouse-0");
+    assert_eq!(sent(&drawn).0.text, "one");
+    assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("mine", vec!["three".to_owned()]));
+    click(&mut drawn, "edit-ses_lighthouse-0");
+    assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("three", vec!["mine".to_owned()]));
+}
+
+/// Each keeps the command that it begins with.
+#[test]
+fn a_second_message_that_comes_back_still_runs_its_command() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    for written in ["one", "/init now"] {
+        type_in(&mut drawn, written);
+        press(&mut drawn, Key::Enter);
+    }
+    let ids = asked(&drawn).into_iter().map(|ask| match ask {
+        Ask::Send { prompt, .. } => prompt.id,
+        other => panic!("{other:?}"),
+    });
+    for message in ids.collect::<Vec<_>>() {
+        let why = Refusal::Failed("no connection".into());
+        hear(&mut drawn, Update::NotSent { session: SESSION.into(), message, text: "?".into(), why });
+    }
+    click(&mut drawn, "again-ses_lighthouse-0");
+    let prompt = sent(&drawn).0;
+    assert_eq!((prompt.shortcut.as_deref(), &*prompt.text), (Some("command:init"), "now"));
+}
+
+#[test]
+fn a_message_waits_for_the_files_that_are_read() {
+    let mut drawn = on(with(Look::dark(), SESSION, "See"));
+    drawn.update(|s, _| {
+        // One that never ends.
+        s.part.reading = crate::files::Reading::stuck(SESSION);
+    });
+    press(&mut drawn, Key::Enter);
+    assert_eq!((asked(&drawn).len(), text(&drawn).as_str()), (0, "See"));
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("still being read")));
+}
+
+#[test]
+fn a_change_takes_no_files_and_says_so() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let picture = rune::ClipboardImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+    drawn.paste_content(ClipboardContent::new("").with_image(picture));
+    drawn.frame(FRAME);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("can't be added")));
+    press(&mut drawn, Key::Escape);
+    assert!(draft(&drawn).is_empty());
 }
 
 // Steering and the queue
@@ -263,12 +364,12 @@ fn a_finger_can_do_what_the_keys_do() {
     // Leaving a change.
     click(&mut drawn, "change-ses_harbor-msg_3");
     click(&mut drawn, "other-ses_harbor");
-    assert!(draft(&drawn).is_empty() && draft(&drawn).changing.is_none());
+    assert!(draft(&drawn).box_is_empty() && draft(&drawn).changing().is_none());
     // Throwing a dictation away.
     click(&mut drawn, "dictate-ses_harbor");
     hears(&mut drawn, Heard::SoFar("light it".into()));
     click(&mut drawn, "other-ses_harbor");
-    assert!(draft(&drawn).is_empty() && drawn.state.part.listening.is_none());
+    assert!(draft(&drawn).box_is_empty() && drawn.state.part.listening.is_none());
     // Making room.
     click(&mut drawn, "full-ses_harbor");
     pick(&mut drawn, "compact");
@@ -327,7 +428,8 @@ fn a_message_that_waits_can_be_changed() {
 
     let ticket = Ticket(drawn.state.done.len() as u64);
     hear(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("no".into()) });
-    assert_eq!(text(&drawn), "Then the crane. Soon.\n\nhalf a thought", "a change that failed isn't lost");
+    assert_eq!(text(&drawn), "half a thought");
+    assert_eq!(beside(&drawn), ["Then the crane. Soon."], "a change that failed isn't lost");
 }
 
 #[test]
@@ -340,13 +442,31 @@ fn escape_leaves_a_message_that_waits_as_it_was() {
 }
 
 #[test]
+fn the_pencil_does_not_throw_a_change_away() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    for pencil in ["msg_3", "msg_3", "msg_2"] {
+        click(&mut drawn, &format!("change-ses_harbor-{pencil}"));
+        if text(&drawn) == "Then the crane." {
+            type_in(&mut drawn, "!");
+        }
+        assert_eq!(text(&drawn), "Then the crane.!", "after the pencil of {pencil}");
+    }
+    assert!(matches!(last(&drawn), Done::Said(_)));
+    // Nor does anything else that would replace it.
+    press_with(&mut drawn, Key::Command('s'), CTRL);
+    click(&mut drawn, "add-ses_harbor");
+    assert_eq!((text(&drawn).as_str(), drawn.state.kept.len()), ("Then the crane.!", 0));
+}
+
+#[test]
 fn a_change_that_comes_too_late_becomes_a_message() {
     let mut drawn = on(with(Look::dark(), HARBOR, "half a thought"));
     click(&mut drawn, "change-ses_harbor-msg_3");
+    type_in(&mut drawn, "!");
     let left = drawn.state.store.talk(HARBOR).unwrap().waiting[..1].to_vec();
     hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting: left });
-    assert_eq!(text(&drawn), "Then the crane.\n\nhalf a thought");
-    assert!(draft(&drawn).notice.is_some() && draft(&drawn).changing.is_none());
+    assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("Then the crane.!", vec!["half a thought".to_owned()]));
+    assert!(draft(&drawn).notice.is_some() && draft(&drawn).changing().is_none());
 }
 
 #[test]
@@ -420,6 +540,73 @@ fn going_back_asks_to_which_message_and_whether_the_files_go_too() {
     assert_eq!(asked(&drawn), [Ask::Rewind { session: SESSION.into(), to: said, files: true }]);
 }
 
+#[test]
+fn a_copy_is_offered_to_somebody_who_went_elsewhere() {
+    let mut drawn = command(HARBOR, "/fork");
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    drawn.update(|s, _| {
+        let mut other = Draft::new("ses_maps".into(), "/work/lighthouse".into());
+        other.edit.insert("half a thought");
+        s.part.insert(other);
+        s.place = Place::Session("ses_maps".into());
+    });
+    hear(&mut drawn, Update::Forked { ticket, session: "ses_copy".into() });
+    assert_eq!(here(&drawn), "ses_maps");
+    assert_eq!(text(&drawn), "half a thought");
+    click(&mut drawn, "copy-open-ses_maps");
+    assert_eq!(last(&drawn), &Done::Went(Place::Session("ses_copy".into())));
+}
+
+#[test]
+fn a_list_that_stayed_open_elsewhere_does_not_matter_here() {
+    let mut stage = window(Look::dark(), HARBOR);
+    crate::open(&mut stage, HARBOR, crate::Kind::Rewind, &mut Tx::default());
+    stage.part.insert(Draft::new("ses_maps".into(), "/work/lighthouse".into()));
+    stage.hear(Update::Works { session: "ses_maps".into(), works: true });
+    stage.place = Place::Session("ses_maps".into());
+    let mut drawn = on(stage);
+    type_in(&mut drawn, "/sto");
+    assert!(drawn.find("pick-ses_maps-app:stop").is_some());
+    press(&mut drawn, Key::Enter);
+    assert_eq!(asked(&drawn), [Ask::Stop { session: "ses_maps".into() }]);
+}
+
+/// While it asks which one is meant, a message that comes back leaves what was typed alone.
+#[test]
+fn choosing_between_two_commands_cuts_nothing_off() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "żółw");
+    press(&mut drawn, Key::Enter);
+    let id = sent(&drawn).0.id;
+    type_in(&mut drawn, "/review the guide");
+    press(&mut drawn, Key::Enter);
+    let why = Refusal::Failed("no connection".into());
+    hear(&mut drawn, Update::NotSent { session: SESSION.into(), message: id, text: "żółw".into(), why });
+    press(&mut drawn, Key::Enter);
+    assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("/review the guide", vec!["żółw".to_owned()]));
+    assert_eq!(draft(&drawn).written().words(), (Some("command:review".into()), "the guide".into()));
+}
+
+#[test]
+fn a_task_says_what_its_chips_stand_for_and_takes_no_files() {
+    let mut stage = window(Look::dark(), SESSION);
+    knows_project(&mut stage);
+    let writes = stage.part.draft_mut(SESSION).unwrap();
+    writes.edit.insert("/task Read ");
+    writes.edit.insert_pill(Chip::File("docs/guide.md".into()).id(), "@guide.md");
+    writes.attach(picture().into());
+    let mut drawn = on(stage);
+    press(&mut drawn, Key::Enter);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("can't hold files")));
+    assert_eq!((text(&drawn).as_str(), draft(&drawn).files.len()), ("/task Read @guide.md", 1));
+    click(&mut drawn, "remove-ses_lighthouse-0");
+    press(&mut drawn, Key::Enter);
+    let Done::Saved(Change::Save { content: Content::Task(task), .. }) = last(&drawn) else {
+        panic!("{:?}", last(&drawn))
+    };
+    assert_eq!(task.goal, "Read @docs/guide.md");
+}
+
 fn knows_project(stage: &mut Window) {
     let made = Mark { by: Author::User, at: 1 };
     let content = Content::Project(Project {
@@ -464,7 +651,7 @@ fn a_task_and_a_reminder_go_to_the_tracker() {
 #[test]
 fn a_task_for_a_project_that_the_tracker_does_not_know_is_not_lost() {
     let drawn = command(SESSION, "/task Draw the map");
-    assert!(matches!(last(&drawn), Done::Said(_)));
+    assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("doesn't know this project")));
     assert_eq!(text(&drawn), "/task Draw the map");
 }
 
@@ -631,12 +818,12 @@ fn a_draft_is_put_aside_and_comes_back_with_everything() {
     let written = {
         let draft = stage.part.draft_mut(SESSION).unwrap();
         draft.edit.insert_pill("file:docs/guide.md", "@guide.md");
-        draft.files.push(picture());
+        draft.attach(picture().into());
         draft.written()
     };
     let mut drawn = on(stage);
     press_with(&mut drawn, Key::Command('s'), CTRL);
-    assert!(draft(&drawn).is_empty());
+    assert!(draft(&drawn).box_is_empty());
     // It is there for the next window too.
     let mut next = window(Look::dark(), SESSION);
     next.kept = drawn.state.kept.clone();
@@ -699,6 +886,117 @@ fn the_arrows_bring_back_earlier_messages() {
     press(&mut drawn, Key::Up);
     press(&mut drawn, Key::Up);
     assert_eq!(text(&drawn), "two\nlines!", "a changed one is a draft like any other");
+}
+
+#[test]
+fn an_earlier_message_with_a_picture_is_a_draft() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    press(&mut drawn, Key::Up);
+    let recalled = text(&drawn);
+    let picture = rune::ClipboardImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+    drawn.paste_content(ClipboardContent::new("").with_image(picture));
+    drawn.frame(FRAME);
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Down);
+    assert_eq!((text(&drawn), draft(&drawn).files.len()), (recalled, 1));
+}
+
+#[test]
+fn drafts_with_large_files_are_not_put_aside() {
+    let mut stage = with(Look::dark(), SESSION, "See");
+    let large = types::Attachment { data: Some("A".repeat(crate::keep::MOST + 1)), ..picture() };
+    stage.part.draft_mut(SESSION).unwrap().attach(large.into());
+    let mut drawn = on(stage);
+    press_with(&mut drawn, Key::Command('s'), CTRL);
+    assert!(matches!(last(&drawn), Done::Said(why) if why.contains("too large")));
+    assert_eq!((draft(&drawn).files.len(), drawn.state.kept.len()), (1, 0));
+}
+
+/// Another window, or this one after a crash, with what was kept.
+fn next_window(drawn: &Drawn) -> Drawn {
+    let mut next = window(Look::dark(), SESSION);
+    next.kept = drawn.state.kept.clone();
+    let mut next = draw(next, SIZE, crate::scenes::draw);
+    poll(&mut next);
+    next
+}
+
+fn wait(drawn: &mut Drawn, seconds: f64) {
+    drawn.update(|s, _| s.clock += seconds);
+    poll(drawn);
+}
+
+#[test]
+fn what_was_written_is_there_after_a_crash() {
+    let mut drawn = on(with(Look::dark(), SESSION, ""));
+    poll(&mut drawn);
+    type_in(&mut drawn, "half a ");
+    change(&mut drawn, |draft| {
+        draft.edit.insert_pill(Chip::Thread("ses_first_room".into()).id(), "#first-room");
+        draft.attach(picture().into());
+        draft.pick.agent = Some("plan".into());
+        draft.keep(Written::plain("one that came back"), "no connection".into());
+    });
+    poll(&mut drawn);
+    wait(&mut drawn, 0.5);
+    assert!(drawn.state.kept.is_empty(), "not for every letter");
+    type_in(&mut drawn, "!");
+    poll(&mut drawn);
+    wait(&mut drawn, 0.9);
+    assert!(drawn.state.kept.is_empty(), "a second after the last change");
+    wait(&mut drawn, 0.2);
+    let next = next_window(&drawn);
+    assert_eq!(draft(&next).written(), draft(&drawn).written());
+    assert_eq!((beside(&next), &draft(&next).pick), (beside(&drawn), &draft(&drawn).pick));
+
+    // A message that the server has isn't written any more.
+    press(&mut drawn, Key::Enter);
+    crate::save(&mut drawn.state);
+    let after = next_window(&drawn);
+    assert!(beside(&after).iter().any(|text| text.contains("half a")), "it isn't confirmed yet");
+    let message = sent(&drawn).0.id;
+    hear(&mut drawn, Update::Sent { session: SESSION.into(), message });
+    wait(&mut drawn, 1.0);
+    wait(&mut drawn, 1.0);
+    assert_eq!(beside(&next_window(&drawn)), ["one that came back"]);
+}
+
+#[test]
+fn somebody_who_never_stops_typing_is_kept_too() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    poll(&mut drawn);
+    for _ in 0..25 {
+        type_in(&mut drawn, "a");
+        wait(&mut drawn, 0.5);
+    }
+    assert!(text(&next_window(&drawn)).len() >= 15);
+}
+
+#[test]
+fn large_files_are_read_again_from_where_they_are() {
+    let folder = std::env::temp_dir().join(format!("text-box-large-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("large.txt");
+    std::fs::write(&path, "foo").unwrap();
+    let large = |name: &str, path: Option<String>| {
+        let file =
+            types::Attachment { name: name.into(), mime: "a/b".into(), data: Some("A".repeat(crate::keep::MOST)) };
+        Attached { file, path }
+    };
+    let mut drawn = on(window(Look::dark(), SESSION));
+    poll(&mut drawn);
+    change(&mut drawn, |draft| {
+        draft.attach(picture().into());
+        draft.attach(large("large.txt", Some(path.to_str().unwrap().into())));
+        draft.attach(large("pasted.png", None));
+    });
+    crate::save(&mut drawn.state);
+    let next = next_window(&drawn);
+    let files: Vec<_> =
+        draft(&next).files.iter().map(|file| (&*file.name, file.data.as_deref().unwrap().len())).collect();
+    assert_eq!(files, [("harbor.png", 64_000), ("large.txt", 4)]);
+    assert!(matches!(last(&next), Done::Said(why) if why.contains("pasted.png") && !why.contains("large.txt")));
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 // Who answers
@@ -856,7 +1154,7 @@ fn a_message_that_comes_back_does_not_mix_with_the_words() {
     let why = Refusal::Failed("no connection".into());
     hear(&mut drawn, Update::NotSent { session: SESSION.into(), message: id, text: "sent".into(), why });
     hears(&mut drawn, Heard::All("Light it.".into()));
-    assert_eq!(text(&drawn), "sent\n\nLight it.");
+    assert_eq!((text(&drawn).as_str(), beside(&drawn)), ("Light it.", vec!["sent".to_owned()]));
 }
 
 // The window around it
@@ -889,7 +1187,7 @@ fn two_text_boxes_on_screen_do_not_mix() {
 fn f6_leads_to_the_text_and_not_to_the_first_button() {
     let mut stage = window(Look::dark(), SESSION);
     let writes = stage.part.draft_mut(SESSION).unwrap();
-    writes.files.push(picture());
+    writes.attach(picture().into());
     writes.edit.focused = false;
     let mut drawn = draw(stage, SIZE, crate::scenes::draw);
     press(&mut drawn, Key::Function(6));
@@ -920,7 +1218,7 @@ fn everything_fits_a_narrow_column() {
 fn a_finger_finds_everything() {
     let look = Look::dark().for_touch();
     let mut stage = with(look, HARBOR, "Hello");
-    stage.part.draft_mut(HARBOR).unwrap().files.push(picture());
+    stage.part.draft_mut(HARBOR).unwrap().attach(picture().into());
     let mut drawn = draw(stage, (390.0, 800.0), crate::scenes::draw);
     let mut seen = 0;
     for list in ["", "add", "model", "effort", "permissions", "full"] {
@@ -955,6 +1253,23 @@ fn nothing_is_drawn_once_all_is_still() {
     drawn.pointer_up(5.0, 5.0);
     let busy = (0..600).take_while(|_| drawn.frame(FRAME)).count();
     assert!(busy < 300, "it asked for {busy} frames");
+}
+
+#[test]
+fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
+    let mut drawn = on(with(Look::dark(), SESSION, "About the lamp:"));
+    click(&mut drawn, "dictate-ses_lighthouse");
+    hears(&mut drawn, Heard::SoFar("light".into()));
+    drawn.update(|s, tx| {
+        let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into());
+        s.part.insert(moved);
+        crate::hear(s, &Update::Gone(SESSION.into()), tx);
+        s.part.remove(SESSION);
+        s.place = Place::Session("ses_new".into());
+    });
+    hears(&mut drawn, Heard::All("Light it.".into()));
+    assert_eq!(text(&drawn), "About the lamp: Light it.");
+    assert!(!draft(&drawn).listens);
 }
 
 #[test]

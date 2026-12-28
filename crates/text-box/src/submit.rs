@@ -5,10 +5,10 @@ use rune::{FileDialogOptions, Key, KeyEvent, Tx};
 use types::agents::{Place, Start, When};
 use types::{Command as Ask, Prompt};
 
-use crate::commands::{self, What};
+use crate::commands::{self, Own, What};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
-use crate::{TextBoxHost, aside, choice, dictation, files, focus, keyboard};
+use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, keyboard, ready};
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
 pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
@@ -19,66 +19,134 @@ pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
     }
 }
 
-/// Enter, or the button to send.
-pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx) {
-    if s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session) {
-        return dictation::toggle(s, session);
-    }
-    let draft = s.text_box().draft(session).expect("an open session has a text box");
-    if draft.changing.is_some() {
-        return change(s, session);
-    }
-    // The name of a command that was typed and not picked.
-    if let Some(name) = typed_name(draft) {
-        let same: Vec<What> = commands::all(s, session)
-            .into_iter()
-            .filter(|command| command.name == name)
-            .map(|command| command.what)
-            .collect();
-        let end = name.len() + 1;
-        match &same[..] {
-            // Then it is a message that begins with a slash, such as one about a path.
-            [] | [What::Own(_)] => {}
-            [What::Shortcut(id)] => {
-                let draft = s.text_box_mut().draft_mut(session).expect("checked above");
-                draft.edit.replace_with_pill(0..end, Chip::Shortcut(id.clone()).id(), &format!("/{name}"));
-            }
-            _ => return menu::open(s, session, Kind::Which(name), tx),
-        }
-    }
-    if s.text_box().reading.of(session) > 0 {
-        return s.say("A file is still being read. Send the message in a moment.".into());
-    }
-    send(s, session, when(s, session, other), tx);
+/// What something that was written is, when it goes out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Means {
+    /// A message, which can begin with one of the harness's commands.
+    Message(Written),
+    /// One of the app's own commands, and what is written behind it. It never goes to the agent.
+    Own(Own, Written),
+    /// Several commands have this name.
+    Several(String),
 }
 
-/// The word behind a slash at the start.
-fn typed_name(draft: &crate::Draft) -> Option<String> {
-    let chip = draft.edit.pills().any(|(at, _)| at.start == 0);
-    let line = draft.edit.text.strip_prefix('/').filter(|_| !chip)?;
-    line.split_whitespace().next().filter(|name| line.starts_with(name)).map(str::to_owned)
+/// `written` starts with a `/` and a name.
+pub(crate) fn command(written: &Written) -> Option<(&str, Written)> {
+    let chip = written.chips.first().is_some_and(|(start, _, _)| *start == 0);
+    let line = written.text.strip_prefix('/').filter(|_| !chip)?;
+    let name = &line[..line.find(char::is_whitespace).unwrap_or(line.len())];
+    let rest = written.clone().split_at(1 + name.len()).1;
+    Some((name, rest)).filter(|(name, _)| !name.is_empty())
+}
+
+pub(crate) fn means<H: TextBoxHost>(s: &H, session: &str, written: &Written) -> Means {
+    let written = written.clone().trimmed();
+    let Some((name, rest)) = command(&written) else { return Means::Message(written) };
+    match &commands::named(s, session, name)[..] {
+        // Then it is a message that begins with a slash, such as one about a path.
+        [] => Means::Message(written),
+        [What::Own(own)] => Means::Own(*own, rest),
+        [What::Shortcut(id)] => Means::Message(with_shortcut(name, id, rest)),
+        _ => Means::Several(name.to_owned()),
+    }
+}
+
+/// `rest` behind the harness's command `id`.
+fn with_shortcut(name: &str, id: &str, rest: Written) -> Written {
+    let label = format!("/{name}");
+    let by = label.len();
+    let chips = rest.chips.into_iter().map(|(start, end, chip)| (start + by, end + by, chip));
+    let chips = [(0, by, Chip::Shortcut(id.to_owned()))].into_iter().chain(chips).collect();
+    Written { text: label + &rest.text, chips, files: rest.files }
+}
+
+/// Enter, or the button to send.
+pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx) {
+    let draft = s.text_box().draft(session).expect("an open session has a text box");
+    if draft.listens {
+        return dictation::toggle(s, session);
+    }
+    if draft.changing().is_some() {
+        return change(s, session);
+    }
+    // The button does what Enter does with the list that shows.
+    if menu::pick_shown(s, session, tx) {
+        return;
+    }
+    let draft = s.text_box().draft(session).expect("checked above");
+    match means(s, session, &draft.written()) {
+        Means::Own(own, rest) => commands::typed(s, session, own, &rest, tx),
+        Means::Several(name) => menu::open(s, session, Kind::Which(name), tx),
+        Means::Message(message) => {
+            if s.text_box().reading.of(session) > 0 {
+                return s.say("A file is still being read. Send the message in a moment.".into());
+            }
+            let draft = s.text_box_mut().draft_mut(session).expect("checked above");
+            if draft.box_is_empty() {
+                return;
+            }
+            // It is in `message` now.
+            draft.take();
+            draft.notice = None;
+            draft.edit.focused = true;
+            send_written(s, session, message, when(s, session, other), tx);
+        }
+    }
 }
 
 /// Sends what is in the text box of `session`. Returns the message's id, or `None` when there was nothing to send.
 pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -> Option<String> {
     let id = s.message_id();
     let pick = choice::to_send(s, session);
-    let draft = s.text_box_mut().draft_mut(session)?;
-    let prompt = draft.post(id.clone())?;
-    let directory = draft.directory.clone();
-    let prompt = Prompt { agent: pick.agent, model: pick.model, permissions: pick.permissions, ..prompt };
-    let session = session.to_owned();
+    let runs = s.store().session(session).cloned();
+    let prompt = s.text_box_mut().draft_mut(session)?.post(id, pick, runs.as_ref())?;
+    Some(go(s, session, prompt, when, tx))
+}
+
+/// Sends the message at `at` of those that didn't arrive, again.
+pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, at: usize, tx: &mut Tx) {
+    let draft = s.text_box().draft(session).expect("it is drawn");
+    let Some(unsent) = draft.waiting().get(at) else { return };
+    let Means::Message(message) = means(s, session, &unsent.written) else {
+        // A command is carried out from the text box, where the user sees what comes of it.
+        return bring_unsent(s, session, at, tx);
+    };
+    let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
+    draft.take_unsent(at).expect("checked above");
+    send_written(s, session, message, when(s, session, false), tx);
+}
+
+/// Sends `message`, which nobody else holds any more.
+fn send_written<H: TextBoxHost>(s: &mut H, session: &str, message: Written, when: When, tx: &mut Tx) {
+    let id = s.message_id();
+    let pick = choice::to_send(s, session);
+    let runs = s.store().session(session).cloned();
+    let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
+    let prompt = draft.send(id, message, pick, runs.as_ref());
+    go(s, session, prompt, when, tx);
+}
+
+/// Puts it into the text box.
+pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, at: usize, tx: &mut Tx) {
+    if ready(s, session) {
+        let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
+        draft.bring_unsent(at).expect("it is ready");
+        focus(session, tx);
+    }
+}
+
+fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, tx: &mut Tx) -> String {
+    let (id, session) = (prompt.id.clone(), session.to_owned());
     let ticket = s.send(if s.store().session(&session).is_none() {
         let permissions = prompt.permissions;
-        let place = Place::Folder(directory);
+        let place = Place::Folder(commands::directory(s, &session));
         Ask::Start(Box::new(Start { session: session.clone(), place, parent: None, permissions, prompt }))
     } else {
         Ask::Send { session: session.clone(), prompt, when }
     });
-    let asked = crate::Asked::Send { session: session.clone(), message: id.clone() };
-    s.text_box_mut().asked.insert(ticket, asked);
+    s.text_box_mut().asked.insert(ticket, Asked::Send { session: session.clone(), message: id.clone() });
     s.sent(&session, &id, tx);
-    Some(id)
+    id
 }
 
 /// Puts the message `id`, which waits in the queue, into the text box to change it. What was there comes back after.
@@ -89,55 +157,39 @@ pub(crate) fn start_change<H: TextBoxHost>(s: &mut H, session: &str, id: &str, t
     };
     let text = message.text.clone();
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
-    let here = draft.take();
-    let before = draft.changing.take().map_or(here, |(_, before)| before);
-    draft.set(Written::plain(&text));
-    draft.changing = Some((id.to_owned(), before));
+    if let Err(why) = draft.start_change(id, &text) {
+        s.say(why.into());
+    }
     focus(session, tx);
 }
 
 /// Takes the change over.
 fn change<H: TextBoxHost>(s: &mut H, session: &str) {
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
-    let text = draft.written().words().1;
-    if text.is_empty() {
+    if !draft.has_text() {
         return s.say("An empty message can't wait. Take it back instead.".into());
     }
-    let (message, before) = draft.changing.take().expect("checked by who calls it");
-    draft.set(before);
-    let ticket = s.send(Ask::Rewrite { session: session.to_owned(), message, text: text.clone() });
-    s.text_box_mut().asked.insert(ticket, crate::Asked::Rewrite { session: session.to_owned(), text });
+    let Some((message, Some(written))) = draft.end_change() else { return };
+    let text = written.words().1;
+    let ticket = s.send(Ask::Rewrite { session: session.to_owned(), message, text });
+    s.text_box_mut().asked.insert(ticket, Asked::Rewrite { session: session.to_owned(), written });
 }
 
 /// Leaves the message in the queue as it was.
 pub(crate) fn stop_change<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
-    let Some((_, before)) = draft.changing.take() else { return false };
-    draft.set(before);
-    true
+    draft.end_change().is_some()
 }
 
-/// The agent read the message that is being changed: what was written becomes a message of its own.
-pub(crate) fn left_queue<H: TextBoxHost>(s: &mut H, session: &str) {
-    let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
-    let ids: Vec<String> = waiting.iter().map(|waiting| waiting.message.id.clone()).collect();
-    let Some(draft) = s.text_box_mut().draft_mut(session) else { return };
-    if let Some((_, before)) = draft.changing.take_if(|(message, _)| !ids.contains(message)) {
-        let changed = draft.written();
-        draft.set(crate::written::join([changed, before]));
-        draft.notice = Some("The agent has that message already. What you wrote would go out as a new one.".into());
-    }
-}
-
-/// Brings back an older message of the user, or with `newer` the one after it. Returns whether there was one.
+/// Brings back an older message of the user, or with `newer` the one after it. Returns whether the key was for that.
 fn recall<H: TextBoxHost>(s: &mut H, session: &str, newer: bool) -> bool {
     let draft = s.text_box().draft(session).expect("an open session has a text box");
-    let recalled = draft.recalled.as_ref().filter(|(_, text)| *text == draft.edit.text);
-    if recalled.is_none() && (newer || !draft.is_empty() || draft.changing.is_some()) {
+    let recalled = draft.recalled();
+    if draft.ready().is_err() || recalled.is_none() && (newer || !draft.box_is_empty()) {
         return false;
     }
     let said = commands::messages(s, session);
-    let at = recalled.and_then(|(id, _)| said.iter().position(|(said, _)| said == id));
+    let at = recalled.and_then(|id| said.iter().position(|(said, _)| *said == id));
     let to = match (at, newer) {
         (None, _) => Some(0),
         (Some(at), false) => Some(at + 1),
@@ -145,21 +197,15 @@ fn recall<H: TextBoxHost>(s: &mut H, session: &str, newer: bool) -> bool {
     };
     let found = to.and_then(|to| said.get(to)).map(|(id, text)| ((*id).to_owned(), (*text).to_owned()));
     if found.is_none() && !newer {
-        let older = s.store().talk(session).is_some_and(|talk| talk.older);
-        if older {
+        let was = recalled.is_some();
+        if s.store().talk(session).is_some_and(|talk| talk.older) {
             s.send(Ask::Older { session: session.to_owned() });
         }
         // It stays at the oldest one.
-        return recalled_now(s, session);
+        return was;
     }
-    let draft = s.text_box_mut().draft_mut(session).expect("checked above");
-    draft.set(found.as_ref().map(|(_, text)| Written::plain(text)).unwrap_or_default());
-    draft.recalled = found;
+    s.text_box_mut().draft_mut(session).expect("checked above").recall(found);
     true
-}
-
-fn recalled_now<H: TextBoxHost>(s: &H, session: &str) -> bool {
-    s.text_box().draft(session).is_some_and(|draft| draft.recalled.is_some())
 }
 
 /// A key while the text box of `session` has the keyboard, before the text area sees it.
@@ -174,11 +220,10 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
     }
     let draft = s.text_box().draft(session).expect("checked above");
     let (start, end) = (draft.edit.range() == (0, 0), draft.edit.range().1 == draft.edit.text.len());
-    let (empty, plain) = (draft.is_empty(), !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl));
-    let listens = s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session);
+    let (empty, plain) = (draft.box_is_empty(), !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl));
     match ev.key {
         // The text can't be changed meanwhile, so the text area would leave Enter alone.
-        Key::Enter if listens => {
+        Key::Enter if draft.listens => {
             dictation::toggle(s, session);
             true
         }
@@ -196,7 +241,7 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
             true
         }
         Key::Escape if plain => {
-            if listens {
+            if draft.listens {
                 dictation::discard(s);
                 return true;
             }
@@ -239,18 +284,16 @@ pub(crate) fn stop<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
 pub(crate) fn changed<H: TextBoxHost>(s: &mut H, session: &str) {
     let state = s.text_box_mut();
     state.at = 0;
-    let draft = state.draft_mut(session).expect("an open session has a text box");
-    if draft.recalled.as_ref().is_some_and(|(_, text)| *text != draft.edit.text) {
-        draft.recalled = None;
-    }
-    let words = match menu::typed(&draft.edit) {
+    state.closed = None;
+    state.draft_mut(session).expect("an open session has a text box").typed();
+    let words = match menu::typed(s, session) {
         Some(Typed::Mention(_, word)) => word,
-        Some(Typed::Words(commands::Own::Open, words)) => words,
+        Some(Typed::Words(Own::Open, words)) => words,
         _ => String::new(),
     };
-    let directory = draft.directory.clone();
-    state.closed = None;
-    if words.is_empty() || state.found.knows(&directory, &words) || state.found.refused {
+    let directory = commands::directory(s, session);
+    let found = &s.text_box().found;
+    if words.is_empty() || found.knows(&directory, &words) || found.refused {
         return;
     }
     let ticket = s.send(Ask::Find { directory: directory.clone(), words: words.clone() });

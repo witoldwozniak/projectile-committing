@@ -1,0 +1,432 @@
+//! Does at random whatever people, agents, servers and other parts of the window do to a text box, thousands of times, and
+//! looks after each step where everything is that was ever written. No word and no file may vanish, and none may end up in
+//! somebody else's message.
+//!
+//! Every word is made up once, so it can be followed. A step that throws something away on purpose, such as "Discard",
+//! says so.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use host::{Done, Insert, Place};
+use look::Look;
+use rune::{ClipboardContent, Key, KeyEvent, Mods, Tx};
+use types::agents::{Waiting, When};
+use types::{Attachment, Command as Ask, Refusal, Ticket, Update, UserMessage};
+
+use crate::dictation::{self, Ears, Heard};
+use crate::scenes::{HARBOR, Window, window};
+use crate::written::Written;
+use crate::{Asked, Draft, State, aside, commands, files, keep, menu, submit};
+
+const CTRL: Mods = Mods { cmd: true, ctrl: true, ..Mods::NONE };
+
+/// Says what the test wants it to.
+#[derive(Clone, Default)]
+struct Voice(std::rc::Rc<std::cell::RefCell<Vec<Heard>>>);
+
+impl Ears for Voice {
+    fn listen(&mut self, _: rune::Waker) {}
+    fn finish(&mut self) {}
+    fn discard(&mut self) {
+        self.0.borrow_mut().clear();
+    }
+    fn heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+/// Numbers that only have to differ, and are the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn upto(&mut self, count: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % count.max(1)
+    }
+}
+
+struct World {
+    s: Window,
+    voice: Voice,
+    dice: Dice,
+    words: u32,
+    /// Everything that must be somewhere.
+    alive: BTreeSet<String>,
+    /// Commands that carry something written and have no answer yet, by the number of what was done.
+    going: BTreeMap<u64, Vec<String>>,
+    /// What the harness has.
+    arrived: BTreeSet<String>,
+    /// Words that were typed into a message of the queue, and into which.
+    changes: BTreeMap<String, String>,
+    /// The second conversation. It is deleted now and then, and another one takes its place.
+    other: String,
+    seen: usize,
+    /// What a dictation said so far.
+    spoken: Vec<String>,
+    log: Vec<String>,
+}
+
+fn said(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.starts_with("ż")).map(str::to_owned)
+}
+
+fn all_of(written: &Written) -> Vec<String> {
+    let files = written.files.iter().flat_map(|file| said(&file.file.name).collect::<Vec<_>>());
+    said(&written.text).chain(files).collect()
+}
+
+impl World {
+    fn new(seed: u64) -> World {
+        let mut s = window(Look::dark(), HARBOR);
+        let voice = Voice::default();
+        s.part = State::with_ears(Box::new(voice.clone()));
+        for session in [HARBOR, "ses_maps"] {
+            s.part.insert(Draft::new(session.into(), "/work/lighthouse".into()));
+        }
+        s.part.draft_mut(HARBOR).unwrap().edit.focused = true;
+        World {
+            s,
+            voice,
+            dice: Dice(seed),
+            words: 0,
+            alive: BTreeSet::new(),
+            going: BTreeMap::new(),
+            arrived: BTreeSet::new(),
+            changes: BTreeMap::new(),
+            other: "ses_maps".into(),
+            seen: 0,
+            spoken: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// A word that nobody wrote before.
+    fn word(&mut self) -> String {
+        self.words += 1;
+        let word = format!("ż{}ó", self.words);
+        self.alive.insert(word.clone());
+        word
+    }
+
+    fn here(&self) -> String {
+        let Place::Session(session) = &self.s.place else { unreachable!("it only goes to sessions") };
+        session.clone()
+    }
+
+    fn draft(&mut self) -> &mut Draft {
+        let session = self.here();
+        self.s.part.draft_mut(&session).unwrap()
+    }
+
+    fn hear(&mut self, update: Update) {
+        self.s.hear(update.clone());
+        crate::hear(&mut self.s, &update, &mut Tx::default());
+    }
+
+    /// The person means to throw this away.
+    fn thrown(&mut self, words: Vec<String>) {
+        for word in words {
+            self.alive.remove(&word);
+        }
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) {
+        let session = self.here();
+        submit::preview(&mut self.s, &session, &KeyEvent { key, mods }, &mut Tx::default());
+    }
+
+    fn step(&mut self) {
+        let session = self.here();
+        let tx = &mut Tx::default();
+        let choice = self.dice.upto(32);
+        let draft = self.s.part.draft(&session).unwrap();
+        let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
+        self.log.push(format!("{choice} in {session}, listens: {listens}, changes: {changing:?}"));
+        match choice {
+            // The text area takes no letters while it listens.
+            0..=5 if !listens => {
+                let word = self.word();
+                if let Some(message) = &changing {
+                    self.changes.insert(word.clone(), message.clone());
+                }
+                let at = self.dice.upto(3);
+                let edit = &mut self.draft().edit;
+                match at {
+                    0 => edit.set_caret(0),
+                    1 => edit.set_caret(edit.text.len()),
+                    _ => {}
+                }
+                edit.insert(&format!(" {word} "));
+                submit::changed(&mut self.s, &session);
+            }
+            6 | 7 => {
+                self.s.part.closed = Some((session.clone(), self.draft().edit.text.clone()));
+                submit::submit(&mut self.s, &session, choice == 7, tx);
+            }
+            8 => {
+                // A list over the text belongs to what is typed, and Escape only closes it.
+                if menu::typed(&self.s, &session).is_none() {
+                    if listens {
+                        let spoken = std::mem::take(&mut self.spoken);
+                        self.thrown(spoken);
+                    } else if changing.is_some() {
+                        let words = all_of(&self.draft().written());
+                        self.thrown(words);
+                    }
+                    self.key(Key::Escape, Mods::NONE);
+                }
+            }
+            9 => self.key(Key::Up, Mods::NONE),
+            10 => self.key(Key::Down, Mods::NONE),
+            11 => aside::toggle(&mut self.s, &session, tx),
+            12 => {
+                let names: Vec<String> = keep::kept(&self.s).unwrap().aside.into_keys().collect();
+                if !names.is_empty() {
+                    let name = names[self.dice.upto(names.len())].clone();
+                    aside::bring_back(&mut self.s, &session, &name);
+                }
+            }
+            13 | 14 => {
+                let waiting = self.s.store.talk(HARBOR).unwrap().waiting.clone();
+                if !waiting.is_empty() {
+                    let id = waiting[self.dice.upto(waiting.len())].message.id.clone();
+                    submit::start_change(&mut self.s, HARBOR, &id, tx);
+                }
+            }
+            15 => self.queue(),
+            16 | 17 => self.answer(),
+            18 => {
+                let name = self.word();
+                let file = Attachment { name, mime: "a/b".into(), data: Some("AAAA".into()) };
+                self.s.part.reading.arrives(&session, file.into());
+            }
+            19 => {
+                let word = self.word();
+                let insert = match self.dice.upto(4) {
+                    0 => Insert::Text(word),
+                    1 => Insert::File(format!("docs/{word}")),
+                    2 => Insert::Comment { path: "a.md".into(), lines: (1, 2), text: word },
+                    _ => Insert::Attachment(Attachment {
+                        name: word,
+                        data: Some("AAAA".into()),
+                        ..Attachment::default()
+                    }),
+                };
+                crate::insert(&mut self.s, &session, insert, tx);
+            }
+            20 => {
+                let picture = rune::ClipboardImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+                files::paste(&mut self.s, &session, &ClipboardContent::new("").with_image(picture));
+            }
+            21 => {
+                let was = self.s.part.listening.is_some();
+                dictation::toggle(&mut self.s, &session);
+                if !was {
+                    self.spoken.clear();
+                }
+            }
+            22 | 23 if self.s.part.listening.is_some() => {
+                let word = self.word();
+                if let Some(message) =
+                    &self.s.part.draft(&self.s.part.listening.as_ref().unwrap().session).unwrap().changing()
+                {
+                    self.changes.insert(word.clone(), (*message).to_owned());
+                }
+                self.spoken.push(word);
+                let words = self.spoken.join(" ");
+                let ending = self.s.part.listening.as_ref().unwrap().ending;
+                self.voice.0.borrow_mut().push(if ending { Heard::All(words) } else { Heard::SoFar(words) });
+            }
+            24 => {
+                let to = if session == HARBOR { self.other.clone() } else { HARBOR.into() };
+                self.draft().edit.focused = false;
+                self.s.place = Place::Session(to);
+                self.draft().edit.focused = true;
+            }
+            25 | 26 => {
+                let count = self.draft().waiting().len();
+                let at = self.dice.upto(count);
+                if count > 0 && choice == 25 {
+                    submit::bring_unsent(&mut self.s, &session, at, tx);
+                } else if count > 0 {
+                    submit::send_again(&mut self.s, &session, at, tx);
+                }
+            }
+            27 => {
+                let count = self.draft().waiting().len();
+                let at = self.dice.upto(count);
+                if let Some(unsent) = self.draft().take_unsent(at) {
+                    self.thrown(all_of(&unsent.written));
+                }
+            }
+            28 => {
+                // One of the app's commands, in front of what is there.
+                let what = [commands::Own::Task, commands::Own::Open, commands::Own::Compact][self.dice.upto(3)];
+                commands::run(&mut self.s, &session, &commands::What::Own(what), tx);
+            }
+            29 => {
+                let id = ["command:review", "skill:review", "command:init"][self.dice.upto(3)];
+                commands::run(&mut self.s, &session, &commands::What::Shortcut(id.into()), tx);
+            }
+            30 => self.key(Key::Enter, CTRL),
+            31 => self.delete(),
+            _ => {}
+        }
+        // Whoever opens a list picks something or closes it.
+        if let Some(open) = self.s.part.menu.take() {
+            if let menu::Kind::Which(name) = open.kind {
+                let does = menu::Does::Run(commands::What::Shortcut("command:review".into()));
+                commands::meant(&mut self.s, &open.session, &name, does, tx);
+            }
+        }
+        self.look_at_what_was_done();
+        self.s.clock += self.dice.upto(3) as f64 / 2.0;
+        crate::poll(&mut self.s, tx);
+    }
+
+    /// The second conversation is deleted, as the window does it (`App::deleted`).
+    fn delete(&mut self) {
+        self.words += 1;
+        let instead = format!("ses_new_{}", self.words);
+        let gone = std::mem::replace(&mut self.other, instead.clone());
+        let moved = self.s.part.draft(&gone).unwrap().moved_to(instead.clone());
+        self.s.part.insert(moved);
+        crate::hear(&mut self.s, &Update::Gone(gone.clone()), &mut Tx::default());
+        self.s.part.remove(&gone);
+        if self.here() == gone {
+            self.s.place = Place::Session(instead);
+        }
+    }
+
+    /// The agent reads the next message, or another one waits.
+    fn queue(&mut self) {
+        let mut waiting = self.s.store.talk(HARBOR).unwrap().waiting.clone();
+        if waiting.is_empty() || self.dice.upto(2) == 0 {
+            self.words += 1;
+            let message =
+                UserMessage { id: format!("wait_{}", self.words), text: "crane".into(), ..Default::default() };
+            waiting.push(Waiting { message, when: When::Queued });
+        } else {
+            waiting.remove(0);
+        }
+        self.hear(Update::Queue { session: HARBOR.into(), waiting });
+    }
+
+    /// Notes what goes out.
+    fn look_at_what_was_done(&mut self) {
+        while self.seen < self.s.done.len() {
+            let done = self.s.done[self.seen].clone();
+            self.seen += 1;
+            let ticket = self.seen as u64;
+            match done {
+                Done::Sent(Ask::Send { prompt, .. }) => {
+                    let words =
+                        said(&prompt.text).chain(prompt.files.iter().flat_map(|file| said(&file.name))).collect();
+                    self.check_owner(&words, None);
+                    self.going.insert(ticket, words);
+                }
+                Done::Sent(Ask::Rewrite { message, text, .. }) => {
+                    let words = said(&text).collect();
+                    self.check_owner(&words, Some(&message));
+                    self.going.insert(ticket, words);
+                }
+                // The tracker isn't there, so nothing is saved. What `/open` looks for is thrown away on purpose.
+                Done::Showed(item, _) => {
+                    let words = said(&format!("{item:?}")).collect();
+                    self.thrown(words);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What was typed into a message of the queue goes out with it, or as a message that the person sends later. What
+    /// wasn't never goes out with it.
+    fn check_owner(&self, words: &Vec<String>, message: Option<&str>) {
+        let Some(message) = message else { return };
+        for word in words {
+            assert_eq!(self.changes.get(word).map(String::as_str), Some(message), "{word} is in the wrong message");
+        }
+    }
+
+    /// The harness answers one of the commands.
+    fn answer(&mut self) {
+        let tickets: Vec<u64> = self.going.keys().copied().collect();
+        if tickets.is_empty() {
+            return;
+        }
+        let ticket = tickets[self.dice.upto(tickets.len())];
+        let words = self.going.remove(&ticket).unwrap();
+        let Done::Sent(ask) = self.s.done[ticket as usize - 1].clone() else { unreachable!() };
+        let how = self.dice.upto(4);
+        let why = if how == 1 { Refusal::Unsure("lost".into()) } else { Refusal::Failed("no".into()) };
+        match (ask, how) {
+            (Ask::Send { session, prompt, .. }, 0) => {
+                self.arrived.extend(words);
+                self.hear(Update::Sent { session, message: prompt.id });
+            }
+            (Ask::Send { session, prompt, .. }, 1 | 2) => {
+                self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
+            }
+            (Ask::Rewrite { .. }, 0 | 1) => {
+                self.arrived.extend(words);
+                self.hear(Update::Done(Ticket(ticket)));
+            }
+            _ => self.hear(Update::Refused { ticket: Ticket(ticket), why }),
+        }
+    }
+
+    /// Everything that is somewhere.
+    fn found(&self) -> BTreeSet<String> {
+        let mut found = self.arrived.clone();
+        found.extend(self.s.part.asked.values().flat_map(|asked| match asked {
+            Asked::Rewrite { written, .. } => all_of(written),
+            Asked::Send { .. } | Asked::Fork { .. } => Vec::new(),
+        }));
+        for draft in self.s.part.drafts() {
+            found.extend(draft.unarrived().iter().flat_map(all_of));
+            found.extend(all_of(&draft.written()));
+        }
+        found.extend(keep::kept(&self.s).unwrap().aside.values().flat_map(all_of));
+        found.extend(self.s.part.reading.arriving().iter().flat_map(|name| said(name).collect::<Vec<_>>()));
+        found.extend(self.voice.0.borrow().iter().flat_map(|heard| match heard {
+            Heard::SoFar(words) | Heard::All(words) => said(words).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        }));
+        found
+    }
+}
+
+#[test]
+fn nothing_that_was_written_ever_vanishes() {
+    let steps = 250;
+    for seed in 0..150 {
+        let mut world = World::new(seed);
+        crate::poll(&mut world.s, &mut Tx::default());
+        for step in 0..steps {
+            world.step();
+            let found = world.found();
+            let lost: Vec<&String> = world.alive.difference(&found).collect();
+            let log = world.log[world.log.len().saturating_sub(12)..].join("\n");
+            assert!(lost.is_empty(), "seed {seed}, step {step}: {lost:?} is gone after\n{log}");
+        }
+        // The window closes, and another one opens.
+        crate::save(&mut world.s);
+        let before: BTreeSet<String> =
+            world.s.part.drafts().flat_map(|draft| draft.unarrived()).flat_map(|written| all_of(&written)).collect();
+        let recalled: BTreeSet<String> = world
+            .s
+            .part
+            .drafts()
+            .filter(|draft| draft.recalled().is_some())
+            .flat_map(|draft| all_of(&draft.written()))
+            .collect();
+        let mut next = window(Look::dark(), HARBOR);
+        next.kept = world.s.kept.clone();
+        crate::poll(&mut next, &mut Tx::default());
+        let after: BTreeSet<String> =
+            next.part.drafts().flat_map(|draft| draft.unarrived()).flat_map(|written| all_of(&written)).collect();
+        let lost: Vec<&String> = before.difference(&after).filter(|word| !recalled.contains(*word)).collect();
+        assert!(lost.is_empty(), "seed {seed}: {lost:?} didn't come to the next window");
+    }
+}
