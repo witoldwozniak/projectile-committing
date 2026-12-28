@@ -151,12 +151,21 @@ test("an attempt doesn't find the others, and doesn't publish", async () => {
 		["shell", { command: "git -C . push origin mine" }, "before the user has chosen"],
 		["shell", { command: "gh pr create --fill" }, "before the user has chosen"],
 		["opencode_session_read", { sessionID: other }, "attempt in a duel"],
+		["execute", { code: "return await tools.opencode.worktree_list({})" }, "You work on this alone"],
+		["execute", { code: `return await tools.opencode.worktree_remove({ directory: ${JSON.stringify(tree)} })` }, "You work on this alone"],
 	] as const) {
 		const said = await world.use(mine!, tool, input)
 		expect([tool, JSON.stringify(input), said]).toEqual([tool, JSON.stringify(input), expect.stringContaining(why)])
 	}
+	// With the real tracker, whose tools the stand-in has not.
+	if (process.env.PROJECTILE_COMMITTING_TRACKER)
+		for (const [tool, input] of [["tracker_list", { kind: "task" }], ["execute", { code: "return await tools.tracker.list({ kind: 'task' })" }]] as const) {
+			const said = await world.use(mine!, tool, input)
+			expect([tool, said]).not.toEqual([tool, expect.stringContaining(other!)])
+		}
 	// What it needs for its own work goes on.
 	for (const command of ["git switch -qc mine && git branch --show-current", "ls . && cat README.md", "git log --oneline -3", "cat sub/../README.md; echo sub/../ok"]) expect([command, await world.use(mine!, "shell", { command })]).toEqual([command, expect.not.stringContaining("You work on this alone")])
+	expect(existsSync(join(tree, "other"))).toBe(true)
 	// Somebody outside of the duel doesn't read them either.
 	const builder = await world.session(folder, "builder")
 	expect(await world.use(builder, "opencode_session_read", { sessionID: other })).toContain("attempt in a duel")

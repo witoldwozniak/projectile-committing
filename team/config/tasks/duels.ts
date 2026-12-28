@@ -404,7 +404,7 @@ export class Duels {
 		const task = (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
 		const found = task && (await this.of(task.id))
 		if (task && found && !(await this.isSilent(task.id))) return undefined
-		if (/^(tracker_|opencode_session_|automation_)/.test(tool)) return ALONE
+		if (/^(tracker_|opencode_session_|opencode_worktree_|automation_)/.test(tool)) return ALONE
 		const own = task?.fields.session && ((await this.around.storage.get(`worker:${task.fields.session}`)) as { directory: string } | undefined)?.directory
 		const worktrees = own ? dirname(own) : undefined
 		/** Whether the path is outside its own folder and leads to the others. */
