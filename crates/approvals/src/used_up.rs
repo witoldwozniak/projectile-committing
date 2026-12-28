@@ -10,8 +10,8 @@ use types::{BankedReset, Catalog, Command, Model, ModelChoice, Session, UsedUp, 
 use crate::card::{self, Card, Pick};
 use crate::{ApprovalsHost, time};
 
-/// How tall the threads and the choices get before they scroll.
-const THREADS: f32 = 156.0;
+/// How many threads there are before they scroll, and how tall the choices get.
+const THREADS: f32 = 5.2;
 const CHOICES: f32 = 196.0;
 
 /// How a thread goes on.
@@ -165,6 +165,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .gap(space::S)
             .px(space::S)
             .py(space::XS)
+            .min_h(look.row)
             .radius(corner::ROW)
             .fill(if on { look.selected } else { look.sunken })
             .hover(look.raised)
@@ -181,7 +182,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
     if count > 1 {
         let lines = std::iter::once(line(None)).chain(by.sessions.iter().map(|session| line(Some(session))));
         let lines = col().w_full().shrink_by(0.0).gap(2.0).children(lines);
-        card.long(s, "threads", THREADS, &format!("{count} threads"), lines);
+        card.long(s, "threads", THREADS * look.row, &format!("{count} threads"), lines);
     }
 
     let picked = plan.picked.as_deref();

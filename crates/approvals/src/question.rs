@@ -206,6 +206,7 @@ fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice,
     let look = s.look();
     let (request, asked, kind) = (id.to_owned(), question.key.clone(), question.kind);
     let (written, key) = ((request.clone(), asked.clone()), format!("own-{id}-{asked}"));
+    let field = key.clone();
     let input = text_input(&given.own, text::BODY)
         .key(key)
         .label(format!("{says}: {}", name(question)))
@@ -224,7 +225,12 @@ fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice,
     col()
         .w_full()
         .px(space::S)
-        .py(5.0)
+        .py(4.0)
+        .min_h(look.row)
+        .justify_center()
+        // A finger may hit the edge around the text.
+        .key(format!("around-{field}"))
+        .on_press(move |_: &mut H, tx: &mut Tx| tx.focus(field.clone(), false))
         .radius(corner::ROW)
         .border(size::LINE, if given.own().is_some() { look.link } else { look.line })
         .fill(look.raised)

@@ -201,6 +201,7 @@ impl Pick<'_> {
             .gap(space::S)
             .px(space::S)
             .py(space::XS)
+            .min_h(look.row)
             .radius(corner::ROW)
             .fill(if self.on { look.selected } else { look.sunken })
             .motion(motion::TOUCH)

@@ -332,6 +332,35 @@ fn a_question_that_cannot_be_shown_can_be_dismissed() {
     assert_eq!(answered(&drawn), [(request, Answer::Dismiss)]);
 }
 
+#[test]
+fn all_that_a_finger_touches_is_tall_enough() {
+    let keys = |make: fn(Look) -> Window, keys: &[&str]| {
+        let drawn = drawn(make(Look::dark().for_touch()));
+        let id = drawn.state.store.requests().first().map_or(LIMIT.to_owned(), |request| request.id.clone());
+        for key in keys {
+            let ([_, _, _, high], _) = drawn.presented(&key.replace('@', &id)).unwrap_or_else(|| panic!("no {key}"));
+            assert!(high >= size::TOUCH, "{key} is {high} tall");
+        }
+    };
+    keys(approval, &["reject-@", "always-@", "once-@"]);
+    keys(question, &["pick-@-q0-The big one", "pick-@-q1-The door", "around-own-@-q0", "dismiss-@", "send-@"]);
+    keys(used_up, &["for-@-all", "for-@-ses_maps", "way-@-wait", "way-@-chatgpt/wide", "go-on-@"]);
+}
+
+#[test]
+fn a_touch_beside_the_text_of_the_field_writes_in_it() {
+    let mut drawn = drawn(touched(Look::dark()));
+    let request = first(&drawn.state);
+    let ([x, y, _, _], _) = drawn.presented(&format!("around-own-{request}-q0")).unwrap();
+    drawn.pointer_down(x + 20.0, y + 3.0);
+    drawn.pointer_up(x + 20.0, y + 3.0);
+    drawn.frame(FRAME);
+    drawn.key(press(Key::Text("A candle".into())));
+    drawn.frame(FRAME);
+    host::click(&mut drawn, &format!("send-{request}"));
+    assert_eq!(answered(&drawn), [(request, Answer::Answers(json!({"q0": "A candle"})))]);
+}
+
 // A used-up limit
 
 fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {

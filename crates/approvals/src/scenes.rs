@@ -34,6 +34,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/question-one", "A question with one answer", (760.0, 300.0), one_answer),
         scene("approvals/question-several", "A question with several answers", (760.0, 300.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
+        scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
         scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 340.0), two),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
@@ -126,6 +127,10 @@ fn questions_as(look: Look, change: impl Fn(&mut Questions)) -> Window {
 
 fn question(look: Look) -> Window {
     questions_as(look, |_| {})
+}
+
+fn touched(look: Look) -> Window {
+    question(look.for_touch())
 }
 
 /// Those of one kind, with the first option picked.
