@@ -46,6 +46,22 @@ impl DisplayHost for Window {
     fn draws(&self, path: &str) -> bool {
         path.ends_with(".tide")
     }
+    /// An editor that does everything with its file.
+    #[cfg(test)]
+    fn edits(&self, path: &str) -> bool {
+        path.ends_with(".reef")
+    }
+    #[cfg(test)]
+    fn edit(&mut self, file: &Id, _: &mut Tx) {
+        let said = host::Done::Said(format!("{} is on screen", file.1));
+        if !self.done.contains(&said) {
+            self.done.push(said);
+        }
+    }
+    #[cfg(test)]
+    fn editor(&self, _: &str, file: &Id, over: bool) -> El {
+        rune::text(format!("The reef of {}, {}", file.1, if over { "in the dialog" } else { "on a tab" }))
+    }
     #[cfg(test)]
     fn own_pages(&self) -> Vec<OwnPage> {
         self.part.own.clone()

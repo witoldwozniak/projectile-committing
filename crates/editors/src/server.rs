@@ -17,6 +17,9 @@
 //! - `POST ask?viewer=2` takes a question to the [`Answers`] of a file that isn't read whole, and gives `{"ok": …}` or
 //!   `{"error": "…"}`. It is answered on the thread of its connection, so it may take a while.
 //! - `GET kept` gives what the page had the window keep for this file, or `null`.
+//! - `POST copy?viewer=2` takes `{"text": "…", "html": "…", "image": "…"}` to the clipboard, and `POST paste?viewer=2` gives
+//!   the same from there. The image is PNG in Base64, and all but the text can be missing. Only when the answer to `open` had `"clipboard": true`: the
+//!   window has the clipboard then, because the display's browser can't use it for a page like these.
 //! - `POST busy?viewer=2&now=1` says that the user is in the middle of something that isn't in any change yet, such as an
 //!   open cell, and `now=0` that they aren't any more.
 //! - `GET finish?viewer=2` is answered with 200 once the file is about to be closed, and with 204 when it wasn't for a
@@ -30,7 +33,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::agents::Waker;
 
@@ -74,6 +77,10 @@ struct Desk {
     /// What pages told the window, and who waits for whether it was done.
     told: Vec<(Value, Sender<bool>)>,
     kept: Value,
+    /// What the page copied and the window hasn't taken yet.
+    copied: Option<Clip>,
+    /// The page wants what is on the clipboard: whether the window was asked for it, and what it said.
+    pastes: Option<Pastes>,
     /// The file was closed.
     gone: bool,
     busy: bool,
@@ -84,7 +91,29 @@ struct Desk {
     finished: bool,
 }
 
+/// What goes to the clipboard and comes from it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+    /// A picture, as PNG in Base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pastes {
+    Asked,
+    Told,
+    Here(Clip),
+}
+
 struct Open {
+    /// The window has the clipboard for the page.
+    clipboard: bool,
+    /// What a page copied last, as it was.
+    last: Arc<Mutex<Clip>>,
     assets: &'static [Asset],
     desk: Mutex<Desk>,
     turned: Condvar,
@@ -120,6 +149,7 @@ type Pages = Arc<Mutex<HashMap<String, Arc<Open>>>>;
 pub struct Server {
     at: SocketAddr,
     pages: Pages,
+    last: Arc<Mutex<Clip>>,
 }
 
 impl Server {
@@ -137,16 +167,19 @@ impl Server {
             }
         };
         std::thread::Builder::new().name("editor pages".into()).spawn(serve).map_err(|odd| odd.to_string())?;
-        Ok(Server { at, pages })
+        Ok(Server { at, pages, last: Arc::default() })
     }
 
-    /// A page for one file. It is there until it is dropped.
-    pub fn page(&self, assets: &'static [Asset], turn: u64, text: &str, waker: Waker) -> Page {
+    /// A page for one file. It is there until it is dropped. `clipboard`: the window has the clipboard for it, and has to
+    /// ask for [`Page::copied`] and [`Page::pastes`].
+    pub fn page(&self, assets: &'static [Asset], turn: u64, text: &str, waker: Waker, clipboard: bool) -> Page {
         let mut secret = [0; 24];
         getrandom::fill(&mut secret).expect("the system has random numbers");
         let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
         let desk = Mutex::new(Desk { turn, text: text.to_owned(), ..Desk::default() });
-        let open = Arc::new(Open { assets, desk, turned: Condvar::new(), waker, answers: Mutex::default() });
+        let last = self.last.clone();
+        let open =
+            Arc::new(Open { clipboard, last, assets, desk, turned: Condvar::new(), waker, answers: Mutex::default() });
         self.pages.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), open.clone());
         let address = format!("http://{}/{token}/", self.at);
         Page { address, token, open, pages: self.pages.clone() }
@@ -175,6 +208,35 @@ impl Page {
     /// What pages told the window since the last call. The page waits until it hears whether that was done.
     pub fn told(&self) -> Vec<(Value, Sender<bool>)> {
         std::mem::take(&mut self.open.desk().told)
+    }
+
+    /// What the page copied since the last call.
+    pub fn copied(&self) -> Option<Clip> {
+        self.open.desk().copied.take()
+    }
+
+    /// Whether the page wants what is on the clipboard. Says it once. The answer goes to [`Self::pasted`].
+    pub fn pastes(&self) -> bool {
+        let mut desk = self.open.desk();
+        let asked = desk.pastes == Some(Pastes::Asked);
+        if asked {
+            desk.pastes = Some(Pastes::Told);
+        }
+        asked
+    }
+
+    /// `clip` is on the clipboard.
+    pub fn pasted(&self, mut clip: Clip) {
+        let last = self.open.last.lock().unwrap_or_else(PoisonError::into_inner);
+        // What comes back from the clipboard has lost what only an editor understands, such as the formulas of cells.
+        if !last.text.is_empty() && clip.text.replace("\r\n", "\n") == last.text.replace("\r\n", "\n") {
+            clip = last.clone();
+        }
+        let mut desk = self.open.desk();
+        if desk.pastes.is_some() {
+            desk.pastes = Some(Pastes::Here(clip));
+            self.open.turned.notify_all();
+        }
     }
 
     /// Whether anybody ever opened it.
@@ -213,6 +275,13 @@ impl Page {
         let mut desk = self.open.desk();
         (desk.finish, desk.finished) = (finish, false);
         self.open.turned.notify_all();
+    }
+
+    /// The earliest turn that a page can still send a change of.
+    pub fn oldest(&self) -> u64 {
+        let desk = self.open.desk();
+        let sent = desk.sent.iter().map(|(sent, _)| sent.turn);
+        desk.given.iter().map(|(turn, _)| *turn).chain(sent).min().unwrap_or(desk.turn)
     }
 
     /// What pages sent since the last call, each with the text it was made from.
@@ -262,6 +331,9 @@ enum Reply {
     /// Nothing to say, or no: a status without words.
     Bare(&'static str),
 }
+
+/// How long a page waits for the clipboard. Another program may have it and not answer.
+const CLIPBOARD: Duration = Duration::from_secs(5);
 
 const NOTHING: Reply = Reply::Bare("204 No Content");
 const ODD: Reply = Reply::Bare("400 Bad Request");
@@ -352,10 +424,18 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             // What another page was in the middle of is lost with it.
             desk.busy = false;
             open.turned.notify_all();
-            Reply::Json(json!({"viewer": desk.viewer}))
+            Reply::Json(json!({"viewer": desk.viewer, "clipboard": open.clipboard}))
         }
         (false, "next") => {
             let (viewer, after) = (number("viewer"), number("after"));
+            let mut desk = open.desk();
+            if viewer == Some(desk.viewer)
+                && let Some(at) = desk.given.iter().position(|(turn, _)| Some(*turn) == after)
+            {
+                // The page shows this turn. A change of the one before can still be on its way.
+                desk.given.drain(..at.saturating_sub(1));
+            }
+            drop(desk);
             let waits = |desk: &Desk| !desk.gone && viewer == Some(desk.viewer) && after == Some(desk.turn);
             let (mut desk, too_long) = wait(&open, line, waits);
             if desk.gone || viewer != Some(desk.viewer) {
@@ -425,6 +505,37 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             let Some(answers) = answers.as_mut() else { return UNKNOWN };
             Reply::Json(answers.answer(ask).map_or_else(|why| json!({"error": why}), |ok| json!({"ok": ok})))
         }
+        (true, "copy") if open.clipboard => {
+            let Ok(clip) = serde_json::from_slice::<Clip>(&asked.body) else { return ODD };
+            let mut desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
+                return GONE;
+            }
+            *open.last.lock().unwrap_or_else(PoisonError::into_inner) = clip.clone();
+            desk.copied = Some(clip);
+            drop(desk);
+            (open.waker)();
+            NOTHING
+        }
+        (true, "paste") if open.clipboard => {
+            let viewer = number("viewer");
+            let mut desk = open.desk();
+            if desk.gone || viewer != Some(desk.viewer) {
+                return GONE;
+            }
+            desk.pastes = Some(Pastes::Asked);
+            drop(desk);
+            (open.waker)();
+            let waits = |desk: &mut Desk| {
+                !desk.gone && viewer == Some(desk.viewer) && !matches!(desk.pastes, Some(Pastes::Here(_)))
+            };
+            let waited = open.turned.wait_timeout_while(open.desk(), CLIPBOARD, waits);
+            let (mut desk, _) = waited.unwrap_or_else(PoisonError::into_inner);
+            match desk.pastes.take() {
+                Some(Pastes::Here(clip)) => Reply::Json(json!(clip)),
+                _ => NOTHING,
+            }
+        }
         (false, "kept") => Reply::Json(open.desk().kept.clone()),
         (true, "busy" | "finished") => {
             let mut desk = open.desk();
@@ -474,7 +585,7 @@ mod tests {
         let wake = move || {
             count.fetch_add(1, Ordering::Relaxed);
         };
-        let page = server.page(ASSETS, 1, text, Arc::new(wake));
+        let page = server.page(ASSETS, 1, text, Arc::new(wake), false);
         (server, page, woken)
     }
 
@@ -502,7 +613,7 @@ mod tests {
         let to = |path: &str| format!("{at}{path}");
         assert_eq!(ask(&server, "GET", &at, "", ""), (200, "zipped".into()));
         assert_eq!(ask(&server, "GET", &to("../secret"), "", "").0, 404);
-        assert_eq!(ask(&server, "POST", &to("open"), "", ""), (200, r#"{"viewer":1}"#.into()));
+        assert_eq!(ask(&server, "POST", &to("open"), "", ""), (200, r#"{"viewer":1,"clipboard":false}"#.into()));
         assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 400, "it never got turn 1");
         assert_eq!(
             ask(&server, "GET", &to("next?viewer=1"), "", ""),
@@ -609,10 +720,11 @@ mod tests {
     #[test]
     fn a_page_asks_about_its_own_file_only() {
         let server = Server::start().unwrap();
-        let page =
-            |name, new| server.page(ASSETS, 1, "", Arc::new(|| {})).answered_by(Box::new(Echo(name, false)), new);
+        let page = |name, new| {
+            server.page(ASSETS, 1, "", Arc::new(|| {}), false).answered_by(Box::new(Echo(name, false)), new)
+        };
         let (one, two) = (page("one", true), page("two", false));
-        let text = server.page(ASSETS, 1, "a text", Arc::new(|| {}));
+        let text = server.page(ASSETS, 1, "a text", Arc::new(|| {}), false);
         for page in [&one, &two, &text] {
             ask(&server, "POST", &format!("/{}/open", page.token), "", "");
         }
@@ -654,7 +766,7 @@ mod tests {
     fn what_was_asked_in_time_is_done_also_when_the_page_is_loaded_again() {
         let server = Server::start().unwrap();
         let done = Arc::new(AtomicUsize::new(0));
-        let page = server.page(ASSETS, 1, "", Arc::new(|| {})).answered_by(Box::new(Slow(done.clone())), false);
+        let page = server.page(ASSETS, 1, "", Arc::new(|| {}), false).answered_by(Box::new(Slow(done.clone())), false);
         let to = |call: &str| ask(&server, "POST", &format!("/{}/{call}", page.token), "", "1").0;
         to("open");
         std::thread::scope(|scope| {
@@ -731,5 +843,59 @@ mod tests {
         let mut status = [0; 12];
         stream.read_exact(&mut status).unwrap();
         std::str::from_utf8(&status[9..]).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn a_page_in_the_window_has_the_clipboard_and_no_other_has() {
+        let server = Server::start().unwrap();
+        let page = |clipboard| server.page(ASSETS, 1, "", Arc::new(|| {}), clipboard);
+        let (inside, second, outside) = (page(true), page(true), page(false));
+        let to = |page: &Page, call: &str, body: &str| {
+            ask(&server, "POST", &format!("/{}/{call}?viewer=1", page.token), "", body)
+        };
+        assert_eq!(to(&inside, "paste", "").0, 410, "it isn't open yet");
+        for (page, has) in [(&inside, true), (&second, true), (&outside, false)] {
+            assert_eq!(to(page, "open", "").1, json!({"viewer": 1, "clipboard": has}).to_string());
+        }
+        assert_eq!((to(&outside, "copy", r#"{"text": "a"}"#).0, to(&outside, "paste", "").0), (404, 404));
+        assert_eq!(to(&inside, "copy", "{").0, 400);
+        let cells = Clip { text: "1\n2".into(), html: Some("<b>1</b>".into()), image: None };
+        assert_eq!(to(&inside, "copy", &json!(cells).to_string()).0, 204);
+        assert_eq!((inside.copied(), inside.copied(), second.copied()), (Some(cells.clone()), None, None));
+
+        // Another page gets what the first one copied as it was, and what somebody else copied as it is.
+        let plain = |text: &str| Clip { text: text.into(), ..Clip::default() };
+        for (on_it, gets) in [(plain("1\r\n2"), cells), (plain("other"), plain("other"))] {
+            let answer = std::thread::scope(|scope| {
+                let answer = scope.spawn(|| to(&second, "paste", ""));
+                while !second.pastes() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!second.pastes(), "it is asked for once");
+                second.pasted(on_it);
+                answer.join().unwrap()
+            });
+            assert_eq!(answer, (200, json!(gets).to_string()));
+        }
+        second.pasted(plain("nobody asked"));
+        assert_eq!(second.open.desk().pastes, None);
+    }
+
+    #[test]
+    fn what_no_page_shows_any_more_is_forgotten() {
+        let (server, page, _) = page("0");
+        let at = format!("/{}/", page.token);
+        ask(&server, "POST", &format!("{at}open"), "", "");
+        let mut after = 0;
+        for turn in 1..=50 {
+            page.show(turn, &turn.to_string(), false);
+            assert_eq!(ask(&server, "GET", &format!("{at}next?viewer=1&after={after}"), "", "").0, 200);
+            after = turn;
+        }
+        assert!(page.open.desk().given.len() <= 3);
+        assert!(page.oldest() >= 48);
+        // The page is at the latest turn, and what it did to the one before may still come.
+        let change = json!({"turn": 49, "before": "49", "after": "49!"}).to_string();
+        assert_eq!(ask(&server, "POST", &format!("{at}change?viewer=1"), "", &change).0, 204);
     }
 }

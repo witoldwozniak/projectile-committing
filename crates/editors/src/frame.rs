@@ -3,6 +3,7 @@
 use base64::Engine;
 use look::{space, text};
 use rune::{El, Tx, col, row};
+use serde::{Deserialize, Serialize};
 use types::{Command, Refusal, Ticket, Update};
 
 use crate::{Editor, EditorsHost};
@@ -51,6 +52,23 @@ pub struct File {
     closing: bool,
     /// Until when closing waits for the page.
     page: Option<f64>,
+    /// The user changed something since [`Self::typed`] was asked.
+    typed: bool,
+    /// It isn't a file of the project, so nothing is asked about it, whatever happens.
+    outside: bool,
+}
+
+/// What the user did and no file has, for the next window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Left {
+    text: String,
+    /// What it was made from.
+    base: String,
+    version: Option<String>,
+    /// What was on its way to the disk, and may be there.
+    unsure: Option<String>,
+    /// The user had to pick: why, and what the other one is.
+    torn: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +130,66 @@ impl File {
             blind: None,
             closing: false,
             page: None,
+            typed: false,
+            outside: false,
         }
+    }
+
+    /// A file that stays shut: its path leads out of the project's folder, through a link on the disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn outside(editor: &'static dyn Editor, directory: &str, path: &str) -> File {
+        let mut file = File::open(editor, directory, path);
+        file.stands = Stands::Shut("it is a link to a file outside of the project".to_owned());
+        (file.outside, file.stale) = (true, false);
+        file
+    }
+
+    /// A file with what an earlier window left. It is read first, and then both are brought together.
+    pub(crate) fn left(editor: &'static dyn Editor, directory: &str, path: &str, left: Left) -> File {
+        let mut file = File::open(editor, directory, path);
+        let Left { text, base, version, unsure, torn } = left;
+        file.stands = match torn {
+            Some((why, theirs)) => Stands::Torn { why, theirs, version: version.clone() },
+            None => Stands::Open,
+        };
+        (file.mine, file.base, file.unsure) = (text, (base, version), unsure);
+        file
+    }
+
+    /// What the user did and isn't on disk.
+    pub(crate) fn to_keep(&self) -> Option<Left> {
+        let nothing = self.mine == self.base.0 || matches!(self.stands, Stands::Reads | Stands::Shut(_));
+        // Two changes of the same can stand against each other with the user's text in both places.
+        let (torn, version) = match &self.stands {
+            Stands::Torn { why, theirs, version } => (Some((why.clone(), theirs.clone())), version),
+            _ => (None, &self.base.1),
+        };
+        let unsure = match &self.asked {
+            Some(Asked::Write(_, text)) => Some(text.clone()),
+            _ => self.unsure.clone(),
+        };
+        let (text, base) = (self.mine.clone(), self.base.0.clone());
+        (!nothing).then(|| Left { text, base, version: version.clone(), unsure, torn })
+    }
+
+    /// Whether something of the user's is on its way to the disk, and nobody has to do anything for that.
+    pub(crate) fn is_saving(&self) -> bool {
+        self.stands == Stands::Open && (!self.is_on_disk() || self.busy) || matches!(self.asked, Some(Asked::Write(..)))
+    }
+
+    /// Whether the user changed something since this was last asked.
+    pub(crate) fn typed(&mut self) -> bool {
+        std::mem::take(&mut self.typed)
+    }
+
+    /// Whether the answer with this ticket is for this file. It says itself what went wrong.
+    pub(crate) fn asked_for(&self, ticket: Ticket) -> bool {
+        self.answers(ticket) || self.watch == Some(ticket)
+    }
+
+    /// No view will send anything any more that it made of a turn before `turn`.
+    pub(crate) fn seen(&mut self, turn: u64) {
+        self.given.retain(|(given, _)| *given >= turn);
     }
 
     /// A new file, which is written at once. If there is one already, the answer says so, and that one is read.
@@ -161,6 +238,7 @@ impl File {
     /// brought together.
     pub fn change(&mut self, text: String, turn: u64, now: f64) {
         self.given_up = false;
+        self.typed |= text != self.mine;
         if let (Stands::Shut(why), true) = (&self.stands, self.turn > 0) {
             // A page sent it off just before somebody else made something of the file that can't be opened.
             let (theirs, version) = self.base.clone();
@@ -223,6 +301,13 @@ impl File {
         (self.changed, self.first) = (None, None);
     }
 
+    /// The same for a window that closes. What didn't save before waits for the user.
+    pub(crate) fn hurry(&mut self) {
+        if self.stands == Stands::Open {
+            (self.changed, self.first) = (None, None);
+        }
+    }
+
     /// Gives up what isn't saved. A file that is gone is shut then.
     pub fn discard(&mut self) {
         let Stands::Unsaved(why) = &self.stands else { return };
@@ -249,6 +334,7 @@ impl File {
     /// The page says whether the user is in the middle of something.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_busy(&mut self, busy: bool) {
+        self.typed |= busy && !self.busy && !self.given_up;
         self.busy = busy && !self.given_up;
         if !self.busy
             && let Some(before) = self.unheard.take()
@@ -322,6 +408,10 @@ impl File {
         }
     }
 
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         // The user has nothing in a file that is shut.
         let shut = matches!(self.stands, Stands::Shut(_));
@@ -358,6 +448,9 @@ impl File {
 
     /// What is to be asked for now. Goes out before the next call of this, and [`Self::sent`] is told.
     pub(crate) fn next(&mut self, now: f64) -> Option<Command> {
+        if self.outside {
+            return None;
+        }
         let (directory, path) = (self.directory.clone(), self.path.clone());
         // Watching starts first, so that no change falls between the two.
         if !std::mem::replace(&mut self.watched, true) {
@@ -432,7 +525,7 @@ impl File {
                     (Some(Asked::Write(_, text)), Refusal::Unsure(_)) => {
                         (self.stale, self.unsure) = (true, Some(text));
                     }
-                    (Some(Asked::Read(_)), why) => {
+                    (Some(Asked::Read(_)), why) | (_, why @ Refusal::NoFile { .. }) => {
                         // It may be gone. If it isn't, writing it as a new one is refused, and it is read again.
                         self.base.1 = None;
                         self.failed(why.words().to_owned());
@@ -587,8 +680,11 @@ mod tests {
                         let file = Attachment { name: "a.md".into(), mime: "text/markdown".into(), data: Some(data) };
                         Update::File { ticket, file, version }
                     }
-                    _ => refused(Refusal::Failed("there is no such file".into())),
+                    _ => refused(Refusal::NoFile { why: "there is no such file".into(), path: "a.md".into() }),
                 },
+                Command::Write { from: Some(_), .. } if self.text.is_none() => {
+                    refused(Refusal::NoFile { why: "it was deleted".into(), path: "a.md".into() })
+                }
                 Command::Write { from, .. } if from != self.version() => refused(Refusal::Changed("changed".into())),
                 Command::Write { text, .. } => {
                     self.text = Some(text);
@@ -1199,5 +1295,125 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The file as the next window finds it, on the same disk.
+    fn next_window(before: Disk) -> Disk {
+        let left = serde_json::to_string(&before.file.to_keep().expect("something isn't saved")).unwrap();
+        let file = File::left(&Docs, "/work", "a.md", serde_json::from_str(&left).unwrap());
+        Disk { file, ..before }
+    }
+
+    #[test]
+    fn what_a_window_left_is_brought_together_with_what_is_on_disk() {
+        let mut disk = opened();
+        assert_eq!(disk.file.to_keep(), None);
+        disk.typed("one\n\nTWO\n\nthree\n");
+        disk.text = Some("ONE\n\ntwo\n\nthree\n".into());
+        let mut disk = next_window(disk);
+        assert!(disk.file.is_saving());
+        disk.run();
+        let both = "ONE\n\nTWO\n\nthree\n";
+        assert_eq!((disk.both(), disk.file.to_keep(), disk.file.is_saving()), ((both, both), None, false));
+    }
+
+    #[test]
+    fn a_question_that_a_window_left_is_asked_by_the_next_one() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        disk.others("theirs\n");
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Torn { .. }) && !disk.file.is_saving());
+        for keep in [Keep::Mine, Keep::Theirs] {
+            let mut next = next_window(Disk {
+                file: File::left(&Docs, "/work", "a.md", disk.file.to_keep().unwrap()),
+                text: disk.text.clone(),
+                ..Disk::new(None)
+            });
+            next.run();
+            assert_eq!(next.both(), ("mine\n", "theirs\n"));
+            assert!(matches!(next.file.stands(), Stands::Torn { .. }));
+            next.file.keep(keep);
+            next.run();
+            let kept = if keep == Keep::Mine { "mine\n" } else { "theirs\n" };
+            assert_eq!(next.both(), (kept, kept));
+        }
+    }
+
+    #[test]
+    fn a_write_without_an_answer_is_known_to_the_next_window() {
+        let mut disk = opened();
+        disk.typed("first\n");
+        disk.now += REST;
+        disk.ask().expect("it is written");
+        // It got there, the user went on, and the window closed.
+        disk.text = Some("first\n".into());
+        disk.typed("first and second\n");
+        let mut disk = next_window(disk);
+        disk.run();
+        assert_eq!(disk.both(), ("first and second\n", "first and second\n"));
+    }
+
+    #[test]
+    fn a_deleted_file_is_not_made_again_by_the_next_window_alone() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        disk.text = None;
+        let mut disk = next_window(disk);
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Unsaved(_)));
+        assert_eq!((disk.file.text(), &disk.text), ("mine\n", &None));
+        disk.file.save();
+        disk.run();
+        assert_eq!(disk.both(), ("mine\n", "mine\n"));
+    }
+
+    #[test]
+    fn only_what_the_user_does_counts_as_typed() {
+        let mut disk = opened();
+        disk.others("other\n");
+        disk.run();
+        assert!(!disk.file.typed());
+        disk.typed("other\nmine\n");
+        assert!(disk.file.typed() && !disk.file.typed());
+        disk.file.set_busy(true);
+        assert!(disk.file.typed());
+        disk.file.set_busy(true);
+        assert!(!disk.file.typed(), "a cell that stays open isn't typing");
+    }
+
+    #[test]
+    fn what_no_view_shows_any_more_is_forgotten() {
+        let mut disk = opened();
+        for round in 0..100 {
+            disk.others(&format!("round {round}\n"));
+            disk.run();
+            disk.file.seen(disk.file.turn());
+        }
+        assert!(disk.file.given.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_was_deleted_is_made_again_only_when_the_user_says_so() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        // Nobody has heard of it when it is saved.
+        disk.text = None;
+        disk.rest();
+        assert_eq!(disk.file.stands(), &Stands::Unsaved("it was deleted".into()));
+        disk.now += 60.0;
+        disk.run();
+        assert_eq!((disk.file.text(), &disk.text), ("mine\n", &None));
+        assert!(disk.file.close(false, disk.now).is_err());
+        disk.file.save();
+        disk.run();
+        assert_eq!((disk.both(), disk.file.is_saved()), (("mine\n", "mine\n"), true));
+
+        disk.typed("more\n");
+        disk.text = None;
+        disk.rest();
+        disk.file.discard();
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Shut(_)) && disk.text.is_none());
     }
 }

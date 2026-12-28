@@ -18,6 +18,19 @@ impl EditorsHost for Window {
     fn waker(&self) -> types::agents::Waker {
         std::sync::Arc::new(|| ())
     }
+    // One of its own, for a test that puts something there first.
+    fn has_clipboard(&self) -> bool {
+        self.kept.contains_key("clipboard")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy(&mut self, clip: Clip, _: &mut Tx) {
+        self.kept.insert("clipboard".into(), json!(clip));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn paste(&mut self, place: (String, String), _: &mut Tx) {
+        let clip = serde_json::from_value(self.kept["clipboard"].clone()).expect("only `copy` and a test put it there");
+        pasted(&self.part, &place, clip);
+    }
 }
 
 const FOLDER: &str = "/work/lighthouse";
@@ -283,6 +296,244 @@ mod tests {
         // The others make a new file themselves, with their `Answers`.
         for editor in EDITORS.iter().filter(|editor| editor.answers("a".as_ref()).is_none()) {
             assert_eq!(editor.check(&editor.blank()), Ok(()));
+        }
+    }
+
+    /// Answers the last write.
+    fn taken(s: &mut Window, answer: Result<(), types::Refusal>) {
+        let last = s.done.iter().rposition(|done| matches!(done, host::Done::Sent(Command::Write { .. })));
+        let ticket = types::Ticket(last.expect("something was written") as u64 + 1);
+        let update = match answer {
+            Ok(()) => Update::Written { ticket, version: "new".into() },
+            Err(why) => Update::Refused { ticket, why },
+        };
+        if let Update::Refused { .. } = update {
+            assert!(shows_itself(&s.part, &update), "the window needn't say it too");
+        }
+        hear(s, &update, &mut Tx::default());
+    }
+
+    fn last_write(s: &Window) -> (&str, &str, Option<&str>) {
+        let write = |done: &'_ host::Done| matches!(done, host::Done::Sent(Command::Write { .. }));
+        let Some(host::Done::Sent(Command::Write { path, text, from, .. })) = s.done.iter().rfind(|done| write(done))
+        else {
+            panic!("nothing was written")
+        };
+        (path, text, from.as_deref())
+    }
+
+    #[test]
+    fn a_button_makes_a_new_file_that_git_does_not_see_and_shows_it() {
+        for editor in EDITORS.iter().filter(|editor| !editor.is_made_by_a_program()) {
+            let stage = opened(Look::dark(), DOC, "");
+            let plus = |s: &Window, _: &mut Cx<Window>| {
+                rune::col().children(buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER)).w_full()
+            };
+            let mut drawn = host::draw(stage, SIZE, plus);
+            host::click(&mut drawn, &format!("new-{}", editor.name().replace(' ', "-")));
+            let s = &mut drawn.state;
+            assert_eq!(last_write(s), (".projectile/new/.gitignore", "*\n", None));
+            // The second time, the folder is there already, and so is a file of this name.
+            taken(s, Err(types::Refusal::Changed("it is there".into())));
+            let first = last_write(s).0.to_owned();
+            assert_eq!(crate::editor(&first).map(|one| one.name()), Some(editor.name()), "{first}");
+            assert_eq!(last_write(s), (&*first, &*editor.blank(), None));
+            taken(s, Err(types::Refusal::Changed("it is there".into())));
+            let second = last_write(s).0.to_owned();
+            assert_eq!(second, first.replacen('.', "\0", 1).replacen('.', " 2.", 1).replace('\0', "."));
+            assert!(!s.done.iter().any(|done| matches!(done, host::Done::Showed(..))), "it isn't there yet");
+            taken(s, Ok(()));
+            let shown = types::Item::File { path: second, lines: None };
+            assert_eq!(s.done.last(), Some(&host::Done::Showed(shown, host::Beside::Tab)));
+        }
+    }
+
+    #[test]
+    fn a_new_file_that_cannot_be_made_says_why() {
+        let mut stage = opened(Look::dark(), DOC, "");
+        make(&mut stage, LIGHTHOUSE_COORDINATOR, FOLDER, &docs::Docs);
+        taken(&mut stage, Err(types::Refusal::Failed("the disk is full".into())));
+        let said = host::Done::Said("No new document was made: the disk is full".into());
+        assert_eq!(stage.done.last(), Some(&said));
+        make(&mut stage, LIGHTHOUSE_COORDINATOR, FOLDER, &docs::Docs);
+        hear(&mut stage, &Update::Connected, &mut Tx::default());
+        assert!(stage.done.iter().any(|done| matches!(done, host::Done::Said(words) if words.contains("broke"))));
+        assert!(stage.part.new.is_empty());
+    }
+
+    #[test]
+    fn a_window_that_closes_saves_at_once_and_keeps_the_rest_for_the_next_one() {
+        let mut stage = opened(Look::dark(), DOC, "one\n");
+        assert_eq!(to_keep(&stage.part), None, "what an earlier window left wasn't taken in yet");
+        restore(&mut stage, &mut Tx::default());
+        assert!(saving(&stage.part).is_empty());
+        stage.part.file_mut(FOLDER, DOC).unwrap().change("one\ntwo\n".into(), 1, 0.0);
+        assert_eq!(saving(&stage.part), [DOC]);
+        assert!(written(&stage).is_empty());
+        quit(&mut stage, &mut Tx::default());
+        assert_eq!(written(&stage), [("one\ntwo\n", Some("4"))]);
+        let kept = to_keep(&stage.part).unwrap();
+        taken(&mut stage, Ok(()));
+        assert_eq!((saving(&stage.part), to_keep(&stage.part)), (Vec::new(), Some(json!([]))));
+
+        // The answer never came: the next window has it, and forgets it once it is saved.
+        let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+        let mut next = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), place);
+        next.kept.insert(UNSAVED.into(), kept.clone());
+        restore(&mut next, &mut Tx::default());
+        assert_eq!(to_keep(&next.part), Some(kept), "nothing is saved yet");
+        arrives(&mut next, "zero\none\n");
+        assert_eq!(written(&next).last(), Some(&("zero\none\ntwo\n", Some("9"))));
+        taken(&mut next, Ok(()));
+        assert_eq!(next.kept[UNSAVED], json!([]));
+    }
+
+    #[test]
+    fn what_cannot_be_read_or_opened_stays_for_another_window() {
+        let window = |kept: Value| {
+            let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+            let mut stage = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), place);
+            stage.kept.insert(UNSAVED.into(), kept);
+            restore(&mut stage, &mut Tx::default());
+            restore(&mut stage, &mut Tx::default());
+            assert_eq!(stage.done.iter().filter(|done| matches!(done, host::Done::Said(_))).count(), 1);
+            to_keep(&stage.part)
+        };
+        assert_eq!(window(json!("odd")), None);
+        let left = json!({"text": "a", "base": "", "version": null, "unsure": null, "torn": null}).to_string();
+        let strange = json!([{"directory": FOLDER, "path": "a.song", "left": left}]);
+        assert_eq!(window(strange.clone()), Some(strange));
+    }
+
+    /// What the display's plugin tells agents. With `KINDS=write` this writes the file.
+    #[test]
+    fn agents_are_told_of_every_editor() {
+        let kinds = EDITORS.iter().map(|editor| {
+            let start = (!editor.is_made_by_a_program()).then(|| editor.blank());
+            json!({"name": editor.name(), "endings": editor.endings(), "about": editor.about(), "start": start})
+        });
+        let kinds = merge::pretty(&kinds.collect(), "\n");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/canvas/kinds.json");
+        if std::env::var("KINDS").is_ok_and(|does| does == "write") {
+            std::fs::write(path, &kinds).unwrap();
+        }
+        let told = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(told == kinds, "team/config/canvas/kinds.json is out of date: run this test with KINDS=write");
+    }
+
+    #[test]
+    fn two_windows_never_get_the_same_new_file() {
+        let folder = std::env::temp_dir().join(format!("editors-new-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join(crate::new::FOLDER)).unwrap();
+        let directory = folder.to_str().unwrap();
+        let window = || {
+            // A window has something of its own on each thread, so each makes its own here.
+            let mut stage = opened(Look::dark(), DOC, "");
+            for _ in 0..25 {
+                make(&mut stage, LIGHTHOUSE_COORDINATOR, directory, &docs::Docs);
+                taken(&mut stage, Err(types::Refusal::Changed("it is there".into())));
+            }
+            let shown = stage.done.into_iter().filter_map(|done| match done {
+                host::Done::Showed(types::Item::File { path, .. }, _) => Some(path),
+                _ => None,
+            });
+            shown.collect::<Vec<_>>()
+        };
+        let mut names = std::thread::scope(|scope| {
+            let windows: Vec<_> = (0..4).map(|_| scope.spawn(window)).collect();
+            windows.into_iter().flat_map(|window| window.join().unwrap()).collect::<Vec<_>>()
+        });
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 100);
+        let whole = names.iter().all(|name| std::fs::read_to_string(folder.join(name)).unwrap() == docs::Docs.blank());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(whole);
+    }
+
+    #[test]
+    fn two_clicks_make_two_files_also_where_the_server_makes_them() {
+        let mut stage = opened(Look::dark(), DOC, "");
+        for _ in 0..2 {
+            make(&mut stage, LIGHTHOUSE_COORDINATOR, FOLDER, &docs::Docs);
+        }
+        let first = stage.done.len() as u64 - 1;
+        for ticket in [first, first + 1] {
+            let written = Update::Written { ticket: types::Ticket(ticket), version: "1".into() };
+            hear(&mut stage, &written, &mut Tx::default());
+        }
+        let writes = stage.done.iter().rev().take(2).map(|done| match done {
+            host::Done::Sent(Command::Write { path, .. }) => &**path,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(writes.collect::<Vec<_>>(), [".projectile/new/Document 2.md", ".projectile/new/Document.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_out_of_the_project_is_not_opened() {
+        let folder = std::env::temp_dir().join(format!("editors-link-{}", std::process::id()));
+        let (project, elsewhere) = (folder.join("project"), folder.join("elsewhere"));
+        for one in [&project, &elsewhere] {
+            std::fs::create_dir_all(one).unwrap();
+            for name in ["a.md", "a.csv"] {
+                std::fs::write(one.join(name), "a\n").unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(&elsewhere, project.join("out")).unwrap();
+        std::os::unix::fs::symlink(project.join("a.md"), project.join("in.md")).unwrap();
+        let directory = project.to_str().unwrap();
+        let mut stage = opened(Look::dark(), DOC, "");
+        let before = stage.done.len();
+        for path in ["out/a.md", "out/a.csv"] {
+            open(&mut stage, directory, path, &mut Tx::default());
+            hear(&mut stage, &Update::Connected, &mut Tx::default());
+            let stands = stage.part.file(directory, path).expect("it is there, and says why").stands();
+            assert!(matches!(stands, Stands::Shut(why) if why.contains("outside")), "{path}: {stands:?}");
+            assert_eq!(stage.part.address(directory, path), None);
+        }
+        let asks = |done: &host::Done| match done {
+            host::Done::Sent(Command::Read { directory: at, .. } | Command::Watch { directory: at, .. }) => {
+                at == directory
+            }
+            _ => false,
+        };
+        assert!(!stage.done[before..].iter().any(asks), "nothing is asked about it");
+        open(&mut stage, directory, "in.md", &mut Tx::default());
+        assert!(stage.done[before..].iter().any(asks), "one inside is as good as any");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn files_of_the_same_name_in_two_projects_never_mix() {
+        for (path, one, two) in [
+            (DOC, "one\n", "two\n"),
+            (BOARD, r#"{"type":"excalidraw","elements":[]}"#, r#"{"type":"excalidraw","elements":[],"by":"two"}"#),
+        ] {
+            let mut stage = opened(Look::dark(), path, one);
+            open(&mut stage, "/work/harbor", path, &mut Tx::default());
+            arrives(&mut stage, two);
+            let files = [(FOLDER, one), ("/work/harbor", two)];
+            for (folder, text) in files {
+                assert_eq!(stage.part.file(folder, path).unwrap().text(), text);
+            }
+            if path == BOARD {
+                assert_ne!(stage.part.address(FOLDER, path), stage.part.address("/work/harbor", path));
+                continue;
+            }
+            // What is typed where the second one is drawn goes to the second one.
+            let harbor = |s: &Window, _: &mut Cx<Window>| view(s, LIGHTHOUSE_COORDINATOR, "/work/harbor", DOC);
+            let mut drawn = host::draw(stage, SIZE, harbor);
+            host::click(&mut drawn, &format!("doc-text-/work/harbor/{DOC}"));
+            press(&mut drawn, Key::End, true);
+            press(&mut drawn, Key::Text("more".into()), false);
+            press(&mut drawn, Key::Text("s".into()), true);
+            assert_eq!(text(&drawn), one);
+            let writes = drawn.state.done.iter().filter_map(|done| match done {
+                host::Done::Sent(Command::Write { directory, text, .. }) => Some((&**directory, &**text)),
+                _ => None,
+            });
+            assert_eq!(writes.collect::<Vec<_>>(), [("/work/harbor", "two\nmore")]);
         }
     }
 }
