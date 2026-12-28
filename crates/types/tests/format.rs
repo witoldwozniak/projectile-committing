@@ -9,7 +9,7 @@ use serde_json::Value;
 use types::tracker::{
     Access, Change, Changed, Content, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
 };
-use types::{Item, Settings, State, recordings};
+use types::{Item, Settings, Setups, State, recordings};
 
 fn folder(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../format").join(name)
@@ -62,10 +62,10 @@ fn what_narrows_a_list_down_is_what_the_format_says() {
 fn changes_and_their_answers_are_read() {
     let some: List = same("list-some", &example("tracker/list-some.json")["response"]["body"]);
     assert!(some.records.iter().all(|record| record.content.project() == Some("project_1")));
-    for name in ["get", "create", "change"] {
+    for name in ["get", "create", "create-again", "change"] {
         same::<Record>(name, &example(&format!("tracker/{name}.json"))["response"]["body"]);
     }
-    for name in ["create", "change", "conflict", "conflict-removed"] {
+    for name in ["create", "create-again", "change", "conflict", "conflict-removed"] {
         same::<Save>(name, &example(&format!("tracker/{name}.json"))["request"]["body"]);
     }
     let invalid = example("tracker/invalid.json")["request"]["body"].clone();
@@ -111,7 +111,7 @@ fn changes_go_on_where_a_list_ends() {
     records.apply(Update::Removed(seen[1].id.clone()));
     assert_eq!(reactions(&records), 1);
     assert_eq!(records.project_at("/work/lighthouse").unwrap().id, "project_1");
-    assert_eq!(records.of_project("project_1").count(), 5);
+    assert_eq!(records.of_project("project_1").count(), 6);
 }
 
 #[test]
@@ -122,6 +122,10 @@ fn a_tool_call_names_its_agent() {
         let refused = call["response"]["body"]["result"]["isError"] == true;
         assert_eq!(agent.is_none(), refused, "{name}");
     }
+    let rule = example("tracker/tool-rule.json");
+    let fields = &rule["request"]["body"]["params"]["arguments"]["fields"];
+    same::<types::tracker::Rule>("tool-rule", fields);
+    assert!(rule["response"]["body"]["result"]["isError"] == true, "only the user switches a rule on");
     same::<List>("tool-list", &told("tracker/tool-list.json"));
     let saved: Record = same("tool-save", &told("tracker/tool-save.json"));
     assert_eq!(saved.made.by, types::tracker::Author::Agent("ses_first_room".into()));
@@ -134,6 +138,15 @@ fn the_sign_in_and_the_items_are_read() {
     let kinds: BTreeSet<String> =
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
     assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "file", "folder", "terminal", "web"]);
+}
+
+#[test]
+fn setups_are_read() {
+    let setups: Setups = same("setups", &example("setups.json"));
+    let setup = setups.of("/work/lighthouse");
+    assert_eq!((setup.tools.len(), setup.variables.len(), setup.secrets.len()), (3, 2, 1));
+    assert_eq!(setup.worktree_made, Some(vec!["bun install".into()]));
+    assert!(setup.servers["browser"] && !setups.of("/elsewhere").servers["browser"]);
 }
 
 #[test]

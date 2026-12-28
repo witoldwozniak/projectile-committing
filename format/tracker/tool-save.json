@@ -38,7 +38,7 @@
         "content": [
           {
             "type": "text",
-            "text": "{\"id\":\"report_2\",\"revision\":17,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"kind\":\"report\",\"fields\":{\"project\":\"project_1\",\"now\":\"The lamp is lit.\",\"waits\":\"\",\"next\":\"The harbor\"}}"
+            "text": "{\"id\":\"report_2\",\"revision\":18,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468548000},\"kind\":\"report\",\"fields\":{\"project\":\"project_1\",\"now\":\"The lamp is lit.\",\"waits\":\"\",\"next\":\"The harbor\"}}"
           }
         ]
       }

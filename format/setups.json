@@ -1,0 +1,48 @@
+{
+  "general": {
+    "tools": {
+      "gh": "look_only",
+      "just": "freely",
+      "protonvpn": "always_ask"
+    },
+    "variables": {
+      "EDITOR": "true"
+    },
+    "secrets": {
+      "MAP_TOKEN": "pass://agents/maps/token"
+    },
+    "commands": {},
+    "worktree_made": [],
+    "worktree_removed": [],
+    "servers": {
+      "browser": false
+    },
+    "skills": {}
+  },
+  "projects": {
+    "/work/lighthouse": {
+      "tools": {
+        "protonvpn": "never"
+      },
+      "variables": {
+        "LAMPS": "2"
+      },
+      "secrets": {},
+      "commands": {
+        "light": {
+          "about": "Lights all lamps",
+          "run": "just light"
+        }
+      },
+      "worktree_made": [
+        "bun install"
+      ],
+      "servers": {
+        "browser": true
+      },
+      "skills": {
+        "drawing": true
+      }
+    }
+  }
+}
