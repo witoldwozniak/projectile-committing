@@ -310,7 +310,14 @@ mod tests {
         let mark = Mark { by: Author::User, at: 1 };
         let on = MessageRef { session: "ses_a".into(), message: "msg_b".into() };
         let content = Content::Reminder(Reminder { on, at: 50, note: "Look at the lamp".into(), done: true });
-        let record = Record { id: "reminder_1".into(), revision: 1, changed_from: None, made: mark.clone(), changed: mark, content };
+        let record = Record {
+            id: "reminder_1".into(),
+            revision: 1,
+            changed_from: None,
+            made: mark.clone(),
+            changed: mark,
+            content,
+        };
         let mut store = Store::default();
         store.records.apply(tracker::Update::Record(Box::new(record)));
         let mut settings = Settings::default();
