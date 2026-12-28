@@ -13,8 +13,9 @@ OpenCode runs the agents. This folder only holds their instructions, their tools
 On the computer where you'll use it, Linux with an x64 processor:
 
 1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, Clang 16 or
-   newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh`, then
-   `rustup-init`. In this folder, run `bun install`.
+   newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh unzip`,
+   then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
+   GNOME has every other library that the app uses. In this folder, run `bun install`.
 2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
    only, with these permissions and no others (GitHub adds *Metadata* by itself):
 
