@@ -114,6 +114,8 @@ struct Guards {
     since: HashMap<String, Instant>,
     /// Sessions without a mode that an agent may have made while nobody listened.
     unheard: HashSet<String>,
+    /// Those of them that are looked at for the last time, unless that fails: by now their first message is there.
+    last: HashSet<String>,
 }
 
 /// An answer to an approval that can end others too.
@@ -1147,6 +1149,9 @@ impl Opencode {
             },
             Heard::Guarded { session, problem } => {
                 self.guards.flying.remove(&session);
+                if self.guards.last.remove(&session) && problem.is_none() {
+                    self.guards.unheard.remove(&session);
+                }
                 let lost = matches!(&problem, Some(Stopped::Wire(error)) if error.status().is_none());
                 if let Some(problem) = problem.filter(|_| !(lost && self.offline)) {
                     let title = self.sessions.get(&session).map(|info| info.title.to_string());

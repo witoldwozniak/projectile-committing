@@ -1259,6 +1259,46 @@ mod tests {
         }
     }
 
+    /// What stands only in a file that can't be read now is known from before.
+    #[test]
+    fn an_adopted_session_gets_what_was_known_about_its_agent_when_the_settings_can_not_be_read() {
+        let is_broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let broken = is_broken.clone();
+        let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = changes.clone();
+        let (server, _) = heard_by(move |_, words, body| {
+            if words.starts_with("PATCH") {
+                kept.lock().unwrap().push(body.clone());
+            }
+            let mut made = thread();
+            (made["parentID"], made["metadata"]) = (Value::Null, Value::Null);
+            made["permissions"] = permissions::rules(PermissionMode::FullAccess, &[]).into();
+            let broken = broken.load(std::sync::atomic::Ordering::Relaxed);
+            let answer = match words.split(' ').nth(1).unwrap().split('?').next().unwrap() {
+                "/api/session/s" => made,
+                "/api/session/s/message" => json!([{"metadata": {"sessionOrigin": {"sessionID": "ses_maker"}}}]),
+                "/api/agent" if broken => json!([{"id": "careful", "permissions": []}]),
+                "/api/fs/list" if broken => json!([{"type": "file", "path": "opencode.json"}]),
+                _ => return careful(words),
+            };
+            Some((200, json!({"data": answer})))
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let mut look = |begun: Begun| {
+            changes.lock().unwrap().clear();
+            calls(Call { ticket: None, what: What::Guard { session: "s".into(), since: Instant::now(), begun } });
+            let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
+            while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            changes.lock().unwrap().first().cloned()
+        };
+        look(Begun::Now(thread()));
+        look(Begun::Unheard);
+        is_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let change = look(Begun::Unheard).expect("it is adopted");
+        let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+        assert!(change["permissions"].as_array().unwrap().contains(&own), "{change:?}");
+    }
+
     /// The window still shows the request, but somebody else answered it, or the server can't be asked.
     #[test]
     fn a_change_that_can_not_be_read_whole_is_refused_with_a_reason() {
