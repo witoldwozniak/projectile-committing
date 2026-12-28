@@ -73,7 +73,8 @@ build for one. GitHub checks it (the job `browser` in `check.yml`). What compile
 - There are no threads and nothing can wait: use `opencode_kit::async_task` in the adapter, and nothing of it elsewhere.
 - Files and processes belong behind an interface that `app` carries out, as `host::Host` does with the settings.
 
-Nothing has run in a browser yet. That begins with the part "Phone".
+The scenes have drawn in a browser once, the adapter hasn't run in one yet ("Rune in the browser" in
+[docs/plan.md](../docs/plan.md)). The part "Phone" does the rest.
 
 ```sh
 cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery -- -D warnings
