@@ -26,6 +26,7 @@ pub struct Kept {
     /// When this was first kept. What ended before that isn't news.
     pub since: Time,
     pub timeline: Looked,
+    pub updates: Updates,
     /// The display is in the center, and the chat on the right.
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.
@@ -49,6 +50,26 @@ pub struct Named {
     pub name: String,
     pub open: bool,
     pub at: f64,
+}
+
+/// What the last look for new versions found. A look a day is enough for all windows, and the harness counts a model as new
+/// only once.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// When it was.
+    pub at: Time,
+    pub programs: BTreeMap<String, Program>,
+    /// New models, as `provider/id`, by when they were found.
+    pub models: BTreeMap<String, Time>,
+}
+
+/// The versions of a program. `None`: it isn't installed, or nobody could tell.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Program {
+    pub installed: Option<String>,
+    pub newest: Option<String>,
 }
 
 /// How far the user has looked at the timeline.
