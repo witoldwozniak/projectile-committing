@@ -157,6 +157,7 @@ pub fn kinds() -> Vec<Kind> {
             name: "rule"
             fields: [
                 may("project", .Text), must("text", .Text), must("state", word(["suggested", "on", "off"])), must("from", message()),
+                may("against", .Text),
             ]
         },
     ]

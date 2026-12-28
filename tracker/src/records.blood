@@ -89,12 +89,23 @@ priv fn only_suggested(kind: str, fields: std.json.Value, author: Author, move r
     }
 }
 
-/// The same for a record that is there.
-priv fn still_suggested(record: Record, author: Author) fails { Problem } {
-    let fields = std.json.Value.parse(record.fields) catch {
+priv fn fields_of(record: Record) -> std.json.Value fails { Problem } {
+    std.json.Value.parse(record.fields) catch {
         _ => fail Problem.Failed { message: "What is kept of ${record.id} can't be read." }
     }
-    only_suggested(record.kind, fields, author, "Only the user can change or remove a rule that was accepted.")?
+}
+
+/// The rule that this one contradicts.
+priv fn against_of(record: Record) -> Option<str> fails { Problem } { text_in(fields_of(record)?, "against") }
+
+/// The same for a record that is there.
+priv fn still_suggested(record: Record, author: Author) fails { Problem } {
+    only_suggested(record.kind, fields_of(record)?, author, "Only the user can change or remove a rule that was accepted.")?
+}
+
+/// Whether `id` is a record of this kind.
+priv fn is_there(id: str, kind: str) -> bool needs { Store } fails { Problem } {
+    if entry(id)? is .Some(found) && found.record is .Some(record) { record.kind == kind } else { false }
 }
 
 pub fn get(id: str) -> Record needs { Store } fails { Problem } {
@@ -171,9 +182,12 @@ pub fn save(id: str, kind_name: str, fields: std.json.Value, from: u64, author: 
     }
     let about = about(kind, fields)
     if about.project is .Some(project) {
-        let found = entry(project)?
-        let is_there = if found is .Some(entry) && entry.record is .Some(record) { record.kind == "project" } else { false }
-        if !is_there { fail Problem.Invalid { message: "There is no project $project." } }
+        if !is_there(project, "project")? { fail Problem.Invalid { message: "There is no project $project." } }
+    }
+    if kind_name == "rule" && text_in(fields, "against") is .Some(other) {
+        // It is checked when it is named, and stays when the other rule is removed later.
+        let named_before = if there is .Some(record) { against_of(record)? == Option.Some(other.clone()) } else { false }
+        if !named_before && !is_there(other, "rule")? { fail Problem.Invalid { message: "There is no rule $other." } }
     }
     let changed = Mark { by, at: now_ms() }
     let record = Record {

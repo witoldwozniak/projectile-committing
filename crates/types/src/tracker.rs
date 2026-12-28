@@ -336,6 +336,9 @@ pub struct Rule {
     pub state: RuleState,
     /// The message with the correction.
     pub from: MessageRef,
+    /// The id of the rule that it contradicts. That one was there when this was saved, and may be gone since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -203,6 +203,28 @@ fn rule(state: str) -> str {
     "{\"text\":\"Name every lamp.\",\"state\":\"$state\",\"from\":{\"session\":\"ses_1\",\"message\":\"msg_1\"}}"
 }
 
+/// A rule names one that it contradicts, which has to be there then and may go later.
+fn contradictions() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    let against = rule("on").replace("\"text\"", "\"against\":\"rule_1\",\"text\"")
+    let make = "{\"revision\":0,\"kind\":\"rule\",\"fields\":$against}"
+    let refused = caller.window(.Put, "/v1/records/rule_2", make)
+    assert refused.status == 400 && text_at(refused.body, "message") == "There is no rule rule_1."
+    // The id of something else is no rule either.
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    assert caller.window(.Put, "/v1/records/rule_2", make.replace("rule_1", "project_1")).status == 400
+
+    assert caller.window(.Put, "/v1/records/rule_1", "{\"revision\":0,\"kind\":\"rule\",\"fields\":${rule("on")}}").status == 200
+    let made = caller.window(.Put, "/v1/records/rule_2", make)
+    assert made.status == 200 && text_at(at(made.body, "fields"), "against") == "rule_1"
+    assert caller.window(.Delete, "/v1/records/rule_1").status == 204
+    assert caller.window(.Get, "/v1/records/rule_2").body == made.body
+    // It can still be changed, such as switched off.
+    let off = "{\"revision\":3,\"kind\":\"rule\",\"fields\":${against.replace("\"on\"", "\"off\"")}}"
+    let changed = caller.window(.Put, "/v1/records/rule_2", off)
+    assert changed.status == 200 && text_at(at(changed.body, "fields"), "against") == "rule_1"
+}
+
 /// What isn't in the format is refused in words, and nothing is saved.
 fn refusals() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
     let caller = Caller.new()?
@@ -303,11 +325,12 @@ fn everything(samples: Vec<std.json.Value>, part: u64) needs { http.Exchange, st
         4 => refusals()?
         5 => sign_in()?
         6 => pages()?
+        7 => contradictions()?
         _ => greeting()?
     }
 }
 
-const PARTS: u64 = 8
+const PARTS: u64 = 9
 
 test "the tracker with the SQLite store" {
     let samples = provide { std.sys.Host } { samples()? }

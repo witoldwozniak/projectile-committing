@@ -91,8 +91,10 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or
-  a rule of a project that isn't there. When a project's own record is removed, the others stay. It doesn't check sessions
-  and messages, because it knows nothing of the harness.
+  a rule of a project that isn't there. When a project's own record is removed, the others stay.
+  A rule can name one that it contradicts in `against` (`tracker/create-against.json`). That one has to be there when it is
+  named, and the name stays when it is removed later. The tracker doesn't check
+  sessions and messages, because it knows nothing of the harness.
 
 ### Calls
 

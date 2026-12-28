@@ -42,7 +42,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "save",
-            "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts and winner hold the ids of records. You can suggest a rule, and only the user can switch it on. The kinds and their fields:\n${explained()}",
+            "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts, winner and against hold the ids of records. You can suggest a rule, and only the user can switch it on. The kinds and their fields:\n${explained()}",
             mcp.Schema.parse(SAVE_SCHEMA)?,
         ),
         mcp.Tool.new("remove", "Removes a record from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),

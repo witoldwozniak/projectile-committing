@@ -62,10 +62,10 @@ fn what_narrows_a_list_down_is_what_the_format_says() {
 fn changes_and_their_answers_are_read() {
     let some: List = same("list-some", &example("tracker/list-some.json")["response"]["body"]);
     assert!(some.records.iter().all(|record| record.content.project() == Some("project_1")));
-    for name in ["get", "create", "create-again", "change"] {
+    for name in ["get", "create", "create-again", "create-against", "change"] {
         same::<Record>(name, &example(&format!("tracker/{name}.json"))["response"]["body"]);
     }
-    for name in ["create", "create-again", "change", "conflict", "conflict-removed"] {
+    for name in ["create", "create-again", "create-against", "change", "conflict", "conflict-removed"] {
         same::<Save>(name, &example(&format!("tracker/{name}.json"))["request"]["body"]);
     }
     let invalid = example("tracker/invalid.json")["request"]["body"].clone();
