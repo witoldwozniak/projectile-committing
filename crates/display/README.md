@@ -131,7 +131,8 @@ cargo run -p gallery -- display/moves --script crates/display/scripts/moves.json
 
 These need a screen, a keyboard and the clipboard, which the tests don't have. They take about ten minutes after the build.
 
-**Before.** On `main`, with [the team](../../team/README.md) set up:
+**Before.** You need [the team](../../team/README.md), "Set it up". If it isn't there yet, that is a longer job of its own, with a token
+for GitHub and a sign-in for a model. When it is, on `main`:
 
 ```sh
 cd team && bun install && bun run install-app
@@ -154,8 +155,10 @@ the large area on the left. If it says "This server has no display", the server 
    space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
    Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
    word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.
-5. **The server goes away.** With the terminal open, stop the team (right-click the icon, **Stop the team**) and open the
-   app again. The conversation and its tabs are back. The terminal says that nothing runs, and "Start it" gives a new one.
+5. **The server goes away.** Leave this window open with the terminal in front. Right-click the icon in the app menu, choose
+   **Stop the team**, and open the app again, which starts the team anew. Look at the window that stayed open: it connects by
+   itself, the conversation and its tabs are still there, and the terminal says that nothing runs. "Start it" gives a new
+   one that takes what you type.
 
 **When something is different,** write down the number of the step, what you saw instead (a picture helps), and any words in
 red or above the text box. For the browser also the output of `ls ~/.local/state/projectile-committing/browser-engine`, and

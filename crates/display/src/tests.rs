@@ -128,10 +128,11 @@ fn pasting_reaches_the_terminal_and_several_lines_ask_first() {
     poll(&mut stage, &mut Tx::default());
     let mut drawn = drawn(stage, LONE);
     // The stand-in's program can't tell a paste from keys.
-    for (words, asks) in [("ls -l", false), ("ls\nrm door", true)] {
+    let mods = |ctrl| rune::Mods { ctrl, shift: true, ..rune::Mods::NONE };
+    let (v, insert) = ((rune::Key::Command('v'), mods(true)), (rune::Key::Insert, mods(false)));
+    for (words, asks, (key, mods)) in [("ls -l", false, v.clone()), ("ls", false, insert), ("ls\nrm door", true, v)] {
         click(&mut drawn, "terminal-pty_1");
-        let mods = rune::Mods { ctrl: true, shift: true, ..rune::Mods::NONE };
-        drawn.key(KeyEvent { key: rune::Key::Command('v'), mods });
+        drawn.key(KeyEvent { key, mods });
         drawn.frame(1.0 / 60.0);
         let asked = drawn.take_clipboard_read_requests();
         assert_eq!(asked.len(), 1, "it asks for what was copied");
@@ -439,6 +440,69 @@ fn a_link_in_a_page_of_this_app_goes_where_the_users_links_go() {
 }
 
 #[test]
+fn agents_stop_waiting_when_nobody_sees_the_question_any_more() {
+    let mut stage = clash(Look::dark());
+    poll(&mut stage, &mut Tx::default());
+    let until = |stage: &Window| {
+        let calls = asked(stage).into_iter().rev();
+        calls.filter(|(method, _)| method == "typing").find_map(|(_, input)| input["until"].as_i64()).unwrap()
+    };
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(until(&stage), stage.now + QUIET, "somebody sees it");
+    let sides = json!([{"open": "9", "tabs": [{"id": "9", "item": changes(), "by": "user", "shown": 2}]}]);
+    let canvas = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    stage.part.canvases.changed(ROOT, &canvas).unwrap();
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(until(&stage), 0, "the file is free");
+}
+
+#[test]
+fn a_window_that_closes_does_not_wait_for_the_text_to_rest() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    poll(&mut stage, &mut Tx::default());
+    let writes = |stage: &Window| stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. })));
+    assert!(!writes(&stage), "it rests first");
+    quit(&mut stage, &mut Tx::default());
+    assert!(writes(&stage));
+    assert_eq!(saving(&stage), ["src/lamp.rs"]);
+}
+
+#[test]
+fn a_dialog_that_closes_over_unsaved_text_says_so() {
+    let mut stage = clash(Look::dark());
+    let file = a("src/lamp.rs");
+    show(&mut stage, ROOT, file.clone(), Beside::Over, &mut Tx::default());
+    let says = |stage: &Window| {
+        stage.done.iter().any(|done| matches!(done, Done::Said(words) if words.contains("isn't saved")))
+    };
+    // Going on in a tab doesn't close it.
+    show(&mut stage, ROOT, file.clone(), Beside::Tab, &mut Tx::default());
+    assert!(!says(&stage));
+    show(&mut stage, ROOT, file, Beside::Over, &mut Tx::default());
+    let escape = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE };
+    assert!(key(&mut stage, &escape, &mut Tx::default()));
+    assert!(says(&stage));
+}
+
+#[test]
+fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
+    let mut stage = one(Look::dark(), changes());
+    let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
+    let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
+    stage.part.changes.arrived(&("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    let mut drawn = drawn(stage, (480.0, 700.0));
+    let says = words(&mut drawn);
+    assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
+    let (x, y) = drawn.find("warning").unwrap();
+    // Its middle is lower than that of a single line would be.
+    let top = look::size::HEADING * 2.0;
+    assert!(x < 480.0 && y > top + 14.0, "{y}");
+}
+
+#[test]
 fn a_file_with_hidden_characters_says_so() {
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     arrives(&mut stage, "src/lamp.rs", "let a = 1;\nlet b = \"\u{202e}\";\n".as_bytes(), "2");
@@ -586,13 +650,15 @@ mod browser {
         const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
         t.oninput = t.onfocus = say; onresize = say; say()</script>";
 
+    const SLOW: u64 = 2;
+
     /// Sends its last words when its tab closes, and goes on working for a while.
     const OWN: &str = "<!doctype html><title>new</title><p>Board<script>\
         const had = document.cookie.includes('board') ? 'had' : 'fresh'; document.cookie = 'board=1; max-age=60';\
         const say = (words) => { document.title = had + '|' + words }; say(document.visibilityState);\
         document.onvisibilitychange = async () => { say(document.visibilityState);\
         if (document.visibilityState === 'hidden') { await fetch('/last-words'); \
-        setTimeout(() => fetch('/still-there'), 1000) } }</script>";
+        setTimeout(async () => { await fetch('/slow'); fetch('/still-there') }, 500) } }</script>";
 
     /// Goes to other apps, and is still there.
     const LEAVES: &str = "<!doctype html><title>new</title><p>Hello<script>location.href = 'vscode://file/etc/passwd';\
@@ -668,6 +734,10 @@ mod browser {
                 }
                 // Browsers open connections ahead of time and ask for icons.
                 let path = lines[0].split(' ').nth(1).unwrap_or_default().trim_start_matches('/').to_owned();
+                // An answer that takes its time comes to a page that nobody sees, too. Editors wait up to 20 seconds.
+                if path == "slow" {
+                    std::thread::sleep(Duration::from_secs(SLOW));
+                }
                 let page = match &*path {
                     "sends" => &*sends,
                     "leaves" => LEAVES,
@@ -776,8 +846,8 @@ mod browser {
             let mut heard = Vec::new();
             until(&mut own, "it works on while hidden", |title| title == "fresh|hidden", |_| ());
             let start = Instant::now();
-            while heard != ["last-words", "still-there"] {
-                assert!(start.elapsed() < Duration::from_secs(20), "{heard:?}");
+            while heard != ["last-words", "slow", "still-there"] {
+                assert!(start.elapsed() < Duration::from_secs(40), "{heard:?}");
                 own.update(|s, tx| {
                     poll(s, tx);
                 });

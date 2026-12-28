@@ -106,7 +106,7 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
 pub fn warning(look: &Look, words: &str) -> El {
     let words = rune::text(format!("{words} It may do something else than it seems to.")).font(text::SMALL);
     let line = row().key("warning").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.raised);
-    line.child(words.color(look.waits).wrap())
+    line.child(words.color(look.waits).wrap().grow(1.0).min_w(0.0))
 }
 
 /// The key of the tabs of a side.
