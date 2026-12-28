@@ -40,24 +40,30 @@ impl Kept {
     /// next change would overwrite it. A setting whose value this version doesn't know has the value it starts with, and
     /// stays in the file as it is.
     pub fn read(folder: PathBuf) -> Result<Kept, String> {
-        // An earlier version may have let others read them.
+        Kept::read_and(folder, only_ours)
+    }
+
+    /// `close` is what keeps a file from others.
+    fn read_and(folder: PathBuf, close: fn(&Path) -> io::Result<()>) -> Result<Kept, String> {
+        let mut problems = Vec::new();
+        // An earlier version may have let others read them. A file of somebody else can't be changed, but still be read.
         for file in [SETTINGS, PARTS].map(|name| folder.join(name)) {
-            if let Err(problem) = only_ours(&file)
+            if let Err(problem) = close(&file)
                 && problem.kind() != ErrorKind::NotFound
             {
-                return Err(format!("{} can't be kept from others: {problem}", file.display()));
+                problems.push(format!("Others may be able to read {}: {problem}.", file.display()));
             }
         }
         let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
         let parts = read(&folder.join(PARTS))?.unwrap_or_default();
-        let problem = (!unknown.is_empty()).then(|| {
-            let file = folder.join(SETTINGS);
-            format!(
+        if !unknown.is_empty() {
+            problems.push(format!(
                 "{} has values that this version doesn't know, and uses its own for them: {}.",
-                file.display(),
+                folder.join(SETTINGS).display(),
                 unknown.join(", ")
-            )
-        });
+            ));
+        }
+        let problem = (!problems.is_empty()).then(|| problems.join(" "));
         Ok(Kept { folder, settings, parts, problem })
     }
 
@@ -84,6 +90,9 @@ impl Kept {
     /// and lists entry by entry. So whatever has to stay whole, such as a text with its attachments, must be one value,
     /// a text for example. Otherwise it can end up with one half from each window.
     ///
+    /// A key that was there before and isn't in `what` is removed. A part that reads only the keys it knows has to add the
+    /// others again, so that a newer version finds them (`projects::kept::with_unknown`).
+    ///
     /// Costs a read and a write of the file, whatever the other parts keep, and nothing when `what` is the same as before.
     pub fn keep(&mut self, part: &str, what: Value) -> Result<(), String> {
         let before = self.parts.insert(part.to_owned(), what);
@@ -107,6 +116,34 @@ impl Kept {
         }
         Ok(found)
     }
+
+    /// Changes what `part` keeps in one step: `change` gets what the file holds now, and no other window reads or writes
+    /// between that and the end. So what it takes out is this window's alone, such as the drafts of a window that is gone.
+    /// When the file can't be written, nothing was taken, and what `change` returned is dropped.
+    ///
+    /// This window's own copy ([`Self::part`]) gets the same change, and nothing else that others wrote.
+    #[allow(dead_code, reason = "the text box starts to use it for its drafts")]
+    pub fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
+        let (before, after, taken) = in_one_step(&self.folder, PARTS, |file| {
+            let mut parts = object(file, PARTS)?;
+            let before = parts.remove(part).unwrap_or_else(|| Value::Object(Map::new()));
+            let mut entries = object(before.clone(), part)?;
+            let taken = change(&mut entries);
+            let after = Value::Object(entries);
+            parts.insert(part.to_owned(), after.clone());
+            Ok((Value::Object(parts), (before, after, taken)))
+        })?;
+        let own = self.parts.remove(part).unwrap_or_else(|| Value::Object(Map::new()));
+        self.parts.insert(part.to_owned(), merge(&before, &after, own));
+        Ok(taken)
+    }
+}
+
+fn object(value: Value, name: &str) -> Result<Map<String, Value>, String> {
+    match value {
+        Value::Object(entries) => Ok(entries),
+        other => Err(format!("\"{name}\" should hold entries by their names, and holds this: {other}")),
+    }
 }
 
 /// The settings in `file`, and the names of those whose value can't be understood.
@@ -126,15 +163,30 @@ fn settings_of(file: Map<String, Value>) -> (Settings, Vec<String>) {
 
 /// Makes the change from `before` to `after` in the file `name`, and returns what it holds then.
 fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<Value, String> {
+    in_one_step(folder, name, |theirs| {
+        let merged = merge(before, after, theirs);
+        Ok((merged.clone(), merged))
+    })
+}
+
+/// Reads the file `name`, writes what `change` makes of it, and returns the other thing that it gives. Other windows wait
+/// that long.
+fn in_one_step<T>(
+    folder: &Path,
+    name: &str,
+    change: impl FnOnce(Value) -> Result<(Value, T), String>,
+) -> Result<T, String> {
     let file = folder.join(name);
     let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
     // The system lets go of it when it is closed, at the end of this function or with the program.
     let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
     let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
-    let theirs = read(&file)?.unwrap_or_else(|| Value::Object(Map::new()));
-    let merged = merge(before, after, theirs);
-    write(folder, name, &merged)?;
-    Ok(merged)
+    let old: Value = read(&file)?.unwrap_or_else(|| Value::Object(Map::new()));
+    let (new, given) = change(old.clone())?;
+    if new != old {
+        write(folder, name, &new)?;
+    }
+    Ok(given)
 }
 
 /// `theirs` with the change from `before` to `after` made to it. An object changes key by key. A list loses and gets single
@@ -199,10 +251,30 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {
 /// Lets nobody but the user read `file`: it can hold everything that they type.
 fn only_ours(file: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut rights = fs::metadata(file)?.permissions();
+        if rights.mode() & 0o777 != 0o600 {
+            rights.set_mode(0o600);
+            fs::set_permissions(file, rights)?;
+        }
+    }
     #[cfg(not(unix))]
     let _ = file;
     Ok(())
+}
+
+/// A new file that nobody else can read, from its first moment on.
+fn create(file: &Path) -> io::Result<File> {
+    match fs::remove_file(file) {
+        Err(problem) if problem.kind() != ErrorKind::NotFound => return Err(problem),
+        _ => {}
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)
 }
 
 /// Writes beside the old file first, so that a crash leaves either the old one or the new one.
@@ -210,8 +282,7 @@ fn write(folder: &Path, name: &str, what: &impl Serialize) -> Result<(), String>
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
     let text = serde_json::to_string_pretty(what).expect("all keys are text") + "\n";
     let written = fs::create_dir_all(folder)
-        .and_then(|()| File::create(&new))
-        .and_then(|to| only_ours(&new).map(|()| to))
+        .and_then(|()| create(&new))
         .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, &file));
     written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
@@ -314,7 +385,113 @@ pub mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
-    /// Two windows move projects on the strip and never hear of each other.
+    #[test]
+    fn a_file_whose_rights_cannot_be_changed_is_said_and_the_window_opens() {
+        let folder = nowhere();
+        let settings = Settings { sounds: false, ..Settings::default() };
+        Kept::read(folder.clone()).unwrap().change_settings(settings.clone()).unwrap();
+        let mut kept = Kept::read_and(folder.clone(), |file| match file.ends_with(SETTINGS) {
+            true => Err(ErrorKind::PermissionDenied.into()),
+            false => Err(ErrorKind::NotFound.into()),
+        })
+        .unwrap();
+        let problem = kept.problem.clone().expect("the user hears of it");
+        assert!(problem.contains(SETTINGS) && !problem.contains(PARTS), "{problem}");
+        assert_eq!(kept.settings(), &settings);
+        kept.keep("projects", json!(1)).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The other process of the test below. By itself it does nothing.
+    #[test]
+    fn takes_entries_for_the_test_of_two_processes() {
+        let Some(folder) = std::env::var_os("TAKES_ENTRIES_IN").map(PathBuf::from) else { return };
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        println!("ready");
+        while !folder.join("go").exists() {
+            std::thread::yield_now();
+        }
+        while let Some((name, _)) = kept
+            .take("text-box", |entries| {
+                let name = entries.keys().next()?.clone();
+                entries.remove_entry(&name)
+            })
+            .unwrap()
+        {
+            println!("took {name}");
+        }
+    }
+
+    #[test]
+    fn two_processes_never_take_the_same_entry() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Command, Stdio};
+        const ENTRIES: usize = 120;
+        let folder = nowhere();
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        let entries = (0..ENTRIES).map(|at| (format!("draft_{at:03}"), json!(at))).collect();
+        kept.keep("text-box", Value::Object(entries)).unwrap();
+        kept.keep("projects", json!({ "swapped": true })).unwrap();
+        let start = |_| {
+            let mut other = Command::new(std::env::current_exe().unwrap());
+            other.args(["--exact", "kept::tests::takes_entries_for_the_test_of_two_processes", "--nocapture"]);
+            other.env("TAKES_ENTRIES_IN", &folder).stdout(Stdio::piped()).spawn().unwrap()
+        };
+        let mut processes = [0, 1].map(start);
+        let mut said = processes.each_mut().map(|process| BufReader::new(process.stdout.take().unwrap()).lines());
+        for lines in &mut said {
+            assert!(lines.any(|line| line.unwrap().ends_with("ready")));
+        }
+        fs::write(folder.join("go"), "").unwrap();
+        // Read together, so that neither waits for the reader.
+        let taken = std::thread::scope(|scope| {
+            let read = said.map(|lines| {
+                scope.spawn(|| -> Vec<String> {
+                    lines.filter_map(|line| line.unwrap().strip_prefix("took ").map(str::to_owned)).collect()
+                })
+            });
+            read.map(|read| read.join().unwrap())
+        });
+        processes.iter_mut().for_each(|process| assert!(process.wait().unwrap().success()));
+        let mut all = taken.concat();
+        all.sort();
+        let wanted: Vec<String> = (0..ENTRIES).map(|at| format!("draft_{at:03}")).collect();
+        assert_eq!(all, wanted, "each was taken once");
+        let next = Kept::read(folder.clone()).unwrap();
+        assert_eq!(
+            (next.part("text-box"), next.part("projects")),
+            (Some(&json!({})), Some(&json!({ "swapped": true })))
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_took_something_leaves_what_others_write() {
+        let folder = nowhere();
+        let mut gone = Kept::read(folder.clone()).unwrap();
+        gone.keep("text-box", json!({ "old": 1 })).unwrap();
+        let mut one = Kept::read(folder.clone()).unwrap();
+        let mut two = Kept::read(folder.clone()).unwrap();
+        two.keep("text-box", json!({ "old": 1, "two": 2 })).unwrap();
+        // It takes the draft over under a name of its own.
+        let taken = one.take("text-box", |entries| {
+            let old = entries.remove("old");
+            entries.insert("one".into(), json!(1));
+            old
+        });
+        assert_eq!(taken, Ok(Some(json!(1))));
+        assert_eq!(one.part("text-box"), Some(&json!({ "one": 1 })));
+        one.keep("text-box", json!({ "one": 3 })).unwrap();
+        let next = Kept::read(folder.clone()).unwrap();
+        assert_eq!(next.part("text-box"), Some(&json!({ "one": 3, "two": 2 })));
+        // What isn't a list of entries is said and left alone.
+        one.keep("notes", json!("words")).unwrap();
+        assert!(one.take("notes", |_| ()).is_err());
+        assert_eq!(Kept::read(folder.clone()).unwrap().part("notes"), Some(&json!("words")));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Two windows move projects on the strip, and hear of each other late or never.
     #[test]
     fn what_a_window_did_not_touch_on_the_strip_stays_as_the_other_left_it() {
         use projects::kept::{Dragged, Item, Kept as Strip, PART, Target};
@@ -331,6 +508,19 @@ pub mod tests {
             let mut strips = [Strip::default(), Strip::default()];
             for step in 0..12 {
                 let here = any(2);
+                // What it aims at is a place on its own strip, as old as that is. Sometimes it takes in what the other did
+                // before it moves something, as the window does, and sometimes both do it at the same moment.
+                let shown = strips[here].shown(&known);
+                let inside = shown.iter().find_map(|item| match item {
+                    Item::Folder(folder) => Some(Target::within(folder, any(3).min(folder.projects.len()))),
+                    Item::Project(_) => None,
+                });
+                let between = Target::between(&shown, any(4).min(shown.len()));
+                if any(2) == 0
+                    && let Some(fresh) = windows[here].again(PART).unwrap()
+                {
+                    strips[here] = serde_json::from_value(fresh).unwrap();
+                }
                 let strip = &mut strips[here];
                 let before = strip.clone();
                 let ids: Vec<u64> = strip.folders.keys().copied().collect();
@@ -338,8 +528,8 @@ pub mod tests {
                 match any(4) {
                     0 => strip.put(&known, &what, &Target::With(known[any(5)].clone()), round * 100 + step),
                     1 if !ids.is_empty() => strip.ungroup(&known, ids[any(ids.len())]),
-                    2 if !ids.is_empty() => strip.put(&known, &what, &Target::Within(ids[any(ids.len())], any(3)), 0),
-                    _ => strip.put(&known, &what, &Target::Between(any(4)), 0),
+                    2 if inside.is_some() => strip.put(&known, &what, inside.as_ref().unwrap(), 0),
+                    _ => strip.put(&known, &what, &between, 0),
                 }
                 let left = Kept::read(folder.clone()).unwrap();
                 let left: Strip =

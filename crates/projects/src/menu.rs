@@ -90,18 +90,18 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             if let Some(at) = spots.iter().position(place) {
                 if let Item::Folder(folder) = &spots[at] {
                     let what = what.clone();
-                    let out = Target::Between(at + 1);
+                    let out = Target::between(&spots, at + 1);
                     item("take-out", "Take out of the folder", Box::new(move |s, _| strip::land(s, &what, &out)));
                     // A finger has no other mouse button for the folder's own menu.
                     let (id, from, side) = (folder.id, menu.from.clone(), menu.side);
                     let act = move |s: &mut H, tx: &mut Tx| open(s, Of::Folder(id), from.clone(), side, tx);
                     item("folder", "The folder: name, place, take apart", Box::new(act));
                 } else {
-                    moves(&mut item, &what, at, spots.len());
+                    moves(&mut item, &what, at, &spots);
                     if at > 0 {
                         let onto = match &spots[at - 1] {
                             Item::Project(above) => Target::With(above.clone()),
-                            Item::Folder(folder) => Target::Within(folder.id, folder.projects.len()),
+                            Item::Folder(folder) => Target::within(folder, folder.projects.len()),
                         };
                         let what = what.clone();
                         let words = "Put into a folder with the one above";
@@ -115,7 +115,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             let spots = s.projects().kept().shown(s.store().projects.order());
             let at = spots.iter().position(|spot| matches!(spot, Item::Folder(folder) if folder.id == id));
             if let Some(at) = at {
-                moves(&mut item, &Dragged::Folder(id), at, spots.len());
+                moves(&mut item, &Dragged::Folder(id), at, &spots);
             }
             item(
                 "apart",
@@ -184,13 +184,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
 type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
 type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
 
-fn moves<H: ProjectsHost>(item: &mut Add<H>, what: &Dragged, at: usize, count: usize) {
+fn moves<H: ProjectsHost>(item: &mut Add<H>, what: &Dragged, at: usize, spots: &[Item]) {
     if at > 0 {
-        let (what, to) = (what.clone(), Target::Between(at - 1));
+        let (what, to) = (what.clone(), Target::between(spots, at - 1));
         item("up", "Move up", Box::new(move |s, _| strip::land(s, &what, &to)));
     }
-    if at + 1 < count {
-        let (what, to) = (what.clone(), Target::Between(at + 2));
+    if at + 1 < spots.len() {
+        let (what, to) = (what.clone(), Target::between(spots, at + 2));
         item("down", "Move down", Box::new(move |s, _| strip::land(s, &what, &to)));
     }
 }

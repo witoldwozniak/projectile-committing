@@ -35,7 +35,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     };
     let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", cards(s))];
     all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
-    bits::page(look, "home", all)
+    timeline::watch::<H>(bits::page(look, "home", all))
 }
 
 fn card(look: &look::Look) -> El {

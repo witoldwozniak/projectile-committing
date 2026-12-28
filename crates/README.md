@@ -133,7 +133,8 @@ assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into())
 
 Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
-has an id, such as `BankedReset::id`.
+has an id, such as `BankedReset::id`. A part that keeps only the keys it knows adds the others again
+(`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
 
 What other parts fill or connect later:
 

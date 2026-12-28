@@ -131,7 +131,8 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
         return change(&mut s.projects_mut().kept);
     }
     // What another window kept since comes first, so that the change is made to that and not to something old.
-    if let Some(fresh) = s.again().and_then(|fresh| serde_json::from_value(fresh).ok()) {
+    let file = s.again();
+    if let Some(fresh) = file.clone().and_then(|fresh| serde_json::from_value(fresh).ok()) {
         s.projects_mut().kept = fresh;
     }
     let state = s.projects_mut();
@@ -140,7 +141,11 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     if state.kept == before {
         return;
     }
-    let kept = serde_json::to_value(&state.kept).expect("all keys are text");
+    let value = |kept: &Kept| serde_json::to_value(kept).expect("all keys are text");
+    let mut kept = value(&state.kept);
+    if let Some(file) = &file {
+        kept::with_unknown(file, &value(&before), &mut kept);
+    }
     s.keep(kept::PART, kept);
 }
 
@@ -294,7 +299,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         read(s);
     }
     changed |= icons::poll(s);
-    changed |= timeline::poll(s, tx.input_waiting(), tx);
+    changed |= timeline::poll(s, tx);
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
@@ -366,6 +371,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     } else if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) && talks {
         next_channel(s, ev.key == Key::Up, tx);
     } else {
+        // Nothing on the page has the keyboard, but it is what the user looks at.
+        timeline::touch(s);
         return false;
     }
     true

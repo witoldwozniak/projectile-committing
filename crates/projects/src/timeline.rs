@@ -28,7 +28,9 @@ pub struct State {
     front: Option<f64>,
     /// The user was really there since then.
     there: bool,
-    /// The list goes back to where the line stood on the visit before.
+    /// How far the page was scrolled when it was drawn last.
+    scrolled: Option<f32>,
+    /// The list goes back to the oldest line of the last day.
     pub earlier: bool,
     pub query: TextEdit,
     project: Option<String>,
@@ -163,47 +165,91 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
 
 /// Where the line stands: where the user left off on an earlier visit.
 pub fn line<H: ProjectsHost>(s: &H) -> Time {
-    let looked = s.projects().kept().timeline;
-    match looked.before {
-        Some((line, _)) if s.projects().timeline.earlier => line,
+    let looked = &s.projects().kept().timeline;
+    match earliest(s) {
+        Some(line) if s.projects().timeline.earlier => line,
         // Until they were really there, nobody knows that they came.
         _ if !s.projects().timeline.there && s.now() - looked.last > BRIEF => looked.last,
         _ => looked.line,
     }
 }
 
+/// The oldest line of the last day, when that is further back than the one of this visit.
+fn earliest<H: ProjectsHost>(s: &H) -> Option<Time> {
+    let looked = &s.projects().kept().timeline;
+    let lines = looked.lines.iter().filter(|(at, line)| s.now() - **at < bits::DAY && **line > 0);
+    lines.map(|(_, line)| *line).min().filter(|line| *line < looked.line)
+}
+
 /// Remembers when the user was there. The page alone doesn't count: every window opens on it. They were there when they did
-/// something in the window (`used`) while the page was in front, or when it was in front for [`GLANCE`].
-pub fn poll<H: ProjectsHost>(s: &mut H, used: bool, tx: &mut Tx) -> bool {
-    let front = s.focused() && s.place() == Place::Home;
+/// something on it ([`touch`]), or when it was in front for [`GLANCE`].
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
-    let timeline = &mut s.projects_mut().timeline;
-    if !front {
-        (timeline.front, timeline.there) = (None, false);
+    if !in_front(s) {
+        let timeline = &mut s.projects_mut().timeline;
+        (timeline.front, timeline.there, timeline.scrolled) = (None, false, None);
         return std::mem::take(&mut timeline.earlier);
     }
+    let timeline = &mut s.projects_mut().timeline;
     let left = GLANCE - (clock - *timeline.front.get_or_insert(clock));
-    if !used && (timeline.there || left > 0.0) {
-        if !timeline.there {
-            tx.wake_after(std::time::Duration::from_secs_f64(left));
-        }
+    if timeline.there {
         return false;
     }
-    let absent = if std::mem::replace(&mut timeline.there, true) { READS } else { BRIEF };
+    if left > 0.0 {
+        tx.wake_after(std::time::Duration::from_secs_f64(left));
+        return false;
+    }
+    touch(s)
+}
+
+fn in_front<H: ProjectsHost>(s: &H) -> bool {
+    s.focused() && s.place() == Place::Home
+}
+
+/// The user did something on the page: a click, a key, or scrolling. Moving the pointer isn't enough. Returns whether the
+/// line moved.
+pub fn touch<H: ProjectsHost>(s: &mut H) -> bool {
+    if !in_front(s) {
+        return false;
+    }
+    let absent = if std::mem::replace(&mut s.projects_mut().timeline.there, true) { READS } else { BRIEF };
     let (now, last) = (s.now(), s.projects().kept().timeline.last);
     if now - last > absent {
         s.projects_mut().timeline.more = (0, 0);
         keep(s, |kept| {
             let looked = &mut kept.timeline;
-            *looked = Looked { last: now, line: last, before: Some((looked.line, now)) };
+            looked.lines.retain(|at, _| now - at < bits::DAY);
+            looked.lines.insert(now, looked.line);
+            (looked.last, looked.line) = (now, last);
         });
         return true;
     }
-    // Not for each move of the pointer, because it writes a file.
+    // Not for each click, because it writes a file.
     if now - last > bits::MINUTE {
         keep(s, |kept| kept.timeline.last = now);
     }
     false
+}
+
+/// Lets `page`, the page that the timeline is on, say when the user does something there.
+pub fn watch<H: ProjectsHost>(page: El) -> El {
+    page.on_any_press(|s: &mut H, _, at, _| {
+        // It hears of every press in the window, and one on the strip leads away from here.
+        if (0.0..=at.w).contains(&at.x) && (0.0..=at.h).contains(&at.y) {
+            touch(s);
+        }
+    })
+    .on_key_preview(|s: &mut H, _, _| {
+        touch(s);
+        false
+    })
+    .on_scroll_offset_state(|s: &mut H, at, _| {
+        // The first one only says where the page stands.
+        let before = s.projects_mut().timeline.scrolled.replace(at.offset[1]);
+        if before.is_some_and(|before| before != at.offset[1]) {
+            touch(s);
+        }
+    })
 }
 
 /// A clock that was wrong once must not hide anything: what was kept from a time that is still to come counts for nothing.
@@ -212,7 +258,7 @@ pub fn mend(looked: &mut Looked, now: Time) {
         looked.last = now;
         looked.line = if looked.line > now { 0 } else { looked.line };
     }
-    looked.before = looked.before.filter(|(line, at)| *line <= now && *at <= now);
+    looked.lines.retain(|at, line| *line <= now && *at <= now);
 }
 
 fn who<H: ProjectsHost>(s: &H, author: &Author) -> String {
@@ -298,11 +344,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let state = &s.projects().timeline;
     let (line, now) = (line(s), s.now());
     let summary = rune::text(summary(s, &all, line)).font(text::NAME).color(look.text).wrap().grow(1.0).min_w(0.0);
-    let looked = s.projects().kept().timeline;
-    let before = looked.before.filter(|(before, at)| now - at < bits::DAY && *before > 0 && *before < looked.line);
-    let before = before.map(|(before, _)| {
+    let before = earliest(s).map(|before| {
         chip(s, "earlier".into(), &format!("Since {}", bits::when(now, before)), state.earlier)
-            .help("Everything since the visit before this one")
+            .help("Everything since you were here first within the last day")
             .on_press(|s: &mut H, _: &mut Tx| {
                 let timeline = &mut s.projects_mut().timeline;
                 timeline.earlier = !timeline.earlier;

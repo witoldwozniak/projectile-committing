@@ -55,13 +55,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             }
         }
         top += height(spot);
-        icons.extend(strip.gap(&Target::Between(at)));
+        icons.extend(strip.gap(&Target::between(&spots, at)));
         icons.push(match spot {
             Item::Project(home) => strip.project(home),
             Item::Folder(folder) => strip.folder(folder),
         });
     }
-    icons.extend(strip.gap(&Target::Between(spots.len())));
+    icons.extend(strip.gap(&Target::between(&spots, spots.len())));
     let list = col()
         .key("strip-list")
         .w_full()
@@ -184,10 +184,11 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let look = self.look;
         let corner = |mark: El| el().pin(None, None, Some(6.0), Some(0.0)).child(mark);
         let badge = match says_too {
-            Mark { waits: 1.., .. } => Some(corner(bits::badge(look, says_too.waits))),
+            Mark { waits: 1.., .. } => Some(corner(bits::badge(look, says_too.waits).key(format!("{key}-waits")))),
             // The bar on the left says already that it is open.
             Mark { news: true, .. } if here => {
-                let dot = el().size(12.0, 12.0).radius(6.0).fill(look.text).border(2.0, look.side);
+                let dot =
+                    el().size(12.0, 12.0).radius(6.0).fill(look.text).border(2.0, look.side).key(format!("{key}-dot"));
                 Some(corner(dot))
             }
             _ => None,
@@ -199,7 +200,14 @@ impl<H: ProjectsHost> Strip<'_, H> {
         } else {
             0.0
         };
-        let mark = el().w(4.0).h(mark).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text).motion(motion::TOUCH);
+        let name = if says_too.news && !here { "news" } else { "bar" };
+        let mark = el()
+            .key(format!("{key}-{name}"))
+            .w(4.0)
+            .h(mark)
+            .corners([0.0, 3.0, 3.0, 0.0])
+            .fill(look.text)
+            .motion(motion::TOUCH);
         let mark = col().absolute(0.0, 0.0).h(SLOT).justify_center().child(mark);
         let slot = row()
             .key(key.to_owned())
@@ -253,7 +261,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let name = name(folder);
         let says = if folder.open { format!("{name}, open") } else { format!("{name}: {}", sum.words()) };
         let here = !folder.open && folder.projects.iter().any(|home| self.here == Some(home));
-        let aimed = matches!(self.drag, Some(Drag { over: Some(Target::Within(id, _)), .. }) if *id == folder.id);
+        let aimed =
+            matches!(self.drag, Some(Drag { over: Some(Target::Within { folder: id, .. }), .. }) if *id == folder.id);
         let ground = look.link.alpha(if aimed { 0.22 } else { 0.1 });
         let icon = el().size(size::PROJECT, size::PROJECT).radius(corner::PROJECT).center();
         let icon = if folder.open {
@@ -276,10 +285,10 @@ impl<H: ProjectsHost> Strip<'_, H> {
         }
         let mut inside = Vec::new();
         for (at, home) in folder.projects.iter().enumerate() {
-            inside.extend(self.gap(&Target::Within(id, at)));
+            inside.extend(self.gap(&Target::within(folder, at)));
             inside.push(self.project(home));
         }
-        inside.extend(self.gap(&Target::Within(id, folder.projects.len())));
+        inside.extend(self.gap(&Target::within(folder, folder.projects.len())));
         let ground = el().pin(Some(8.0), Some(2.0), Some(8.0), Some(2.0)).radius(corner::PROJECT).fill(ground);
         col().key(format!("folder-{id}-open")).w_full().child(ground).child(head).children(inside)
     }
@@ -341,13 +350,16 @@ fn height(spot: &Item) -> f32 {
 }
 
 fn gap_at(spots: &[Item], target: &Target) -> Option<f32> {
-    let above = |at: usize| spots[..at.min(spots.len())].iter().map(height).sum::<f32>();
+    let above = |at: usize| spots[..at].iter().map(height).sum::<f32>();
     match target {
-        Target::Between(at) => Some(above(*at)),
-        Target::Within(id, place) => {
-            let open = |spot: &Item| matches!(spot, Item::Folder(folder) if folder.id == *id && folder.open);
-            spots.iter().position(open).map(|at| above(at) + SLOT * (1 + place) as f32)
-        }
+        Target::Between { .. } => (0..=spots.len()).find(|at| Target::between(spots, *at) == *target).map(above),
+        Target::Within { folder: id, .. } => spots.iter().enumerate().find_map(|(at, spot)| match spot {
+            Item::Folder(folder) if folder.id == *id && folder.open => {
+                let place = (0..=folder.projects.len()).find(|place| Target::within(folder, *place) == *target)?;
+                Some(above(at) + SLOT * (1 + place) as f32)
+            }
+            _ => None,
+        }),
         Target::With(_) => None,
     }
 }
@@ -360,19 +372,19 @@ fn target_at(spots: &[Item], y: f32, what: &Dragged) -> Target {
         if inside >= tall {
             continue;
         }
-        let half = Target::Between(if inside < tall / 2.0 { at } else { at + 1 });
+        let half = Target::between(spots, if inside < tall / 2.0 { at } else { at + 1 });
         let Dragged::Project(dragged) = what else { return half };
         return match spot {
-            _ if inside < EDGE => Target::Between(at),
+            _ if inside < EDGE => Target::between(spots, at),
             Item::Project(home) if home == dragged => half,
-            Item::Project(_) if inside > SLOT - EDGE => Target::Between(at + 1),
+            Item::Project(_) if inside > SLOT - EDGE => Target::between(spots, at + 1),
             Item::Project(home) => Target::With(home.clone()),
-            Item::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::Between(at + 1),
-            Item::Folder(folder) if inside < SLOT => Target::Within(folder.id, folder.projects.len()),
-            Item::Folder(folder) => Target::Within(folder.id, ((inside - SLOT) / SLOT).round() as usize),
+            Item::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::between(spots, at + 1),
+            Item::Folder(folder) if inside < SLOT => Target::within(folder, folder.projects.len()),
+            Item::Folder(folder) => Target::within(folder, ((inside - SLOT) / SLOT).round() as usize),
         };
     }
-    Target::Between(spots.len())
+    Target::between(spots, spots.len())
 }
 
 #[cfg(test)]
@@ -383,18 +395,22 @@ mod tests {
     fn the_middle_of_an_icon_groups_and_its_edges_move() {
         let folder = |id, open| Folder { id, name: String::new(), open, projects: vec!["b".into(), "c".into()] };
         let spots = [Item::Project("a".into()), Item::Folder(folder(1, true)), Item::Folder(folder(2, false))];
+        let inside = |id, at| {
+            let Item::Folder(folder) = &spots[id] else { panic!("no folder is there") };
+            Target::within(folder, at)
+        };
         let at = |y: f32| target_at(&spots, y * SLOT, &Dragged::Project("d".into()));
-        assert_eq!(at(0.1), Target::Between(0));
+        assert_eq!(at(0.1), Target::between(&spots, 0));
         assert_eq!(at(0.5), Target::With("a".into()));
-        assert_eq!(at(0.9), Target::Between(1));
-        assert_eq!(at(1.5), Target::Within(1, 2), "on the open folder itself");
-        assert_eq!(at(2.2), Target::Within(1, 0));
-        assert_eq!(at(3.1), Target::Within(1, 1));
-        assert_eq!(at(3.9), Target::Within(1, 2));
-        assert_eq!(at(4.5), Target::Within(2, 2));
-        assert_eq!(at(4.9), Target::Between(3));
-        assert_eq!(at(9.0), Target::Between(3));
+        assert_eq!(at(0.9), Target::between(&spots, 1));
+        assert_eq!(at(1.5), inside(1, 2), "on the open folder itself");
+        assert_eq!(at(2.2), inside(1, 0));
+        assert_eq!(at(3.1), inside(1, 1));
+        assert_eq!(at(3.9), inside(1, 2));
+        assert_eq!(at(4.5), inside(2, 2));
+        assert_eq!(at(4.9), Target::between(&spots, 3));
+        assert_eq!(at(9.0), Target::between(&spots, 3));
         let folder = |y: f32| target_at(&spots, y * SLOT, &Dragged::Folder(2));
-        assert_eq!((folder(0.4), folder(3.0)), (Target::Between(0), Target::Between(2)));
+        assert_eq!((folder(0.4), folder(3.0)), (Target::between(&spots, 0), Target::between(&spots, 2)));
     }
 }

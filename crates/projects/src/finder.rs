@@ -67,6 +67,7 @@ struct Entry {
     at: Time,
 }
 
+const HAPPENED: &str = "What happened";
 /// How long the index holds while messages come in, in seconds.
 const HOLDS: f64 = 2.0;
 
@@ -128,10 +129,36 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
             let mode = finder.mode;
             let index = Index { again: clock + HOLDS, ..Index::of(s, mode) };
             let finder = s.projects_mut().finder.as_mut().expect("it is open");
-            (finder.index, finder.searched) = (index, None);
+            finder.index = index;
+            if finder.searched.as_deref() == Some(finder.query.text.as_str()) {
+                let found = finder.index.find(mode, &finder.query.text);
+                finder.found = steady(std::mem::take(&mut finder.found), found);
+                return true;
+            }
         }
     }
     search(s)
+}
+
+/// What fits now, without moving a row that is there: the user may be about to press one. Each stays where it is, also when
+/// it no longer fits, and what is new comes at the end. The next letter sorts all of it again.
+fn steady(old: Vec<Found>, mut new: Vec<Found>) -> Vec<Found> {
+    let mut all: Vec<Found> = Vec::new();
+    for one in old {
+        let now = new.iter().position(|known| known.same(&one));
+        all.push(now.map(|at| new.remove(at)).unwrap_or(one));
+    }
+    all.extend(new);
+    all
+}
+
+impl Found {
+    /// Whether both are the same thing, which may have another name or state by now.
+    fn same(&self, other: &Found) -> bool {
+        // Many events lead to the same place.
+        let event = self.group == HAPPENED && self.title != other.title;
+        self.group == other.group && self.act == other.act && !event
+    }
 }
 
 fn search<H: ProjectsHost>(s: &mut H) -> bool {
@@ -141,7 +168,8 @@ fn search<H: ProjectsHost>(s: &mut H) -> bool {
     }
     let query = finder.query.text.clone();
     finder.found = finder.index.find(finder.mode, &query);
-    finder.searched = Some(query);
+    // Only other words lead back to the first row. The field is also asked for its text when nobody types.
+    (finder.at, finder.searched) = (0, Some(query));
     true
 }
 
@@ -366,7 +394,7 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
         };
         if let Some(place) = place {
             let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
-            let found = Found { group: "What happened", title, note, act: Act::Go(place) };
+            let found = Found { group: HAPPENED, title, note, act: Act::Go(place) };
             all.push(Entry { lower: found.title.to_lowercase(), found, at });
         }
     }
@@ -382,6 +410,9 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
             s.send(command);
         }
         Act::Swap => columns::swap(s, tx),
+        Act::Put(session, true) if !rests(s, &session) => {
+            s.say("This thread works or waits for you, so it can't be put away.".into());
+        }
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::Show(item) => s.show(item, Beside::Tab, tx),
@@ -460,7 +491,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .min_w(0.0)
         .on_edit(|s: &mut H| {
             let finder = s.projects_mut().finder.as_mut().expect("the field is in the finder");
-            (finder.at, finder.problem) = (0, None);
+            finder.problem = None;
             &mut finder.query
         })
         .on_input_key(|s: &mut H, ev, tx: &mut Tx| keys(s, &ev.key, tx))

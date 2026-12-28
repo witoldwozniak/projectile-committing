@@ -80,6 +80,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
+        Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -94,7 +95,7 @@ pub(crate) fn project(look: Look) -> Window {
     stage.store.arrange(&[]);
     let known = stage.store.projects.order().to_vec();
     let looked = stage.now - 6 * bits::HOUR;
-    let timeline = kept::Looked { last: looked, line: looked - bits::DAY, before: None };
+    let timeline = kept::Looked { last: looked, line: looked - bits::DAY, ..Default::default() };
     let kept = Kept { since: stage.now - bits::HOUR, timeline, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
@@ -139,7 +140,9 @@ fn swapped(look: Look) -> Window {
 fn dragging(look: Look) -> Window {
     let mut stage = project(look);
     let what = Dragged::Project(sample::folder("Museum"));
-    stage.part.drag = Some(strip::Drag { what, over: Some(Target::Within(1, 1)) });
+    let (above, below) = (Some(sample::folder("Garden")), Some(sample::folder("Harbor")));
+    let over = Some(Target::Within { folder: 1, above, below });
+    stage.part.drag = Some(strip::Drag { what, over });
     stage
 }
 
@@ -170,6 +173,20 @@ pub(crate) fn usage(look: Look) -> Window {
         _ => {}
     });
     stage.place = Place::Usage;
+    stage
+}
+
+fn old_limits(look: Look) -> Window {
+    let mut stage = usage(look);
+    let tx = &mut Tx::default();
+    let plans = stage.store.plans.clone().expect("the recording has limits");
+    hear(&mut stage, &Update::Limits(plans), tx);
+    hear(&mut stage, &Update::Connected, tx);
+    stage.now += 12 * bits::MINUTE;
+    poll(&mut stage, tx);
+    let ticket = types::Ticket(stage.done.len() as u64);
+    let why = types::Refusal::Failed("The server is busy.".into());
+    hear(&mut stage, &Update::Refused { ticket, why }, tx);
     stage
 }
 
