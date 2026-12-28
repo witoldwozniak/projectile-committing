@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { launcher, menuEntry } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
-import { BLOOD, blood, computer, installer, INSTALLER, missing } from "./needs.ts"
+import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload } from "./needs.ts"
 import { Problem } from "./problem.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
@@ -19,13 +19,29 @@ const app = join(HOME, "app")
 const fresh = `${app}.new`
 const old = `${app}.old`
 
-function run(command: string[], cwd: string) {
-	const { exitCode } = Bun.spawnSync(command, { cwd, stdio: ["ignore", "inherit", "inherit"] })
-	if (exitCode !== 0) {
-		console.error(`\`${command.join(" ")}\` failed. Nothing was installed.`)
-		process.exit(1)
+/** How much of a program's output is looked through when it fails. */
+const LAST = 20_000
+
+/** Runs it, shows what it writes, and ends everything when it fails. */
+async function run(command: string[], cwd: string, before = "") {
+	// Cargo shows how far it is only in a terminal, so it is told that there is one behind this program.
+	const { isTTY, columns } = process.stderr
+	const progress = isTTY ? { CARGO_TERM_COLOR: "always", CARGO_TERM_PROGRESS_WHEN: "always", CARGO_TERM_PROGRESS_WIDTH: String(columns || 80) } : {}
+	const child = Bun.spawn(command, { cwd, env: { ...process.env, ...progress }, stdio: ["ignore", "inherit", "pipe"] })
+	const decoder = new TextDecoder()
+	let last = ""
+	for await (const part of child.stderr) {
+		process.stderr.write(part)
+		last = (last + decoder.decode(part, { stream: true })).slice(-LAST)
 	}
+	if ((await child.exited) === 0) return
+	const why = noDownload(last) ?? `\`${command.join(" ")}\` failed. What it says is above.`
+	console.error(`\n${why}\n${before || (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")}`)
+	process.exit(1)
 }
+
+/** Says what comes, because some of it takes long. */
+const step = (number: number, what: string) => console.log(`\n== Step ${number} of 3: ${what}`)
 
 /** Asks whether Blood's own installer may run, and runs it. */
 async function getBlood() {
@@ -37,12 +53,15 @@ async function getBlood() {
 	}
 	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-"))
 	try {
-		run(await installer(computer, folder), folder)
+		await run(await installer(computer, folder), folder, "Nothing was installed.")
 	} finally {
 		rmSync(folder, { recursive: true })
 	}
 	const found = blood(computer)
-	if (found) return found
+	if (found) {
+		console.log("The app finds Blood there by itself, so you don't have to change your PATH for it.")
+		return found
+	}
 	console.error(`Blood's installer ended well, but Blood ${BLOOD} isn't there. Nothing else was installed.`)
 	process.exit(1)
 }
@@ -65,15 +84,24 @@ rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
-for (const program of ["app", "delivery"]) run(["cargo", "install", "--path", `../crates/${program}`, "--locked", "--root", fresh], import.meta.dir)
+// One build for both, because they share most of what is built. `cargo install` would build that twice, and warn of things
+// that nobody can do anything about here.
+step(1, "the window and the program that delivers to agents. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
+const repository = join(import.meta.dir, "..")
+const built = join(repository, "target")
+await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery"], repository)
+mkdirSync(join(fresh, "bin"))
+for (const program of ["projectile-committing", "projectile-committing-delivery"]) cpSync(join(built, "release", program), join(fresh, "bin", program))
 for (const part of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
 // `config/opencode.json` names it by its place in the repository.
 const plugin = "crates/delivery/plugin"
 cpSync(join(import.meta.dir, "..", plugin), join(fresh, plugin), { recursive: true })
+step(2, "the work tracker. This takes a minute, without a word.")
 const tracker = join(import.meta.dir, "../tracker")
-run([builder, "pkg", "fetch"], tracker)
-run([builder, "build", "tracker.main", "-o", join(fresh, "bin/projectile-committing-tracker")], tracker)
-run([process.execPath, "install", "--frozen-lockfile", "--production"], team)
+await run([builder, "pkg", "fetch"], tracker)
+await run([builder, "build", "tracker.main", "-o", join(fresh, "bin/projectile-committing-tracker")], tracker)
+step(3, "OpenCode, which runs the agents.")
+await run([process.execPath, "install", "--frozen-lockfile", "--production"], team)
 const program = join(app, "projectile-committing")
 writeFileSync(join(fresh, "projectile-committing"), launcher(app, process.execPath))
 chmodSync(join(fresh, "projectile-committing"), 0o755)
@@ -91,3 +119,10 @@ writeFileSync(join(applications, `${ID}.desktop`), menuEntry(ID, program))
 // The entry and the icon from before the program got its name.
 for (const old of [join(applications, `${OLD_ID}.desktop`), join(icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
 console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+
+// What Cargo built is only needed to build again.
+if (process.stdin.isTTY && existsSync(built)) {
+	const size = Bun.spawnSync(["du", "-sh", built]).stdout.toString().split("\t")[0]
+	console.log(`\nThe files that Cargo needed for building take ${size}, in ${built}. Without them the next installation takes as long as this one.`)
+	if (confirm("Delete them?")) await run(["cargo", "clean", "--target-dir", built], repository, "The app is installed. Only the files are still there.")
+}

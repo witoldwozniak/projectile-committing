@@ -72,3 +72,18 @@ export async function installer(computer: Computer, folder: string, get: (url: s
 	await Bun.write(file, script)
 	return ["sh", file, "--version", BLOOD, ...(computer.which("blood") ? ["--no-default"] : [])]
 }
+
+/** What Cargo, Zig, Blood and Bun say when a download failed, as far as it is known. */
+const FAILED_DOWNLOAD =
+	/unable to discover remote git server|could not resolve host|couldn't resolve host|NameServerFailure|UnknownHostName|ConnectionRefused|ConnectionResetByPeer|ConnectionTimedOut|failed to download|download of .* failed|failed to fetch|network failure|spurious network|could not download|bad HTTP response code|HTTP (429|5\d\d)|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT/i
+
+/** One sentence when a program ended because it couldn't download something, from what it wrote last. */
+export function noDownload(output: string) {
+	const lines = Bun.stripANSI(output).split("\n")
+	const at = lines.findLastIndex((line) => FAILED_DOWNLOAD.test(line))
+	if (at < 0) return
+	// The address is in that line, or near it.
+	const near = [lines[at]!, ...lines.slice(at + 1, at + 4), ...lines.slice(Math.max(0, at - 3), at).reverse()]
+	const host = near.map((line) => /https?:\/\/([\w.-]+)/.exec(line)?.[1]).find(Boolean)
+	return `A download${host ? ` from ${host}` : ""} failed. Try again later: what is built already is kept, so it goes on from there.`
+}

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BLOOD, blood, installer, missing, type Computer } from "./needs.ts"
+import { BLOOD, blood, installer, missing, noDownload, type Computer } from "./needs.ts"
 
 /** A computer with these programs, and what each says of its version. */
 const having = (programs: Record<string, string>, files: string[] = []): Computer => ({
@@ -45,4 +45,16 @@ test("another installer than the known one isn't kept, and so not run", async ()
 	await other.catch(() => {})
 	expect(await Bun.file(join(folder, "install-blood.sh")).exists()).toBe(false)
 	rmSync(folder, { recursive: true })
+})
+
+test("a download that failed is said in one sentence, and other errors aren't taken for one", () => {
+	const zig = `  terminal build: \`zig build -Demit-lib-vt=true\` failed (exit status: 1); zig's stderr, last 3 of 3 lines:
+  zig-pkg/translate_c/build.zig.zon:12:20: error: unable to discover remote git server capabilities: ReadFailed
+              .url = "git+https://codeberg.org/ziglang/arocc#d0c8c4d9",
+                     ^~~~~~~~~`
+	expect(noDownload(zig)).toStartWith("A download from codeberg.org failed. Try again later")
+	const cargo = "\x1b[1m\x1b[91merror\x1b[0m: failed to download from `https://static.crates.io/crates/serde/1.0.0/download`\n\nCaused by:\n  [6] Could not resolve host: static.crates.io"
+	expect(noDownload(cargo)).toStartWith("A download from static.crates.io failed.")
+	expect(noDownload("error: Could not resolve host")).toStartWith("A download failed.")
+	expect(noDownload("error[E0308]: mismatched types\n --> src/main.rs:1:1\nerror: could not compile `x`")).toBeUndefined()
 })
