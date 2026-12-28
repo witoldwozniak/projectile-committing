@@ -2,7 +2,7 @@
 // the network, but whoever looks at it or takes a picture of it sees what it got.
 
 import { type FileHandle, constants, open, realpath } from "node:fs/promises"
-import { denied, type Rule } from "../setups/denied.ts"
+import { denied, match, type Rule } from "../setups/denied.ts"
 import { inside } from "./files.ts"
 import { Refusal } from "./layout.ts"
 
@@ -11,6 +11,13 @@ const LARGEST = 32 * 1024 * 1024
 
 /** Names of files that hold secrets. Agents ask before they read some of these, and a page can't ask. */
 const SECRET = /^(\..*|.*\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|credentials(\..*)?|secrets?(\..*)?|.*\.(pem|key|pfx|p12|kdbx|keystore|jks))$/i
+
+/** Whether these rules let an agent read anything. */
+function reads(rules: readonly Rule[]) {
+	const about = rules.filter(({ action }) => match("read", action))
+	const all = about.findLastIndex(({ resource }) => /^\*+$/.test(resource))
+	return about.slice(Math.max(all, 0)).some(({ effect }) => effect !== "deny")
+}
 
 /** The content of `path`, or the reason why the page doesn't get it. `rules` has those of each agent. */
 export async function beside(directory: string, path: string, rules: () => Promise<readonly (readonly Rule[])[]>): Promise<Uint8Array> {
@@ -22,8 +29,9 @@ export async function beside(directory: string, path: string, rules: () => Promi
 	const names = new Set([path, asked, own])
 	const no = () => new Refusal(`A page doesn't get ${JSON.stringify(path)}: agents may not read it, or its name says that it holds a secret.`)
 	for (const name of names) if (name.split("/").some((part) => SECRET.test(part))) throw no()
-	const every = await rules()
-	if (every.length === 0) throw new Refusal("What agents may read isn't known, so a page gets nothing.")
+	// An agent that reads nothing at all, such as the one that writes titles, says nothing about this file.
+	const every = (await rules()).filter(reads)
+	if (every.length === 0) throw new Refusal("No agent may read files here, or their rules aren't known. So a page gets nothing.")
 	// OpenCode compares a file of the project by its name in there. A rule that names it by its full path counts here too.
 	const full = [...names].map((name) => `${root}/${name}`)
 	const forbids = (rules: readonly Rule[]) =>

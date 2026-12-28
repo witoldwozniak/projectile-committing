@@ -55,8 +55,18 @@ test("nothing that the settings deny any agent to read, by its name or by a link
 	expect(await text("docs/style.css", [...deny("*"), { action: "read", resource: "docs/*", effect: "allow" }])).toContain("style.css")
 })
 
+test("an agent that reads nothing at all doesn't count, unless all are like that", async () => {
+	const titles: Rule[] = [...ALL, { action: "*", resource: "*", effect: "deny" }]
+	const also: Rule[] = [...titles, { action: "read", resource: "docs/private/*", effect: "deny" }]
+	expect(await text("docs/style.css", titles, ALL, also)).toContain("style.css")
+	await expect(text("docs/style.css", titles, also)).rejects.toThrow("a page gets nothing")
+	// One that reads some files is asked about the others.
+	const some: Rule[] = [...titles, { action: "read", resource: "docs/*", effect: "allow" }]
+	await expect(text("film.mp4", ALL, some)).rejects.toThrow("A page doesn't get")
+})
+
 test("nothing when nobody knows what agents may read, and nothing that is too large", async () => {
-	await expect(beside(project, "docs/style.css", async () => [])).rejects.toThrow("isn't known")
+	await expect(beside(project, "docs/style.css", async () => [])).rejects.toThrow("a page gets nothing")
 	await expect(beside(project, "docs/style.css", async () => { throw new Error("no answer") })).rejects.toThrow("no answer")
 	await expect(text("film.mp4")).rejects.toThrow("too large")
 })

@@ -243,9 +243,10 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `beside` | `path` | `display/beside.json` |
 
-Each answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The examples
-follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
+Each but `beside` answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
 change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
@@ -258,6 +259,11 @@ there already brings its tab forward. With `beside`, a new tab goes to the other
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
 and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+`beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
+only what is in the project once every link is followed, up to 32 MB. It never gets a file or a folder whose name begins with
+a dot or says that it holds a secret (`*.env`, `*.pem`, `id_ed25519`, `credentials.json`, …), nor one that the rules of any agent
+deny to `read`.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and

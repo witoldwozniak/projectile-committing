@@ -94,6 +94,13 @@ struct Beside {
     reply: Sender<Content>,
 }
 
+impl Beside {
+    fn command(&self, session: String) -> Command {
+        let (directory, input) = (self.page.0.clone(), json!({"path": self.path}));
+        Command::Display { session, directory, method: "beside".to_owned(), input }
+    }
+}
+
 /// Runs in a page of another part, which stays where it is: what it wants to go to opens like a link. The engine has no other
 /// way to say so. A frame of another server can still move the page, and [`own_page`] offers the way back then.
 const STAYS: &str = "(() => { const told = Symbol.for('display stays'); if (window[told]) return; window[told] = true;
@@ -433,13 +440,7 @@ fn hand_out<H: DisplayHost>(s: &mut H) -> bool {
         }
     }
     for beside in wanted {
-        let command = Command::Display {
-            session: s.here().unwrap_or_default(),
-            directory: beside.page.0.clone(),
-            method: "beside".to_owned(),
-            input: json!({"path": beside.path}),
-        };
-        let ticket = s.send(command);
+        let ticket = s.send(beside.command(s.here().unwrap_or_default()));
         s.display_mut().web.beside.insert(ticket, beside);
     }
     changed
@@ -870,6 +871,22 @@ mod tests {
     fn only_the_user_gets_the_profile_with_sign_ins() {
         assert_eq!(context(Profile::User), ContextKind::Default);
         assert!(context(Profile::Agents).is_isolated());
+    }
+
+    #[test]
+    fn a_file_for_a_page_is_asked_for_as_the_format_says() {
+        let example = include_str!("../../../format/display/beside.json");
+        let example: Value = serde_json::from_str(example).unwrap();
+        let (reply, content) = std::sync::mpsc::channel();
+        let page = ("/work/lighthouse".to_owned(), "docs/page.html".to_owned());
+        let beside = Beside { page, path: "docs/guide.md".to_owned(), reply };
+        let Command::Display { method, input, .. } = beside.command(String::new()) else { unreachable!() };
+        assert_eq!((method.as_str(), &input), ("beside", &example["request"]["body"]["input"]));
+        let mut web = Web::default();
+        web.beside.insert(Ticket(1), beside);
+        assert!(!web.brought(Ticket(2), &Ok(json!({}))), "that is about something else");
+        assert!(web.brought(Ticket(1), &Ok(example["response"]["body"]["output"].clone())));
+        assert!(matches!(content.recv(), Ok(Content::Base64(data)) if data == "IyBndWlkZQ=="));
     }
 
     #[test]
