@@ -525,7 +525,7 @@ impl File {
                     (Some(Asked::Write(_, text)), Refusal::Unsure(_)) => {
                         (self.stale, self.unsure) = (true, Some(text));
                     }
-                    (Some(Asked::Read(_)), why) => {
+                    (Some(Asked::Read(_)), why) | (_, why @ Refusal::NoFile { .. }) => {
                         // It may be gone. If it isn't, writing it as a new one is refused, and it is read again.
                         self.base.1 = None;
                         self.failed(why.words().to_owned());
@@ -680,8 +680,11 @@ mod tests {
                         let file = Attachment { name: "a.md".into(), mime: "text/markdown".into(), data: Some(data) };
                         Update::File { ticket, file, version }
                     }
-                    _ => refused(Refusal::Failed("there is no such file".into())),
+                    _ => refused(Refusal::NoFile { why: "there is no such file".into(), path: "a.md".into() }),
                 },
+                Command::Write { from: Some(_), .. } if self.text.is_none() => {
+                    refused(Refusal::NoFile { why: "it was deleted".into(), path: "a.md".into() })
+                }
                 Command::Write { from, .. } if from != self.version() => refused(Refusal::Changed("changed".into())),
                 Command::Write { text, .. } => {
                     self.text = Some(text);
@@ -1388,5 +1391,29 @@ mod tests {
             disk.file.seen(disk.file.turn());
         }
         assert!(disk.file.given.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_was_deleted_is_made_again_only_when_the_user_says_so() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        // Nobody has heard of it when it is saved.
+        disk.text = None;
+        disk.rest();
+        assert_eq!(disk.file.stands(), &Stands::Unsaved("it was deleted".into()));
+        disk.now += 60.0;
+        disk.run();
+        assert_eq!((disk.file.text(), &disk.text), ("mine\n", &None));
+        assert!(disk.file.close(false, disk.now).is_err());
+        disk.file.save();
+        disk.run();
+        assert_eq!((disk.both(), disk.file.is_saved()), (("mine\n", "mine\n"), true));
+
+        disk.typed("more\n");
+        disk.text = None;
+        disk.rest();
+        disk.file.discard();
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Shut(_)) && disk.text.is_none());
     }
 }
