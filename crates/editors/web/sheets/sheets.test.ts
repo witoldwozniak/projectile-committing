@@ -293,39 +293,57 @@ async function halfway() {
   return sheet
 }
 
-/** The page does nothing for so long, and hears nothing. */
-const hang = (sheet: Sheet, ms: number) =>
-  sheet.page.evaluate((ms) => {
-    const end = Date.now() + ms
-    while (Date.now() < end);
+/** The page does nothing for so long, and hears nothing. It has begun with that once this is back, and what is returned
+ * ends with it. */
+async function hang(sheet: Sheet, ms: number) {
+  await sheet.page.evaluate((ms) => {
+    setTimeout(() => {
+      const end = Date.now() + ms
+      while (Date.now() < end);
+    })
   }, ms)
+  return { over: sheet.page.evaluate(() => {}) }
+}
 
 test("a page that is slow to finish is waited for", async () => {
   const sheet = await halfway()
-  const hangs = hang(sheet, 3500)
+  const hangs = await hang(sheet, 3500)
   sheet.say("close costs.sheet.json")
   await until(() => sheet.stands().stands === "closed", "it is closed")
   expect(cell(sheet, 5, 3)?.v).toBe(42)
-  await hangs.catch(() => {})
+  await hangs.over.catch(() => {})
   await sheet.close()
 })
 
 test("a file whose page doesn't finish in time comes back, and keeps the cell", async () => {
   const sheet = await halfway()
-  const hangs = hang(sheet, 7000)
+  const hangs = await hang(sheet, 7000)
   sheet.say("close costs.sheet.json")
   await until(() => sheet.stands().stands === "unsaved", "it comes back")
   expect(sheet.stands().why).toContain("in the middle of")
   expect(sheet.said().join()).toContain("costs.sheet.json was closed and couldn't be saved")
-  await hangs
+  await hangs.over
   await until(() => cell(sheet, 5, 3)?.v === 42, "the cell is saved after all")
   await saved(sheet)
   await sheet.close()
 })
 
-test("a cell that went with its page is spoken of", async () => {
+test("an open cell is saved when its page goes", async () => {
   const sheet = await halfway()
   await sheet.page.close()
+  await until(() => cell(sheet, 5, 3)?.v === 42, "the cell is saved")
+  sheet.say("close costs.sheet.json")
+  await until(() => sheet.stands().stands === "closed", "it is closed")
+  expect(sheet.said()).toEqual([])
+  await sheet.close()
+})
+
+test("a cell that went with its page is spoken of", async () => {
+  const sheet = await halfway()
+  // Then it can't send anything on its way out.
+  const crashed = sheet.page.waitForEvent("crash")
+  sheet.page.goto("chrome://crash").catch(() => {})
+  await crashed
   sheet.say("close costs.sheet.json")
   await until(() => sheet.stands().stands === "closed", "it is closed")
   expect(sheet.said()).toEqual(["What was still open in costs.sheet.json is lost: its page is gone."])

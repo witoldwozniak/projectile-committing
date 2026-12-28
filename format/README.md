@@ -117,6 +117,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
+- `changed_from` is the revision that the last change was made from: 0 for a new record, and the number of the removal for one
+  that was made again. A reader that knows the record at that revision has missed no change of it. With another number, it has
+  missed at least one, and `changed.by` says only who made the last one. A tracker from before this field leaves it out.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that

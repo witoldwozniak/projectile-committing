@@ -11,11 +11,12 @@
     "status": 200,
     "body": {
       "history": "history_1",
-      "revision": 14,
+      "revision": 16,
       "records": [
         {
           "id": "reaction_1",
-          "revision": 7,
+          "revision": 8,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468551000
@@ -35,7 +36,8 @@
         },
         {
           "id": "reply_1",
-          "revision": 8,
+          "revision": 9,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468552000
@@ -55,7 +57,8 @@
         },
         {
           "id": "bookmark_1",
-          "revision": 9,
+          "revision": 10,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468553000
@@ -75,7 +78,8 @@
         },
         {
           "id": "reminder_1",
-          "revision": 10,
+          "revision": 11,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468554000
@@ -97,7 +101,8 @@
         },
         {
           "id": "edit_1",
-          "revision": 11,
+          "revision": 12,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468555000
@@ -117,7 +122,8 @@
         },
         {
           "id": "forward_1",
-          "revision": 12,
+          "revision": 13,
+          "changed_from": 0,
           "made": {
             "by": "user",
             "at": 1798468556000

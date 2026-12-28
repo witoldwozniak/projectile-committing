@@ -12,6 +12,7 @@
     "body": {
       "id": "issue_1",
       "revision": 2,
+      "changed_from": 0,
       "made": {
         "by": "user",
         "at": 1798468546000
