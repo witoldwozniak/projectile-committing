@@ -4,6 +4,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { type Access, call } from "../setups/line.ts"
 import { dataFolder } from "../setups/setup.ts"
 import type { Mode } from "./modes.ts"
 
@@ -75,7 +76,6 @@ export class Refused extends Error {
 	}
 }
 
-const PATIENCE_MS = 10_000
 const MOST = 100
 /** How often a long list is read again that changed meanwhile. */
 const TRIES = 5
@@ -155,15 +155,10 @@ export class Tracker {
 	async #call<Answer>(session: string, name: string, words: object): Promise<Answer> {
 		let answer: { result?: { content: { text?: string }[]; isError?: boolean }; error?: { message: string } }
 		try {
-			const { url, tokens } = JSON.parse(readFileSync(this.path, "utf8")) as { url: string; tokens: { agents: string } }
-			const response = await fetch(`${url}/mcp`, {
-				method: "POST",
-				signal: AbortSignal.timeout(PATIENCE_MS),
-				headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
-				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }),
-			})
-			if (!response.ok) throw new Error(`it answered ${response.status}`)
-			answer = (await response.json()) as typeof answer
+			// It proves first that it is the tracker, and gets the token only then.
+			const { status, text } = await call(JSON.parse(readFileSync(this.path, "utf8")) as Access, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }))
+			if (status !== 200) throw new Error(`it answered ${status}`)
+			answer = JSON.parse(text) as typeof answer
 		} catch (problem) {
 			const why = !this.runs ? "it isn't running" : problem instanceof Error ? problem.message : problem
 			throw new Unreachable(`The tracker can't be reached: ${why}.`)

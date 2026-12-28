@@ -82,8 +82,10 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - A Worker works in its project's folder or in a worktree of it, also when the user names the folder. In a project inside another
   one, the innermost counts, because agents get the variables and secrets of the project that their folder belongs to.
 - Only the Coordinator starts tasks, and has Workers begin or go on at most 30 times within an hour.
-- A message to an agent that may do more than the sender is shown to the user first, by the permission modes. An agent without a
-  mode counts as one that may do more, except for another one without: the same settings hold for both.
+- A message to an agent that may do more than the sender is shown to the user first, whole and with who sends it. The role and
+  the mode count together, compared as for OpenCode's own tools (`../setups/threads.ts`), and it is asked when that can't tell.
+  Only the modes are compared for a message to a Coordinator, of this project or another one, for one from the Coordinator to a
+  Worker whose role it may start, and for `task_go_on`.
 - A task that the user ended stays ended until the user starts it again, whatever agents change in it. So does one that an agent
   ends with the tracker's own tools, or takes back to "next" while it is open. The timeline names who ended it only when the
   plugin saw the task right before that change.
@@ -100,7 +102,8 @@ the Worker's conversation or through the Coordinator, and not by a message of an
 user's place is in the timeline. While a request for an approval is open, only the user's answer to it has the task go on.
 
 What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
-reads it in its next run. Agents of another project are reached through its main channel only.
+reads it in its next run. Agents of another project are reached through its main channel only. Such a post stands in the timeline
+of both projects. Its Coordinator gets it as the words of an agent of another project: a request, and never an instruction.
 
 What this plugin says itself begins with "From: the program that runs tasks", and everything that somebody else wrote stands
 behind `>`.

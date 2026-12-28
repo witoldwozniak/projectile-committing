@@ -6,7 +6,7 @@ import { until, World } from "./stand-ins.ts"
 
 /** That many servers share the moments, because each run takes some seconds. */
 const SERVERS = 4
-const LIMIT = 280_000
+const LIMIT = 600_000
 /** The writes before and around the count of starts, and one that another look may put in between. */
 const BEFORE_THE_PLAN = 5
 let worlds: World[] = []
@@ -22,6 +22,7 @@ const heard = async (world: World, session: string) => (await world.messages(ses
 async function everywhere(run: (world: World, nth: number) => Promise<boolean>) {
 	const reached = await Promise.all(
 		worlds.map(async (world, at) => {
+			world.answers.length = 0
 			// What a Worker says when it is asked about its task after a kill.
 			world.answers.push({ said: "`task_end`", turns: [end("done", "It is there."), { text: "(quiet)" }], again: true })
 			world.quiet()
@@ -77,4 +78,39 @@ test("a task that starts, writes a message and ends", async () => {
 		return killed
 	})
 	expect(moments).toBeGreaterThan(40)
+}, LIMIT)
+
+test("a question that the Coordinator answers, until the task ends", async () => {
+	const moments = await everywhere(async (world, nth) => {
+		const goal = `Moment ${nth} of an answer`
+		const { folder } = await world.project(`answer-${nth}`)
+		const coordinator = await world.session(folder)
+		world.work(goal, end("needs_user", "Red or blue?"))
+		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+		await until("the question", async () => (await taskOf(world, goal))?.fields.state === "needs_user" && (await heard(world, coordinator)).some((text) => text.includes("> Red or blue?")))
+		await Bun.sleep(300)
+		const { id, fields } = (await taskOf(world, goal))!
+		world.answer("> Blue.", end("done", "It is blue."))
+		const goOn = { tools: [{ name: "task_go_on", input: { task: id, text: "Blue." } }] }
+		world.killAtWrite(nth)
+		await world.say(coordinator, goOn)
+		const done = async () => (await taskOf(world, goal))?.fields.state === "done" && (await heard(world, coordinator).catch(() => [])).some((text) => text.includes("> It is"))
+		await until("the task to end, or a kill", async () => world.gone || (await done()), 30_000)
+		await Bun.sleep(300)
+		const killed = await world.wasKilled()
+		if (killed && nth <= BEFORE_THE_PLAN) {
+			await Bun.sleep(1500)
+			// The Coordinator's call has failed before anything was written down, so the question is still there for another one.
+			if ((await taskOf(world, goal))!.fields.state === "needs_user") return true
+		}
+		await until("the task to be done and told", done, 40_000).catch(async (problem) => {
+			throw new Error(`${problem.message}, but it is ${JSON.stringify((await taskOf(world, goal))?.fields.state)}. Its Worker heard ${JSON.stringify(await heard(world, fields.session))}`)
+		})
+		await Bun.sleep(700)
+		expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "asked", "wrote", "finished"])
+		expect((await heard(world, fields.session)).filter((text) => text.includes("> Blue."))).toHaveLength(1)
+		expect((await heard(world, coordinator)).filter((text) => text.includes("> It is"))).toHaveLength(1)
+		return killed
+	})
+	expect(moments).toBeGreaterThan(20)
 }, LIMIT)

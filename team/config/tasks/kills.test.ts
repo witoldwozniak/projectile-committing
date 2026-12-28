@@ -2,7 +2,7 @@
 // They need the stand-in for the tracker, because the kill has to come at an exact change.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
 
@@ -155,13 +155,14 @@ test("a task that is stopped while its worktree is prepared starts nobody", asyn
 	const { id: project, folder } = await world.project("halted")
 	const [begun, go] = [join(world.home, "begun2"), join(world.home, "go2")]
 	writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
-	await world.session(folder)
+	const coordinator = await world.session(folder)
 	await world.save("task_halted", { project, goal: "Halt", place: { new_worktree: { of: folder } }, agent: "builder", check: "", state: "working", position: 1 })
 	await until("the commands to run", () => existsSync(begun))
 	const { revision, fields } = await world.task("task_halted")
 	await world.save("task_halted", { ...fields, state: "failed" }, revision)
 	writeFileSync(go, "")
 	await Bun.sleep(4000)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes("task_halted") && text.includes("was stopped by the user")))
 	const { status } = await world.call("GET", `session/${fields.session}`)
 	expect([status, (await world.task("task_halted")).fields.state]).toEqual([404, "failed"])
 	rmSync(join(world.home, ".config/projectile-committing/setups.json"))
@@ -192,4 +193,22 @@ test("a result isn't lost with the tracker's answer", async () => {
 	await until("the tracker to go", () => world.tracker!.away)
 	await until("it to come back", () => !world.tracker!.away)
 	await once(folder, coordinator, "Say it once")
+}, LIMIT)
+
+test("a stranger where the tracker was gets no token", async () => {
+	const { folder } = await world.project("strange")
+	const coordinator = await world.session(folder)
+	const heads: string[] = []
+	const stranger = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => (heads.push(JSON.stringify([...request.headers])), Response.json({ proof: "0".repeat(64) })) })
+	const path = world.data("tracker.json")
+	const before = readFileSync(path, "utf8")
+	writeFileSync(path, JSON.stringify({ ...JSON.parse(before), url: `http://127.0.0.1:${stranger.port}` }))
+	try {
+		expect(await world.use(coordinator, "task_list", {})).toContain("Another program answers")
+		expect(heads.length).toBeGreaterThan(0)
+		expect(heads.join()).not.toContain("agents-token")
+	} finally {
+		writeFileSync(path, before)
+		await stranger.stop(true)
+	}
 }, LIMIT)

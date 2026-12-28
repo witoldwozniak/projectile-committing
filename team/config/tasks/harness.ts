@@ -24,6 +24,7 @@ export interface Session {
 	projectID: string
 	location: { directory: string }
 	metadata?: Record<string, unknown>
+	permissions?: Rule[]
 	outcome?: "succeeded" | "failed" | "interrupted"
 	time: { created: number; updated: number; busy?: number; idle?: number }
 }

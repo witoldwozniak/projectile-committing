@@ -15,9 +15,10 @@ import { match } from "../setups/denied.ts"
 import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
+import { refused } from "../setups/threads.ts"
 import { Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { added, brief, changed, goesOn, happened, held, interrupted, line, nudge, prepared, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, brief, changed, goesOn, happened, held, interrupted, line, nudge, prepared, report, result, settled, unanswered, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -910,65 +911,78 @@ export class Manager {
 		return MODES.indexOf(more) > MODES.indexOf(own)
 	}
 
-	/** The session that a message to `to` reaches. Nothing when the project there has no Coordinator yet. */
-	async receiver(home: string, session: string, to: string): Promise<string | undefined> {
-		if (to.startsWith("ses")) return to
-		if (to !== "coordinator") {
-			const named = (await this.tracker.all<Project>("project")).filter(({ id, fields }) => [id, fields.name, fields.directory].includes(to))
-			if (named.length === 1 && named[0]!.fields.directory !== home) return (await this.harness.coordinator(named[0]!.fields.directory))?.id
-		}
-		const own = await this.taskOf(session)
-		return (own && (await this.#parentOf(own))) ?? (await this.harness.coordinator(home))?.id
+	/** Whether a message to `other` has to be shown to the user first, because it may do more than `session`, by its role or its
+	 * mode. Only the mode counts for a Coordinator, which everybody has to be able to reach, and for Workers whose role the
+	 * Coordinator that writes to them may start. */
+	async exceeds(home: string, session: string, other: string | undefined): Promise<boolean> {
+		const [mine, theirs] = await Promise.all([session, other].map((id) => (id === undefined ? undefined : this.harness.session(id))))
+		if (!mine || !theirs?.agent || !mine.agent) return true
+		const here = theirs.projectID === mine.projectID
+		// The one of another project takes what it gets as a request (../agents/coordinator.md), so its role doesn't count either.
+		if (theirs.agent === "coordinator") return this.outranks(session, other)
+		if (here && mine.agent === "coordinator" && (await this.#mayStart(home, mine, theirs.agent))) return this.outranks(session, other)
+		const [own, its] = await Promise.all([mine, theirs].map(({ agent, location }) => this.harness.agent(location.directory, agent!)))
+		// The same comparison as for OpenCode's own tools. That another project gets it isn't what is asked here.
+		const why = await refused("opencode_session_prompt", { sessionID: theirs.id }, {
+			caller: { ...mine, agent: "sender" },
+			thread: async () => ({ ...theirs, projectID: mine.projectID, agent: "receiver" }),
+			agents: [{ ...own!, id: "sender" }, { ...its!, id: "receiver" }],
+			folders: [],
+			made: async () => undefined,
+		})
+		return why !== undefined
 	}
 
-	/** Sends a message to the Coordinator or a Worker of this project, or to the main channel of another one. `allowed` is a
-	 * session that may do more, and that the user let this message reach. */
-	async send(home: string, session: string, to: string, text: string, why: string | undefined, allowed?: string): Promise<string> {
+	/** Sends a message to the Coordinator or a Worker of this project, or to the main channel of another one. `ask` has the user
+	 * approve that it reaches somebody who may do more, and throws when they don't. */
+	async send(home: string, session: string, to: string, text: string, why: string | undefined, ask: (receiver: string) => Promise<void>): Promise<string> {
 		const project = await this.tracker.project(home)
-		const [projects, tasks, coordinator, own] = await Promise.all([this.tracker.all<Project>("project"), this.tracker.tasks(), this.harness.coordinator(home), this.taskOf(session)])
-		const mine = own && (await this.#parentOf(own))
+		const [projects, tasks, coordinator, sender] = await Promise.all([this.tracker.all<Project>("project"), this.tracker.tasks(), this.harness.coordinator(home), this.taskOf(session)])
+		const mine = sender && (await this.#parentOf(sender))
 		const target = to === "coordinator" ? (mine ?? coordinator?.id) : to
 		if (!target) throw new Refused("This project has no Coordinator yet. The user starts one.")
 		if (target === session) throw new Refused("That is you.")
-		const reached = await this.receiver(home, session, to)
-		const mayDoMore = async () => {
-			if ((await this.outranks(session, reached)) && (allowed === undefined || allowed !== (reached ?? to))) throw new Refused("Whoever gets this may do more than you, and the user hasn't approved this message.")
+		let other: Kept<Project> | undefined
+		const worker = tasks.findLast(({ fields }) => fields.session === target)
+		const isCoordinator = target === coordinator?.id || target === mine
+		if (!target.startsWith("ses")) {
+			const named = projects.filter(({ id, fields }) => id === target || fields.name === target || fields.directory === target)
+			if (named.length !== 1) throw new Refused(`${named.length === 0 ? "There is no" : "There is more than one"} project "${target}". Name it by its id: ${projects.map(({ id, fields }) => `${id} (${line(fields.name, 40)})`).join(", ")}.`)
+			other = named[0]!
+			if (other.id === project.id) return this.send(home, session, "coordinator", text, why, ask)
+		} else if (worker && worker.fields.project !== project.id) throw new Refused(`${target} works for another project. Write to that project's main channel instead: ${worker.fields.project}.`)
+		else if (!worker && !isCoordinator) throw new Refused(`${target} is no Worker of this project. \`task_list\` shows who there is.`)
+
+		// Only now, because nobody should be asked about a message that is refused anyway.
+		const receiver = async () => (other ? (await this.harness.coordinator(other.fields.directory))?.id : target)
+		const reached = await receiver()
+		if (await this.exceeds(home, session, reached)) {
+			await ask(reached ?? target)
+			// The user may have taken a while.
+			if ((await receiver()) !== reached) throw new Refused("Whoever gets this is another one by now than the one that the user let it reach. Send it again.")
 		}
+
+		const own = await this.taskOf(session)
 		const id = newId("post")
-		// It may end its turn until the answer comes. What it says to somebody who waits for it is that answer.
-		// The answer may ask something back, so whoever gives it may wait too. Right after an approval the task still says that it
-		// waits for the user.
-		const answers = target.startsWith("ses") ? (await this.#awaits(target)).filter(({ to }) => [session, project.id].includes(to)) : []
+		// It may end its turn until the answer comes. What it says to somebody who waits for it is that answer, which may ask
+		// something back, so whoever gives it may wait too. Right after an approval the task still says that it waits for the user.
+		const answers = other ? [] : (await this.#awaits(target)).filter(({ to }) => [session, project.id].includes(to))
 		const waits: Step[] = [
 			...answers.map(({ to }) => ({ keep: { key: `awaits:${target}:${to}`, value: "" } })),
 			...(own && ["working", "needs_user"].includes(own.fields.state) ? [{ keep: { key: `awaits:${session}:${target}`, value: { to: target, at: Date.now() } } }] : []),
 		]
-		const write = (address: object, whom: string, leads_to: LeadsTo, more: Step[] = []) =>
-			this.#do(id, [
-				...waits,
-				{ save: { as: session, id, fields: { to: address, text } } },
-				event(session, { project: project.id, ...(own && { task: own.id }), who: session, what: "wrote", text: `To ${whom}: ${line(text, 300)}`, why: why && line(why, 500), leads_to }, id),
-				...more,
-			])
-		if (!target.startsWith("ses")) {
-			const named = projects.filter(({ id, fields }) => id === target || fields.name === target || fields.directory === target)
-			if (named.length !== 1) throw new Refused(`${named.length === 0 ? "There is no" : "There is more than one"} project "${target}". Name it by its id: ${projects.map(({ id, fields }) => `${id} (${line(fields.name, 40)})`).join(", ")}.`)
-			const [other] = named
-			if (other!.id === project.id) return this.send(home, session, "coordinator", text, why, allowed)
-			await mayDoMore()
-			await write({ project: other!.id }, `the project ${line(other!.fields.name, 60)}`, { session })
-			return `Its Coordinator gets it, with who sent it. An answer comes as a message, so don't wait for it.`
-		}
-		const worker = tasks.findLast(({ fields }) => fields.session === target)
-		if (worker && worker.fields.project !== project.id) throw new Refused(`${target} works for another project. Write to that project's main channel instead: ${worker.fields.project}.`)
-		const isCoordinator = target === coordinator?.id || target === mine
-		if (!worker && !isCoordinator) throw new Refused(`${target} is no Worker of this project. \`task_list\` shows who there is.`)
-		await mayDoMore()
 		const listens = mine ?? coordinator?.id
-		// The Coordinator hears of what Workers settle, and isn't woken for it.
-		const more: Step[] = own && worker && listens && listens !== target ? [{ tell: { session: listens, id: message(Date.now(), id, "settled"), text: settled(session, target, text, why), label: "Settled without you", wake: false } }] : []
-		await write({ session: target }, isCoordinator ? "the Coordinator" : `the Worker of “${line(worker!.fields.goal, 60)}”`, { session: target }, more)
-		return `${isCoordinator ? "The Coordinator" : "That Worker"} gets it. An answer comes as a message, so don't wait for it.`
+		const whom = other ? `the project ${line(other.fields.name, 60)}` : isCoordinator ? "the Coordinator" : `the Worker of “${line(worker!.fields.goal, 60)}”`
+		await this.#do(id, [
+			...waits,
+			{ save: { as: session, id, fields: { to: other ? { project: other.id } : { session: target }, text: other ? abroad(project, text) : text } } },
+			event(session, { project: project.id, ...(own && { task: own.id }), who: session, what: "wrote", text: `To ${whom}: ${line(text, 300)}`, why: why && line(why, 500), leads_to: { session: other ? session : target } }, id),
+			// The user can follow it in both projects.
+			...(other ? [event(session, { project: other.id, who: session, what: "wrote", text: `From the project ${line(project.fields.name, 60)}: ${line(text, 300)}`, why: why && line(why, 500), leads_to: { session } }, id, "there")] : []),
+			// The Coordinator hears of what Workers settle, and isn't woken for it.
+			...(own && !other && worker && listens && listens !== target ? [{ tell: { session: listens, id: message(Date.now(), id, "settled"), text: settled(session, target, text, why), label: "Settled without you", wake: false } }] : []),
+		])
+		return `${other ? "Its Coordinator gets it, with who sent it." : isCoordinator ? "The Coordinator gets it." : "That Worker gets it."} An answer comes as a message, so don't wait for it.`
 	}
 
 	async decided(home: string, session: string, text: string, why: string, task: string | undefined, pull?: string) {
