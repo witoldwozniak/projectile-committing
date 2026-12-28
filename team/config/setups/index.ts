@@ -15,7 +15,7 @@ import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { shells as sharedShells } from "./shells.ts"
+import { KEY, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -285,8 +285,9 @@ const plugin: Plugin.Plugin = {
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
 					const call = [...calls.values()].find((one) => one.command === event.command && !one.ended)
 					shell = () => {
-						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, session: call?.session }, { secrets: given, hide: hiding() })
+						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, session: call?.session }, { secrets: given, hide: hiding() })
 						if (call) call.ended = ended
+						event.env[KEY] = key
 						return path
 					}
 				} catch (problem) {
