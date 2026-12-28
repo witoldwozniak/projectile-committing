@@ -1,0 +1,19 @@
+[package]
+name = "editors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+diffy = "0.5"
+getrandom.workspace = true
+host.workspace = true
+look.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+# Numbers come out as they went in, to the last digit.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+types.workspace = true

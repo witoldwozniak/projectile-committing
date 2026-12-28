@@ -15,6 +15,7 @@ publish = false
 approvals = { path = "crates/approvals" }
 conversation = { path = "crates/conversation" }
 display = { path = "crates/display" }
+editors = { path = "crates/editors" }
 host = { path = "crates/host" }
 look = { path = "crates/look" }
 opencode = { path = "crates/opencode" }

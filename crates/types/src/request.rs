@@ -3,6 +3,20 @@ use serde_json::Value;
 
 use crate::{Step, command};
 
+/// How a [`Request`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    /// The user answered it in this window, or answered another one there that decides it too.
+    Here,
+    /// It was answered in another window or program.
+    Elsewhere,
+    /// It went away without an answer, for example because the agent was stopped.
+    Unanswered,
+    /// It ended while nobody listened.
+    Unknown,
+}
+
 /// Something that an agent waits on a person for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {

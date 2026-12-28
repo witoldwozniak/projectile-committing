@@ -226,10 +226,9 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 ### The code this starts from
 
 - A Cargo workspace with a crate for each part, and TypeScript for the agent team. Which file belongs to whom, and how the crates fit together, is in [crates/README.md](../crates/README.md). On a cloud machine with 4 cores and 15 GB of memory the first build takes about nine minutes and 5 GB.
-- The chat, text box, approvals, file viewer, pickers and icons in the window are still OpenCode Desktop's own crates. Which of our crates uses which, and until when, is in `crates/opencode-crates.json`.
+- Some of the window is still made of OpenCode Desktop's own crates. Which of our crates uses which, and until when, is in `crates/opencode-crates.json`.
 - No real model is known to have finished a task with the team in `team/`.
 - `untilQuiet()` in `team/start.ts` looks for running commands only in the team's own folder. Once the window can start conversations in other folders on that server, it has to ask for each.
-- The canvas relies on two details inside OpenCode's file viewer: the names of its rows (`aim_files` in `crates/app/src/parts/display/files.rs`) and how it names open files.
 - OpenCode and Rune change daily. Pin only the pair of an OpenCode release: a Rune between releases has crashed.
 
 ### What OpenCode's client already offers
@@ -301,7 +300,8 @@ Read in `docs/user/` of [T3 Code](https://github.com/pingdotgg/t3code) at `fb230
 ## Assumptions
 
 - **Web editors run well in OpenCode's browser pane** inside our window, on Linux with Wayland. Unchecked, and a machine without a desktop and graphics card can't settle it. Check: a short trial on a real desktop when Display is ready and before Editors starts. The build has to name where the pane gets its Chromium. If typing, copy and paste or resizing doesn't work, the editors open in the user's own browser.
-- **Hex's Annotate and Baku work on Linux with KDE and Wayland,** and Hex can record this app's window alone. Unchecked. Check: the same trial. If only whole screens can be recorded, marks come without their place.
+- **Hex's Annotate and Baku work on Linux with KDE and Wayland.** Unchecked. Check: the same trial.
+- **Hex can record this app's window alone.** Read in its source, not tried: it can, but on Linux a recording doesn't say which window it was or how large, and marks aren't measured from the window. So with today's Hex, marks come without their place there, and the agent gets the words and the marked picture.
 - **VoxCPM2 speaks fast enough on an AMD card through Vulkan** for a conversation. Unchecked. Check: the same trial, with the time until it begins to speak. If it is too slow, Polish gets a smaller voice.
 - **Rune's text input, scrolling and speed are good enough in Safari on an iPhone.** Partly checked: a user of OpenCode's web app on an iPhone 17 had slow typing and scrolling with WebGPU, and none after switching the renderer to the processor ([report](https://github.com/anomalyco/opencode/issues/75133)). OpenCode has since made that the default on phones ([change](https://github.com/anomalyco/opencode/pull/75158)). Letters outside English, autocorrect and selecting text are unchecked. Check: the Phone part starts with these on a real iPhone. If typing doesn't work well, the phone gets an ordinary web page over the same data.
 - **An agent told of an edited or deleted message behaves as if it had been written that way.** Unchecked: the original stays in what the model has read. Check: try it with a few models.
