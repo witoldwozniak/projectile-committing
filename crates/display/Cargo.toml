@@ -10,5 +10,13 @@ host.workspace = true
 look.workspace = true
 rune.workspace = true
 rune-core.workspace = true
+rune-theme-opencode.workspace = true
+rune-kit = { workspace = true, features = ["code-editor", "table"] }
 types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+
+# Neither is in the build for the phone's browser. The engine isn't part of the program: crates/display/README.md.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+browser-pane = { workspace = true, features = ["engine"] }
+terminal.workspace = true

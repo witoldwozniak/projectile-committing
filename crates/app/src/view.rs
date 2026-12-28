@@ -18,14 +18,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
-    projects::set_scale(s, scale);
+    projects::less_motion(s, cx.is_reduced_motion());
     let p: &Pal = &pal(cx.system_dark());
     let page = match s.page {
         // Nobody fills a place on the start screen yet.
         Page::Start => projects::home(s, p, ::projects::Places::default()),
         Page::Talk => {
             let room = cx.window_size().0 - projects::BAR;
-            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s, p))
+            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
         }
     };
     row()
@@ -36,6 +36,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(projects::taskbar(s, p))
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
         .children(session_view::overlays(s, p, cx))
+        .children(display::layer(s))
         .children(popup::view(s, p))
 }
 

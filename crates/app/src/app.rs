@@ -43,7 +43,7 @@ pub struct App {
     pub store: Store,
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
-    kept: Kept,
+    pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
@@ -88,6 +88,7 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
+        let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let id = match launch.conversation {
@@ -113,7 +114,7 @@ impl App {
             open: id.clone(),
             last: HashMap::new(),
             directory: launch.directory.clone(),
-            problem: None,
+            problem,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -164,8 +165,8 @@ impl App {
         }
     }
 
-    /// The window closes. Keeps the drafts, waits a moment for the tracker, and keeps what isn't saved then for the next
-    /// window.
+    /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
+    /// saved then for the next window.
     pub fn quit(&mut self) {
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
@@ -174,8 +175,14 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What you wrote and didn't send may be lost. {problem}");
         }
-        let start = Instant::now();
-        while self.unsaved.waits() && start.elapsed() < LAST_WAIT {
+        let (start, tx) = (Instant::now(), &mut Tx::default());
+        display::quit(self, tx);
+        while (self.unsaved.waits() || display::saving(self)) && start.elapsed() < LAST_WAIT {
+            if display::saving(self) {
+                self.take_in();
+                std::mem::take(&mut self.news).iter().for_each(|update| display::hear(self, update, tx));
+                display::quit(self, tx);
+            }
             for update in self.tracker.poll() {
                 self.unsaved.heard_at_the_end(&update);
             }
@@ -187,12 +194,16 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
         }
+        if let Some(left) = display::to_keep(self)
+            && let Err(problem) = self.kept.keep(display::PART, left)
+        {
+            eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+        }
     }
 
     fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
-        self.display.attach(&waker);
         self.waker = Some(waker);
     }
 
@@ -240,7 +251,7 @@ impl App {
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
         }
-        changed | display::watch(self)
+        changed
     }
 
     /// The store knows of everything at once, and the window acts on it when it draws next.
@@ -262,6 +273,8 @@ impl App {
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
         match update {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
+            // What a page shows in its place isn't said twice, and doesn't push out what is said already.
+            Update::Refused { .. } if projects::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -436,7 +449,7 @@ impl App {
         if directory != before {
             text_box_part::moved(self);
         }
-        display::read_canvas(self);
+        display::read(self);
         self.ask(Command::Open { session: self.open.clone(), directory });
         self.moved(tx);
         if !approvals::focus(self, tx) && writes {
@@ -447,8 +460,7 @@ impl App {
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
-        self.display.forget(session);
-        display::forget_files(self, session);
+        display::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
@@ -613,7 +625,7 @@ impl Host for App {
     }
     fn place(&self) -> Place {
         match self.page {
-            Page::Start => Place::Home,
+            Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
         }
     }
@@ -638,8 +650,9 @@ impl Host for App {
         ticket
     }
     fn change_settings(&mut self, settings: Settings) {
-        self.look = colors(&settings);
-        if let Err(problem) = self.kept.change_settings(settings) {
+        let kept = self.kept.change_settings(settings);
+        self.look = colors(self.kept.settings());
+        if let Err(problem) = kept {
             self.say(problem);
         }
     }
@@ -653,7 +666,10 @@ impl Host for App {
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
         match place {
-            Place::Home => self.open_start(tx),
+            Place::Home | Place::Usage | Place::Settings => {
+                projects::turn_to(self, place);
+                self.open_start(tx);
+            }
             Place::Project(home) => self.open_project(&home, tx),
             Place::New(home) => self.open_new(home, tx),
             // OpenCode's message view can't be told to scroll to one.
@@ -663,18 +679,18 @@ impl Host for App {
                 ::conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            // "Projects, channels and home" makes the first two, and "Tools and project setups" the last.
-            Place::Usage | Place::Settings | Place::Setup(_) => self.say("This page isn't there yet.".into()),
+            // "Tools and project setups" makes it.
+            Place::Setup(_) => self.say("This page isn't there yet.".into()),
         }
     }
-    fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
-        display::show(self, item);
+    fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
+        display::show(self, item, how, tx);
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
-    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
-        display::follow(self, session, link, tx);
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
+        display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);

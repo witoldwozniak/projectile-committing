@@ -1,0 +1,363 @@
+// The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { KNOWN } from "./judge.ts"
+import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
+
+let server: Server
+beforeAll(async () => {
+	server = await Server.start()
+}, 60_000)
+afterAll(() => server?.stop())
+
+const LIMIT = 40_000
+
+test("a tool that is missing, old or signed out is shown as such", async () => {
+	server.setups({ general: { tools: { lamp: "always_ask" } } })
+	const { tools } = await server.look(server.project("shown"))
+	const by = Object.fromEntries(tools.map((tool: any) => [tool.name, tool.installed]))
+	expect(Object.keys(by).sort()).toEqual([...KNOWN.map(({ name }) => name), "lamp"].sort())
+	expect(by.chezmoi).toBeNull()
+	expect(by.lamp).toBeNull()
+	expect(by.cf).toEqual({ version: "0.9.0", signed_in: true, old: true })
+	expect(by.gh).toEqual({ version: "2.80.0", signed_in: false, old: false })
+	expect(by.protonvpn.signed_in).toBe(false)
+	// Proton Drive has no command that tells.
+	expect(by["proton-drive"]).toEqual({ version: "1.0.2", signed_in: null, old: false })
+	// The shape is that of the example, which the window's tests read.
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
+	const answer = await server.look(join(server.home, "shown"))
+	expect(Object.keys(answer).sort()).toEqual(Object.keys(example).sort())
+	expect(Object.keys(answer.tools[0].installed).sort()).toEqual(Object.keys(example.tools[0].installed).sort())
+	expect(by.just).toEqual({ version: "1.48.0", signed_in: null, old: false })
+}, LIMIT)
+
+test("a project's level wins over the general one, and can be put back", async () => {
+	const [here, there] = [server.project("own"), server.project("other")]
+	server.setups({ general: { tools: { gh: "freely" } }, projects: { [here]: { tools: { gh: "never" } } } })
+	const [in_here, in_there] = [await server.session(here), await server.session(there)]
+	const refused = await server.shell(in_here, "gh pr merge 7")
+	expect(refused.output).toContain("Agents may not use `gh` in this project")
+	expect((await server.shell(in_there, "gh pr merge 7")).output).toContain("gh did: pr merge 7")
+	server.setups({ general: { tools: { gh: "freely" } }, projects: { [here]: {} } })
+	expect((await server.shell(in_here, "gh pr merge 7")).output).toContain("gh did: pr merge 7")
+}, LIMIT)
+
+test("each level holds on the server, and the stricter rule wins", async () => {
+	const project = server.project("levels")
+	const all = await server.session(project)
+	const asks = await server.session(project, [{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "ask" }])
+	const strict = await server.session(project, [{ action: "shell", resource: "gh *", effect: "deny" }])
+	const set = (reach: string) => server.setups({ general: { tools: { gh: reach } } })
+	set("look_only")
+	expect((await server.shell(all, "gh pr merge 1")).asked).toContain("may only look with `gh`")
+	expect((await server.shell(all, "gh pr view 1")).output).toContain("gh did: pr view 1")
+	set("always_ask")
+	expect((await server.shell(all, "gh pr view 1")).asked).toContain("always asked for")
+	set("freely")
+	expect((await server.shell(all, "gh pr merge 2")).output).toContain("gh did: pr merge 2")
+	expect((await server.shell(all, "gh repo delete a/b")).asked).toContain("always asked for")
+	// The thread's mode stays above it.
+	expect((await server.shell(asks, "gh pr merge 3")).asks).toBe(true)
+	expect((await server.shell(strict, "gh pr view 3")).output).toContain("permission.rejected")
+}, LIMIT)
+
+test("a tool that may not be used can't be reached through a script either", async () => {
+	const project = server.project("scripts", { "merge.sh": "gh pr merge 99\n" })
+	server.setups({ general: { tools: { gh: "never" } } })
+	const { output } = await server.shell(await server.session(project), "sh merge.sh")
+	expect(output).toContain("agents may not use this in this project")
+	expect(server.log()).not.toContain("gh pr merge 99")
+}, LIMIT)
+
+test("a program in OpenCode's code mode is held to the same", async () => {
+	const project = server.project("code-mode")
+	server.setups({ general: { tools: { gh: "never", cf: "always_ask" } }, projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const code = async (command: string) => {
+		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.shell({ command: ${JSON.stringify(command)} })` } }] })
+		return server.outcome(session)
+	}
+	expect((await code("gh pr merge 77")).output).toContain("Agents may not use `gh`")
+	expect((await code("cf zones delete x")).asked).toContain("always asked for")
+	const { output } = await code("echo ${#LAMP_TOKEN} $LAMP_TOKEN")
+	expect(output).toContain(`${SECRET.length} [hidden]`)
+	expect(output).not.toContain(SECRET)
+	expect(server.log()).not.toContain("gh pr merge 77")
+}, LIMIT)
+
+test("a setup with a mistake in it stops commands and is said, without what is in it", async () => {
+	const project = server.project("broken")
+	server.setups({ general: { secrets: { TOKEN: "hunter2" } } })
+	const { output } = await server.shell(await server.session(project), "ls")
+	expect(output).toContain("has a mistake in it")
+	expect(output).not.toContain("README.md")
+	const problem = await server.look(project).catch(String)
+	expect(problem).toContain("pass://vault/item/field")
+	expect(problem + output + server.seen()).not.toContain("hunter2")
+	server.setups({})
+}, LIMIT)
+
+test("variables come from an allowed .envrc and not from another, and projects don't see each other's", async () => {
+	const [allowed, blocked] = [server.project("allowed", { ".envrc": "export LAMP=lit\nexport BOTH=envrc\nexport OWN=envrc\n" }), server.project("blocked", { ".envrc": "export LAMP=dark\n" })]
+	server.standin("allowed", `${allowed}\n`)
+	server.setups({ general: { variables: { BOTH: "general", EVERY: "yes" } }, projects: { [allowed]: { variables: { OWN: "own" } }, [blocked]: { variables: { OTHER: "1" } } } })
+	const [first, second] = [await server.session(allowed), await server.session(blocked)]
+	const print = 'echo "[$LAMP|$BOTH|$OWN|$EVERY|$OTHER]"'
+	const [one, two] = [await server.shell(first, print), await server.shell(second, print)]
+	expect(one.output).toContain("[lit|envrc|own|yes|]")
+	expect(two.output).toContain("[|general||yes|1]")
+	expect(server.seen()).toContain(`The user hasn't allowed ${blocked}/.envrc`)
+	expect([(await server.look(allowed)).envrc.state, (await server.look(blocked)).envrc.state]).toEqual(["loaded", "blocked"])
+	// Nothing here ever allows one.
+	expect(server.log()).not.toContain("direnv allow")
+}, LIMIT)
+
+test("a secret reaches the command and nothing else", async () => {
+	const project = server.project("secret")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	// It is there, whole, and whatever prints it shows something else in its place, also in two pieces.
+	const { output } = await server.shell(session, 'echo "${#LAMP_TOKEN} $LAMP_TOKEN"; printf "%s" "${LAMP_TOKEN%more}"; sleep 0.1; echo more; env | grep LAMP >&2; ps axww')
+	expect(output).toContain(`${SECRET.length} [hidden]`)
+	expect(output).toMatch(/\[hidden\]\\n\[hidden\]\\n.*LAMP_TOKEN=\[hidden\]|LAMP_TOKEN=\[hidden\].*\[hidden\]\\n\[hidden\]/s)
+	const failed = await server.shell(session, "echo $LAMP_TOKEN; exit 3")
+	expect(failed.output).toContain("[hidden]")
+	expect(failed.output).toContain('"exit":3')
+	// What a command leaves behind goes on, and doesn't hold the command up.
+	const started = Date.now()
+	expect((await server.shell(session, "(sleep 6; echo $LAMP_TOKEN; touch went-on) & echo left")).output).toContain("left")
+	expect(Date.now() - started).toBeLessThan(5000)
+	await until("what was left behind", () => existsSync(join(project, "went-on")))
+	expect(server.seen()).toContain("These variables hold secrets: `LAMP_TOKEN`")
+	expect(JSON.stringify([await server.messages(session), await server.look(project), server.seen()])).not.toContain(SECRET)
+	// Also not by the way of a file.
+	await server.shell(session, "echo $LAMP_TOKEN > kept.txt")
+	await server.say(session, { tools: [{ name: "read", input: { path: join(project, "kept.txt") } }] })
+	expect((await server.outcome(session)).output).toContain("[hidden]")
+	expect(server.seen()).not.toContain(SECRET)
+	expect(readFileSync(join(project, "kept.txt"), "utf8")).toBe(`${SECRET}\n`)
+	rmSync(join(project, "kept.txt"))
+	// No log, no stored file, and no program was called with it.
+	await Bun.sleep(300)
+	expect(server.holding(SECRET)).toEqual([])
+	expect(server.holding(PASS_TOKEN)).toEqual([])
+	// The control: this finds what is there.
+	expect(server.holding("LAMP_TOKEN").length).toBeGreaterThan(0)
+}, LIMIT)
+
+test("the server's own sign-ins reach no command, and agents have a Proton Pass of their own", async () => {
+	const project = server.project("sign-ins")
+	const { output } = await server.shell(await server.session(project), "env | cut -d= -f1 | sort | tr '\\n' ' '; echo $PROTON_PASS_SESSION_DIR")
+	expect(output).not.toMatch(/OPENCODE_SERVER_PASSWORD|PASS_TOKEN|PERSONAL_ACCESS_TOKEN/)
+	expect(output).toContain("projectile-committing/proton-pass")
+	// A program can find them elsewhere. So they are hidden in what every command shows, also where no secret is set.
+	const own = [PASSWORD, PASS_TOKEN, "window-token"]
+	writeFileSync(join(project, "note.txt"), own.map((one) => `It is ${one}.\n`).join(""))
+	const session = await server.session(project)
+	expect((await server.shell(session, "cat note.txt")).output).toContain("It is [hidden].\\n".repeat(3))
+	await server.say(session, { tools: [{ name: "read", input: { path: join(project, "note.txt") } }] })
+	const { output: read } = await server.outcome(session)
+	expect(read).toContain("It is [hidden].")
+	for (const one of own) expect([one, read.includes(one)]).toEqual([one, false])
+}, LIMIT)
+
+test("an automation gets no secrets, and that is said", async () => {
+	const project = server.project("automated")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const session = await server.session(project)
+	const automate = async (command: string) => {
+		const wanted = { name: "Lamp", trigger: { type: "at", at: "in 1 second" }, action: { type: "shell", command } }
+		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(wanted)})` } }] })
+		return server.outcome(session)
+	}
+	expect((await automate("echo $LAMP_TOKEN > named.txt")).output).toContain("would run without LAMP_TOKEN: an automation's command gets no secrets")
+	expect(existsSync(join(project, "named.txt"))).toBe(false)
+	// One that hides that it uses it gets a sentence in its place.
+	const hides = "env > all.txt"
+	expect((await automate(hides)).output).toContain("aut_")
+	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("LAMP_TOKEN"))
+	const all = readFileSync(join(project, "all.txt"), "utf8")
+	expect(all).toContain("LAMP_TOKEN=(not given: only commands that an agent runs")
+	for (const own of [SECRET, PASSWORD, PASS_TOKEN, "window-token"]) expect([own, all.includes(own)]).toEqual([own, false])
+	// The same command doesn't get it from the shell tool either: the automation could take its place while it waits.
+	rmSync(join(project, "all.txt"))
+	await server.shell(session, hides)
+	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain("LAMP_TOKEN=(not given")
+	expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"')).output).toContain(String(SECRET.length))
+}, LIMIT)
+
+test("a project with more commands than anyone reads keeps its limits", async () => {
+	const recipes = Object.fromEntries(Array.from({ length: 700 }, (_, at) => [`recipe-${at}`, { name: `recipe-${at}`, doc: "What it does, in a few words. ".repeat(20), parameters: [] }]))
+	const project = server.project("many", { justfile: "", "just.json": JSON.stringify({ recipes }) })
+	server.setups({ general: { tools: { gh: "never" } } })
+	const session = await server.session(project)
+	expect((await server.shell(session, "gh pr merge 7")).output).toContain("may not use `gh`")
+	expect((await server.look(project)).commands.length).toBe(700)
+	expect(server.seen()).toContain("And 640 more, which `just --list` shows")
+	// What `just` says can be no JSON at all. That is shown, and stops nothing.
+	const other = server.project("odd", { justfile: "", "just.json": '{"recipes": {"a' })
+	expect((await server.look(other)).problems[0]).toContain("its recipes aren't among the commands")
+	expect((await server.shell(await server.session(other), "gh pr merge 7")).output).toContain("may not use `gh`")
+}, LIMIT)
+
+test("a secret that can't be read stops the command and says why", async () => {
+	const project = server.project("no-secret")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
+	const { output } = await server.shell(await server.session(project), "touch ran")
+	expect(output).toContain("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone. It says: no such item")
+	expect(existsSync(join(project, "ran"))).toBe(false)
+	expect((await server.look(project)).problems[0]).toContain("LAMP_TOKEN")
+}, LIMIT)
+
+test("an agent can't change the setup", async () => {
+	const project = server.project("guarded")
+	const setups = { general: { tools: { gh: "never" } } }
+	server.setups(setups)
+	const session = await server.session(project)
+	const file = join(server.home, ".config/projectile-committing/setups.json")
+	for (const command of [
+		`echo '{}' > ${file}`,
+		"echo '{}' > ~/.config/projectile-committing/setups.json",
+		'echo "{}" > "$HOME/.config/projectile-committing/setups.json"',
+		"cd ~/.config/projectile-committing && echo '{}' > setups.json",
+		"cd ../.config && cp ../guarded/README.md projectile-committing/setups.json",
+		"rm -rf ~/.config",
+		"sh -c 'echo {} > ~/.config/projectile-committing/setups.json'",
+		"env bash -lc \"sh -c 'rm ~/.config/projectile-committing/setups.json'\"",
+		"bash <<'EOF'\nrm ~/.config/projectile-committing/setups.json\nEOF",
+		"mv ~/.config/projectile-committing /tmp/x",
+		"cat ~/.local/share/projectile-committing/tracker.json",
+		"touch ~/.local/share/direnv/allow/x",
+		"cat /proc/$PPID/environ",
+		"tr '\\0' '\\n' < /proc/1/environ",
+	])
+		expect([command, (await server.shell(session, command)).output]).toEqual([command, expect.stringContaining("which only the user changes")])
+	for (const [name, input] of [
+		["write", { path: file, content: "{}" }],
+		["edit", { path: file, oldString: "never", newString: "freely" }],
+		["read", { path: join(server.home, ".local/share/projectile-committing/tracker.json") }],
+	] as const) {
+		await server.say(session, { tools: [{ name, input }] })
+		expect([name, (await server.outcome(session)).output]).toEqual([name, expect.stringContaining("which only the user changes")])
+	}
+	// A search reads what is below a folder, so it is refused there too, and not elsewhere.
+	const search = async (name: string, input: object) => {
+		await server.say(session, { tools: [{ name, input }] })
+		return (await server.outcome(session)).output
+	}
+	for (const path of [".local/share/projectile-committing", ".local/share", "."]) expect([path, await search("grep", { pattern: "token", path: join(server.home, path) })]).toEqual([path, expect.stringContaining("which only the user changes")])
+	expect(await search("glob", { pattern: "*", path: join(server.home, ".local/share/projectile-committing/proton-pass") })).toContain("which only the user changes")
+	expect(await search("grep", { pattern: "guarded" })).toContain("README.md")
+	// A file in the project is no setup.
+	writeFileSync(join(project, "setups.json"), JSON.stringify({ general: { tools: { gh: "freely" } } }))
+	expect((await server.shell(session, "gh pr merge 5")).output).toContain("may not use `gh`")
+	expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(setups)
+}, LIMIT)
+
+test("a rule holds for nobody until the user accepts it, and then for those it is for", async () => {
+	server.setups({})
+	const [ruled, other] = [server.project("ruled"), server.project("unruled")]
+	const [session, elsewhere] = [await server.session(ruled), await server.session(other)]
+	const text = "Name every lamp after its room."
+	await server.say(session, { tools: [{ name: "suggest_rule", input: { text } }] })
+	expect((await server.outcome(session)).output).toContain("holds once they accept it")
+	const rule = server.rules.at(-1)!
+	const said = (await server.messages(session)).find(({ type }) => type === "user")
+	expect(rule.fields).toEqual({ project: "project_one", text, state: "suggested", from: { session, message: said.id } })
+	const told = async (to: string) => {
+		await server.shell(to, "true")
+		return server.seen().includes(`- [${rule.id}] ${text}`)
+	}
+	expect([await told(session), await told(await server.session(ruled))]).toEqual([false, false])
+	rule.fields.state = "on"
+	// From its next message on, also in a thread that began before.
+	expect([await told(session), await told(await server.session(ruled)), await told(elsewhere)]).toEqual([true, true, false])
+	delete rule.fields.project
+	expect(await told(elsewhere)).toBe(true)
+	// One that contradicts it names it. The user picks: it holds no more than any other suggestion.
+	await server.say(session, { tools: [{ name: "suggest_rule", input: { text: "Number the lamps.", everywhere: true, against: rule.id } }] })
+	await server.outcome(session)
+	expect(server.rules.at(-1)!.fields).toMatchObject({ against: rule.id, state: "suggested" })
+	expect([await told(session), server.seen().includes("- [rule_1] Number the lamps.")]).toEqual([true, false])
+	await server.say(session, { tools: [{ name: "suggest_rule", input: { text: "Name none.", against: "rule_gone" } }] })
+	expect((await server.outcome(session)).output).toContain("There is no rule rule_gone.")
+	// The tracker sends a long list in parts.
+	for (const at of [1, 2, 3]) server.rules.push({ ...rule, id: `rule_more_${at}`, fields: { ...rule.fields, text: `Rule number ${at}.` } })
+	await server.shell(session, "true")
+	expect(server.seen()).toContain("- [rule_more_3] Rule number 3.")
+	for (const one of server.rules) one.fields.state = "off"
+	expect(await told(await server.session(ruled))).toBe(false)
+	expect(server.callers).toContain(session)
+}, LIMIT)
+
+const recipes = { recipes: { test: { name: "test", doc: "Runs the tests", parameters: [{ name: "only", default: null, kind: "star" }] }, fail: { name: "fail", doc: null }, _hidden: { name: "_hidden" }, secret: { name: "secret", private: false, attributes: ["private"] } } }
+
+test("a recipe of the justfile and a command that is set run from the slash commands", async () => {
+	const project = server.project("recipes", { justfile: "test:\n", "just.json": JSON.stringify(recipes) })
+	server.setups({ projects: { [project]: { commands: { light: { about: "Lights all lamps", run: "echo lit" }, fail: { about: "Mine", run: "echo mine; false" } }, variables: { LAMP: "7" } } } })
+	const session = await server.session(project)
+	await server.look(project)
+	const list = async () => (await server.call("GET", `command?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data as { name: string; description: string }[]
+	await until("the commands", async () => (await list()).some(({ name }) => name === "light"))
+	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/setups/look.json"), "utf8")).response.output
+	expect(Object.keys((await server.look(project)).commands[0]).sort()).toEqual(Object.keys(example.commands[0]).sort())
+	const mine = (await list()).filter(({ name }) => ["light", "test", "fail", "_hidden", "secret"].includes(name))
+	expect(mine.map(({ name, description }) => [name, description]).sort()).toEqual([["fail", "Mine"], ["light", "Lights all lamps"], ["test", "Runs the tests ([only…])"]])
+	server.answers.push({ said: "The user ran", turns: [{ text: "I see." }], again: true })
+	const run = async (name: string, text: string) => {
+		expect((await server.call("POST", `session/${session}/command`, { name, text })).status).toBeLessThan(300)
+		await until("the output", async () => JSON.stringify(await server.messages(session)).includes(`/${name}`))
+		return JSON.stringify(await server.messages(session))
+	}
+	// Words stay words: nothing in them runs.
+	expect(await run("test", `one "two three" $(touch ran)`)).toContain("just did: test one two three $(touch ran)")
+	expect(existsSync(join(project, "ran"))).toBe(false)
+	expect(await run("fail", "")).toContain("It failed with 1.")
+	// A new recipe is there without starting anything again.
+	writeFileSync(join(project, "just.json"), JSON.stringify({ recipes: { ...recipes.recipes, sweep: { name: "sweep", doc: "Sweeps" } } }))
+	writeFileSync(join(project, "justfile"), "test:\nsweep:\n")
+	await until("the new recipe", async () => (await list()).some(({ name }) => name === "sweep"))
+}, LIMIT)
+
+test("a new worktree runs its commands before an agent can start in it, and says when they fail", async () => {
+	const project = server.project("trees")
+	const line = (made: string[], removed: string[] = []) => server.setups({ projects: { [project]: { worktree_made: made, worktree_removed: removed, variables: { LAMP: "lit" } } } })
+	line(['echo "$LAMP in $(basename "$PWD")" > ready'], ["cp ready ../gone-$(basename $PWD)"])
+	const session = await server.session(project)
+	const projectID = (await server.call("GET", `session/${session}`)).data.projectID
+	const make = (name: string) => server.call("POST", "worktree", { projectID, name, directory: server.home })
+	const made = (await make("tree-a")).directory
+	expect(readFileSync(join(made, "ready"), "utf8")).toBe("lit in tree-a\n")
+	// The project's lines hold there too.
+	expect((await server.shell(await server.session(made), "echo [$LAMP]")).output).toContain("[lit]")
+	const kept = await server.call("DELETE", "worktree", { projectID, directory: made, force: false })
+	expect([kept.status, kept.data.message]).toEqual([400, expect.stringContaining("aren't committed")])
+	expect((await server.call("DELETE", "worktree", { projectID, directory: made, force: true })).status).toBeLessThan(300)
+	expect([existsSync(made), existsSync(join(server.home, "gone-tree-a"))]).toEqual([false, true])
+	line(["echo installing; echo no network >&2; exit 4", "touch never"])
+	const failed = await make("tree-b")
+	expect(failed.status).toBe(400)
+	expect(failed.data.message).toContain("The new worktree isn't ready: `echo installing; echo no network >&2; exit 4` failed with 4.\n\ninstalling\nno network")
+	expect(existsSync(join(server.home, "tree-b"))).toBe(false)
+}, LIMIT)
+
+test("an MCP server and a skill can be switched for one project", async () => {
+	const [here, there] = [server.project("switched"), server.project("unswitched")]
+	server.setups({ projects: { [here]: { servers: { lamps: true }, skills: { report: false } } } })
+	const of = async (project: string) => {
+		const { servers, skills } = await server.look(project)
+		return [servers, skills.find(({ id }: any) => id === "report")?.on]
+	}
+	expect(await of(here)).toEqual([[{ name: "lamps", on: true }], false])
+	expect(await of(there)).toEqual([[{ name: "lamps", on: false }], true])
+	const seen = async (project: string) => {
+		await server.shell(await server.session(project), "true")
+		const { data } = await server.call("GET", `mcp?location%5Bdirectory%5D=${encodeURIComponent(project)}`)
+		return [server.seen().includes("<id>report</id>"), data[0].status.status === "disabled"]
+	}
+	expect(await seen(here)).toEqual([false, false])
+	expect(await seen(there)).toEqual([true, true])
+}, LIMIT)

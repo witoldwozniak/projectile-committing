@@ -9,26 +9,34 @@ the OpenCode team and is not affiliated with it, nor with Discord or T3 Code, wh
 
 What it does today:
 
-- **Start screen.** It opens on what waits for you in any project (approvals and questions), then lists the projects
+- **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
-- **Taskbar.** On the left, the start screen and one button per project. A dot marks a project where something waits for
-  you. A project is a folder the OpenCode server has a conversation in, or the one the window was started in.
-- **Conversations and threads.** A project opens on its latest conversation. The list in the heading switches to the
-  threads it started (OpenCode's subagents), to other conversations of the project, or to a new one. A thread takes its
+- **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
+  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
+  conversation in, or the one the window was started in, and `+` asks for another one.
+- **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
+  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
+  threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
   work from the conversation that started it, so it has no text box, but you can answer its requests there.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted.
-- **Canvas.** The middle of the window belongs to the agent: it shows files there while you talk, side by side, and each
+- **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  A narrow window shows the canvas or the chat, with a button to switch.
+  Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
+  conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
+  Alt+Up and Alt+Down go from channel to channel.
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
+  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
+  What nobody tells is "unknown".
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
@@ -47,7 +55,7 @@ You need [rustup](https://rustup.rs), which picks the Rust version from `rust-to
 running OpenCode server.
 
 ```sh
-cargo run -- ~/some/project         # the start screen, with this project in the taskbar
+cargo run -- ~/some/project         # home, with this project in the strip
 cargo run -- --new ~/some/project   # a new conversation in this project
 cargo install --path crates/app --locked   # installs the `projectile-committing` command
 ```
@@ -75,7 +83,7 @@ plugin's folder in the server's `opencode.json`:
 { "plugins": [{ "package": "/path/to/projectile-committing/team/config/canvas", "options": { "panes": 6 } }] }
 ```
 
-`panes` is the most a canvas may hold. Without the plugin everything else works, and the canvas says what is missing.
+`panes` is the most tabs that agents may open on a canvas. Without the plugin everything else works, and the canvas says what is missing.
 
 `projectile-committing --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
 
@@ -85,10 +93,13 @@ plugin's folder in the server's `opencode.json`:
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
-- A new conversation starts with OpenCode's default model, unless `~/.config/projectile-committing/settings.json` names
-  another. There is no page for the settings yet.
-- The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
-  Markdown file show only their description.
+- A new conversation starts with OpenCode's default model, unless the settings name another.
+- The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
+  description.
+- The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
+  is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
+  still open to it (WebRTC through a relay), so don't type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
   permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
@@ -154,9 +165,11 @@ every day. The commits between releases can hold a Rune that crashes. To move:
 3. Replace `Cargo.lock` with that commit's `packages/desktop/Cargo.lock` and run `cargo build`, which trims it. A lock
    file made from nothing can pick library versions that OpenCode doesn't build with.
 4. Copy the toolchain version from its `rust-toolchain.toml`.
-5. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
+5. Bring the hashes of the browser engine in `.cargo/config.toml` up to date
+   ([crates/display/README.md](crates/display/README.md), "The browser").
+6. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
    ([crates/opencode/README.md](crates/opencode/README.md)). The version in `team/package.json` has to be the same.
-6. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
+7. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
    Pictures drawn without a screen don't show every crash.
 
 ## License
