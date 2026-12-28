@@ -42,7 +42,7 @@ session-view = { git = "https://github.com/anomalyco/opencode", rev = "e78283a22
 terminal = { git = "https://github.com/anomalyco/opencode", rev = "e78283a2217c8c7501c5b45a4687ab1781f8e8c2" }
 # The features are all that the app gets, including those that only OpenCode's crates ask for. Named here, they stay when
 # those crates go, and building one of our crates by itself doesn't build Rune anew.
-rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "animated", "animated-icons", "app-drag", "bmp", "cpu-boot", "dbus", "desktop-shell", "devtools", "gif", "hunspell", "icc", "ico", "jpeg", "layer-effects", "media", "memory-inspect", "native-surface", "partial-damage", "png", "retained-paint", "spellcheck", "svg", "terminal-grid", "webp", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "animated", "animated-icons", "app-drag", "bmp", "cpu-boot", "dbus", "desktop-shell", "devtools", "gif", "hunspell", "icc", "ico", "jpeg", "layer-effects", "media", "memory-inspect", "native-file-dialog", "native-surface", "partial-damage", "png", "retained-paint", "spellcheck", "svg", "terminal-grid", "webp", "x11"] }
 # Its clocks work in a browser too, where those of the standard library panic. Its default
 # feature `jspi` has to stay off for Safari.
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
