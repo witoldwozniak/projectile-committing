@@ -7,9 +7,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use types::tracker::{
-    Access, Change, Content, Event, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
+    Access, Change, Changed, Content, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
 };
-use types::{Item, recordings};
+use types::{Item, Settings, recordings};
 
 fn folder(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../format").join(name)
@@ -68,20 +68,20 @@ fn every_problem_has_its_status() {
 }
 
 #[test]
-fn events_go_on_where_a_list_ends() {
-    let example = example("tracker/events.json");
+fn changes_go_on_where_a_list_ends() {
+    let example = example("tracker/changes.json");
     let text = example["response"]["text"].as_str().unwrap();
     let mut seen = Vec::new();
-    for event in text.split_terminator("\n\n").filter(|event| !event.starts_with(':')) {
-        let line = |name: &str| event.lines().find_map(|line| line.strip_prefix(name)).unwrap();
-        let data: Event = same("events", &serde_json::from_str(line("data: ")).unwrap());
+    for change in text.split_terminator("\n\n").filter(|change| !change.starts_with(':')) {
+        let line = |name: &str| change.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+        let data: Changed = same("changes", &serde_json::from_str(line("data: ")).unwrap());
         assert_eq!((line("id: "), line("event: ")), (&*data.revision.to_string(), "change"));
         seen.push(data);
     }
     assert!(seen[0].record.is_some() && seen[1].record.is_none());
 
     let list: List = same("list", &self::example("tracker/list.json")["response"]["body"]);
-    assert!(seen.iter().all(|event| event.revision > list.revision));
+    assert!(seen.iter().all(|change| change.revision > list.revision));
     let mut records = Records::default();
     records.apply(Update::All(list.records));
     records.apply(Update::Record(Box::new(seen[0].record.clone().unwrap())));
@@ -92,7 +92,7 @@ fn events_go_on_where_a_list_ends() {
     records.apply(Update::Removed(seen[1].id.clone()));
     assert_eq!(reactions(&records), 1);
     assert_eq!(records.project_at("/work/lighthouse").unwrap().id, "project_1");
-    assert_eq!(records.of_project("project_1").count(), 3);
+    assert_eq!(records.of_project("project_1").count(), 5);
 }
 
 #[test]
@@ -115,6 +115,18 @@ fn the_sign_in_and_the_items_are_read() {
     let kinds: BTreeSet<String> =
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
     assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "file", "folder", "terminal", "web"]);
+}
+
+#[test]
+fn settings_are_read_and_a_missing_one_has_its_start_value() {
+    let written: Settings = same("settings", &example("settings.json"));
+    let start = Settings::default();
+    // The example changes each of them, so that every name is in it.
+    for (name, value) in serde_json::to_value(&start).unwrap().as_object().unwrap() {
+        assert_ne!(serde_json::to_value(&written).unwrap()[name], *value, "{name}");
+    }
+    assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), start);
+    assert!(serde_json::from_str::<Settings>(r#"{"enter": "maybe"}"#).is_err(), "a broken file isn't taken for none");
 }
 
 #[test]

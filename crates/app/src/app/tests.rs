@@ -3,7 +3,7 @@ use opencode::testing::{
     refused, session,
 };
 use opencode_pickers::PickerHost;
-use serde_json::{Value, json};
+use serde_json::json;
 use session_view::dock::DockHost;
 
 use super::*;
@@ -15,7 +15,8 @@ const ROOT: &str = "ses_root";
 fn asking_in(directory: &str, start: bool) -> (App, Asked) {
     let (agents, asked) = opencode::testing::opencode();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, directory: directory.into(), conversation, start });
+    let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
+    let mut app = App::new(Launch { agents, directory: directory.into(), conversation, start, kept });
     app.attach(std::sync::Arc::new(|| {}));
     app.focused = true;
     asked.take(&app.agents);

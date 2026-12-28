@@ -10,7 +10,7 @@
   "response": {
     "status": 200,
     "body": {
-      "revision": 11,
+      "revision": 13,
       "records": [
         {
           "id": "project_1",
@@ -88,12 +88,76 @@
             "check": "The guide names the lamp and the tests pass",
             "state": "working",
             "session": "ses_first_room",
+            "commits": [
+              "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+            ],
+            "pull_requests": [
+              "https://github.com/example/lighthouse/pull/7"
+            ],
             "position": 1.0
           }
         },
         {
-          "id": "report_1",
+          "id": "event_1",
           "revision": 4,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "kind": "event",
+          "fields": {
+            "project": "project_1",
+            "task": "task_1",
+            "who": {
+              "agent": "ses_first_room"
+            },
+            "what": "merged",
+            "text": "The first room has a lamp",
+            "why": "The check passed and the reviewer agreed",
+            "leads_to": {
+              "pull_request": "https://github.com/example/lighthouse/pull/7"
+            },
+            "at": 1798468545500
+          }
+        },
+        {
+          "id": "duel_1",
+          "revision": 5,
+          "made": {
+            "by": {
+              "agent": "ses_lighthouse"
+            },
+            "at": 1798468546000
+          },
+          "changed": {
+            "by": "user",
+            "at": 1798468545000
+          },
+          "kind": "duel",
+          "fields": {
+            "project": "project_1",
+            "task": "task_1",
+            "attempts": [
+              "task_2",
+              "task_3"
+            ],
+            "kind_of_work": "interface",
+            "choice": {
+              "winner": "task_3"
+            }
+          }
+        },
+        {
+          "id": "report_1",
+          "revision": 6,
           "made": {
             "by": {
               "agent": "ses_lighthouse"
@@ -116,7 +180,7 @@
         },
         {
           "id": "reaction_1",
-          "revision": 5,
+          "revision": 7,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -136,7 +200,7 @@
         },
         {
           "id": "reply_1",
-          "revision": 6,
+          "revision": 8,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -156,7 +220,7 @@
         },
         {
           "id": "bookmark_1",
-          "revision": 7,
+          "revision": 9,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -176,7 +240,7 @@
         },
         {
           "id": "reminder_1",
-          "revision": 8,
+          "revision": 10,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -198,7 +262,7 @@
         },
         {
           "id": "edit_1",
-          "revision": 9,
+          "revision": 11,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -218,7 +282,7 @@
         },
         {
           "id": "forward_1",
-          "revision": 10,
+          "revision": 12,
           "made": {
             "by": "user",
             "at": 1798468545000
@@ -240,7 +304,7 @@
         },
         {
           "id": "post_1",
-          "revision": 11,
+          "revision": 13,
           "made": {
             "by": {
               "agent": "ses_lighthouse"

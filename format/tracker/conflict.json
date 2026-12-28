@@ -28,7 +28,7 @@
       "message": "issue_1 was changed since.",
       "record": {
         "id": "issue_1",
-        "revision": 13,
+        "revision": 15,
         "made": {
           "by": "user",
           "at": 1798468545000

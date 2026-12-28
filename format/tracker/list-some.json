@@ -10,7 +10,7 @@
   "response": {
     "status": 200,
     "body": {
-      "revision": 11,
+      "revision": 13,
       "records": [
         {
           "id": "issue_1",

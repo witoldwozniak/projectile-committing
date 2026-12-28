@@ -319,6 +319,7 @@ version = "0.1.0"
 dependencies = [
  "look",
  "rune",
+ "serde_json",
  "types",
 ]
 
@@ -781,6 +782,7 @@ dependencies = [
  "rune-kit-core",
  "rune-knobs",
  "rune-theme-opencode",
+ "serde",
  "serde_json",
  "session-view",
  "text-box",

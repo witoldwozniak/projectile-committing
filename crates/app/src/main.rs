@@ -2,6 +2,7 @@
 //! projects, and in each project its conversations and the threads they started.
 
 mod app;
+mod kept;
 mod launch;
 mod notice;
 mod parts;

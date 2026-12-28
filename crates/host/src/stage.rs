@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use look::Look;
 use rune::{AppSpec, Cx, El, Env, Runtime, Tx};
+use serde_json::Value;
 use types::recordings::{self, Told};
-use types::{Command, Draft, Item, Store, Ticket, Time, Update, tracker};
+use types::{Command, Draft, Item, Settings, Store, Ticket, Time, Update, tracker};
 
 use crate::{Beside, Host, Insert, Place};
 
@@ -17,6 +20,8 @@ pub struct Stage<T> {
     pub store: Store,
     pub drafts: Vec<Draft>,
     pub place: Place,
+    pub settings: Settings,
+    pub kept: HashMap<String, Value>,
     pub clock: f64,
     pub now: Time,
     /// What was asked for, in order.
@@ -31,7 +36,8 @@ pub enum Done {
     Went(Place),
     Showed(Item, Beside),
     Inserted(String, Insert),
-    Followed(String),
+    /// The link, and whether the other place was asked for.
+    Followed(String, bool),
     Said(String),
 }
 
@@ -45,6 +51,8 @@ impl<T> Stage<T> {
             store: recordings::store(told),
             drafts: Vec::new(),
             place,
+            settings: Settings::default(),
+            kept: HashMap::new(),
             clock: 0.0,
             now,
             done: Vec::new(),
@@ -78,6 +86,12 @@ impl<T: 'static> Host for Stage<T> {
     fn place(&self) -> Place {
         self.place.clone()
     }
+    fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    fn kept(&self, part: &str) -> Option<&Value> {
+        self.kept.get(part)
+    }
     fn clock(&self) -> f64 {
         self.clock
     }
@@ -89,6 +103,12 @@ impl<T: 'static> Host for Stage<T> {
     }
     fn save(&mut self, change: tracker::Change) -> Ticket {
         self.did(Done::Saved(change))
+    }
+    fn change_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+    fn keep(&mut self, part: &str, what: Value) {
+        self.kept.insert(part.to_owned(), what);
     }
     fn message_id(&self) -> String {
         format!("msg_{}", self.done.len())
@@ -103,8 +123,8 @@ impl<T: 'static> Host for Stage<T> {
     fn insert(&mut self, session: &str, insert: Insert, _: &mut Tx) {
         self.did(Done::Inserted(session.to_owned(), insert));
     }
-    fn follow(&mut self, _: &str, link: &str, _: Option<&str>, _: &mut Tx) {
-        self.did(Done::Followed(link.to_owned()));
+    fn follow(&mut self, _: &str, link: &str, _: Option<&str>, other: bool, _: &mut Tx) {
+        self.did(Done::Followed(link.to_owned(), other));
     }
     fn say(&mut self, problem: String) {
         self.did(Done::Said(problem));

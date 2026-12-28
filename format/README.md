@@ -11,6 +11,7 @@ the tracker's own. To change the format, change the example first, then both sid
 | Window and the display's plugin | Calls that OpenCode passes on to the plugin | [The display](#the-display) |
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
+| Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
 
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
@@ -51,6 +52,8 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `project` | A project, found by the folder of its main checkout |
 | `issue` | Something to do, with a size, a priority and a status |
 | `task` | Work given to an agent, with the session that does it |
+| `event` | Something that happened, for the timeline: who did what in which task and why, and what a click on it opens |
+| `duel` | One task given to several models, a task for each attempt, and what the user chose |
 | `report` | How a project stands. The newest one counts |
 | `reaction` | An emoji on a message |
 | `reply` | Says that one message answers another. All that answer the same one are its reply thread |
@@ -63,8 +66,8 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   examples are shorter, to be read.
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
-- A record refers to others by their ids. The tracker refuses an issue, a task or a report of a project that isn't
-  there. It doesn't check sessions and messages, because it knows nothing of the harness.
+- A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel or a report of a
+  project that isn't there. It doesn't check sessions and messages, because it knows nothing of the harness.
 
 ### Calls
 
@@ -74,9 +77,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `GET /v1/records/{id}` | One record | `tracker/get.json`, `tracker/unknown.json` |
 | `PUT /v1/records/{id}` | Makes or changes a record, and answers with it | `tracker/create.json`, `tracker/change.json`, `tracker/conflict.json`, `tracker/invalid.json` |
 | `DELETE /v1/records/{id}` | Nothing (204) | `tracker/remove.json` |
-| `GET /v1/events?after={number}` | Changes as they happen | `tracker/events.json` |
+| `GET /v1/changes?after={number}` | Changes as they happen | `tracker/changes.json` |
 
-Lists are sorted by `position` for issues and tasks, and by the time they were made otherwise.
+Lists are sorted by `position` for issues and tasks, by `at` for events, and by the time they were made otherwise.
 
 `PUT` names the `revision` that the change was made from, or 0 for a new record. When the record has changed since, the
 answer is 409 with the record as it is, and nothing is saved. A `PUT` that repeats the last one (the same fields, by the
@@ -86,9 +89,9 @@ comes only after the change is safely on disk.
 What goes wrong is said with a status, a name for the program and a message for the person: 400 `invalid`, 401
 `signed_out` (`tracker/signed-out.json`), 403 `not_allowed` (`tracker/not-allowed.json`), 404 `unknown`, 409 `conflict`.
 
-### Events
+### Changes as they happen
 
-`GET /v1/events?after=N` first sends every change after number N, then each new one, as
+`GET /v1/changes?after=N` first sends every change after number N, then each new one, as
 [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html). A reader lists the records, then
 listens from the list's `revision`, and misses nothing. After a break it goes on from the last id it saw, also with the
 `Last-Event-ID` header. A record that changed twice may come once, as it is now. A removed one comes with `null`. A
@@ -136,4 +139,16 @@ The name `command-center.canvas` is the program's old one. OpenCode keeps the pl
 name every canvas would be empty.
 
 What the display will show beside files is in `display/items.json`: folders, changes, web pages, terminals and the chats
-of other sessions, with the names that `types::Item` has. An editor's file and a PDF are files too.
+of other sessions, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins. The plugin never gives an agent such a page: without a profile it is
+the agents' own. An editor's file and a PDF are files too.
+
+## The settings
+
+What the user chose for the whole app is in `~/.config/projectile-committing/settings.json`, or where `XDG_CONFIG_HOME`
+puts that folder: `settings.json`. The window writes the file, always whole, by putting a new one in its place. The program
+that delivers to agents reads it at its start and when it changes, and never writes it. A field that isn't there has the
+value it starts with, and those are in `crates/types/src/settings.rs`. A file with a mistake in it is an error that the
+user is told of, because the next change would overwrite it.
+
+Beside it, `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.

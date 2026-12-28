@@ -72,7 +72,7 @@ pub fn title<H: DisplayHost>(s: &H, item: &Item) -> String {
         Item::Folder { path } if path.is_empty() => "Files".to_owned(),
         Item::Folder { path } => last(path),
         Item::Changes { .. } => "Changes".to_owned(),
-        Item::Web { address } => address.split("://").last().unwrap_or(address).to_owned(),
+        Item::Web { address, .. } => address.split("://").last().unwrap_or(address).to_owned(),
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
     }

@@ -18,7 +18,8 @@ pub use stage::{Done, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
-use types::{Command, Draft, Item, Store, Ticket, Time, tracker};
+use serde_json::Value;
+use types::{Command, Draft, Item, Settings, Store, Ticket, Time, tracker};
 
 /// The window, as each part sees it.
 pub trait Host: Sized + 'static {
@@ -31,6 +32,12 @@ pub trait Host: Sized + 'static {
 
     /// What the person wrote and hasn't sent. The text box keeps it.
     fn drafts(&self) -> Vec<Draft>;
+
+    /// What the user chose for the whole app.
+    fn settings(&self) -> &Settings;
+
+    /// What the part `part` kept with [`Self::keep`], also in an earlier window.
+    fn kept(&self, part: &str) -> Option<&Value>;
 
     /// Where the window is.
     fn place(&self) -> Place;
@@ -49,6 +56,13 @@ pub trait Host: Sized + 'static {
     /// Asks the tracker for a change. Its answer comes to `hear_tracker` with the same ticket.
     fn save(&mut self, change: tracker::Change) -> Ticket;
 
+    /// Replaces the settings, and stores them.
+    fn change_settings(&mut self, settings: Settings);
+
+    /// Stores something small for the part `part`, such as groups, what was put away or drafts, in place of what it kept
+    /// before. It isn't for each key that is typed: every call writes a file.
+    fn keep(&mut self, part: &str, what: Value);
+
     /// An id for a message, for [`types::Prompt::id`] and [`Command::Tell`].
     fn message_id(&self) -> String;
 
@@ -62,8 +76,9 @@ pub trait Host: Sized + 'static {
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
 
     /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
-    /// opened. The link may be relative to the file `in_file`.
-    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, tx: &mut Tx);
+    /// opened, and the settings say where. `other` is for Ctrl and a click: a web page opens in the other place this once.
+    /// The link may be relative to the file `in_file`.
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx);
 
     /// Tells the person what went wrong. It stays until they close it.
     fn say(&mut self, problem: String);
@@ -100,9 +115,12 @@ pub enum Place {
     Message(tracker::MessageRef),
     /// The session where this request can be answered.
     Request(String),
+    /// The page about limits, tokens and cost.
+    Usage,
+    Settings,
 }
 
-/// How something new gets its place on the display.
+/// Where something new is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Beside {
     /// As a tab, or where it is already.
@@ -110,6 +128,8 @@ pub enum Beside {
     Tab,
     /// Beside what is open, when both have room.
     Side,
+    /// In a dialog over the window, so the display stays as it is.
+    Over,
 }
 
 /// What another part of the window puts into the text box.

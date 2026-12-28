@@ -21,12 +21,15 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 |---|---|
 | `Open`, `Close`, `Reload`, `Catalog`, `Stop`, `Answer`, `Viewed`, `Display` | Yes |
 | `Start` | In an existing folder, without a parent or a permission mode |
-| `Send` | Into the running turn (`When::Now`), text only |
+| `Send` | Into the running turn (`When::Now`), text only, without a permission mode |
 | Everything else | Refused as `NotSupported` |
 
-`Catalog::shortcuts` is always empty, and `Update::Messages` holds the newest 80 messages at most, with `older` saying
-that there may be more. `Update::Older`, `Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked` and `Done` for
-the refused commands never come yet.
+`Catalog::shortcuts` and `Catalog::providers` are always empty. `Session::halted` and `Session::permissions` are never
+set, and neither is `Failure::used_up`: a used-up limit still looks like any other failure.
+
+`Update::Messages` holds the newest 80 messages at most, with `older` saying that there may be more. `Update::Older`,
+`Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Limits`, `Versions`, `Usage` and
+`Done` for the refused commands never come yet.
 
 ## Tests
 

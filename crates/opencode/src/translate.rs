@@ -50,6 +50,9 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
             SessionOutcome::Interrupted => Some(Outcome::Stopped),
             SessionOutcome::None | SessionOutcome::Custom => None,
         },
+        // Not read yet: README.md.
+        permissions: None,
+        halted: None,
         rewound_to: info.revert().map(str::to_owned),
         forked_from: info.fork_source().map(str::to_owned),
     }
@@ -148,16 +151,20 @@ pub fn message(message: &theirs::Message) -> Message {
                 CompactionStatus::Failed => StepState::Failed,
             },
             summary: compaction.summary.clone(),
-            failure: compaction.error.clone().map(|(kind, message)| Failure { kind, message }),
+            failure: compaction.error.clone().map(|(kind, message)| Failure { kind, message, used_up: None }),
         }),
         theirs::Message::Notice(notice) => Message::Notice(self::notice(notice)),
     }
 }
 
 fn reply(assistant: &theirs::Assistant) -> Reply {
-    let failure =
-        |failure: &theirs::StepError| Failure { kind: failure.kind.clone(), message: failure.message.clone() };
-    let said = assistant.error().map(|message| Failure { kind: String::new(), message: message.to_owned() });
+    let failure = |failure: &theirs::StepError| Failure {
+        kind: failure.kind.clone(),
+        message: failure.message.clone(),
+        used_up: None,
+    };
+    let said =
+        assistant.error().map(|message| Failure { kind: String::new(), message: message.to_owned(), used_up: None });
     Reply {
         id: assistant.id.clone(),
         agent: assistant.agent.as_ref().map(|agent| agent.to_string()),
@@ -255,7 +262,8 @@ fn notice(notice: &theirs::Notice) -> Notice {
         NoticeKind::Idle(_) => String::new(),
     };
     let failure = notice.idle_error();
-    let failure = failure.map(|failure| Failure { kind: failure.kind.clone(), message: failure.message.clone() });
+    let failure =
+        failure.map(|failure| Failure { kind: failure.kind.clone(), message: failure.message.clone(), used_up: None });
     Notice { id: notice.id.clone(), text, ends_turn: notice.is_idle(), failure }
 }
 
@@ -267,7 +275,8 @@ fn ended(outcome: theirs::Outcome) -> &'static str {
     }
 }
 
-/// What can be picked. The commands and skills aren't read yet, so `shortcuts` is empty.
+/// What can be picked. The commands, the skills and who is signed in aren't read yet, so `shortcuts` and `providers` are
+/// empty.
 pub fn catalog(answers: &Answers) -> Catalog {
     let rows = |list: &Value| list.as_array().cloned().expect("the reader takes nothing but lists");
     let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
@@ -289,12 +298,13 @@ pub fn catalog(answers: &Answers) -> Catalog {
             id: text(&row, "id"),
             name: some(row["name"].as_str().unwrap_or_default()).unwrap_or_else(|| text(&row, "id")),
             efforts: efforts.collect(),
+            holds: row["limit"]["context"].as_u64().filter(|holds| *holds > 0),
             provider,
         }
     });
     // The last document that names one decides.
     let configured = rows(&answers.config).iter().rev().find_map(|document| model_in(&document["info"]["model"]));
-    Catalog { agents: agents.collect(), models: models.collect(), default_model: configured, shortcuts: Vec::new() }
+    Catalog { agents: agents.collect(), models: models.collect(), default_model: configured, ..Catalog::default() }
 }
 
 /// A model in the settings: `provider/model`, or an object with both.

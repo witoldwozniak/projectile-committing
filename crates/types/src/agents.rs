@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Answer, Attachment, Catalog, Change, Message, ModelChoice, Part, Project, Request, Session, ThreadsNote, Time,
-    Waits,
+    Answer, Attachment, Catalog, Change, Context, Message, ModelChoice, Part, Plan, Project, Request, Session, Spent,
+    ThreadsNote, Time, UsageOf, UserMessage, Versions, Waits,
 };
 
 /// Called from any thread when [`Agents::poll`] has something.
@@ -114,13 +114,33 @@ pub enum Command {
         message: String,
         when: When,
     },
+    /// Puts the messages that wait in this order. They are all of [`Update::Queue`].
+    Order {
+        session: String,
+        messages: Vec<String>,
+    },
+    /// Changes a message that waits.
+    Rewrite {
+        session: String,
+        message: String,
+        text: String,
+    },
     /// Takes back a message that the agent hasn't read.
     Withdraw {
         session: String,
         message: String,
     },
+    /// Ends the running turn. Messages that wait in the queue stay there until [`Command::GoOn`] or the next message.
     Stop {
         session: String,
+    },
+    /// Goes on with a session that was stopped or is [`Session::halted`].
+    GoOn {
+        session: String,
+        /// Who goes on with it. `None`: the same as before.
+        model: Option<ModelChoice>,
+        /// Not before this time, such as when a limit renews. It stands in [`crate::Halted::until`] until then.
+        at: Option<Time>,
     },
     /// Tells the agent something that the user didn't type. Sending the same `id` twice adds it once.
     Tell {
@@ -173,6 +193,20 @@ pub enum Command {
         session: String,
         until: Time,
     },
+
+    // What is used up, and what is new
+    /// Whether interrupted sessions go on by themselves after a restart. Otherwise they are [`Session::halted`].
+    GoOnAfterRestart(bool),
+    /// Reads what was used from `from` up to `to` ([`Update::Usage`]).
+    Usage {
+        of: UsageOf,
+        from: Time,
+        to: Time,
+    },
+    /// Reads the limits of every subscription again ([`Update::Limits`]).
+    Limits,
+    /// Looks for new versions ([`Update::Versions`]).
+    Versions,
 
     /// Asks the display's own plugin, which keeps what each session shows. The adapter passes `input` and the answer on
     /// without looking inside: their format is in format/README.md. Answered by [`Update::Display`].
@@ -247,7 +281,7 @@ pub struct Prompt {
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attachment>,
-    /// Names the [`crate::Shortcut`] to run, with `text` as its input.
+    /// The [`crate::Shortcut::id`] to run, with `text` as its input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
     /// Who answers from now on, and with what. `None` changes nothing.
@@ -255,6 +289,15 @@ pub struct Prompt {
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionMode>,
+}
+
+/// A message that the agent hasn't read yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub message: UserMessage,
+    pub when: When,
 }
 
 /// Why something wasn't done.
@@ -367,6 +410,18 @@ pub enum Update {
         why: Refusal,
     },
 
+    /// The messages that wait for the agent, all of them, the next one first. They aren't among the others until the agent
+    /// reads them.
+    Queue {
+        session: String,
+        waiting: Vec<Waiting>,
+    },
+    /// How full the conversation is.
+    Context {
+        session: String,
+        context: Context,
+    },
+
     // Requests
     Asked(Request),
     /// An answer is on its way, or `false`: it didn't get through and can be given again.
@@ -378,6 +433,16 @@ pub enum Update {
     Answered(String),
     /// Whether everything that waits is known.
     Waits(Waits),
+
+    // What is used up, and what is new
+    /// Every subscription, in place of those before.
+    Limits(Vec<Plan>),
+    Versions(Versions),
+    /// One entry for each model.
+    Usage {
+        ticket: Ticket,
+        spent: Vec<Spent>,
+    },
 
     // Answers to questions
     Catalog {

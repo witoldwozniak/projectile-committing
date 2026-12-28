@@ -1,9 +1,10 @@
-//! How the app looks: colors, corners, type and spacing, as in "What the window looks like" in docs/plan.md, and the few
-//! elements that every part draws the same way. Every value has one place, here.
+//! How the app looks: colors, corners, type and spacing, as in "What the window looks like" in docs/plan.md, how it moves
+//! ([`motion`]), and the few elements that every part draws the same way. Every value has one place, here.
 //!
-//! The gallery shows all of it: `cargo run -p gallery -- look --snap look.png`.
+//! The gallery shows all of it, in the scenes `look` and `look/motion`.
 
 mod elements;
+pub mod motion;
 
 use std::sync::Arc;
 

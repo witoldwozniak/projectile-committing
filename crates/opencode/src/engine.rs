@@ -302,6 +302,13 @@ impl Opencode {
             | Command::Changes { .. }
             | Command::Send { when: When::Queued, .. }
             | Command::Move { .. }
+            | Command::Order { .. }
+            | Command::Rewrite { .. }
+            | Command::GoOn { .. }
+            | Command::GoOnAfterRestart(_)
+            | Command::Usage { .. }
+            | Command::Limits
+            | Command::Versions
             | Command::Withdraw { .. }
             | Command::Tell { .. }
             | Command::Fork { .. }
@@ -358,7 +365,7 @@ impl Opencode {
     }
 
     fn post(&mut self, ticket: Ticket, session: String, directory: String, prompt: Prompt, starts: bool) {
-        if !prompt.files.is_empty() || prompt.shortcut.is_some() {
+        if !prompt.files.is_empty() || prompt.shortcut.is_some() || prompt.permissions.is_some() {
             return self.not_supported(ticket);
         }
         let talk = self.talks.get_mut(&session).expect("whoever calls this opened it");

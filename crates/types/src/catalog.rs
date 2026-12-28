@@ -15,6 +15,10 @@ pub struct ModelChoice {
 #[serde(default)]
 pub struct Catalog {
     pub agents: Vec<Agent>,
+    /// Who models are reached through, also those that the user is signed out of.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<Provider>,
+    /// Only those that can be used now.
     pub models: Vec<Model>,
     /// The model that the settings name for new conversations.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,14 +47,31 @@ pub struct Model {
     pub name: String,
     /// From the least to the most.
     pub efforts: Vec<String>,
+    /// How many tokens a conversation with it can have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holds: Option<u64>,
+}
+
+/// Who a model is reached through.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub signed_in: bool,
+    /// It is paid by the month, so a run costs nothing more.
+    pub subscription: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortcut {
+    /// For [`crate::Prompt::shortcut`]. Two can have the same name.
+    pub id: String,
     /// Without the slash.
     pub name: String,
     pub description: String,
     pub kind: ShortcutKind,
+    pub from: ShortcutFrom,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +79,16 @@ pub struct Shortcut {
 pub enum ShortcutKind {
     Command,
     Skill,
+}
+
+/// Where a shortcut comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutFrom {
+    Harness,
+    /// The user's own settings.
+    User,
+    Project,
 }
 
 impl Catalog {

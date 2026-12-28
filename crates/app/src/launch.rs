@@ -3,6 +3,8 @@
 
 use opencode::Opencode;
 
+use crate::kept::{self, Kept};
+
 pub const USAGE: &str = "\
 Usage: projectile-committing [--new] [DIRECTORY]
 
@@ -12,7 +14,9 @@ current one by default) is always among them.
   --new   open a new conversation in DIRECTORY instead
 
 The server is the OpenCode service running on this computer, or the one these name:
-  OPENCODE_SERVER_URL, OPENCODE_SERVER_PASSWORD";
+  OPENCODE_SERVER_URL, OPENCODE_SERVER_PASSWORD
+
+The settings are in ~/.config/projectile-committing.";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -47,15 +51,17 @@ pub struct Launch {
     pub conversation: Conversation,
     /// Whether the window opens on the start screen instead of the conversation.
     pub start: bool,
+    pub kept: Kept,
 }
 
 pub fn launch(options: &Options) -> Result<Launch, String> {
+    let kept = Kept::read(kept::folder()?)?;
     let server = opencode::find_server()?;
     let directory = opencode::directory(&server, options.directory.as_deref())?;
     let mut agents = Opencode::new(server);
     let latest = if options.new { None } else { agents.latest_session(&directory)? };
     let conversation = latest.map_or(Conversation::New, Conversation::Open);
-    Ok(Launch { agents, directory, conversation, start: !options.new })
+    Ok(Launch { agents, directory, conversation, start: !options.new, kept })
 }
 
 #[cfg(test)]

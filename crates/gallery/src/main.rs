@@ -10,6 +10,7 @@
 //!
 //! A part adds its scenes in its own `scenes()`, so nothing here changes with them.
 
+mod moves;
 mod sheet;
 
 use std::path::Path;
@@ -23,6 +24,7 @@ const LIGHTER: &str = "--lighter";
 fn scenes() -> Vec<Scene> {
     let parts = [
         sheet::scenes(),
+        moves::scenes(),
         conversation::scenes(),
         text_box::scenes(),
         approvals::scenes(),

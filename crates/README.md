@@ -17,6 +17,9 @@ a change elsewhere asks the coordinator.
 | `crates/tracker/`, `tracker/` (the program in Blood), `format/tracker/` | Tracker |
 | `crates/delivery/` | Delivery to agents |
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
+| `crates/tools/` | Tools and project setups |
+| `crates/duel/` | Duel |
+| `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
 | `crates/pdf/` | PDFs |
 | `crates/editors/` | Editors. With several builders, one module for each editor |
 | `crates/pointing/` | Pointing at the display |
@@ -47,13 +50,15 @@ flowchart TD
   interface library.
   - `agents.rs` is the interface to whatever runs the agents. The window sends a `Command` and hears `Update`s.
   - `Store` makes the current state out of updates, and everything is drawn from it.
+  - `Settings` holds what the user chooses for the whole app, a field for every switch in the plan, with the value it
+    starts with. The window keeps it in `~/.config/projectile-committing/settings.json`.
   - `tracker.rs` has the tracker's records and the interface to it. The format between the programs is in
     [format/](../format/README.md).
   - `recordings/` has conversations as OpenCode told them, for scenes and tests.
-- **`look`** has every color, corner, size and style of text, and small elements that all parts share: pictures, badges,
+- **`look`** has every color, corner, size, style of text and movement (`motion.rs`), and small elements that all parts share: pictures, badges,
   buttons, marks. `Look::kit()` gives Rune's own components the same look.
 - **`host`** is what a part can ask of the window: go somewhere, show something on the display, put words into the text
-  box, send a command, save a record. `Stage` is a window without a server for scenes and tests. It writes down what was
+  box, send a command, save a record, read and change the settings, keep something small for the next window. `Stage` is a window without a server for scenes and tests. It writes down what was
   asked of it.
 - **`opencode`** is the only crate that turns OpenCode's words into ours. [Its README](opencode/README.md) says what it
   can do and what it refuses so far.
@@ -83,6 +88,17 @@ cargo run -p gallery -- conversation/messages --snap a.png # as a picture, witho
 cargo test -p conversation
 ```
 
+What moves is shown as a row of pictures, once as designed and once with less motion. The script says what is clicked, by
+the key of an element, and when:
+
+```sh
+cargo run -p gallery -- look/motion --script crates/gallery/scripts/motion.json --start 0.1 --frames 32 --every 4 --cols 4 --strip moves.png
+# the same with --prefer reduce-motion
+```
+
+The springs, times and distances are in `look::motion`. `crates/gallery/src/moves.rs` uses each of them, and its tests
+show how to check that a click in the middle works and that nothing is drawn once all is still.
+
 A test draws a view without a window and uses it like a person:
 
 ```rust
@@ -91,10 +107,27 @@ host::click(&mut drawn, "channel-ses_first_room");
 assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into()))]);
 ```
 
-Three things that other parts fill or connect later:
+What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
   `crates/app/src/view.rs`.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change, until there is a tracker to connect to.
+- The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
+  "Projects, channels and home" makes the page. `Place::Usage` and `Place::Settings` say that they aren't there yet.
+- `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
+  `Settings::go_on` sends it, and the window sends it once at its start.
+
+## Where to find what the plan asks for
+
+| What | Where |
+|---|---|
+| Messages that wait in the queue | `Update::Queue`, kept in `Talk::waiting`. `Move`, `Order`, `Rewrite` and `Withdraw` change them |
+| How full a conversation is, and how much a model holds | `Talk::context`, `Model::holds` |
+| Limits, banked resets, tokens and cost | `Store::plans`, `Settings::resets` for those the user enters, `Command::Usage` |
+| The one question about a used-up limit | `Store::used_up()` gives each limit with the sessions it stopped. The answer is `Command::GoOn` for each session, with `at` to wait for the limit or with another `model` |
+| A session that stands still after a restart | `Session::halted`, and `Command::GoOn` |
+| The timeline, and which commits a task led to | The records `event` and `task` of the tracker |
+| Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
+| Whose sign-ins a web page gets | `Item::Web`. The display's plugin sets `profile` to `agents` for every page that an agent opens |

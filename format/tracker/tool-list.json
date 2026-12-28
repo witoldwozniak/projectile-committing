@@ -33,7 +33,7 @@
         "content": [
           {
             "type": "text",
-            "text": "{\"revision\":14,\"records\":[{\"id\":\"issue_1\",\"revision\":2,\"made\":{\"by\":\"user\",\"at\":1798468545000},\"changed\":{\"by\":\"user\",\"at\":1798468545000},\"kind\":\"issue\",\"fields\":{\"project\":\"project_1\",\"title\":\"Light the second room\",\"description\":\"It has no lamp yet.\",\"size\":\"small\",\"priority\":\"high\",\"status\":\"open\",\"position\":1.5}}]}"
+            "text": "{\"revision\":16,\"records\":[{\"id\":\"issue_1\",\"revision\":2,\"made\":{\"by\":\"user\",\"at\":1798468545000},\"changed\":{\"by\":\"user\",\"at\":1798468545000},\"kind\":\"issue\",\"fields\":{\"project\":\"project_1\",\"title\":\"Light the second room\",\"description\":\"It has no lamp yet.\",\"size\":\"small\",\"priority\":\"high\",\"status\":\"open\",\"position\":1.5}}]}"
           }
         ]
       }

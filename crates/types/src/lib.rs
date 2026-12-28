@@ -13,21 +13,25 @@ mod projects;
 pub mod recordings;
 mod request;
 mod session;
+mod settings;
 mod store;
 pub mod tracker;
+mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};
-pub use catalog::{Agent, Catalog, Model, ModelChoice, Shortcut, ShortcutKind};
+pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, ShortcutFrom, ShortcutKind};
 pub use family::Family;
-pub use item::Item;
+pub use item::{Item, Profile};
 pub use message::{
     Attachment, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Step, StepState, Tokens,
     UserMessage,
 };
 pub use projects::{Project, Projects};
 pub use request::{Answer, Approval, Ask, Choice, Question, QuestionKind, Questions, Request};
-pub use session::{Outcome, Session};
-pub use store::{Draft, State, Store, Talk, ThreadsNote, Waits};
+pub use session::{Halt, Halted, Outcome, Session};
+pub use settings::{Colors, FileLinks, Notifications, Settings, Sound, WebLinks};
+pub use store::{Draft, State, Store, Talk, ThreadsNote, UsedUpBy, Waits};
+pub use usage::{BankedReset, Context, Limit, Plan, Spent, UsageOf, UsedUp, Version, Versions};
 
 /// Milliseconds since the start of 1970.
 pub type Time = i64;

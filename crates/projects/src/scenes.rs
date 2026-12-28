@@ -44,6 +44,7 @@ fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     let places = Places {
         overview: Some(empty("The overview of all projects")),
         tasks: Some(empty("The tasks that run")),
+        timeline: Some(empty("What all agents did")),
         reports: Some(empty("The last report of each project")),
         bookmarks: Some(empty("Bookmarks")),
         reminders: Some(empty("Reminders")),

@@ -7,13 +7,15 @@ use host::{Beside, Host, Insert, Place};
 use look::Look;
 use opencode::Opencode;
 use rune::{TextEdit, Tx, Waker};
+use serde_json::Value;
 use session_view::ViewState;
 use text_box::Draft;
 use tracker::Nowhere;
 use types::agents::{Place as Folder, Start, When};
 use types::tracker::Tracker;
-use types::{Agents, Command, Item, Prompt, Request, Session, State, Store, Ticket, Time, Update};
+use types::{Agents, Colors, Command, Item, Prompt, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
+use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
 
@@ -34,6 +36,8 @@ pub struct App {
     /// Everything that both said.
     pub store: Store,
     pub look: Look,
+    /// The settings, and what the parts keep for the next window.
+    kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
@@ -69,6 +73,13 @@ pub fn now_ms() -> Time {
     since.expect("the clock is before 1970").as_millis() as Time
 }
 
+fn colors(settings: &Settings) -> Look {
+    match settings.colors {
+        Colors::Dark => Look::dark(),
+        Colors::Lighter => Look::lighter(),
+    }
+}
+
 impl App {
     pub fn new(launch: Launch) -> App {
         let page = if launch.start { Page::Start } else { Page::Talk };
@@ -82,7 +93,8 @@ impl App {
             agents,
             tracker: Box::new(Nowhere::default()),
             store: Store::default(),
-            look: Look::dark(),
+            look: colors(launch.kept.settings()),
+            kept: launch.kept,
             conversation: conversation::Part::default(),
             view: ViewState::default(),
             text_box: text_box_part::Part::default(),
@@ -532,6 +544,12 @@ impl Host for App {
             Page::Talk => Place::Session(self.open.clone()),
         }
     }
+    fn settings(&self) -> &Settings {
+        self.kept.settings()
+    }
+    fn kept(&self, part: &str) -> Option<&Value> {
+        self.kept.part(part)
+    }
     fn clock(&self) -> f64 {
         self.clock
     }
@@ -543,6 +561,17 @@ impl Host for App {
     }
     fn save(&mut self, change: types::tracker::Change) -> Ticket {
         self.tracker.send(change)
+    }
+    fn change_settings(&mut self, settings: Settings) {
+        self.look = colors(&settings);
+        if let Err(problem) = self.kept.change_settings(settings) {
+            self.say(problem);
+        }
+    }
+    fn keep(&mut self, part: &str, what: Value) {
+        if let Err(problem) = self.kept.keep(part, what) {
+            self.say(problem);
+        }
     }
     fn message_id(&self) -> String {
         self.agents.message_id()
@@ -557,6 +586,8 @@ impl Host for App {
                 self.open(&session, tx)
             }
             Place::Request(request) => self.open_request(&request, tx),
+            // "Projects, channels and home" makes these pages.
+            Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
         }
     }
     fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
@@ -565,7 +596,7 @@ impl Host for App {
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
-    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, tx: &mut Tx) {
+    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
         display::follow(self, session, link, tx);
     }
     fn say(&mut self, problem: String) {

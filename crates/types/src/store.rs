@@ -2,7 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Catalog, Family, Message, Outcome, Part, Projects, Request, Session, Update, tracker};
+use crate::agents::Waiting;
+use crate::{
+    Catalog, Context, Family, Halt, Halted, Message, Outcome, Part, Plan, Projects, Request, Session, Update, UsedUp,
+    Versions, tracker,
+};
 
 /// Everything the harness and the tracker said, as it is now. The window draws from this and nothing else.
 #[derive(Clone, Debug, Default)]
@@ -25,6 +29,9 @@ pub struct Store {
     /// By folder.
     catalogs: HashMap<String, Result<Catalog, String>>,
     pub records: tracker::Records,
+    /// Every subscription. `None` until the harness told.
+    pub plans: Option<Vec<Plan>>,
+    pub versions: Versions,
 }
 
 /// The messages of an open session.
@@ -37,6 +44,17 @@ pub struct Talk {
     pub older: bool,
     /// Why they didn't load, or may be out of date.
     pub problem: Option<String>,
+    /// The messages that the agent hasn't read yet, the next one first.
+    pub waiting: Vec<Waiting>,
+    /// How full it is, once that is known.
+    pub context: Option<Context>,
+}
+
+/// A limit that is used up, and the sessions that it stopped. The user is asked once for all of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsedUpBy<'a> {
+    pub used_up: &'a UsedUp,
+    pub sessions: Vec<&'a Session>,
 }
 
 /// Whether everything is known that waits for the person.
@@ -69,6 +87,8 @@ pub enum State {
     Works,
     Failed,
     NewReply,
+    /// It goes on by itself when a limit renews, as the person chose.
+    Later,
     /// The person started writing, and the harness hasn't heard of it.
     Draft,
     Idle,
@@ -119,7 +139,8 @@ impl Store {
                 };
             }
             Update::Messages { session, messages, older } => {
-                self.talks.insert(session, Talk { messages, loaded: true, older, problem: None });
+                let talk = self.talks.entry(session).or_default();
+                (talk.messages, talk.loaded, talk.older, talk.problem) = (messages, true, older, None);
             }
             Update::Older { session, messages, older } => {
                 let talk = self.talks.entry(session).or_default();
@@ -152,6 +173,10 @@ impl Store {
                     talk.messages.retain(|known| known.id() != message);
                 }
             }
+            Update::Queue { session, waiting } => self.talks.entry(session).or_default().waiting = waiting,
+            Update::Context { session, context } => self.talks.entry(session).or_default().context = Some(context),
+            Update::Limits(plans) => self.plans = Some(plans),
+            Update::Versions(versions) => self.versions = versions,
             Update::Asked(request) => {
                 if self.request(&request.id).is_none() {
                     self.requests.push(request);
@@ -184,6 +209,7 @@ impl Store {
             | Update::Listed { .. }
             | Update::File { .. }
             | Update::Changes { .. }
+            | Update::Usage { .. }
             | Update::FileChanged { .. }
             | Update::Display { .. }
             | Update::PluginsChanged => {}
@@ -312,11 +338,32 @@ impl Store {
         self.catalogs.get(directory)
     }
 
+    /// The limits that are used up, with the sessions that wait for the person to say how to go on, the first by name.
+    pub fn used_up(&self) -> Vec<UsedUpBy<'_>> {
+        let mut found: Vec<UsedUpBy> = Vec::new();
+        let mut sessions: Vec<&Session> = self.sessions().filter(|session| waits_to_go_on(session)).collect();
+        sessions.sort_by_key(|session| (session.created, &session.id));
+        for session in sessions {
+            let Some(Halted { why: Halt::UsedUp(used_up), .. }) = &session.halted else { continue };
+            let same = |known: &&mut UsedUpBy| {
+                (&known.used_up.provider, &known.used_up.limit) == (&used_up.provider, &used_up.limit)
+            };
+            match found.iter_mut().find(same) {
+                Some(known) => known.sessions.push(session),
+                None => found.push(UsedUpBy { used_up, sessions: vec![session] }),
+            }
+        }
+        found.sort_by_key(|found| (&found.used_up.provider, &found.used_up.limit));
+        found
+    }
+
     // What goes on
 
     /// What `session` itself is up to, whatever its threads do. `draft` is what the text box keeps for it.
     pub fn state(&self, session: &str, draft: Option<&Draft>) -> State {
-        if self.requests.iter().any(|request| request.session.as_deref() == Some(session)) {
+        if self.requests.iter().any(|request| request.session.as_deref() == Some(session))
+            || self.session(session).is_some_and(waits_to_go_on)
+        {
             State::Waits
         } else if draft.is_some_and(|draft| draft.unsent) {
             State::Unsent
@@ -330,7 +377,9 @@ impl Store {
     /// What the conversation `root` and its threads are up to together.
     pub fn whole_state(&self, root: &str, draft: Option<&Draft>) -> State {
         let ours = |session: &str| self.family.descends(session, root);
-        if self.requests.iter().any(|request| request.session.as_deref().is_some_and(ours)) {
+        if self.requests.iter().any(|request| request.session.as_deref().is_some_and(ours))
+            || self.sessions().any(|session| waits_to_go_on(session) && ours(&session.id))
+        {
             State::Waits
         } else if draft.is_some_and(|draft| draft.unsent) {
             State::Unsent
@@ -344,6 +393,7 @@ impl Store {
     /// The state of a session that neither works nor waits.
     fn rest(&self, session: &str, draft: Option<&Draft>) -> State {
         match self.session(session) {
+            Some(Session { halted: Some(_), .. }) => State::Later,
             // A thread is never marked as read: it reports to its coordinator, which has the reply for the person.
             Some(session) if session.parent.is_some() => match session.outcome {
                 Some(Outcome::Failed) => State::Failed,
@@ -359,6 +409,11 @@ impl Store {
             None => State::Idle,
         }
     }
+}
+
+/// Whether it stands still until the person says how to go on.
+fn waits_to_go_on(session: &Session) -> bool {
+    session.halted.as_ref().is_some_and(|halted| halted.until.is_none())
 }
 
 fn is_conversation(session: &Session) -> bool {
@@ -400,6 +455,39 @@ mod tests {
         store.apply(reply(Vec::new()));
         let content = Box::new(Part::Text { text: "late".into() });
         store.apply(Update::Part { session: "s".into(), message: "m".into(), part: 1, content });
+    }
+
+    #[test]
+    fn a_used_up_limit_is_asked_about_once() {
+        let mut store = Store::default();
+        let halted = |id: &str, provider: &str, until| {
+            let used_up = UsedUp { provider: provider.into(), limit: Some("Week".into()), renews: Some(9) };
+            let halted = Some(Halted { why: Halt::UsedUp(used_up), until });
+            Update::Session(Box::new(Session { id: id.into(), halted, ..Session::default() }))
+        };
+        for (id, provider) in [("a", "one"), ("b", "two"), ("c", "one")] {
+            store.apply(halted(id, provider, None));
+        }
+        let asked = |store: &Store| -> Vec<Vec<String>> {
+            store.used_up().iter().map(|by| by.sessions.iter().map(|session| session.id.clone()).collect()).collect()
+        };
+        assert_eq!(asked(&store), [vec!["a", "c"], vec!["b"]]);
+        assert_eq!(store.state("a", None), State::Waits);
+        store.apply(halted("a", "one", Some(9)));
+        assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);
+        assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
+    }
+
+    #[test]
+    fn messages_that_load_again_leave_the_queue_alone() {
+        let mut store = Store::default();
+        let waiting = vec![Waiting { message: crate::UserMessage::default(), when: crate::agents::When::Queued }];
+        store.apply(Update::Queue { session: "s".into(), waiting: waiting.clone() });
+        store.apply(Update::Context { session: "s".into(), context: Context { used: 5, holds: Some(10) } });
+        store.apply(Update::Messages { session: "s".into(), messages: Vec::new(), older: false });
+        let talk = store.talk("s").unwrap();
+        assert!(talk.loaded);
+        assert_eq!((&talk.waiting, talk.context.unwrap().used), (&waiting, 5));
     }
 
     #[test]

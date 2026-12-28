@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelChoice, Time};
+use crate::agents::PermissionMode;
+use crate::{ModelChoice, Time, UsedUp};
 
 /// One agent at work on one thing: a conversation that a person started, or a thread that another session started.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -21,6 +22,9 @@ pub struct Session {
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelChoice>,
+    /// `None`: it follows the harness's own settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionMode>,
     /// In US dollars. A subscription shows as 0.
     pub cost: f64,
     pub created: Time,
@@ -35,6 +39,9 @@ pub struct Session {
     /// How the last run ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// It stands still in the middle of its work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub halted: Option<Halted>,
     /// The message it went back to. That one and all after it are hidden until the next message is sent or the step back
     /// is undone.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +57,23 @@ pub enum Outcome {
     Failed,
     /// A person stopped it.
     Stopped,
+}
+
+/// Why a session stands still in the middle of its work, until [`crate::Command::GoOn`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Halted {
+    pub why: Halt,
+    /// The user chose to wait: it goes on by itself then. Otherwise it waits for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Halt {
+    /// The harness or the computer stopped.
+    Restart,
+    UsedUp(UsedUp),
 }
 
 impl Session {

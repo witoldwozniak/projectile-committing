@@ -197,7 +197,7 @@ pub fn state_mark(p: &Pal, state: State) -> El {
         State::Works => slot.child(busy_glyph(&kit(p), 14.0)),
         State::Unsent | State::Failed => slot.child(status_dot(p, Dot::Failed, DOT)),
         State::NewReply => slot.child(status_dot(p, Dot::Unread, DOT)),
-        State::Draft | State::Idle => slot,
+        State::Later | State::Draft | State::Idle => slot,
     }
 }
 
@@ -208,6 +208,7 @@ pub fn state_words(state: State) -> &'static str {
         State::Works => "Working",
         State::Failed => "Stopped with an error",
         State::NewReply => "New reply",
+        State::Later => "Goes on later",
         State::Draft => "Draft",
         State::Idle => "Idle",
     }

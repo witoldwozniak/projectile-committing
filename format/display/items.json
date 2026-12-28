@@ -30,6 +30,11 @@
       "address": "https://example.org/lamps"
     },
     {
+      "kind": "web",
+      "address": "https://example.org/harbors",
+      "profile": "user"
+    },
+    {
       "kind": "terminal",
       "name": "Terminal 1"
     },

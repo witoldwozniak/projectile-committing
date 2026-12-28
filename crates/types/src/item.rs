@@ -20,9 +20,30 @@ pub enum Item {
     /// What changed in the session's folder.
     Changes { since: Since },
     /// A web page.
-    Web { address: String },
+    Web {
+        address: String,
+        #[serde(default, skip_serializing_if = "Profile::is_agents")]
+        profile: Profile,
+    },
     /// A terminal in the session's folder. Each name is one of its own.
     Terminal { name: String },
     /// The chat of another session.
     Chat { session: String },
+}
+
+/// Whose sign-ins a web page gets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// Every page that an agent opens is in this one, whatever the agent asks for.
+    #[default]
+    Agents,
+    /// For what the user opens, a link that an agent wrote included.
+    User,
+}
+
+impl Profile {
+    fn is_agents(&self) -> bool {
+        *self == Profile::Agents
+    }
 }

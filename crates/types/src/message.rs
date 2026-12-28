@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ModelChoice, Time};
+use crate::{ModelChoice, Time, UsedUp};
 
 /// One entry of a conversation. Entries stand in the order they came, and their ids grow with it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -144,6 +144,9 @@ pub struct Failure {
     /// The harness's own name for it, such as `provider.free-limit`.
     pub kind: String,
     pub message: String,
+    /// It failed because a limit is used up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_up: Option<UsedUp>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

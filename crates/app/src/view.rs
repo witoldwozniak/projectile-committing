@@ -1,5 +1,6 @@
 //! What the window draws, put together from its parts.
 
+use host::Host as _;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::{Pal, kit, pal};
 use opencode_ui::style::UI;
@@ -12,6 +13,9 @@ use crate::app::{App, Page};
 use crate::parts::{conversation, display, projects, text_box};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    if s.settings().less_motion {
+        cx.reduced_motion(true);
+    }
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     projects::set_scale(s, scale);

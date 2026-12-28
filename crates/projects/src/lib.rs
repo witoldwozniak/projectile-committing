@@ -29,7 +29,9 @@ pub struct Places {
     pub overview: Option<El>,
     /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
     pub tasks: Option<El>,
-    /// What the projects last reported, the user's bookmarks and reminders. This part fills them.
+    /// What happened while the user was away. This part fills it, and those below.
+    pub timeline: Option<El>,
+    /// What the projects last reported, the user's bookmarks and reminders.
     pub reports: Option<El>,
     pub bookmarks: Option<El>,
     pub reminders: Option<El>,
@@ -41,6 +43,7 @@ impl Places {
         let all = [
             ("overview", "Overview", self.overview),
             ("tasks", "Tasks", self.tasks),
+            ("timeline", "What happened", self.timeline),
             ("reports", "Reports", self.reports),
             ("bookmarks", "Bookmarks", self.bookmarks),
             ("reminders", "Reminders", self.reminders),
@@ -59,7 +62,8 @@ pub struct Columns {
 pub fn window<H: ProjectsHost>(s: &H, columns: Columns, places: Places) -> El {
     let look = s.look();
     let beside = match s.place() {
-        Place::Home => home(s, places).grow(1.0).min_w(0.0),
+        // The pages for usage and settings aren't there yet.
+        Place::Home | Place::Usage | Place::Settings => home(s, places).grow(1.0).min_w(0.0),
         _ => row()
             .grow(1.0)
             .min_w(0.0)
@@ -79,7 +83,7 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
         Place::Session(session) => s.store().home(&session).map(str::to_owned),
         Place::Project(home) | Place::New(home) => Some(home),
         Place::Message(message) => s.store().home(&message.session).map(str::to_owned),
-        Place::Home | Place::Request(_) => None,
+        Place::Home | Place::Request(_) | Place::Usage | Place::Settings => None,
     }
 }
 
@@ -176,6 +180,7 @@ fn doing(state: Doing) -> (Mark, &'static str) {
         Doing::Works => (Mark::Works, "works"),
         Doing::Failed => (Mark::Failed, "failed"),
         Doing::NewReply => (Mark::Done, "done"),
+        Doing::Later => (Mark::Quiet, "goes on later"),
         Doing::Draft => (Mark::Quiet, "draft"),
         Doing::Idle => (Mark::Quiet, ""),
     }

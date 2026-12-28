@@ -47,6 +47,8 @@ pub enum Content {
     Project(Project),
     Issue(Issue),
     Task(Box<Task>),
+    Event(Event),
+    Duel(Duel),
     Report(Report),
     Reaction(Reaction),
     Reply(Reply),
@@ -58,8 +60,10 @@ pub enum Content {
 }
 
 /// The names of the kinds, as they stand in `kind`.
-pub const KINDS: [&str; 11] =
-    ["project", "issue", "task", "report", "reaction", "reply", "bookmark", "reminder", "edit", "forward", "post"];
+pub const KINDS: [&str; 13] = [
+    "project", "issue", "task", "event", "duel", "report", "reaction", "reply", "bookmark", "reminder", "edit",
+    "forward", "post",
+];
 
 /// A message of a conversation or a thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,6 +156,12 @@ pub struct Task {
     /// The session that works on it, once it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The commits that it led to on the main branch, by their full hashes. Undoing the task takes back all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    /// The addresses of its pull requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<String>,
     /// Its place in the list, like [`Issue::position`].
     pub position: f64,
 }
@@ -164,6 +174,84 @@ pub enum TaskState {
     NeedsUser,
     Done,
     Failed,
+}
+
+/// Something that happened, for the timeline. Events of one task belong together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// The id of the project's record.
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Who did it. That needn't be who wrote it down: a Coordinator tells what a Worker did.
+    pub who: Author,
+    pub what: Happened,
+    /// In a sentence, for a person to read.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads_to: Option<LeadsTo>,
+    /// When it happened.
+    pub at: Time,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Happened {
+    /// A task.
+    Started,
+    Finished,
+    Failed,
+    Merged,
+    /// A merged task was taken back.
+    Undone,
+    Decided,
+    /// An agent wrote to another one.
+    Wrote,
+    /// An approval or a question.
+    Asked,
+    /// The user answered one, or did something else about what happened.
+    Answered,
+}
+
+/// What a click on an event opens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadsTo {
+    Message(MessageRef),
+    Session(String),
+    /// A commit of the project, by its full hash.
+    Commit(String),
+    /// Its address.
+    PullRequest(String),
+}
+
+/// One task given to several models at once, to compare them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Duel {
+    /// The id of the project's record.
+    pub project: String,
+    /// The task that was given.
+    pub task: String,
+    /// A task for each model, in the order of their letters: the first is A. Until there is a choice, nothing may show
+    /// whose they are.
+    pub attempts: Vec<String>,
+    /// Such as "interface" or "tests". The table counts by it.
+    pub kind_of_work: String,
+    /// `None` until the user has chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Verdict>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// One of [`Duel::attempts`].
+    Winner(String),
+    Tie,
+    /// None of them is good enough.
+    None,
 }
 
 /// How a project stands. Its time is when it was made.
@@ -251,6 +339,8 @@ impl Content {
             Content::Project(_) => "project",
             Content::Issue(_) => "issue",
             Content::Task(_) => "task",
+            Content::Event(_) => "event",
+            Content::Duel(_) => "duel",
             Content::Report(_) => "report",
             Content::Reaction(_) => "reaction",
             Content::Reply(_) => "reply",
@@ -271,7 +361,13 @@ impl Content {
             | Content::Reminder(Reminder { on, .. })
             | Content::Edit(Edit { on, .. })
             | Content::Forward(Forward { on, .. }) => Some(on),
-            Content::Project(_) | Content::Issue(_) | Content::Task(_) | Content::Report(_) | Content::Post(_) => None,
+            Content::Project(_)
+            | Content::Issue(_)
+            | Content::Task(_)
+            | Content::Event(_)
+            | Content::Duel(_)
+            | Content::Report(_)
+            | Content::Post(_) => None,
         }
     }
 
@@ -280,6 +376,8 @@ impl Content {
         match self {
             Content::Issue(issue) => Some(&issue.project),
             Content::Task(task) => Some(&task.project),
+            Content::Event(event) => Some(&event.project),
+            Content::Duel(duel) => Some(&duel.project),
             Content::Report(report) => Some(&report.project),
             _ => None,
         }
@@ -355,7 +453,7 @@ impl Records {
             }
             Update::Offline(why) => self.offline = Some(why),
             Update::Record(record) => {
-                // An answer can be older than an event that came before it.
+                // An answer can be older than a change that came before it.
                 if self.all.get(&record.id).is_none_or(|known| known.revision <= record.revision) {
                     self.all.insert(record.id.clone(), *record);
                 }
@@ -417,14 +515,14 @@ pub struct Save {
 /// What `GET /v1/records` answers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct List {
-    /// The number of the tracker's last change. `GET /v1/events?after=` goes on from it without a gap.
+    /// The number of the tracker's last change. `GET /v1/changes?after=` goes on from it without a gap.
     pub revision: u64,
     pub records: Vec<Record>,
 }
 
-/// The `data` of an event of `GET /v1/events`.
+/// The `data` of each message of `GET /v1/changes`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Event {
+pub struct Changed {
     pub revision: u64,
     pub id: String,
     /// `None`: it was removed.
@@ -522,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_answer_does_not_undo_a_newer_event() {
+    fn an_older_answer_does_not_undo_a_newer_change() {
         let mut records = Records::default();
         records.apply(edit("edit_a", 5, Some("new")));
         records.apply(edit("edit_a", 4, Some("old")));
