@@ -1,0 +1,31 @@
+[package]
+name = "delivery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "projectile-committing-delivery"
+path = "src/main.rs"
+
+[dependencies]
+getrandom.workspace = true
+libc = "0.2"
+opencode.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+types.workspace = true
+
+# The same Rune as in the workspace's Cargo.toml, which names it for all others.
+[dependencies.rune-dbus]
+git = "https://github.com/anomalyco/rune"
+rev = "591bc516d500b169855c176a50eab40f38c11dec"
+
+[features]
+# Runs the tests against a real OpenCode server (tests/live.rs), which needs `bun` and `bun install` in team/.
+live = ["opencode/live"]
+
+[[test]]
+name = "live"
+required-features = ["live"]

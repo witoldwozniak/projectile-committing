@@ -1,0 +1,24 @@
+[
+  {
+    "note": {
+      "key": "request per_1",
+      "kind": "question",
+      "title": "Waits for you in lighthouse",
+      "text": "First room\nAsks to use shell: git push origin lamp",
+      "opens": { "session": "ses_first_room" },
+      "session": "ses_first_room",
+      "home": "/work/lighthouse"
+    }
+  },
+  { "note_gone": "request per_1" },
+  {
+    "open": {
+      "opens": { "message": { "session": "ses_lighthouse", "message": "msg_guide" } },
+      "token": "activation-token"
+    }
+  },
+  { "rests": true },
+  { "versions": { "programs": [{ "program": "OpenCode", "installed": "2.6.7", "newest": "2.6.8" }], "models": [] } },
+  { "limits": [{ "provider": "standin", "name": "Stand-in", "limits": [{ "name": "Week", "percent": 91.0, "used_up": false }] }] },
+  { "problems": ["The tracker stopped and is started again."] }
+]

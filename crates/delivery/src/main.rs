@@ -1,0 +1,213 @@
+//! Starts everything and hands what is heard to [`delivery::service::Service`], one after the other.
+
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use delivery::awake::{Awake as _, Inhibit};
+use delivery::desktop::{self, Desktop as _};
+use delivery::harness::Harness;
+use delivery::service::{Heard, Outside, Service};
+use delivery::sounds::{self, Player};
+use delivery::windows::{self, Starter};
+use delivery::{files, keeper, memory, tracker};
+use types::{Agents as _, Settings, Time};
+
+const USAGE: &str = "\
+Usage: projectile-committing-delivery [--try]
+
+Runs beside the window of Projectile Committing. It starts the tracker, tells agents what is done with their messages, and
+tells you what waits for you while no window is open. `team/start.ts` starts it.
+
+  --try   show one notification, play each sound once, and keep the computer awake for ten seconds
+
+  OPENCODE_SERVER_URL, OPENCODE_SERVER_PASSWORD   the server that runs the agents
+  PROJECTILE_COMMITTING_TRACKER                   the tracker's program, if it isn't `projectile-committing-tracker`
+  PROJECTILE_COMMITTING_CONTROL                   the socket of the team, which opens windows
+
+The data is in ~/.local/share/projectile-committing.";
+
+const TRACKER: &str = "projectile-committing-tracker";
+/// How often the file with the settings is looked at.
+const LOOK: Duration = Duration::from_secs(2);
+/// The longest wait. A computer that slept doesn't count that time as waited, and a reminder may be due since.
+const WAIT: Duration = Duration::from_secs(30);
+
+enum Next {
+    Heard(Heard),
+    Stop,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => run(),
+        ["--try"] => try_out(),
+        ["--help"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        _ => Err(USAGE.to_owned()),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn now() -> Time {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is before 1970");
+    since.as_millis() as Time
+}
+
+fn variable(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+fn run() -> Result<(), String> {
+    let (next, all) = channel();
+    // Before any other thread starts, because each takes over which signals it hears.
+    stop_on_signals(next.clone());
+    let folder = files::data()?;
+    fs::create_dir_all(&folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
+    let _alone = alone(&folder)?;
+    let file = files::settings()?;
+    let settings: Settings = files::read(&file)?.unwrap_or_default();
+
+    let heard = next.clone();
+    // At the end nobody listens any more.
+    let hear = move |what: Heard| drop(heard.send(Next::Heard(what)));
+    let program = variable("PROJECTILE_COMMITTING_TRACKER").unwrap_or_else(|| TRACKER.into());
+    let _keeper = keeper::keep(program, folder.clone(), {
+        let hear = hear.clone();
+        move |why| hear(Heard::Problem("keeper", why))
+    });
+    let problem = |part: &'static str| {
+        let hear = hear.clone();
+        move |why: String| hear(Heard::Problem(part, Some(why)))
+    };
+    let starter = variable("PROJECTILE_COMMITTING_CONTROL");
+    let starter = starter.map_or(Starter::Program, |control| Starter::Team(PathBuf::from(control)));
+    let wake = hear.clone();
+    let mut agents = Harness::default();
+    agents.connect(Arc::new(move || wake(Heard::Agents)));
+    let outside = Outside {
+        agents: Box::new(agents),
+        tracker: Box::new(tracker::connect(folder.clone(), {
+            let hear = hear.clone();
+            move |news| hear(Heard::Tracker(news))
+        })),
+        desktop: Box::new(desktop::connect(None, {
+            let hear = hear.clone();
+            move |news| hear(Heard::Desktop(news))
+        })?),
+        windows: Box::new(windows::listen(
+            &folder,
+            starter,
+            {
+                let hear = hear.clone();
+                move |news| hear(Heard::Windows(news))
+            },
+            problem("windows"),
+        )?),
+        speaker: Box::new(Player::new(&folder.join("sounds"), problem("sounds"))?),
+        awake: Box::new(Inhibit::new(problem("awake"))),
+    };
+    let mut service = Service::new(outside, folder.join(memory::FILE), settings, now())?;
+    watch(file, hear);
+
+    loop {
+        let wait = service.next(now()).map_or(WAIT, |at| Duration::from_millis((at - now()).max(0).cast_unsigned()));
+        match all.recv_timeout(wait.min(WAIT)) {
+            Ok(Next::Heard(heard)) => service.hear(heard, now()),
+            Ok(Next::Stop) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => service.tick(now()),
+            Err(RecvTimeoutError::Disconnected) => unreachable!("this function holds a sender"),
+        }
+    }
+}
+
+/// Two of these would tell the user everything twice. The system lets go of it when this program ends, however it ends.
+fn alone(folder: &Path) -> Result<File, String> {
+    let path = folder.join("delivery.lock");
+    let file = File::create(&path).map_err(|problem| format!("{} can't be made: {problem}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err("This program runs already.".into()),
+        Err(TryLockError::Error(problem)) => Err(format!("{} can't be locked: {problem}", path.display())),
+    }
+}
+
+/// Reads the settings whenever the window has written them.
+fn watch(file: PathBuf, hear: impl Fn(Heard) + Send + 'static) {
+    thread::spawn(move || {
+        let mark = |file: &Path| fs::metadata(file).ok().and_then(|data| Some((data.modified().ok()?, data.len())));
+        let mut seen = None;
+        loop {
+            let now = mark(&file);
+            if now != seen {
+                seen = now;
+                hear(Heard::Settings(files::read(&file).map(Option::unwrap_or_default)));
+            }
+            thread::sleep(LOOK);
+        }
+    });
+}
+
+/// SIGTERM, Ctrl+C and signing out end this program in order: the tracker finishes first.
+fn stop_on_signals(next: Sender<Next>) {
+    // SAFETY: the set is filled in before it is read, and all of these only read or write that set and a number.
+    let signals = unsafe {
+        let mut signals = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&raw mut signals);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&raw mut signals, signal);
+        }
+        assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, std::ptr::null_mut()), 0);
+        signals
+    };
+    thread::spawn(move || {
+        let mut signal = 0;
+        // SAFETY: as above.
+        let waited = unsafe { libc::sigwait(&raw const signals, &raw mut signal) };
+        assert_eq!(waited, 0, "these are signals");
+        next.send(Next::Stop).ok();
+    });
+}
+
+/// For a person to see and hear that it works on this computer.
+fn try_out() -> Result<(), String> {
+    let (tell, news) = channel();
+    let mut desktop = desktop::connect(None, move |what| drop(tell.send(what)))?;
+    desktop.show("try", "Projectile Committing", "This is how a notification looks. Click on it.");
+    println!("One notification is on the screen. A click on it is said here.");
+    let (say, said) = channel();
+    let mut awake = Inhibit::new(move |why| drop(say.send(why)));
+    awake.stay(true);
+    println!("The computer stays awake: `systemd-inhibit --list` names Projectile Committing.");
+    let folder = std::env::temp_dir().join(format!("projectile-committing-sounds-{}", std::process::id()));
+    let player = Player::new(&folder, |_| {})?;
+    let mut wrong = None;
+    for sound in sounds::ALL {
+        println!("Sound: {sound:?}");
+        if let Err(why) = player.play_whole(sound) {
+            wrong = Some(why);
+            break;
+        }
+        thread::sleep(Duration::from_millis(700));
+    }
+    fs::remove_dir_all(&folder).ok();
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(what) = news.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+        println!("The desktop says: {what:?}");
+    }
+    awake.stay(false);
+    wrong.into_iter().chain(said.try_iter()).reduce(|all, why| format!("{all}\n{why}")).map_or(Ok(()), Err)
+}

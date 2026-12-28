@@ -1,0 +1,53 @@
+//! How long, how often and how much: every limit of this program in one place. Times are in milliseconds.
+
+use types::Time;
+
+pub const SECOND: Time = 1000;
+pub const MINUTE: Time = 60 * SECOND;
+pub const HOUR: Time = 60 * MINUTE;
+pub const DAY: Time = 24 * HOUR;
+
+/// How long the computer stays awake after the last agent stopped.
+pub const AWAKE_AFTER: Time = MINUTE;
+
+/// How long a run has to be over before the user is told. An agent that goes on at once didn't stop.
+pub const SETTLE: Time = 1500;
+/// How long a request has to wait before the user is told. The window may answer it by itself at once.
+pub const ASKED: Time = 300;
+/// An event that is older isn't news anymore, such as after a night with the computer off.
+pub const STALE: Time = HOUR;
+/// A task that failed and its session that failed are one failure when they come within this time.
+pub const SAME_FAILURE: Time = MINUTE;
+
+/// Sounds that come within this time become one.
+pub const GATHER: Time = 250;
+/// The shortest time between two sounds.
+pub const BETWEEN_SOUNDS: Time = 2 * SECOND;
+
+/// From this percentage on, a limit is nearly used up.
+pub const NEARLY: f64 = 90.0;
+/// How long before its end a banked reset is announced, the longest first, and the names under which that is kept.
+pub const BEFORE_A_RESET_ENDS: [(Time, &str); 2] = [(7 * DAY, "week"), (DAY, "day")];
+pub const LIMITS_EVERY: Time = 10 * MINUTE;
+pub const VERSIONS_EVERY: Time = 12 * HOUR;
+
+/// How long to wait for the messages of a conversation before going on without them.
+pub const LOOK: Time = 20 * SECOND;
+/// How many times older messages are asked for to find one.
+pub const PAGES: u32 = 20;
+/// How much of a message is repeated to an agent or in a notification, in characters.
+pub const QUOTE: usize = 300;
+pub const BODY: usize = 200;
+
+/// How long the harness may take to say that it has a letter.
+pub const TELL: Time = MINUTE;
+/// The wait before a letter that didn't get through is sent again. It doubles each time, up to the second one.
+pub const AGAIN: (Time, Time) = (SECOND, MINUTE);
+/// How often a letter that the harness refuses is tried. One that it didn't answer for is tried until it does.
+pub const TRIES: u32 = 5;
+
+/// How long a window may take to open after a click on a notification.
+pub const OPENING: Time = MINUTE;
+
+/// The role of the agent whose conversation is a project's main channel.
+pub const COORDINATOR: &str = "coordinator";
