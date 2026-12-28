@@ -604,7 +604,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             arrived(s, session, said(messages));
         }
         Update::Message { session, message } => arrived(s, session, said(std::slice::from_ref(message))),
-        Update::NotSent { session, message, text, why } => {
+        Update::NotSent { session, message, text, files: _, why } => {
             forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);

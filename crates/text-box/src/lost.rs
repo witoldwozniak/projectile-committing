@@ -430,7 +430,7 @@ impl World {
                 // Some are told twice.
                 for _ in 0..=self.dice.upto(2) {
                     let (session, message, text) = (session.clone(), prompt.id.clone(), prompt.text.clone());
-                    self.hear(Update::NotSent { session, message, text, why: why.clone() });
+                    self.hear(Update::NotSent { session, message, text, files: Vec::new(), why: why.clone() });
                 }
             }
             (Ask::Rewrite { .. }, 0 | 1) => {
@@ -455,7 +455,7 @@ impl World {
             self.out.remove(word);
         }
         let why = Refusal::Failed("stopped".into());
-        self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
+        self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, files: Vec::new(), why });
     }
 
     /// A message that nobody confirmed turns out to have arrived.
