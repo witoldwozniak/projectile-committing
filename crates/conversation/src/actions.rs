@@ -284,10 +284,18 @@ fn save_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, rule: Rule
     state.wait_for_save(ticket, Saving::Rule { session: session.to_owned(), rule: id.to_owned(), off });
 }
 
-/// Makes the suggestion a rule, for this project or for `all`.
+/// The project that the rule `id` can be for, with its name: the one that it names, or else the one of `session`.
+pub(crate) fn project_of<'a>(store: &'a Store, session: &str, id: &str) -> Option<(&'a str, &'a str)> {
+    let rule = store.records.get(id).map(|record| &record.content);
+    let named = if let Some(Content::Rule(rule)) = rule { rule.project.as_deref() } else { None };
+    let named = named.and_then(|project| store.records.get(project));
+    let record = named.or_else(|| store.records.project_at(store.home(session)?))?;
+    if let Content::Project(project) = &record.content { Some((&record.id, &project.name)) } else { None }
+}
+
+/// Makes the suggestion a rule, for its project or for `all`.
 pub(crate) fn accept_rule<H: ConversationHost>(s: &mut H, session: &str, id: &str, all: bool) {
-    let home = s.store().home(session);
-    let project = home.and_then(|home| s.store().records.project_at(home)).map(|record| record.id.clone());
+    let project = project_of(s.store(), session, id).map(|(project, _)| project.to_owned());
     if project.is_none() && !all {
         return s.say("The tracker doesn't know this project yet, so the rule can't be kept for it alone.".into());
     }

@@ -1518,6 +1518,7 @@ fn a_suggested_rule_waits_for_the_user() {
     let mut drawn = scene("conversation/rule");
     let shown = words(&mut drawn);
     assert!(shown.contains(said) && !shown.contains("Lamps are small."), "only what is suggested: {shown}");
+    assert!(shown.contains("For Lighthouse"), "{shown}");
     click(&mut drawn, "rule-here-rule_1");
     assert_eq!(stored(&drawn), rule(Some("project_1"), said, "on"));
     click(&mut drawn, "rule-all-rule_1");

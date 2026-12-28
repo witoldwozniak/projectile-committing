@@ -763,12 +763,14 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             .child(line(rule.text.clone()).font(text::BODY).color(look.text))
     });
     let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
+    let project = actions::project_of(s.store(), &d.session, id);
+    let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
     let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
     let buttons = row()
         .w_full()
         .flex_wrap()
         .gap(space::XS)
-        .child(button("rule-here", "For this project", |s, session, id| actions::accept_rule(s, session, id, false)))
+        .child(button("rule-here", &here, |s, session, id| actions::accept_rule(s, session, id, false)))
         .child(button("rule-all", "For all projects", |s, session, id| actions::accept_rule(s, session, id, true)))
         .children(edit.is_none().then(|| button("rule-edit", "Change the wording", actions::begin_wording)))
         .child(button("rule-away", "No", actions::wave_away));
