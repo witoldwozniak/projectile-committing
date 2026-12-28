@@ -2,22 +2,31 @@
 //! a file before it asks, and writes that when the person allows it, whatever the file holds by then.
 //!
 //! The change that it shows has only a few lines around each place. So the files are read when the request is first heard of,
-//! and once more right before it is allowed. When the window came later, those lines are all there is to compare with.
+//! and once more right before it is allowed. When the window came later, those lines are all there is to compare with as well.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use opencode_kit::client::Server;
+use opencode_kit::integration::location_query;
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::Value;
 use types::agents::Refusal;
-use types::{Change, Moved};
+use types::{Answer, Change, Moved};
 
+use crate::approvals::folder;
 use crate::calls::refusal;
 use crate::files::{self, content, version};
 
-/// What a file holds, by a name for its content. `None`: there is no such file.
-type Held = Option<String>;
+/// What is at a path.
+#[derive(Clone, Debug, PartialEq)]
+enum Held {
+    Nothing,
+    /// A name for the content.
+    Content(String),
+    /// The server doesn't show it: it is outside the session's folder, for example, or too large.
+    Unseen,
+}
 
 /// A file that a request would write to or take away, as it is now.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,17 +36,35 @@ struct Now {
     /// Where it is, from the session's folder.
     path: String,
     held: Held,
-    /// Whether it holds the lines that the change starts from.
+    /// Whether the change calls it new, or moves another one to it.
+    is_new: bool,
+    /// Whether it holds the lines that the change starts from, as far as anybody can tell.
     fits: bool,
-    /// Whether the change says nothing of what is there: it calls the file new, or moves another one to it.
-    is_silent: bool,
+}
+
+impl Now {
+    /// Whether the server says what is there. That there is no file can't be when the change starts from one: the server
+    /// says so of a link that leads out of the folder, too.
+    fn is_seen(&self) -> bool {
+        match self.held {
+            Held::Content(_) => true,
+            Held::Nothing => self.is_new,
+            Held::Unseen => false,
+        }
+    }
+
+    /// Whether something would be replaced without the change saying so. A file without anything in it is as good as none.
+    fn is_replaced(&self) -> bool {
+        self.is_new && matches!(&self.held, Held::Content(name) if *name != version(&[]))
+    }
 }
 
 /// What a request would do, as far as its change doesn't say it.
 #[derive(Debug, Default)]
 struct Looked {
     files: Vec<Now>,
-    uncompared: Vec<String>,
+    /// Those where the server doesn't say what would change.
+    unknown: Vec<String>,
     moves: Vec<Moved>,
 }
 
@@ -49,18 +76,25 @@ pub struct Found {
     pub replaces: Vec<String>,
 }
 
-/// What is known about the files of requests that wait, by request and by where the file is.
+/// A request's files as they were when it was first heard of, by where they are.
+#[derive(Clone)]
+struct First {
+    files: BTreeMap<String, Held>,
+    /// Whether that was the moment when the agent asked. Otherwise they may have been changed before.
+    in_time: bool,
+}
+
+/// What is known about the files of requests that wait, by request.
 #[derive(Default)]
 pub struct Asked {
-    /// As they were when the request was first heard of.
-    first: Mutex<HashMap<String, BTreeMap<String, Held>>>,
+    first: Mutex<HashMap<String, (First, Found)>>,
     /// Those that the person was told of last, as they were then.
     told: Mutex<HashMap<String, BTreeMap<String, Held>>>,
 }
 
 impl Asked {
-    fn first(&self, request: &str) -> BTreeMap<String, Held> {
-        self.first.lock().expect("nobody panics while holding it").get(request).cloned().unwrap_or_default()
+    fn first(&self, request: &str) -> Option<(First, Found)> {
+        self.first.lock().expect("nobody panics while holding it").get(request).cloned()
     }
 
     /// Whether the person knows all of `files`, as they are now.
@@ -79,53 +113,116 @@ impl Asked {
     }
 }
 
-/// Remembers the files of the approval `row` of `session` as they are now, unless that was done before.
-pub async fn remember(server: &Server, asked: &Asked, session: &str, row: &Value) -> Found {
-    let id = row["id"].as_str().unwrap_or_default();
-    // Without an answer it is tried again before the request is allowed.
-    let Ok(Looked { files, uncompared, moves }) = look(server, session, row).await else { return Found::default() };
-    let there = files.iter().filter(|now| now.is_silent && now.held.is_some());
-    let mut replaces: Vec<String> = there.map(|now| now.name.clone()).collect();
-    replaces.sort();
-    replaces.dedup();
-    let held = files.into_iter().map(|now| (now.path, now.held)).collect();
-    asked.first.lock().expect("nobody panics while holding it").entry(id.to_owned()).or_insert(held);
-    Found { uncompared, moves, replaces }
+/// `names` in their order, each once.
+fn each(names: impl Iterator<Item = String>) -> Vec<String> {
+    names.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// Refuses to allow `request` when a file isn't as it was. `anyway`: the person knows what they were told.
-pub async fn check(server: &Server, asked: &Asked, session: &str, request: &str, anyway: bool) -> Result<(), Refusal> {
+/// Remembers the files of the approval `row` of `session` as they are now, unless that was done before. `in_time`: the
+/// agent asks this moment.
+pub async fn remember(server: &Server, asked: &Asked, session: &str, row: &Value, in_time: bool) -> Found {
+    let id = row["id"].as_str().unwrap_or_default();
+    if let Some((_, found)) = asked.first(id) {
+        return found;
+    }
+    let Ok(Looked { files, unknown, moves }) = look(server, session, row).await else {
+        // It is looked at once more before the request is allowed.
+        let uncompared = each(changes(row).into_iter().map(|change| change.path));
+        return Found { uncompared, ..Found::default() };
+    };
+    // Of one that was there before anybody looked, only the lines around each change can be compared.
+    let is_known = |now: &&Now| now.is_seen() && (in_time || now.held == Held::Nothing);
+    let doubtful = files.iter().filter(|now| !is_known(now)).map(|now| now.name.clone());
+    let found = Found {
+        uncompared: each(unknown.into_iter().chain(doubtful)),
+        moves,
+        replaces: each(files.iter().filter(|now| now.is_replaced()).map(|now| now.name.clone())),
+    };
+    let files = files.into_iter().filter(Now::is_seen).map(|now| (now.path, now.held)).collect();
+    let mut first = asked.first.lock().expect("nobody panics while holding it");
+    first.entry(id.to_owned()).or_insert((First { files, in_time }, found)).1.clone()
+}
+
+/// Refuses to give `answer`, which allows `request`, when a file isn't as it was.
+pub async fn check(
+    server: &Server,
+    asked: &Asked,
+    session: &str,
+    request: &str,
+    answer: &Answer,
+) -> Result<(), Refusal> {
     let listed = server.get(&format!("/api/session/{session}/permission")).await.map_err(|e| refusal(&e))?;
     let row = listed["data"].as_array().into_iter().flatten().find(|row| row["id"] == *request);
     // It is gone, and the server says so to the answer.
     let Some(row) = row else { return Ok(()) };
-    let mut now = look(server, session, row).await.map_err(|e| refusal(&e))?.files;
-    let first = asked.first(request);
-    now.retain(|now| match first.get(&now.path) {
-        // What a silent change replaces was said with the request.
-        Some(held) => *held != now.held || !(now.fits || now.is_silent),
-        None => !now.fits,
-    });
-    let changed: BTreeMap<String, Held> = now.iter().map(|now| (now.path.clone(), now.held.clone())).collect();
-    if changed.is_empty() || (anyway && asked.is_told(request, &changed)) {
+    let changed = changed(server, asked, session, row).await.map_err(|e| refusal(&e))?;
+    let held: BTreeMap<String, Held> = changed.iter().map(|now| (now.path.clone(), now.held.clone())).collect();
+    if !changed.is_empty() && !(*answer == Answer::Anyway && asked.is_told(request, &held)) {
+        asked.tell(request, held);
+        let files = names(changed);
+        let why = format!("{} changed since the agent asked. Allowing would undo that change.", were(&files));
+        return Err(Refusal::Outdated { why, files });
+    }
+    if *answer == Answer::Always { check_others(server, asked, session, request).await } else { Ok(()) }
+}
+
+/// "Always" allows every other change that waits in the same folder too, without another question.
+async fn check_others(server: &Server, asked: &Asked, session: &str, request: &str) -> Result<(), Refusal> {
+    let info = server.get(&format!("/api/session/{session}")).await.map_err(|e| refusal(&e))?;
+    let query = location_query(info["data"]["location"]["directory"].as_str());
+    let listed = server.get(&format!("/api/permission/request{query}")).await.map_err(|e| refusal(&e))?;
+    let rows = listed["data"].as_array().into_iter().flatten();
+    let mut files = Vec::new();
+    for row in rows.filter(|row| row["action"] == "edit" && row["id"] != *request) {
+        let of = row["sessionID"].as_str().unwrap_or_default();
+        files.extend(names(changed(server, asked, of, row).await.map_err(|e| refusal(&e))?));
+    }
+    let files = each(files.into_iter());
+    if files.is_empty() {
         return Ok(());
     }
-    let mut files: Vec<String> = Vec::new();
-    for now in now {
-        if !files.contains(&now.name) {
-            files.push(now.name);
+    Err(Refusal::Changed(format!(
+        "\"Always\" would also allow another change that waits, and {} changed since the agent asked for that one. So \
+         nothing was allowed. Allow this one once, or answer the other one first.",
+        were(&files)
+    )))
+}
+
+fn were(files: &[String]) -> String {
+    format!("{} {}", files.join(" and "), if files.len() == 1 { "was" } else { "were" })
+}
+
+/// The names of `files` in their order, each once.
+fn names(files: Vec<Now>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for now in files {
+        if !names.contains(&now.name) {
+            names.push(now.name);
         }
     }
-    asked.tell(request, changed);
-    let were = if files.len() == 1 { "was" } else { "were" };
-    let why = format!("{} {were} changed since the agent asked. Allowing would undo that change.", files.join(" and "));
-    Err(Refusal::Outdated { why, files })
+    names
+}
+
+/// The files of the approval `row` that aren't as they were when the agent asked.
+async fn changed(server: &Server, asked: &Asked, session: &str, row: &Value) -> Result<Vec<Now>, WireError> {
+    let mut files = look(server, session, row).await?.files;
+    let first = asked.first(row["id"].as_str().unwrap_or_default()).map(|(first, _)| first);
+    files.retain(|now| match first.as_ref().and_then(|first| Some((first.files.get(&now.path)?, first.in_time))) {
+        // What a change replaces without saying so was said with the request.
+        Some((held, in_time)) => *held != now.held || !(in_time || now.fits || now.is_replaced()),
+        None => !now.fits,
+    });
+    Ok(files)
+}
+
+/// What the approval `row` would change.
+fn changes(row: &Value) -> Vec<Change> {
+    row["metadata"]["files"].as_array().into_iter().flatten().filter_map(files::change).collect()
 }
 
 /// Looks at the files that the approval `row` would change.
 async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, WireError> {
-    let changes: Vec<Change> =
-        row["metadata"]["files"].as_array().into_iter().flatten().filter_map(files::change).collect();
+    let changes = changes(row);
     let mut looked = Looked::default();
     if changes.is_empty() {
         return Ok(looked);
@@ -135,56 +232,56 @@ async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, Wir
     // By where the file is that the lines are from. A patch lists it once for each of its parts.
     let mut parts: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut targets: Vec<(String, String)> = Vec::new();
+    // Where an earlier part of the change moved a file from or to. What is there then is its own work.
+    let mut own: HashSet<String> = HashSet::new();
     for Change { path: name, patch, .. } in changes {
-        let from = patch.as_deref().and_then(heading).map(|from| inside(directory, from)).unwrap_or(name.clone());
-        if from != name {
-            targets.push((name.clone(), name.clone()));
+        let to = inside(directory, &name);
+        let from = patch.as_deref().and_then(heading).map_or_else(|| to.clone(), |from| inside(directory, from));
+        let is_own = own.contains(&from);
+        if from != to {
             looked.moves.push(Moved { from: from.clone(), to: name.clone() });
+            if !own.contains(&to) {
+                targets.push((name.clone(), to.clone()));
+            }
+            own.extend([from.clone(), to]);
         }
         match (patch, parts.iter_mut().find(|(_, path, _)| *path == from)) {
+            (None, _) => looked.unknown.push(name),
+            (Some(_), _) if is_own => {}
             (Some(patch), Some((_, _, patches))) => patches.push(patch),
             (Some(patch), None) => parts.push((name, from, vec![patch])),
-            (None, _) => looked.uncompared.push(name),
         }
     }
     for (name, path, patches) in parts {
         let is_new = patches.first().is_some_and(|patch| patch.contains("\n@@ -0,0 ") || patch.starts_with("@@ -0,0 "));
-        match read(server, directory, &path).await? {
-            Some(bytes) => {
-                let (held, fits) = (bytes.as_deref().map(version), fits(bytes.as_deref(), &patches));
-                // A file without anything in it is as good as none.
-                let is_silent = is_new && bytes.is_some_and(|bytes| !bytes.is_empty());
-                looked.files.push(Now { name, path, held, fits, is_silent });
-            }
-            None => looked.uncompared.push(name),
-        }
+        let (held, bytes) = read(server, directory, &path).await?;
+        let mut now = Now { name, path, held, is_new, fits: true };
+        now.fits = !now.is_seen() || fits(bytes.as_deref(), &patches);
+        looked.files.push(now);
     }
     for (name, path) in targets {
-        match read(server, directory, &path).await? {
-            Some(bytes) => {
-                let held = bytes.as_deref().map(version);
-                // On some computers a new name that differs only in its capitals is the same file.
-                let is_same = looked.files.iter().any(|now| now.path.to_lowercase() == path.to_lowercase());
-                if !is_same {
-                    looked.files.push(Now { name, path, fits: held.is_none(), held, is_silent: true });
-                }
-            }
-            None => looked.uncompared.push(name),
+        // On some computers a new name that differs only in its capitals is the same file.
+        if !looked.files.iter().any(|now| now.path.to_lowercase() == path.to_lowercase()) {
+            let held = read(server, directory, &path).await?.0;
+            let fits = !matches!(held, Held::Content(_));
+            looked.files.push(Now { name, path, held, is_new: true, fits });
         }
     }
-    looked.uncompared.sort();
-    looked.uncompared.dedup();
     Ok(looked)
 }
 
-/// What the file `path` of `directory` holds: `Some(None)` when it isn't there, `None` when the server doesn't show it.
-async fn read(server: &Server, directory: &str, path: &str) -> Result<Option<Option<Vec<u8>>>, WireError> {
+/// What is at `path` of `directory`, with its bytes.
+async fn read(server: &Server, directory: &str, path: &str) -> Result<(Held, Option<Vec<u8>>), WireError> {
     if path.starts_with('/') {
-        return Ok(None);
+        return Ok((Held::Unseen, None));
     }
     match content(server, directory, path).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if matches!(error.kind, WireKind::Status { .. }) => Ok(None),
+        Ok(Some(bytes)) => Ok((Held::Content(version(&bytes)), Some(bytes))),
+        Ok(None) => Ok((Held::Nothing, None)),
+        // Otherwise nobody could ever allow it.
+        Err(error) if matches!(error.kind, WireKind::Status { .. } | WireKind::TooLarge { .. }) => {
+            Ok((Held::Unseen, None))
+        }
         Err(error) => Err(error),
     }
 }
@@ -195,10 +292,11 @@ fn heading(patch: &str) -> Option<&str> {
     Some(path.split('\t').next().unwrap_or(path))
 }
 
-/// `path` from `directory`, when it is in there.
+/// `path` from `directory` and without its `..`. The whole path, when it isn't in there.
 fn inside(directory: &str, path: &str) -> String {
+    let path = folder(directory, path).unwrap_or_else(|| path.to_owned());
     let below = path.strip_prefix(directory.trim_end_matches('/')).and_then(|path| path.strip_prefix('/'));
-    below.unwrap_or(path).to_owned()
+    below.map(str::to_owned).unwrap_or(path)
 }
 
 /// Whether `bytes` have the lines that `patches` start from, one patch after the other.

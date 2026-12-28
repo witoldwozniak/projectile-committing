@@ -40,6 +40,8 @@ pub struct Rest {
     pub folder: Option<String>,
     /// The files whose change is there only in part.
     pub cut: Vec<String>,
+    /// Whether the agent's own words are there only in part.
+    pub input_cut: bool,
     /// What the change doesn't say about its files.
     pub found: Found,
 }
@@ -84,8 +86,9 @@ fn when(trigger: &Value) -> Option<String> {
     Some(text("tz").map_or(words.clone(), |zone| format!("{words} ({zone})")))
 }
 
-/// The rest of the approval `id` of `session`. It has no call in it when the server doesn't give that.
-pub async fn read(server: &Server, shared: &Shared, session: &str, id: &str) -> Rest {
+/// The rest of the approval `id` of `session`. It has no call in it when the server doesn't give that. `is_new`: the agent
+/// asks this moment.
+pub async fn read(server: &Server, shared: &Shared, session: &str, id: &str, is_new: bool) -> Rest {
     let mut found = Rest::default();
     let mut files = None;
     for again in 0..TRIES {
@@ -98,7 +101,7 @@ pub async fn read(server: &Server, shared: &Shared, session: &str, id: &str) -> 
         let Some(row) = row else { break };
         // Before anything else: the person can change a file any moment.
         if files.is_none() {
-            files = Some(outdated::remember(server, &shared.asked, session, row).await);
+            files = Some(outdated::remember(server, &shared.asked, session, row, is_new && again == 0).await);
         }
         found = Rest { found: files.clone().unwrap_or_default(), ..whole(server, session, row).await };
         if found.step.is_some() || source(row).is_none() {
@@ -146,7 +149,7 @@ async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {
     let Some((message, call)) = source(approval) else { return rest };
     let found = server.get(&format!("/api/session/{session}/message/{message}")).await.unwrap_or_default();
     rest.step = step(&found["data"], call, &approval["metadata"]).map(Box::new);
-    rest.cut = rest.step.as_mut().map(|step| cut(step)).unwrap_or_default();
+    (rest.cut, rest.input_cut) = rest.step.as_mut().map(|step| cut(step)).unwrap_or_default();
     let command = |step: &Step| step.input["command"].is_string();
     let runs = matches!(&rest.automation, Some(Automation { runs: Some(Runs::Command(_)), .. }));
     if runs || rest.step.as_deref().is_some_and(command) {
@@ -168,9 +171,9 @@ fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
     Some(step)
 }
 
-/// Shortens what `step` would change in files where that is too large. Returns the files. Only what goes into files: what is
-/// to be run stands there whole, however long it is.
-fn cut(step: &mut Step) -> Vec<String> {
+/// Shortens what `step` would change in files where that is too large. Returns the files, and whether the agent's own words
+/// were shortened. Only what goes into files: what is to be run stands there whole, however long it is.
+fn cut(step: &mut Step) -> (Vec<String>, bool) {
     let mut files: Vec<String> = Vec::new();
     // A file can stand there several times, once for each part of a patch.
     let mut left: HashMap<&str, usize> = HashMap::new();
@@ -183,13 +186,8 @@ fn cut(step: &mut Step) -> Vec<String> {
         *left -= patch.len();
     }
     // The agent's words hold the new text once more.
-    if EDITS.contains(&step.tool.as_str()) && shorten_all(&mut step.input) && files.is_empty() {
-        files.extend(step.changes.iter().map(|change| change.path.clone()));
-        if files.is_empty() {
-            files.push(step.input["path"].as_str().unwrap_or(&step.tool).to_owned());
-        }
-    }
-    files
+    let input = EDITS.contains(&step.tool.as_str()) && shorten_all(&mut step.input);
+    (files, input)
 }
 
 /// Shortens every text in `value` that is too large. Returns whether there was any.
@@ -213,7 +211,7 @@ fn shorten(text: &mut String, most: usize) -> bool {
 }
 
 /// `given` seen from `home`, without its `..`. `None` when only the server knows what it means.
-fn folder(home: &str, given: &str) -> Option<String> {
+pub(crate) fn folder(home: &str, given: &str) -> Option<String> {
     if !home.starts_with('/') || given.starts_with(['~', '$']) {
         return None;
     }
@@ -262,33 +260,36 @@ mod tests {
         let large = "+żółw\n".repeat(SHOWN);
         let mut step =
             Step { changes: vec![change("small", "+a\n".into()), change("large", large.clone())], ..Step::default() };
-        assert_eq!(cut(&mut step), ["large"]);
+        assert_eq!(cut(&mut step), (vec!["large".to_owned()], false));
         let shown = step.changes[1].patch.as_ref().unwrap();
         assert!(
             shown.len() <= SHOWN && shown.len() > SHOWN - 20 && shown.ends_with("żółw\n") && large.starts_with(shown)
         );
         assert_eq!(step.changes[0].patch.as_deref(), Some("+a\n"));
         let mut line = Step { changes: vec![change("line", "ż".repeat(SHOWN))], ..Step::default() };
-        assert_eq!(cut(&mut line), ["line"], "without an end of a line");
+        assert_eq!(cut(&mut line).0, ["line"], "without an end of a line");
         // A new file stands in the agent's words too. What is to be run is never cut.
         let input = json!({"path": "new.md", "content": large, "more": [{"text": large}]});
         let mut write = Step { tool: "write".into(), input: input.clone(), ..Step::default() };
-        assert_eq!(cut(&mut write), ["new.md"]);
+        assert_eq!(cut(&mut write), (Vec::new(), true), "no change is there, so none is cut");
         assert!(write.input.to_string().len() < 3 * SHOWN, "{}", write.input.to_string().len());
-        let mut both = Step { changes: vec![change("sub/new.md", large.clone())], ..write };
-        both.input = input;
-        assert_eq!(cut(&mut both), ["sub/new.md"], "once");
+        let mut both = Step { changes: vec![change("sub/new.md", large.clone())], ..write.clone() };
+        both.input = input.clone();
+        assert_eq!(cut(&mut both), (vec!["sub/new.md".to_owned()], true));
+        // The agent wrote all of a file in which little changes.
+        let mut little = Step { changes: vec![change("new.md", "+a\n".into())], input, ..write };
+        assert_eq!(cut(&mut little), (Vec::new(), true), "its change is there whole");
         // A patch can change one file in several parts, which count together.
         let half = "+żółw\n".repeat(SHOWN / 12);
         let parts = ["a", "b", "a", "a"].map(|path| change(path, half.clone()));
         let mut patch = Step { changes: parts.into(), ..Step::default() };
-        assert_eq!(cut(&mut patch), ["a"], "once");
+        assert_eq!(cut(&mut patch).0, ["a"], "once");
         let sizes: Vec<usize> = patch.changes.iter().map(|change| change.patch.as_ref().unwrap().len()).collect();
         assert_eq!((sizes[0], sizes[1]), (half.len(), half.len()));
         assert!(sizes[0] + sizes[2] + sizes[3] <= SHOWN && sizes[2] > 0, "{sizes:?}");
         let run = json!({"command": large});
         let mut shell = Step { tool: "shell".into(), input: run.clone(), ..Step::default() };
-        assert_eq!((cut(&mut shell).len(), shell.input), (0, run));
+        assert_eq!((cut(&mut shell), shell.input), ((Vec::new(), false), run));
     }
 
     #[test]

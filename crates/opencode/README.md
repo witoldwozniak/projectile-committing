@@ -81,8 +81,8 @@ What to know about the rest:
   client hands on a command without its folder and what stands around it, and a file without its change, so the adapter
   reads the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has
   no `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`). A change
-  of more than 200,000 bytes, and such a text that goes into a file, is cut at the end of a line, and `Approval::cut`
-  names the file.
+  of more than 200,000 bytes is cut at the end of a line, and `Approval::cut` names its file. A text of the agent's that is
+  as long and goes into a file is cut too, and `Approval::input_cut` says so.
   `AskedChange` reads the whole of it while the request waits. What is to be run is never cut.
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
@@ -91,12 +91,15 @@ What to know about the rest:
 - **A file that was changed since the agent asked** (`outdated.rs`): OpenCode works out what `write`, `edit` and `patch`
   put into a file before it asks, and writes that whatever the file holds by then. So the adapter reads the files when it
   first hears of the request, and again right before it is allowed. When one differs, nothing is allowed
-  (`Refusal::Outdated`) until the person says `Anyway`, which covers the files named last, as they were then. What stays:
-  a window that came after the change by hand sees it only near the places that the agent changes, because OpenCode shows
-  no more of the file, and of `patch` without the beginning that its lines have in common. Nothing is compared for a file
-  outside the session's folder (`Approval::uncompared`), for what is
-  allowed without a question (full access, a saved "always"), and for other requests that an "always" answers too. And
-  between the last look and the writing there is a moment that nobody watches.
+  (`Refusal::Outdated`) until the person says `Anyway`, which covers the files named last, as they were then. "Always"
+  allows the other changes that wait in the same folder too, so their files are compared as well, and when one differs
+  nothing is allowed (`Refusal::Changed`, with its name).
+- **What that comparison can't tell** stands in `Approval::uncompared`: files that the server doesn't show, because they
+  are outside the session's folder, behind a link that leads out of it, or larger than 16 MB, and every file of a request
+  that is older than the window. Of those, a change by hand is noticed only near the places that the agent changes,
+  because OpenCode shows no more of the file, and of `patch` without the beginning that its lines have in common. Nothing
+  is compared for what is allowed without a question (full access, a saved "always"), and between the last look and the
+  writing there is a moment that nobody watches.
 - **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
   and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
   `Approval::replaces` names it.
@@ -183,11 +186,23 @@ What to know about the rest:
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
-  window has to be open at that time. Several send the same message id, so it arrives once. Before
-  work goes on, by itself or not, the adapter waits up to ten seconds until the server has the model for it. While
-  OpenCode loads its plugins again it has none for a moment, and a run that begins then fails for good.
-  Work that goes on later is tried again every minute after that, and the conversation says how many tries didn't get
-  through. A message of the person waits up to three seconds, and is sent all the same.
+  window has to be open at that time. Several send the same message id, so it arrives once. When it doesn't get through,
+  it is tried again every minute for an hour, then every ten minutes, and the conversation says how many tries it took.
+  After a day the work waits for the person, and `Problem` says why. `Stop` ends it at any moment before the message is
+  sent.
+
+### A server that has no model
+
+A run that begins while the server has no model fails, and nothing tries it again. So the adapter asks for the model
+before it sends anything.
+
+- **While the server loads a folder**, after its start or when somebody works there for the first time, it has neither
+  plugins nor models: its list of plugins stays empty until all are there. That took 0.5 seconds on a computer with
+  nothing else to do, and up to 5 with twelve servers starting at once. A message waits for it, `Trouble` says so after
+  a second, and after 30 seconds the message comes back (`NotSent`) with that reason.
+- **Once it has loaded the folder**, a message waits up to three seconds for a model and is sent all the same: then the
+  server says best what is missing. Work that goes on waits up to ten seconds, and is refused after that. When the
+  options of a plugin change, the server has no model for 20 to 40 milliseconds.
 
 ### Usage
 

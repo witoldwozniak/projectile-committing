@@ -75,8 +75,13 @@ pub struct Approval {
     /// The files whose change in `step` is shown only in part, because it is very large. The window has to say so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
-    /// The files of the change where nobody can tell whether they were changed since the agent asked, by the paths in
-    /// `step`. It is allowed all the same, so the window has to say so.
+    /// Whether what the agent wrote ([`Step::input`]) is there only in part, because it is very large. The change can be there
+    /// whole all the same: it is small when an agent writes a large file anew and changes little.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub input_cut: bool,
+    /// The files of the change where nobody can tell for sure whether they were changed since the agent asked, by the paths
+    /// in `step`: the harness doesn't show them, or this window came later than the request and knows only the lines around
+    /// each change. It is allowed all the same, so the window has to say so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uncompared: Vec<String>,
     /// The files that would be moved. The change shows only the new path.
