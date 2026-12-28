@@ -312,7 +312,7 @@ pub fn heaps() -> (Vec<Update>, Vec<Record>) {
             id: format!("msg_{at}"),
             created: Some(now()),
             text,
-            files: Vec::new(),
+            ..Default::default()
         })
     };
     let messages = (0..5_000).map(message).collect();

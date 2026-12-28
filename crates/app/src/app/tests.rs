@@ -494,7 +494,7 @@ fn a_message_of_another_session_is_opened_and_scrolled_to() {
     knows(&mut app, session("ses_other", None, "/work", 2));
     let said = |at: i64| {
         let (id, text) = (format!("msg_{at:03}"), format!("Lamp {at} is lit."));
-        types::Message::User(types::UserMessage { id, created: Some(at), text, files: Vec::new() })
+        types::Message::User(types::UserMessage { id, created: Some(at), text, ..Default::default() })
     };
     let messages = (0..100).map(said).collect();
     app.store.apply(Update::Messages { session: "ses_other".into(), messages, older: false });
@@ -572,6 +572,71 @@ fn what_a_page_shows_as_unknown_leaves_the_error_above_it() {
     }
     app.hear(&refused(types::Ticket(last.0 + 1)), &mut Tx::default());
     assert_eq!(app.problem.as_deref(), Some("The server is busy."), "what nobody shows is said");
+}
+
+#[test]
+fn the_palette_offers_the_text_boxes_commands_and_a_thread_only_those_without_one() {
+    use ::projects::ProjectsHost as _;
+    let mut app = app();
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_child", Some(ROOT), "/work", 2)]);
+    app.open("ses_child", &mut Tx::default());
+    let names = |app: &App, of: &str| app.commands(of).into_iter().map(|one| one.name).collect::<Vec<_>>();
+    assert_eq!(names(&app, "ses_child"), ["compact", "fork"]);
+    app.open(ROOT, &mut Tx::default());
+    let here = names(&app, ROOT);
+    assert!(["task", "model", "open", "compact"].iter().all(|name| here.contains(&(*name).to_owned())), "{here:?}");
+    assert!(!here.contains(&"stop".to_owned()), "nothing works");
+    // One that needs more words goes into the text box, before what is there.
+    app.writing_mut().edit = TextEdit::new("the lamp");
+    let task = app.commands(ROOT).into_iter().find(|one| one.name == "task").unwrap();
+    app.run_command(ROOT, &task.id, &mut Tx::default());
+    assert_eq!(app.writing().edit.text, "/task the lamp");
+    app.run_command(ROOT, "own stop", &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("This command can't do anything here any more."));
+}
+
+#[test]
+fn a_command_from_the_palette_does_nothing_when_its_conversation_was_deleted() {
+    use ::projects::ProjectsHost as _;
+    let mut app = app();
+    exists(&mut app);
+    let offered = app.commands(ROOT);
+    assert!(offered.len() > 5);
+    delete(&mut app, ROOT);
+    for one in offered {
+        app.problem = None;
+        app.run_command(ROOT, &one.id, &mut Tx::default());
+        assert_eq!(app.problem.as_deref(), Some("This conversation or thread was deleted."), "/{}", one.name);
+    }
+    assert!(app.commands(ROOT).is_empty());
+}
+
+#[test]
+fn while_a_request_has_the_text_boxs_place_its_commands_say_so() {
+    use ::projects::ProjectsHost as _;
+    let mut app = app();
+    exists(&mut app);
+    app.writing_mut().edit = TextEdit::new("a draft");
+    event(&mut app, "permission.asked", approval(ROOT));
+    let offered = app.commands(ROOT);
+    let waits = |name: &str| offered.iter().find(|one| one.name == name).unwrap().why_not.is_some();
+    assert!(waits("task") && waits("model") && waits("open"));
+    assert!(!waits("usage") && !waits("compact") && !waits("clear"));
+    app.run_command(ROOT, "own task", &mut Tx::default());
+    assert_eq!(app.problem.as_deref(), Some("Answer what waits here first."));
+    assert_eq!(app.writing().edit.text, "a draft", "nothing was written where nobody sees it");
+}
+
+#[test]
+fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
+    use ::projects::ProjectsHost as _;
+    let mut app = app();
+    exists(&mut app);
+    for (id, chat) in [("own compact", false), ("own task", true)] {
+        app.projects.canvas_first = true;
+        app.run_command(ROOT, id, &mut Tx::default());
+        assert_eq!(!app.projects.canvas_first, chat, "{id}");
+    }
 }
 
 #[test]
