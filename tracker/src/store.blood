@@ -1,0 +1,81 @@
+/// Where records are kept, behind an interface. Ours is a SQLite file (`sqlite.blood`), and the tests have a second one.
+/// The rules, such as who may change what, are in `records.blood` and count for every store.
+namespace tracker
+
+/// Who did something, as the JSON that stands in a record, and when, in milliseconds since the start of 1970.
+@derive(Eq, Show)
+pub struct Mark {
+    pub by: str
+    pub at: i64
+}
+
+/// What a record is found and sorted by.
+@derive(Eq, Show)
+pub struct About {
+    pub project: Option<str> = .None
+    /// The message that it is on, by its session and its id.
+    pub session: Option<str> = .None
+    pub message: Option<str> = .None
+    /// The number that a list of its kind is sorted by.
+    pub order: Option<f64> = .None
+}
+
+@derive(Eq, Show)
+pub struct Record {
+    pub id: str
+    /// The number of its last change, which the store gives it.
+    pub revision: u64 = 0
+    /// The revision that the last change was made from, to know it when it comes again.
+    pub from: u64
+    pub made: Mark
+    pub changed: Mark
+    pub kind: str
+    /// JSON, as `check` writes it.
+    pub fields: str
+    pub about: About
+}
+
+/// What is left at an id: a record, or the number of its removal.
+@derive(Eq, Show)
+pub struct Entry {
+    pub id: str
+    pub revision: u64
+    /// `None`: it was removed.
+    pub record: Option<Record>
+}
+
+/// What a list is narrowed down to. What is `None` lets everything through.
+pub struct Wanted {
+    pub kind: Option<str> = .None
+    pub project: Option<str> = .None
+    pub session: Option<str> = .None
+    pub message: Option<str> = .None
+    /// Sorted by the number of their kind ([`About.order`]) instead of the time they were made.
+    pub in_order: bool = false
+}
+
+/// The store couldn't do it, and why.
+@derive(Show)
+pub struct StoreError {
+    pub message: str
+    /// It may have been done all the same.
+    pub unsure: bool = false
+}
+
+pub service Store {
+    /// Names the row of changes that the numbers count. It is another one when an older file took the place of this one.
+    fn history() -> str fails { StoreError }
+    /// Makes sure that everything there is safe, after a change of which that isn't known.
+    fn settle() fails { StoreError }
+    /// The number of the last change.
+    fn latest() -> u64 fails { StoreError }
+    fn find(id: str) -> Option<Entry> fails { StoreError }
+    /// Records that are there, sorted, and by id where they are equal in that.
+    fn list(wanted: Wanted) -> Vec<Record> fails { StoreError }
+    /// What changed after number `after`, in the order of the numbers, and at most `most`.
+    fn changes(after: u64, most: u64) -> Vec<Entry> fails { StoreError }
+    /// Makes or replaces the record, and answers with its number once it is safe.
+    fn write(record: Record) -> u64 fails { StoreError }
+    /// Leaves only the number of the removal at `id`, and answers with it once it is safe.
+    fn remove(id: str) -> u64 fails { StoreError }
+}
