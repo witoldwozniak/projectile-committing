@@ -50,7 +50,9 @@ fn speaks(id: &str, text: &str) -> Option<String> {
     let (mut sound, mut first) = (Vec::new(), None);
     voice
         .speak(text, &mut |piece| {
-            first.get_or_insert_with(|| begin.elapsed().as_secs_f32());
+            if !piece.is_empty() {
+                first.get_or_insert_with(|| begin.elapsed().as_secs_f32());
+            }
             sound.extend_from_slice(piece);
             true
         })

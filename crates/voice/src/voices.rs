@@ -13,7 +13,7 @@ mod llama;
 mod phonon;
 mod supertonic;
 
-/// Gets each piece of sound, and says whether more is wanted.
+/// Gets each piece of sound, and says whether more is wanted. A voice that takes long also asks that with an empty piece.
 pub type Out<'a> = &'a mut dyn FnMut(&[f32]) -> bool;
 
 trait Model: Send {
