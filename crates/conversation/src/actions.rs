@@ -13,7 +13,7 @@ use types::tracker::{
 };
 use types::{Command, Message, Prompt, Time};
 
-use crate::page::{Marks, Page, Row, What, said};
+use crate::page::{Marks, Page, said};
 use crate::state::{Kind, Menu};
 use crate::{ConversationHost, dense, for_fingers, icons, offset, when};
 
@@ -87,7 +87,7 @@ fn words<H: ConversationHost>(s: &H, on: &On) -> Option<String> {
     let message = talk.messages.iter().rfind(|message| message.id() == on.0.message)?;
     match s.store().records.edited(&on.0.session, &on.0.message) {
         Some(edited) => edited.map(str::to_owned),
-        None => Some(said(message)),
+        None => Some(said(message)).filter(|said| !said.is_empty()),
     }
 }
 
@@ -533,12 +533,4 @@ pub(crate) fn undo_rewind<H: ConversationHost>(s: &mut H, session: &str) {
 /// Puts the words of a deleted message back.
 pub(crate) fn undelete<H: ConversationHost>(s: &mut H, record: &str) {
     s.save(Change::Remove { id: record.to_owned() });
-}
-
-/// The message that the actions of a row are about: what the user said, or the agent's answer.
-pub(crate) fn of_row(talk: &types::Talk, row: &Row) -> Option<String> {
-    match &row.what {
-        What::User(at) | What::Notice(at) | What::Compaction(at) => talk.messages.get(*at).map(|m| m.id().to_owned()),
-        What::Turn(turn) => turn.answer(talk).or(turn.replies(talk).next_back()).map(|reply| reply.id.clone()),
-    }
 }

@@ -129,7 +129,7 @@ impl Page {
     }
 
     fn end(&mut self, talk: &Talk, roots: &mut Roots, thread: &Option<String>, turn: Option<(String, Turn)>) {
-        let Some((key, turn)) = turn else { return };
+        let Some((key, turn)) = turn.filter(|(_, turn)| turn.is_shown(talk)) else { return };
         // An agent can name the message that it means.
         let ids: Vec<&str> = turn.replies.iter().map(|at| talk.messages[*at].id()).collect();
         let named = ids.iter().rev().find_map(|id| roots.links.get(*id).map(|(_, on)| (*id, on.clone())));
@@ -305,7 +305,7 @@ impl Turn {
     /// The reply with the answer, which stays when the work is folded: the last one that says something. While the agent
     /// works, nothing that a step came after is the answer.
     pub fn answer<'a>(&'a self, talk: &'a Talk) -> Option<&'a Reply> {
-        let says = |reply: &&Reply| reply.parts.iter().any(is_said);
+        let says = |reply: &&Reply| reply.parts.iter().any(is_said) && !is_quiet(reply);
         let found = self.replies(talk).rev().find(says)?;
         let last = |reply: &Reply| self.replies(talk).next_back().is_some_and(|last| last.id == reply.id);
         let open = !last(found) || !found.parts.last().is_some_and(is_said);
@@ -317,11 +317,17 @@ impl Turn {
         let answer = self.answer(talk).map(|reply| reply.id.as_str());
         self.replies(talk).flat_map(|reply| reply.parts.iter().map(move |part| (reply, part))).any(|(reply, part)| {
             match part {
-                Part::Text { .. } => is_said(part) && answer != Some(&reply.id),
+                Part::Text { .. } => is_said(part) && answer != Some(&reply.id) && !is_quiet(reply),
                 Part::Reasoning { text, .. } => !text.trim().is_empty(),
                 Part::Step(_) => true,
             }
         })
+    }
+
+    /// A turn in which the agent only decided to stay quiet isn't shown, whatever it thought before.
+    fn is_shown(&self, talk: &Talk) -> bool {
+        let quiet = |reply: &Reply| is_quiet(reply) && reply.steps().next().is_none() && reply.failure.is_none();
+        self.live || self.failure.is_some() || !self.replies(talk).all(quiet)
     }
 
     /// From the start of its first reply to the end of its last, in milliseconds.
@@ -364,6 +370,16 @@ pub(crate) struct Changed {
     pub lines: Option<(u32, u32)>,
 }
 
+/// How an agent says that it has nothing to say, such as after a reaction. The harness asks again when an answer is empty.
+const QUIET: &str = "(quiet)";
+
+/// Whether the reply says only that, or may turn out to while it is being written.
+pub(crate) fn is_quiet(reply: &Reply) -> bool {
+    let text = reply.text();
+    let text = text.trim();
+    text == QUIET || reply.completed.is_none() && !text.is_empty() && QUIET.starts_with(text)
+}
+
 fn is_said(part: &Part) -> bool {
     matches!(part, Part::Text { text } if !text.trim().is_empty())
 }
@@ -372,6 +388,7 @@ fn is_said(part: &Part) -> bool {
 pub(crate) fn said(message: &Message) -> String {
     match message {
         Message::User(message) => message.text.clone(),
+        Message::Reply(reply) if is_quiet(reply) => String::new(),
         Message::Reply(reply) => reply.text(),
         Message::Notice(notice) => notice.text.clone(),
         Message::Compaction(compaction) => compaction.summary.clone(),

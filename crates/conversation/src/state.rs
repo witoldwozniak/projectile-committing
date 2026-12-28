@@ -9,7 +9,7 @@ use rune_kit::diff::DiffState;
 use types::tracker::{Change, MessageRef};
 use types::{Command, Message, Store, Ticket, Time, Update};
 
-use crate::page::Page;
+use crate::page::{Page, is_quiet};
 use crate::{ConversationHost, offset};
 
 /// How long a fold and a new row are watched after they began to move. Longer than any spring in [`motion`] takes.
@@ -295,7 +295,8 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let since = s.conversation().room(session).since;
     let loaded = s.store().talk(session).filter(|talk| talk.loaded);
     let news = since.zip(loaded).map(|(since, talk)| {
-        let new = |message: &&Message| matches!(message, Message::Reply(reply) if reply.created > since);
+        let new =
+            |message: &&Message| matches!(message, Message::Reply(reply) if reply.created > since && !is_quiet(reply));
         talk.messages.iter().find(new).map(|message| message.id().to_owned())
     });
     let room = s.conversation_mut().room_mut(session);

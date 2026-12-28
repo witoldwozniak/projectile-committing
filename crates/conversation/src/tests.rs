@@ -107,6 +107,52 @@ fn an_answer_shows_while_it_is_written() {
 }
 
 #[test]
+fn an_agent_that_stays_quiet_is_not_shown() {
+    let read = || Part::Step(Box::new(step("c", "read", "docs/rooms.md", StepState::Done)));
+    let thought = Part::Reasoning { text: "Nothing to add.".into(), started: START, completed: Some(START) };
+    let quiet = |id: &str, minute, mut parts: Vec<Part>| {
+        parts.push(text(" (quiet)\n"));
+        reply(id, minute, 2, parts)
+    };
+    let messages = vec![
+        user("m1", 1, "One."),
+        quiet("m2", 1, vec![thought]),
+        user("m3", 2, "Two."),
+        quiet("m4", 2, vec![read()]),
+        user("m5", 3, "Three."),
+        reply("m6", 3, 2, vec![text("Say (quiet) to stay quiet.")]),
+    ];
+    let s = with(Look::dark(), messages, Vec::new());
+    let page = Page::new(&s.store, ROOM, None, 0);
+    let keys: Vec<&str> = page.rows.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["m1", "m3", "turn-m3", "m5", "turn-m5"], "steps stay, thoughts alone don't");
+    let mut drawn = open(s);
+    click(&mut drawn, "worked-turn-m3");
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Read docs/rooms.md") && shown.contains("Say (quiet) to stay quiet."), "{shown}");
+    assert!(shown.lines().all(|line| line.trim() != "(quiet)"), "{shown}");
+}
+
+#[test]
+fn what_may_become_quiet_waits_until_it_is_clear() {
+    let mut s = with(Look::dark(), vec![user("m1", 1, "One.")], Vec::new());
+    let writes = |s: &mut Window, words: &str| {
+        let Message::Reply(mut one) = reply("m2", 1, 0, vec![text(words)]) else { unreachable!() };
+        one.completed = None;
+        s.hear(Update::Message { session: ROOM.into(), message: Box::new(Message::Reply(one)) });
+        s.hear(Update::Works { session: ROOM.into(), works: true });
+    };
+    writes(&mut s, "(qui");
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Thinking") && !shown.contains("(qui"), "{shown}");
+    drawn.update(|s, _| writes(s, "(quite right)"));
+    run(&mut drawn, 2);
+    assert!(words(&mut drawn).contains("(quite right)"));
+}
+
+#[test]
 fn a_finished_turn_is_one_line_that_opens() {
     let mut drawn = scene("conversation/cards");
     assert!(words(&mut drawn).contains("Worked for 2 m 14 s"));

@@ -12,7 +12,7 @@ use types::tracker::{Author, MessageRef};
 use types::{Command, Compaction, Item, Message, Part, State as Doing, StepState, Store, Talk, UserMessage};
 
 use crate::actions::{self, On};
-use crate::page::{Marks, Page, Row, Turn, What, said, when};
+use crate::page::{Marks, Page, Row, Turn, What, is_quiet, said, when};
 use crate::state::{Kind, Older, Room};
 use crate::steps::{dots, is_running, lines, step};
 use crate::{ConversationHost, dense, icons, offset, state};
@@ -652,7 +652,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
     let talk = s.store().talk(&d.session)?;
     let open = room.is_open(&key);
     let small = |words: String, color| rune::text(words).font(text::SMALL).color(color);
-    let last = rows.last().and_then(|row| last_of(talk, row));
+    let last = rows.iter().rev().find_map(|row| last_of(talk, row));
     let name = rows.first().and_then(|row| at(talk, &row.what)).map(|message| one_line(&now_says(d, message)));
     let title = rune::text(name.unwrap_or_else(|| "New thread".into())).font(text::NAME).color(look.text);
     let count = match rows.len() {
@@ -715,13 +715,12 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
     Some(if open { card } else { card.max_w(CARD) })
 }
 
-/// The newest message of a row.
+/// What a row says: its message, or the answer of a turn that has one.
 fn last_of<'a>(talk: &'a Talk, row: &Row) -> Option<&'a Message> {
     match &row.what {
         What::Turn(turn) => {
-            let id =
-                actions::of_row(talk, row).or_else(|| turn.replies(talk).next_back().map(|reply| reply.id.clone()))?;
-            talk.messages.iter().rfind(|message| message.id() == id)
+            let answer = turn.answer(talk)?;
+            talk.messages.iter().rfind(|message| message.id() == answer.id)
         }
         what => at(talk, what),
     }
@@ -858,7 +857,9 @@ fn runs(talk: &Talk, turn: &Turn) -> bool {
 fn status<H: ConversationHost>(s: &H, talk: &Talk, turn: &Turn, doing: Option<Doing>) -> Option<El> {
     let look = s.look();
     let writes = turn.replies(talk).next_back().is_some_and(|last| {
-        last.completed.is_none() && matches!(last.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
+        last.completed.is_none()
+            && !is_quiet(last)
+            && matches!(last.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
     });
     match doing? {
         Doing::Waits => Some(look::mark(look, Mark::Waits, "Waits for you")),
@@ -873,7 +874,7 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     let answer = turn.answer(talk).map(|reply| reply.id.as_str());
     let parts = turn.replies(talk).flat_map(|reply| reply.parts.iter().enumerate().map(move |part| (reply, part)));
     let parts = parts.filter(|(reply, (_, part))| match part {
-        Part::Text { text } => !text.trim().is_empty() && answer != Some(&reply.id),
+        Part::Text { text } => !text.trim().is_empty() && answer != Some(&reply.id) && !is_quiet(reply),
         Part::Reasoning { text, .. } => !text.trim().is_empty(),
         Part::Step(_) => true,
     });
