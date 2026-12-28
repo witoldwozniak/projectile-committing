@@ -21,11 +21,13 @@ const REACHES: [(Reach, &str, &str); 4] = [
 
 /// What the limits are worth, in plain words. The judge in `team/config/setups/judge.ts` is what they describe.
 const LIMITS: &[&str] = &[
-    "These limits stop accidents. They are not a wall. The app reads the text of a command before it runs and looks for the tools above, also behind `sudo`, `sh -c`, a full path, a pipe or a second line.",
-    "It doesn't look into files. An agent can write a script and then run it, and nothing in that script is compared with these limits or with what the server's settings deny. The same goes for recipes and other programs that start a tool by themselves. Only a tool that is set to \"Not at all\" is also kept from those, as long as they call it by its name.",
-    "An agent that hides what it does on purpose gets around all of this, for example with a copy of the program under another name.",
+    "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Not at all\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
+    "Before a command runs, the app looks in its text for the tools above and for what the server's settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks.",
+    "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, which could also change this setup, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
-    "Secrets are hidden in what a command prints. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
+    "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
+    "Only commands that an agent runs itself get secrets. An automation gets none, because what it prints can't be kept clean of them. It is asked for once, when it is made, and goes on also when its tool is limited later.",
+    "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
 
 /// The page for all projects, or for the project in the folder `home`.
