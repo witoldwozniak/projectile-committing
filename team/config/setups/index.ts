@@ -30,7 +30,7 @@ const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
 /** One that is shorter than this is no real sign-in, and hiding it would tear holes into every text. */
 const SHORTEST = 8
 /** What stands in the place of a secret where nothing would hide it. */
-const WITHHELD = "(not given: only commands that an agent runs with its shell tool get the project's secrets, because the output of others can't be kept clean of them)"
+const WITHHELD = "(not given: an automation gets none of the project's secrets, because its output can't be kept clean of them)"
 /** How long a call waits for the plugin to start. */
 const START_MS = 20_000
 /** Said when an agent is about to change what it is held to. */
@@ -66,7 +66,7 @@ const plugin: Plugin.Plugin = {
 		/** The project's main checkout: the setup is kept under it, also for the worktrees. */
 		const home = ctx.location.project.canonical === "/" ? directory : ctx.location.project.canonical
 		const file = new SetupFile()
-		const secrets = new Secrets()
+		const secrets = new Secrets(undefined, undefined, () => file.setups().agents_token)
 		const direnv = new Direnv()
 		const shims = new Shims()
 		const tracker = new Tracker()
@@ -142,27 +142,20 @@ const plugin: Plugin.Plugin = {
 
 			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
 			const written = new Map<string, string>()
-			/** Those that haven't begun, by their call. */
-			const waiting = new Map<string, string>()
 			await ctx.tool.hook("execute.before", async (event) => {
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
-				if (typeof command === "string") {
-					written.set(event.id, command)
-					waiting.set(event.id, command)
-				}
+				if (typeof command === "string") written.set(event.id, command)
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
 					written.delete(event.id)
-					waiting.delete(event.id)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			})
 			await ctx.tool.hook("execute.after", (event) => {
 				written.delete(event.id)
-				waiting.delete(event.id)
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
 			})
@@ -226,7 +219,6 @@ const plugin: Plugin.Plugin = {
 					if (automation !== undefined) {
 						const names = Object.keys(file.of(home).all.secrets).filter((name) => new RegExp(`\\b${name}\\b`).test(automation))
 						if (names.length > 0) return refuse(`This automation would run without ${names.join(" and ")}: an automation's command gets no secrets, because its output can't be kept clean of them. Run it with the shell tool instead.`)
-						await ctx.storage.set(automationOf(automation), true)
 					}
 					const reason = event.metadata?.reason
 					const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
@@ -240,7 +232,6 @@ const plugin: Plugin.Plugin = {
 					event.message = `How far agents may go with this command can't be told: ${problem}`
 				}
 			}
-			const automationOf = (command: string) => `automation:${Bun.hash(command).toString(36)}`
 			const realProgram = (program: string) => {
 				const path = Bun.which(program, { PATH: process.env.PATH ?? "", cwd: directory })
 				return path ? realpathSync(path) : undefined
@@ -249,27 +240,25 @@ const plugin: Plugin.Plugin = {
 			// Variables and secrets
 
 			prepare = async (event) => {
-				const call = [...waiting].find(([, command]) => command === event.command)?.[0]
-				if (call) waiting.delete(call)
-				// The shell below hides secrets. OpenCode takes it only for the shell tool: an automation has its own put back.
-				const hides = call !== undefined && (await ctx.storage.get(automationOf(event.command))) === undefined
-				const { env, secret } = await environment(event.cwd, event.env, !hides)
-				for (const name of Object.keys(event.env)) if (!(name in env)) delete event.env[name]
-				Object.assign(event.env, env)
-				// These variables hold what is hidden, so only that shell may get them, which takes them away again.
-				if (!hides) {
-					// For a command that the user runs with `!`. OpenCode puts an automation's own shell back, and one that names a
-					// secret was refused when it was made.
-					const named = secret.filter((name) => new RegExp(`\\b${name}\\b`).test(event.command))
-					if (named.length > 0) event.shell = shims.saying(event.shell, `${named.join(" and ")} ${named.length > 1 ? "aren't" : "isn't"} set here: only commands that an agent runs with its shell tool get the project's secrets.`)
-					return
+				const base = { ...event.env }
+				let shell: () => string
+				let found: Awaited<ReturnType<typeof environment>>
+				try {
+					found = await environment(event.cwd, base)
+					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
+					shell = () => shims.shell(event.shell, { secrets: given, hide: hiding() })
+				} catch (problem) {
+					if (!(problem instanceof Problem)) throw problem
+					// A secret that can't be read. Anything else goes wrong here again.
+					found = await environment(event.cwd, base, true)
+					shell = () => shims.stopping(event.shell, `The command didn't run. ${problem.message}`)
 				}
-				const more = hiding().filter((value) => !value.includes("\n"))
-				if (secret.length === 0 && more.length === 0) return
-				event.env.PROJECTILE_COMMITTING_SHELL = Bun.which(event.shell) ?? event.shell
-				event.env.PROJECTILE_COMMITTING_HIDDEN = secret.join(",")
-				event.env.PROJECTILE_COMMITTING_MORE = more.join("\n")
-				event.shell = shims.shell(event.shell)
+				// The secrets themselves come with our shell. OpenCode takes that for agents and for the user's `!`, and puts an
+				// automation's own back.
+				for (const name of found.secret) found.env[name] = WITHHELD
+				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
+				Object.assign(event.env, found.env)
+				event.shell = shell()
 			}
 
 			// The project's own commands

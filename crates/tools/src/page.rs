@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use look::{Look, Mark, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
-use types::{ProjectCommand, Reach, Secret, Setup};
+use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
 use crate::found::{EnvrcState, Found, Source, Trouble};
 use crate::write::{self, Block};
-use crate::{State, ToolsHost, change, known, rules, secretish};
+use crate::{State, ToolsHost, change, change_all, known, rules, secretish};
 
 const WIDTH: f32 = 960.0;
 const REACHES: [(Reach, &str, &str); 4] = [
@@ -26,7 +26,7 @@ const LIMITS: &[&str] = &[
     "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, which could also change this setup, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
-    "Only commands that an agent runs itself get secrets. An automation gets none, because what it prints can't be kept clean of them. It is asked for once, when it is made, and goes on also when its tool is limited later.",
+    "An automation gets no secrets, because what it prints can't be kept clean of them. It is asked for once, when it is made, and goes on also when its tool is limited later.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
 
@@ -364,7 +364,40 @@ impl<H: ToolsHost> Page<'_, H> {
             },
         );
         let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, made with `pass-cli agent create`, which opens only the vaults you pick.";
+        let add = col().w_full().gap(space::XS).child(add).children(self.agents_token());
         self.section("Secrets", about, rows, Some(add))
+    }
+
+    /// Where the agents' own sign-in for Proton Pass is. There is one for all projects.
+    fn agents_token(&self) -> Option<El> {
+        if self.home.is_some() {
+            return None;
+        }
+        let look = self.look;
+        let set = self.s.setups().agents_token.as_ref();
+        let place = set.map_or(AGENTS_TOKEN, |set| set.reference());
+        let back = set.is_some().then(|| {
+            icon(look, "remove-token", "Back to the usual place", "×")
+                .on_press(|s: &mut H, _: &mut Tx| change_all(s, |setups| setups.agents_token = None))
+        });
+        let line = self
+            .line("token")
+            .child(words("The agents' sign-in".into(), text::BODY, look.text).nowrap())
+            .child(words(place.to_owned(), text::CODE, look.muted).truncate().shrink())
+            .child(spacer())
+            .children(back);
+        let hint = "Another place for it: pass://vault/item/field";
+        let other = self.add("token", &[("token-place", hint, 1.0)], |s, _| {
+            let place = Secret::try_from(s.tools().fields.text("token-place").to_owned()).map_err(|problem| {
+                // It may be the token itself, so it doesn't stay on the screen.
+                s.tools_mut().fields.clear(&["token-place"]);
+                format!("Nothing was stored: {problem}.")
+            })?;
+            change_all(s, |setups| setups.agents_token = Some(place));
+            Ok(())
+        });
+        let when = words("It is read when the team starts.".into(), text::SMALL, look.muted);
+        Some(col().w_full().pt(space::S).child(line).child(when).child(other))
     }
 
     fn commands(&self) -> El {
@@ -712,7 +745,8 @@ impl<H: ToolsHost> Page<'_, H> {
             el().grow(grow).flex_basis(0.0).min_w(0.0).child(input)
         });
         let press = act.clone();
-        let button = look::button(look, &format!("add-{key}"), "Add").on_press(move |s: &mut H, _: &mut Tx| press(s));
+        let button = look::button(look, &format!("add-{key}"), if key == "token" { "Use it" } else { "Add" })
+            .on_press(move |s: &mut H, _: &mut Tx| press(s));
         let wrong = state.wrong.as_ref().filter(|(about, _)| *about == key);
         let wrong =
             wrong.map(|(_, problem)| words(problem.clone(), text::SMALL, look.failed).role("alert").w_full().wrap());

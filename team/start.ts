@@ -3,6 +3,7 @@
 
 import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
@@ -11,9 +12,6 @@ import { REPOSITORY } from "./repository.ts"
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
 const TOKEN = "pass://Agents/command-center-github/token"
-/** Where Proton Pass keeps the token with which agents read the secrets of projects, and only those. A team without
- * projects that have secrets needs none. */
-const PASS_TOKEN = "pass://Agents/projectile-committing-agents/token"
 /** OpenCode's own service uses 4096. The tests set another port, because the team may be the one that runs them. */
 const PORT = Number(process.env.PROJECTILE_COMMITTING_PORT ?? 4097)
 /** They hold `review_pull` and `merge_pull`, and the canvas. OpenCode keeps what they store under these names, so they
@@ -234,7 +232,7 @@ async function token(signal?: AbortSignal) {
 	return found
 }
 
-/** The agents' own token for Proton Pass, for the plugin in config/setups, which keeps it from every command. Without one
+/** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
  * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
 async function passToken(signal?: AbortSignal) {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
@@ -242,12 +240,14 @@ async function passToken(signal?: AbortSignal) {
 	if (!Bun.which("pass-cli")) return undefined
 	const without = (why: string) => console.error(`Projects can't use secrets: ${why} config/setups/README.md says how to set it up.`)
 	try {
-		const found = (await run(["pass-cli", "item", "view", PASS_TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		// The page for all projects says where it is.
+		const place = new SetupFile().setups().agents_token
+		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
 		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return found
-		without(`${PASS_TOKEN} doesn't hold a token of \`pass-cli agent create\`.`)
+		without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
-		if (!(problem instanceof Problem) || signal?.aborted) throw problem
-		without(`their token can't be read from ${PASS_TOKEN}. ${problem.message}`)
+		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
+		without(`their token for Proton Pass can't be read. ${problem.message}`)
 	}
 	return undefined
 }

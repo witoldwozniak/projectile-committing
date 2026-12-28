@@ -180,16 +180,25 @@ test("an automation gets no secrets, and that is said", async () => {
 	expect((await automate(hides)).output).toContain("aut_")
 	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("LAMP_TOKEN"))
 	const all = readFileSync(join(project, "all.txt"), "utf8")
-	expect(all).toContain("LAMP_TOKEN=(not given: only commands that an agent runs")
+	expect(all).toContain("LAMP_TOKEN=(not given: an automation gets none")
 	for (const own of [SECRET, PASSWORD, PASS_TOKEN, "window-token"]) expect([own, all.includes(own)]).toEqual([own, false])
-	// The same command doesn't get it from the shell tool either: the automation could take its place while it waits.
+	// The other kind, a script, can't run a command at all.
+	const code = { name: "Lamp", trigger: { type: "at", at: "in 1 second" }, action: { type: "code", code: 'const ran = await tools.shell({ command: "env > code.txt" }); return { done: true }' } }
+	await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(code)})` } }] })
+	expect((await server.outcome(session)).output).toContain("Unknown Code Mode tool: shell")
+	// OpenCode put its own shell back: ours is a script for one command, and its process would stand between.
+	expect((await automate('readlink "/proc/$PPID/exe" > parent.txt; echo "$0" > shell.txt')).output).toContain("aut_")
+	await until("the second automation", () => existsSync(join(project, "shell.txt")) && readFileSync(join(project, "shell.txt"), "utf8") !== "")
+	expect(readFileSync(join(project, "parent.txt"), "utf8")).toContain("opencode")
+	expect((await server.shell(session, 'readlink "/proc/$PPID/exe" > parent.txt; echo done')).output).toContain("done")
+	expect((await server.call("GET", `shell?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data?.map((one: { shell: string }) => one.shell).join(" ") ?? "").not.toContain("projectile-committing-")
+	// The same command has it when an agent runs it.
+	expect((await server.shell(session, hides)).asks).toBeUndefined()
+	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain(`LAMP_TOKEN=${SECRET}`)
 	rmSync(join(project, "all.txt"))
-	await server.shell(session, hides)
-	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain("LAMP_TOKEN=(not given")
-	expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"')).output).toContain(String(SECRET.length))
 }, LIMIT)
 
-test("a command that the user runs without the secrets it names says so", async () => {
+test("a command that the user runs with `!` gets the secrets, hidden in what it prints", async () => {
 	const project = server.project("typed")
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
 	const session = await server.session(project)
@@ -199,11 +208,28 @@ test("a command that the user runs without the secrets it names says so", async 
 		await until("the command", async () => (ran = (await server.messages(session)).findLast((message) => message.type === "shell" && message.command === command))?.status === "exited")
 		return [ran.output.output, ran.exit]
 	}
-	// It is said also when the command doesn't print the variable, and changes neither its output nor how it ended.
-	const [output, exit] = await typed('test "${#LAMP_TOKEN}" = 22 || { echo no; exit 3; }')
-	expect(output).toContain("LAMP_TOKEN isn't set here: only commands that an agent runs with its shell tool get the project's secrets.")
-	expect([output.includes("no\n"), exit]).toEqual([true, 3])
-	expect(await typed("echo fine")).toEqual(["fine\n", 0])
+	expect(await typed('echo "${#LAMP_TOKEN} $LAMP_TOKEN"; exit 3')).toEqual([`${SECRET.length} [hidden]\n`, 3])
+	expect(server.holding(SECRET)).toEqual([])
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
+	const [output, exit] = await typed("touch ran")
+	expect([output, exit]).toEqual([expect.stringContaining("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone."), 1])
+	expect(existsSync(join(project, "ran"))).toBe(false)
+}, LIMIT)
+
+test("nothing that an agent has starts a command as if the user had typed it", async () => {
+	const project = server.project("typing")
+	server.setups({ general: { tools: { gh: "never" } } })
+	const session = await server.session(project)
+	// OpenCode finds every tool of an agent by its words.
+	await server.say(session, { tools: [{ name: "execute", input: { code: 'return await search({ query: "shell command run terminal session start execute", limit: 100 })' } }] })
+	const { output } = await server.outcome(session)
+	const paths = [...output.matchAll(/\\"path\\":\\"tools\.([\w.]+)/g)].map(([, path]) => path!)
+	expect(paths).toContain("opencode.session.prompt")
+	expect(paths.filter((path) => /shell|command|terminal|pty/.test(path))).toEqual([])
+	// Only the server's own address starts one, and it wants the password, which no command of an agent has.
+	const tried = await server.shell(session, `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"command":"touch typed"}' ${server.url}/api/session/${session}/shell`)
+	expect(tried.output).toContain("401")
+	expect(existsSync(join(project, "typed"))).toBe(false)
 }, LIMIT)
 
 test("a project with more commands than anyone reads keeps its limits", async () => {

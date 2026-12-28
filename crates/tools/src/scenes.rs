@@ -7,7 +7,7 @@ use types::{Reach, Setups, recordings};
 use crate::{Block, Found, State, ToolsHost, note, view};
 
 const LIGHTHOUSE: &str = "/work/lighthouse";
-const SIZE: (f32, f32) = (1100.0, 2300.0);
+const SIZE: (f32, f32) = (1100.0, 2400.0);
 
 /// What the pages asked of the window beyond [`host::Done`].
 #[derive(Default)]

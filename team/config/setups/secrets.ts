@@ -5,12 +5,10 @@
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { type Env, hidden, run } from "./run.ts"
-import { dataFolder, Problem } from "./setup.ts"
+import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
 /** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
 export const TOKEN = "PROJECTILE_COMMITTING_PASS_TOKEN"
-/** Where team/start.ts reads it. */
-const KEPT = "pass://Agents/projectile-committing-agents/token"
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
 const LIMIT = 30_000
@@ -26,6 +24,8 @@ export class Secrets {
 	constructor(
 		readonly env: () => Env = () => process.env,
 		readonly folder = passFolder(),
+		/** Where team/start.ts reads the token. */
+		readonly kept: () => string = () => AGENTS_TOKEN,
 	) {}
 
 	/** The values, by the names of the variables. */
@@ -75,7 +75,7 @@ export class Secrets {
 		const token = this.env()[TOKEN]?.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")
 		if (!token)
 			throw new Problem(
-				`Agents aren't signed in to Proton Pass. They need a token of their own, which \`pass-cli agent create\` makes for the vaults you pick, in the variable ${TOKEN} of the server. The team reads it at its start from ${KEPT}.`,
+				`Agents aren't signed in to Proton Pass. They need a token of their own, which \`pass-cli agent create\` makes for the vaults you pick, in the variable ${TOKEN} of the server. The team reads it at its start from ${this.kept()}.`,
 			)
 		this.#values.add(token)
 		const login = await this.#pass(["login"], { PROTON_PASS_PERSONAL_ACCESS_TOKEN: token })

@@ -13,8 +13,8 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Protects the settings | Changing OpenCode's settings or a plugin always asks |
 | Knows common tools | `known.json`: how each starts, what only looks, what always asks, how it says whether it is signed in, and where that is documented. `crates/tools` reads the same file |
 | Gives commands variables | The general ones, then those of an allowed `.envrc`, then the project's own. The later one wins |
-| Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. Only commands of the shell tool get them: OpenCode lets this plugin replace their shell, and not that of an automation. In others, the variable holds a sentence that says so, and a command that the user runs with `!` prints one when it names a secret |
-| Hides them | `mask.ts` stands in for the shell of the shell tool's commands, also where no secret is set, and hides the secrets, the server's password, the GitHub token, and the sign-ins of the tracker and of Proton Pass, as they are and as Base64. The results of other tools are gone through too |
+| Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. The shell that hides them fetches them itself, over a socket that only the user can open. OpenCode takes that shell for commands of agents and for those that the user runs with `!`, and not for automations, where the variable holds a sentence that says why. So nothing gets a secret without the shell that hides it |
+| Hides them | `mask.ts` stands in for the shell of commands of agents and of the user's `!`, also where no secret is set, and hides the secrets, the server's password, the GitHub token, and the sign-ins of the tracker and of Proton Pass, as they are and as Base64. The results of other tools are gone through too |
 | Protects the setup | `guard.ts` refuses files, searches and commands that touch it, the sign-ins of the tracker and of Proton Pass, what `direnv` trusts, and what a program was started with (`/proc/…/environ`, `ps e`). It asks when a variable in a path could lead there. The folders are below |
 | Runs commands for new worktrees | `worktree.ts` takes the place of OpenCode's `git` strategy. A worktree whose commands fail is taken away again |
 | Offers the project's commands | `commands.ts`: the recipes of the `justfile` and those of the setup, as slash commands |
@@ -52,11 +52,10 @@ pass-cli agent create projectile-committing --expiration 3m --vault Agents
 ```
 
 It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
-`token`. `team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
+`token`, or elsewhere, and name the place on the page for all projects, under "Secrets". `team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
 `PROJECTILE_COMMITTING_PASS_TOKEN`. Without it, the team works, and a project that has secrets says what is missing. The plugin
-signs in with it
-in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an agent runs uses
-that sign-in too. The variable reaches no command of an agent.
+signs in with it in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an
+agent runs uses that sign-in too. The variable reaches no command of an agent.
 
 ## Try it
 

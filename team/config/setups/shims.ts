@@ -8,18 +8,62 @@ import { basename, join } from "node:path"
 
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
+/** What a shell fetches. */
+export interface Handed {
+	/** The real one. */
+	shell: string
+	/** The secrets, by their variables. */
+	secrets: Record<string, string>
+	/** What else is hidden. The command doesn't get it. */
+	hide: string[]
+}
+
+/** A shell that nobody started for this long isn't started any more. */
+const WAIT_MS = 60_000
+
 export class Shims {
 	#folder: string | undefined
+	#server: ReturnType<typeof Bun.serve> | undefined
+	readonly #tickets = new Map<string, () => Handed>()
 
-	/** The path of a shell that behaves like `shell` and hides secrets. Its name is the same, because OpenCode reads it. */
-	shell(shell: string) {
+	/** The path of a shell that behaves like `shell`, adds the secrets to the variables, and hides them in what comes out.
+	 * It works once, and fetches what it needs from here (mask.ts). So the values are in nothing that OpenCode gets, and a
+	 * command for which OpenCode takes another shell goes without them. */
+	shell(shell: string, handed: Omit<Handed, "shell">) {
 		const mask = join(import.meta.dir, "mask.ts")
-		return this.#write("shell", basename(shell), `BUN_BE_BUN=1 exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
+		const ticket = crypto.randomUUID()
+		const path = this.#write(ticket, basename(shell), "")
+		const server = this.#serving()
+		writeFileSync(path, `#!/bin/sh\nBUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(server)} PROJECTILE_COMMITTING_TICKET=${ticket} exec ${quoted(process.execPath)} ${quoted(mask)} "$@"\n`)
+		const taken = () => {
+			clearTimeout(timer)
+			this.#tickets.delete(ticket)
+			rmSync(join(path, ".."), { recursive: true, force: true })
+			return { shell: Bun.which(shell) ?? shell, ...handed }
+		}
+		const timer = setTimeout(taken, WAIT_MS)
+		timer.unref()
+		this.#tickets.set(ticket, taken)
+		return path
 	}
 
-	/** The path of a shell that behaves like `shell` and first says something, beside the command's own output. */
-	saying(shell: string, says: string) {
-		return this.#write(`says-${Bun.hash(`${shell}\n${says}`).toString(36)}`, basename(shell), `echo ${quoted(says)} >&2\nexec ${quoted(Bun.which(shell) ?? shell)} "$@"`)
+	/** The path of a shell that runs nothing and says why. */
+	stopping(shell: string, says: string) {
+		return this.#write(`says-${Bun.hash(says).toString(36)}`, basename(shell), `echo ${quoted(says)} >&2\nexit 1`)
+	}
+
+	#serving() {
+		const path = join(this.#folder!, "socket")
+		if (this.#server && existsSync(path)) return path
+		this.#server?.stop(true)
+		this.#server = Bun.serve({
+			unix: path,
+			fetch: (request) => {
+				const handed = this.#tickets.get(new URL(request.url).pathname.slice(1))?.()
+				return handed ? Response.json(handed) : new Response(null, { status: 404 })
+			},
+		})
+		return path
 	}
 
 	/** A folder for the front of `PATH`, with a program in place of each of these tools that only says no. */
@@ -31,6 +75,8 @@ export class Shims {
 	}
 
 	clear() {
+		this.#server?.stop(true)
+		this.#server = undefined
 		if (this.#folder) rmSync(this.#folder, { recursive: true, force: true })
 		this.#folder = undefined
 	}

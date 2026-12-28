@@ -95,10 +95,18 @@ pub trait ToolsHost: Host {
     fn anywhere(&self) -> Option<String>;
 }
 
+/// Changes the setups, whatever part of them.
+fn change_all<H: ToolsHost>(s: &mut H, change: impl FnOnce(&mut Setups)) {
+    let mut setups = s.setups().clone();
+    change(&mut setups);
+    s.change_setups(setups);
+    // What the plugin finds depends on it, such as whether a secret can be read.
+    s.tools_mut().asked.clear();
+}
+
 /// Changes the general setup, or that of the project in the folder `home`. Lines that a project has no more leave it.
 fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut Setup)) {
-    let mut setups = s.setups().clone();
-    match home {
+    change_all(s, |setups| match home {
         None => change(&mut setups.general),
         Some(home) => {
             let own = setups.projects.entry(home.to_owned()).or_default();
@@ -107,10 +115,7 @@ fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut 
                 setups.projects.remove(home);
             }
         }
-    }
-    s.change_setups(setups);
-    // What the plugin finds depends on it, such as whether a secret can be read.
-    s.tools_mut().asked.clear();
+    });
 }
 
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
@@ -267,6 +272,23 @@ mod tests {
         write(&mut drawn, "secret-place", "pass://agents/lamp/key");
         click(&mut drawn, "add-secret");
         assert_eq!(own(&drawn).secrets["LAMP_KEY"].reference(), "pass://agents/lamp/key");
+    }
+
+    #[test]
+    fn the_agents_sign_in_can_be_in_another_place() {
+        let place =
+            |drawn: &Runtime<Window>| drawn.state.setups().agents_token.as_ref().map(|one| one.reference().to_owned());
+        let mut drawn = page(general);
+        click(&mut drawn, "remove-token");
+        assert_eq!(place(&drawn), None);
+        assert!(words(&mut drawn).contains(types::AGENTS_TOKEN));
+        write(&mut drawn, "token-place", "pst_hunter2");
+        click(&mut drawn, "add-token");
+        assert!(place(&drawn).is_none() && !words(&mut drawn).contains("hunter2"));
+        write(&mut drawn, "token-place", "pass://Own/agents/token");
+        click(&mut drawn, "add-token");
+        assert_eq!(place(&drawn).as_deref(), Some("pass://Own/agents/token"));
+        assert!(!words(&mut page(project)).contains("The agents' sign-in"));
     }
 
     #[test]

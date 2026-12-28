@@ -1,14 +1,27 @@
-import { expect, test } from "bun:test"
-import { join } from "node:path"
+import { afterAll, expect, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import { HIDDEN } from "./run.ts"
+import { Shims } from "./shims.ts"
 
-async function masked(command: string, secrets: Record<string, string>, more: string[] = []) {
-	const env = { PATH: process.env.PATH, ...secrets, PROJECTILE_COMMITTING_SHELL: "/bin/bash", PROJECTILE_COMMITTING_HIDDEN: Object.keys(secrets).join(","), PROJECTILE_COMMITTING_MORE: more.join("\n") }
-	const child = Bun.spawn([process.execPath, join(import.meta.dir, "mask.ts"), "-c", command], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+const shims = new Shims()
+afterAll(() => shims.clear())
+
+async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
+	const child = Bun.spawn([shims.shell("/bin/bash", { secrets, hide }), "-c", command], { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
 	return { out, errors, exit: child.exitCode, signal: child.signalCode }
 }
+
+test("a shell works once, and leaves nothing behind", async () => {
+	const path = shims.shell("/bin/bash", { secrets: { S: "lamp-oil" }, hide: [] })
+	expect(readFileSync(path, "utf8")).not.toContain("lamp-oil")
+	const child = Bun.spawn([path, "-c", 'echo "${#S}"; env'], { stdout: "pipe" })
+	const said = await new Response(child.stdout).text()
+	expect(said).toStartWith("8\n")
+	expect(said).not.toContain("PROJECTILE_COMMITTING")
+	expect(existsSync(path)).toBe(false)
+})
 
 test("a secret is hidden wherever the output is cut, and what only looks like one stays", async () => {
 	const secret = "aab-aac-aab"

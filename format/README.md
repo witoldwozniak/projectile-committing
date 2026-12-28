@@ -244,7 +244,8 @@ that the user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
 differ, and they win over the general ones. What it does without is in `without_variables` and `without_commands`. A secret is always a reference and never a value, and a reader refuses
-anything else. `crates/types/src/setup.rs` explains the fields.
+anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
+`pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
 

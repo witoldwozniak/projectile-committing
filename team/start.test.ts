@@ -213,12 +213,12 @@ test("a team that got a new window in time stays", async () => {
 
 test("agents get their own sign-in for Proton Pass, and nothing else does", async () => {
 	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
-	writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets: { LAMP: "pass://work/lamp/token" } }, projects: {} }))
+	writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ agents_token: "pass://Other/lamps/token", general: { secrets: { LAMP: "pass://work/lamp/token" } }, projects: {} }))
 	program(
 		"pass-cli",
 		`case "$*" in
 		*command-center-github*) echo ghp_test;;
-		*projectile-committing-agents*) echo pst_agents::KEY;;
+		*pass://Other/lamps/token) echo pst_agents::KEY;;
 		login) echo "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" > "$HOME/signed-in";;
 		*pass://work/lamp/token) echo lamp-oil-4711;;
 		*) exit 1;; esac`,

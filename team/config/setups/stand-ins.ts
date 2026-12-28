@@ -77,6 +77,10 @@ export class Server {
 		return server
 	}
 
+	get url() {
+		return this.#url
+	}
+
 	/** Replaces opencode.json, with `text` when it is no JSON. */
 	settings(settings: object | string) {
 		writeFileSync(join(this.home, "config/opencode.json"), typeof settings === "string" ? settings : JSON.stringify(settings))
