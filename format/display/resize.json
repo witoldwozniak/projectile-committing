@@ -1,12 +1,11 @@
 {
-  "about": "The person moved the divider.",
+  "about": "The user moved the divider.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/resize?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
         "session": "ses_lighthouse",
-        "split": "3",
         "ratio": 0.25
       }
     }
@@ -15,26 +14,53 @@
     "status": 200,
     "body": {
       "output": {
-        "revision": 3,
+        "revision": 4,
         "next": 4,
-        "root": {
-          "kind": "split",
-          "id": "3",
-          "along": "row",
-          "ratio": 0.25,
-          "first": {
-            "kind": "pane",
-            "id": "1",
-            "shown": 1,
-            "file": "docs/guide.md"
+        "sides": [
+          {
+            "open": "2",
+            "tabs": [
+              {
+                "id": "1",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/guide.md"
+                },
+                "by": "user",
+                "shown": 1
+              },
+              {
+                "id": "2",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/rooms.md",
+                  "lines": [
+                    2,
+                    3
+                  ]
+                },
+                "by": "user",
+                "shown": 2
+              }
+            ]
           },
-          "second": {
-            "kind": "pane",
-            "id": "2",
-            "shown": 2,
-            "file": "docs/rooms.md"
+          {
+            "open": "3",
+            "tabs": [
+              {
+                "id": "3",
+                "item": {
+                  "kind": "web",
+                  "address": "https://example.org/lamps"
+                },
+                "by": "user",
+                "shown": 3
+              }
+            ]
           }
-        }
+        ],
+        "front": 1,
+        "ratio": 0.25
       }
     }
   }

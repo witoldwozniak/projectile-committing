@@ -12,6 +12,9 @@ const BROWSER: &str = "browser";
 /// always say which mode they were made from.
 const MODE: &str = "projectile-committing-mode";
 
+/// Marks what [`adopted`] made.
+const ADOPTED: &str = "adopted";
+
 const ALL: &str = "*";
 
 /// Rules as action, resource and effect.
@@ -97,6 +100,31 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
     };
     let found = found.ok_or_else(|| format!("the server names no agent {}", agent.unwrap_or("at all")))?;
     Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
+}
+
+/// The mode that a session got from the one that made it, though nothing says so. OpenCode's tool with which an agent makes a
+/// session hands on the rules of the agent's session without its metadata. `modes` are those of the sessions that work.
+pub fn inherited(created: &Value, modes: &[PermissionMode]) -> Option<PermissionMode> {
+    if created["parentID"].is_string() || mode(created).is_some() {
+        return None;
+    }
+    let rules: Vec<Value> =
+        created["permissions"].as_array()?.iter().filter(|rule| !is_browser(rule)).cloned().collect();
+    // One mode can begin like another, so the longest counts.
+    modes.iter().copied().filter(|mode| rules.starts_with(&own(*mode))).max_by_key(|mode| own(*mode).len())
+}
+
+/// The session `created` with `mode` as its own. Its metadata isn't on the server yet.
+pub fn adopted(created: &Value, mode: PermissionMode) -> Value {
+    let mut adopted = created.clone();
+    adopted["metadata"] = keep(created, mode);
+    adopted[ADOPTED] = true.into();
+    adopted
+}
+
+/// Whether [`adopted`] made it.
+pub fn is_adopted(created: &Value) -> bool {
+    created[ADOPTED] == true
 }
 
 /// The same for a session whose settings can't be read whole: `agents` are the rules that are known now, and what the
@@ -253,6 +281,22 @@ mod tests {
                 assert_eq!(decide(rules, BROWSER, "x"), "allow");
             }
         }
+    }
+
+    #[test]
+    fn a_session_that_an_agent_made_has_the_mode_of_its_maker() {
+        use PermissionMode::{AcceptEdits, AskFirst, FullAccess};
+        let agents = [rule("shell", "rm *", "deny")];
+        for (mode, _) in MODES {
+            let made = json!({"permissions": rules(mode, &agents)});
+            assert_eq!(inherited(&made, &[AskFirst, AcceptEdits, FullAccess]), Some(mode));
+            assert_eq!(super::mode(&adopted(&made, mode)), Some(mode));
+            assert_eq!(inherited(&adopted(&made, mode), &[mode]), None, "it says so itself");
+        }
+        let full = json!({"permissions": rules(FullAccess, &[])});
+        assert_eq!(inherited(&full, &[AskFirst]), None, "nobody who works has that mode");
+        assert_eq!(inherited(&json!({}), &[FullAccess]), None);
+        assert_eq!(inherited(&json!({"permissions": []}), &[FullAccess]), None);
     }
 
     #[test]

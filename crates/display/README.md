@@ -1,0 +1,152 @@
+# The display
+
+The space beside the chat, with tabs and at most two sides. The user and the agent of the session both open things on it.
+What is on it is kept by the plugin in `team/config/canvas/`, which also refuses what an agent must not do. This crate draws
+it, asks for the content through `host::Host`, and says when the user types.
+
+| File | What it does |
+|---|---|
+| `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
+| `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
+| `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
+| `kind.rs`, `files.rs` | Which view shows a file, and those views |
+| `shared.rs`, `merge.rs` | The user and an agent change the same file |
+| `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
+| `links.rs` | Where a link leads |
+| `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
+
+## A new kind of view
+
+A PDF and an editor's file are files, so nothing changes in the format or the plugin: an agent opens them with
+`canvas_show` and `file`. The crate with the view doesn't depend on this one, and the window puts them together in
+`crates/app/src/parts/display/mod.rs`, with three methods of `DisplayHost`:
+
+- `draws(path)` says that another part has a view for files with this name. It comes before the views here.
+- `draw(file)` makes the view. `file.content` is the text or the bytes of what isn't text.
+  `file.version` grows with every content that came from the disk, for a view that keeps something made from it.
+  `file.key` is for the view's keys, and `file.from` is the harness's version, for `Command::Write`.
+- `more(session)` gives buttons for the sheet behind "+", such as a new document. To make a file, send `Command::Write`
+  with `from: None`, and `host.show` it after the answer.
+
+A view that only reads is done with that. One that changes the file:
+
+- **Calls `display::typing(s, file.file)` with every change that the user makes.** Agents then can't change the file with
+  their file tools, cover its tab or close it, until three to four minutes after the last call. Call it as often as you
+  like: the plugin hears of it once a minute.
+- **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
+  one of the two brings changes together.
+
+## The user and an agent in one file
+
+This is for the text and code that the display edits itself. All of it is in `Shared`, which knows neither window nor
+server:
+
+1. The plugin hears that the user types, and until three minutes after the last key it refuses `edit`, `write` and `patch`
+   on this file, and doesn't let an agent cover or close its tab.
+2. One second after the last key the file is written, if it still is the version that the change was made from.
+3. If it isn't, because a shell command or another program changed it, the file is read again and both changes are brought
+   together, line by line.
+4. If both changed the same lines, the user sees the agent's, and is asked whether to keep both, their own or the agent's.
+   Nothing is written until then.
+
+What the user typed is never dropped. When it can't be saved (the answer is missing, the file can't be read or isn't text any
+more), closing the tab says so, the text stays for when the file is opened again, and agents stop waiting. The window writes
+what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks.
+
+## The browser
+
+Web pages run in OpenCode's `browser-pane`, whose engine is a program of its own around Chromium (CEF). It isn't in this
+repository or in the build. The first page downloads it from OpenCode's update server (139 MB on Linux) to
+`~/.local/state/projectile-committing/browser-engine`, and the user's sign-ins are beside it in `browser-profile-…`. The
+end of that name comes from where the program lies: an update in the same place keeps them, and a build that runs from
+`target/` has its own. OpenCode's own app has another folder, so the two share nothing.
+
+That folder is only as safe as other files of the user. The browser keeps agents' *pages* away from the sign-ins, but an
+agent whose *commands* run as the user can probably read it (nobody tried). `window.json` in
+`~/.config/projectile-committing` has the addresses of the user's open pages, and text that isn't saved yet.
+
+`.cargo/config.toml` names the server and the hashes of the only archives that are ever unpacked: version 158.0.7-76 for
+x86-64 and ARM. When the server has a newer one, the pane looks for ours in the server's list of earlier ones, which holds
+a few. When ours is no longer there, or anything else goes wrong, the pane says why, offers the page in the user's own
+browser, and links open there. Everything else goes on.
+
+The engine's version belongs to the commit of OpenCode in `Cargo.toml` (`ENGINE_REVISION` in `browser-pane`), so both move
+together. Read the hashes. Those that end in `-cef` go into `OPENCODE_BROWSER_CEF_TRUST`, the other four into
+`OPENCODE_BROWSER_ENGINE_TRUST`:
+
+```sh
+curl -s https://opencode.ai/update/api/latest/browser-engine/opencode |
+  jq '.version, (.metadata.targets | with_entries(select(.key | startswith("linux"))) | map_values(.sha256))'
+```
+
+Then run the test below. Three kinds of pages never mix: the user's own keep their sign-ins, each page of an agent has an
+empty profile that goes with its tab, and a page of the project gets nothing but itself, neither the network nor files.
+
+The plugin, and so the agents, never learn which pages the user opens with their own sign-ins: they get a name (`page-…`), and
+the window alone knows the address. The next window knows it too, but not that of a pop-up, which can have a code in it. In
+another window such a tab says that it was opened elsewhere.
+
+**One way out of a page of the project is open:** WebRTC through a relay over TCP (TURN). The engine means to close it with
+the header `Connection-Allowlist`, and switches off the part of Chromium that reads it. Until it is closed, such a page can
+send out what is in it and what the user types into it. It must not get other files of the project before that. Looking up
+names (`dns-prefetch`, `stun:`) was tried by hand with a name server that wrote down what it was asked, and nothing came.
+
+One test runs the real engine: it types, resizes the page, and checks the three profiles. It needs a display server, and
+any will do:
+
+```sh
+Xvfb :77 -screen 0 1280x900x24 &
+DISPLAY=:77 cargo test -p display -- --ignored
+```
+
+## The terminal
+
+OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
+packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
+OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several
+lines pasted into a program that can't tell a paste from keys, and a paste that hides its own end, ask first (`judge` in
+`term.rs`).
+
+## What moves
+
+A tab and a side come in from a little below and fade in, and the sheet and the dialog do the same. With less motion they
+only fade:
+
+```sh
+cargo run -p gallery -- display/moves --script crates/display/scripts/moves.json --start 0.1 --frames 108 --every 4 --cols 5 --strip moves.png
+# the same with --prefer reduce-motion
+```
+
+## Try it on a real desktop
+
+These need a screen, a keyboard and the clipboard, which the tests don't have. They take about ten minutes after the build.
+
+**Before.** On `main`, with [the team](../../team/README.md) set up:
+
+```sh
+cd team && bun install && bun run install-app
+```
+
+This builds the window and starts nothing. The first build also downloads Zig and Ghostty for the terminal. It needs the
+internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processor cores), later ones a few. Then open
+**Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
+the large area on the left. If it says "This server has no display", the server runs without the plugin of the team.
+
+1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
+   says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.
+2. **Typing and the clipboard in it.** Type `żółw` and an emoji from the desktop's picker into its search field: each
+   letter comes once. Copy a sentence of the page with Ctrl+C and paste it into the text box of the chat, then copy
+   something there and paste it into the page. Both arrive whole.
+3. **Another size.** Drag the edge of the window, then press the button at the right end of the tabs ("Show beside the
+   others") with two tabs open, and drag the line between the sides. The page follows, its text is never stretched for
+   longer than a moment, and it is sharp when you stop.
+4. **The terminal.** Press "+", "New terminal", and run `ls --color`, then `top`. There are colors, and `top` fills the
+   space also after you change the size of the window. Ctrl+C ends it. Copy two lines from somewhere, and paste them with
+   Ctrl+Shift+V: the lines arrive, and a program that can't tell a paste from typing makes the window ask first. Select a
+   word with a double click, copy it with Ctrl+Shift+C, and paste it into the chat.
+5. **The server goes away.** With the terminal open, stop the team (right-click the icon, **Stop the team**) and open the
+   app again. The conversation and its tabs are back. The terminal says that nothing runs, and "Start it" gives a new one.
+
+**When something is different,** write down the number of the step, what you saw instead (a picture helps), and any words in
+red or above the text box. For the browser also the output of `ls ~/.local/state/projectile-committing/browser-engine`, and
+for a window that ended by itself what `projectile-committing` prints when you start it from a terminal.

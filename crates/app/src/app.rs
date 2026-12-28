@@ -165,8 +165,8 @@ impl App {
         }
     }
 
-    /// The window closes. Keeps the drafts, waits a moment for the tracker, and keeps what isn't saved then for the next
-    /// window.
+    /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
+    /// saved then for the next window.
     pub fn quit(&mut self) {
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
@@ -175,8 +175,14 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What you wrote and didn't send may be lost. {problem}");
         }
-        let start = Instant::now();
-        while self.unsaved.waits() && start.elapsed() < LAST_WAIT {
+        let (start, tx) = (Instant::now(), &mut Tx::default());
+        display::quit(self, tx);
+        while (self.unsaved.waits() || display::saving(self)) && start.elapsed() < LAST_WAIT {
+            if display::saving(self) {
+                self.take_in();
+                std::mem::take(&mut self.news).iter().for_each(|update| display::hear(self, update, tx));
+                display::quit(self, tx);
+            }
             for update in self.tracker.poll() {
                 self.unsaved.heard_at_the_end(&update);
             }
@@ -193,12 +199,16 @@ impl App {
             // There is no window any more to say it in.
             eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
         }
+        if let Some(left) = display::to_keep(self)
+            && let Err(problem) = self.kept.keep(display::PART, left)
+        {
+            eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+        }
     }
 
     fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
-        self.display.attach(&waker);
         self.waker = Some(waker);
     }
 
@@ -246,7 +256,7 @@ impl App {
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
         }
-        changed | display::watch(self)
+        changed
     }
 
     /// The store knows of everything at once, and the window acts on it when it draws next.
@@ -445,7 +455,7 @@ impl App {
         if directory != before {
             text_box_part::moved(self);
         }
-        display::read_canvas(self);
+        display::read(self);
         self.ask(Command::Open { session: self.open.clone(), directory });
         self.moved(tx);
         if !approvals::focus(self, tx) && writes {
@@ -456,8 +466,7 @@ impl App {
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
-        self.display.forget(session);
-        display::forget_files(self, session);
+        display::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
@@ -680,14 +689,14 @@ impl Host for App {
             Place::Setup(_) => self.say("This page isn't there yet.".into()),
         }
     }
-    fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
-        display::show(self, item);
+    fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
+        display::show(self, item, how, tx);
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
-    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
-        display::follow(self, session, link, tx);
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
+        display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);

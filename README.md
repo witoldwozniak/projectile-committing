@@ -86,7 +86,7 @@ plugin's folder in the server's `opencode.json`:
 { "plugins": [{ "package": "/path/to/projectile-committing/team/config/canvas", "options": { "panes": 6 } }] }
 ```
 
-`panes` is the most a canvas may hold. Without the plugin everything else works, and the canvas says what is missing.
+`panes` is the most tabs that agents may open on a canvas. Without the plugin everything else works, and the canvas says what is missing.
 
 `projectile-committing --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
 
@@ -96,8 +96,12 @@ plugin's folder in the server's `opencode.json`:
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
-- The canvas shows files and doesn't change them. It has no PDFs, web addresses or terminals, and pictures inside a
-  Markdown file show only their description.
+- The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
+  description.
+- The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
+  is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
+  still open to it (WebRTC through a relay), so don't type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
@@ -164,9 +168,11 @@ every day. The commits between releases can hold a Rune that crashes. To move:
 3. Replace `Cargo.lock` with that commit's `packages/desktop/Cargo.lock` and run `cargo build`, which trims it. A lock
    file made from nothing can pick library versions that OpenCode doesn't build with.
 4. Copy the toolchain version from its `rust-toolchain.toml`.
-5. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
+5. Bring the hashes of the browser engine in `.cargo/config.toml` up to date
+   ([crates/display/README.md](crates/display/README.md), "The browser").
+6. Fix what no longer compiles, then run the tests with a real server (above), and record the conversations again
    ([crates/opencode/README.md](crates/opencode/README.md)). The version in `team/package.json` has to be the same.
-6. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
+7. Use the real window for a few minutes: move the mouse over the buttons, open and close the menus, send messages.
    Pictures drawn without a screen don't show every crash.
 
 ## License

@@ -1,5 +1,5 @@
 {
-  "about": "The canvas of a session that nothing was shown in.",
+  "about": "The display of a session that nothing was shown in.",
   "request": {
     "method": "POST",
     "path": "/api/rpc/command-center.canvas/read?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
@@ -15,7 +15,9 @@
       "output": {
         "revision": 0,
         "next": 1,
-        "root": null
+        "sides": [],
+        "front": 0,
+        "ratio": 0.5
       }
     }
   }
