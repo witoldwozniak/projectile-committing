@@ -62,6 +62,8 @@ struct Stands {
     face: Option<String>,
     /// The request as it was drawn. It can change: the whole call can come later than the approval.
     request: Option<Request>,
+    /// [`types::Approval::fits`], found out once: it takes long for a long command, and a card is drawn often.
+    fits: bool,
     since: Option<Instant>,
     /// What to say when it changed while it stood there.
     changed: Option<&'static str>,
@@ -97,6 +99,11 @@ struct Room {
 }
 
 impl State {
+    /// Whether what will run is in the call that `session` shows. Not when nobody looked.
+    fn fits(&self, session: &str) -> bool {
+        self.places.get(session).is_some_and(|stands| stands.fits)
+    }
+
     fn low(&self, session: &str) -> bool {
         self.rooms.get(session).is_some_and(|room| room.low.is_some())
     }
@@ -449,7 +456,11 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
-        places.insert(session, Stands { face, request, since: Some(Instant::now()), changed: tells });
+        let fits = request.as_ref().is_none_or(|request| match &request.ask {
+            Ask::Approval(approval) => approval.fits(),
+            Ask::Questions(_) => true,
+        });
+        places.insert(session, Stands { face, request, fits, since: Some(Instant::now()), changed: tells });
     }
     (changed, swapped)
 }

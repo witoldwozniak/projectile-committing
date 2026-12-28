@@ -1,20 +1,16 @@
 //! The "Approvals and questions" part, connected to the window.
 
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
-use opencode_kit::model::{AutomationTrigger, Pending};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup;
 use rune::{El, KeyEvent, Tx};
-use session_view::dock::{self, Dock, DockHost};
-use types::{Answer, Ask, Questions, Request, Update, tracker};
+use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::{App, Page};
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
-    /// Nothing is drawn from it. See [`DockHost`] below.
-    dock: Dock,
 }
 
 impl ApprovalsHost for App {
@@ -31,7 +27,6 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
     let on_screen = OnScreen { sessions: here.into_iter().collect(), focused: s.focused };
     let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
-    let changed = changed | dock::permission::sync(s);
     if swapped.is_empty() {
         return changed;
     }
@@ -67,6 +62,11 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ::approvals::key(s, ev, tx)
 }
 
+/// Whether something stands in the text box's place in the open session.
+pub fn waits(s: &App) -> bool {
+    approvals::card(s, s.here(), &s.writing().directory).is_some()
+}
+
 /// The request to answer first in `session`.
 pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
     approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
@@ -83,51 +83,6 @@ pub fn trouble(s: &App) -> Option<String> {
     let waits = approvals::waiting(s, s.here(), &s.writing().directory);
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
     waits.iter().any(empty).then(|| words.to_owned())
-}
-
-/// OpenCode's text box asks whether something waits in its place, and doesn't take keys then. This goes with it. What waits
-/// is drawn and answered by our own view.
-impl DockHost for App {
-    fn dock(&self) -> &Dock {
-        &self.approvals.dock
-    }
-    fn dock_mut(&mut self) -> &mut Dock {
-        &mut self.approvals.dock
-    }
-    fn dock_pending(&self, id: &str) -> Vec<Pending> {
-        let ours = approvals::waiting(self, id, self.directory_of(id).unwrap_or_default());
-        let shown = |pending: &&Pending| ours.iter().any(|request| request.id == pending.id());
-        self.agents.raw_requests().filter(shown).cloned().collect()
-    }
-    fn dock_parent(&self, id: &str) -> Option<String> {
-        self.store.family.parent(id).map(str::to_owned)
-    }
-    fn dock_permission_menu(&self, _: &str, _: El) -> El {
-        unreachable!("OpenCode's approvals aren't drawn")
-    }
-    fn dock_automation_schedule(&self, _: &AutomationTrigger) -> String {
-        unreachable!("OpenCode's approvals aren't drawn")
-    }
-    /// Only the window's tests call it.
-    fn dock_reply_permission(&mut self, id: &str, decision: &str) {
-        let answer = match decision {
-            "once" => Answer::Once,
-            "always" => Answer::Always,
-            "reject" => Answer::Reject,
-            other => unreachable!("OpenCode knows no decision {other}"),
-        };
-        let here = self.here().to_owned();
-        approvals::give(self, &here, id, answer, &Tx::default());
-    }
-    fn dock_submit_form(&mut self, _: &str) {
-        unreachable!("OpenCode's questions aren't drawn")
-    }
-    fn dock_dismiss_form(&mut self, _: &str) {
-        unreachable!("OpenCode's questions aren't drawn")
-    }
-    fn dock_waiting(&self, id: &str) -> bool {
-        self.store.request(id).is_some()
-    }
 }
 
 #[cfg(test)]
@@ -147,7 +102,14 @@ mod tests {
         let (agents, _) = opencode::testing::opencode();
         let conversation = Conversation::Open(ROOT.into());
         let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
-        let mut app = App::new(Launch { agents, directory: "/work".into(), conversation, start: false, kept });
+        let mut app = App::new(Launch {
+            agents,
+            tracker: Box::new(::tracker::Nowhere::default()),
+            directory: "/work".into(),
+            conversation,
+            start: false,
+            kept,
+        });
         app.agents.hear_info(session(ROOT, None, "/work", 1));
         let size = (1000.0, 700.0);
         let spec = AppSpec {

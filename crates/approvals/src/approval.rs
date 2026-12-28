@@ -31,13 +31,14 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let id = &*request.id;
     let mut card = Card::new(s, session, id);
     let by_itself = approval.automation.is_some();
+    let fits = s.approvals().fits(session);
     // Its name as it is, also when it is long: a server for tools can name them as it likes.
     let tool = card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
     let verb = if by_itself { "wants to set up something that runs by itself, with" } else { "wants to use" };
     card.head(s, asks(s, session, request, verb, Some(tool)));
 
     // It is one text to scroll, so nothing of it can be missed.
-    let lines = lines(approval);
+    let lines = lines(approval, fits);
     let about: Vec<&str> = lines.iter().filter_map(Line::told).collect();
     let line = |line: &Line| match line {
         Line::Says(says) => card::note(look, *says).color(look.waits),
@@ -68,7 +69,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         let when = automation.when.as_deref().map_or_else(|| "It isn't known when".to_owned(), card::plain);
         facts.push(fact("When", card::note(look, when).color(look.waits)));
     }
-    let (known, fits) = (approval.step.is_some(), fits(approval));
+    let known = approval.step.is_some();
     let says = match &approval.automation {
         // What it runs has to be known to be allowed for good.
         Some(Automation { runs: None, .. }) => None,
@@ -160,18 +161,10 @@ fn itself(approval: &Approval) -> bool {
     approval.automation.is_some() || approval.step.as_ref().is_some_and(|step| step.tool == approval.action)
 }
 
-/// Whether what will run is in the command that is shown.
-fn fits(approval: &Approval) -> bool {
-    // A line that goes on after a backslash comes back as one.
-    let squeezed = |text: &str| text.chars().filter(|c| !c.is_whitespace() && *c != '\\').collect::<String>();
-    let Some(command) = runs(approval).filter(|_| itself(approval)).map(squeezed) else { return true };
-    approval.resources.iter().all(|resource| command.contains(&squeezed(resource)))
-}
-
 /// All that is known of what is asked for, the main thing first.
-fn lines(approval: &Approval) -> Vec<Line> {
+fn lines(approval: &Approval, fits: bool) -> Vec<Line> {
     let mut lines = Vec::new();
-    if !fits(approval) {
+    if !fits {
         // Another plugin can change a call after the model wrote it. So what will really run comes first.
         lines.push(Line::Says("OpenCode will run this, which isn't what the agent's call says:"));
         lines.extend(approval.resources.iter().map(|resource| Line::Code(resource.clone())));
@@ -183,7 +176,7 @@ fn lines(approval: &Approval) -> Vec<Line> {
     let code = |name: &str, value: &str| Line::Code(format!("{name}: {value}"));
     if let Some(Automation { name, runs, .. }) = &approval.automation {
         lines.push(match runs {
-            Some(Runs::Command(command)) if !fits(approval) => Line::Small(command.clone()),
+            Some(Runs::Command(command)) if !fits => Line::Small(command.clone()),
             Some(Runs::Command(command)) => Line::Code(command.clone()),
             Some(Runs::Code(script)) => Line::Code(script.clone()),
             Some(Runs::Prompt(prompt)) => code("An agent is told", prompt),
@@ -197,7 +190,7 @@ fn lines(approval: &Approval) -> Vec<Line> {
     let given = step.and_then(|step| step.input.as_object()).unwrap_or(&empty);
     let command = given.get("command").and_then(Value::as_str);
     let written = |command: &str| {
-        if fits(approval) { Line::Code(command.to_owned()) } else { Line::Small(command.to_owned()) }
+        if fits { Line::Code(command.to_owned()) } else { Line::Small(command.to_owned()) }
     };
     lines.extend(command.map(written));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
@@ -214,7 +207,6 @@ fn lines(approval: &Approval) -> Vec<Line> {
 
     // What the harness made of it. It leaves out some of a call, such as `cd`.
     let resources = || approval.resources.iter().filter(|resource| *resource != "*");
-    let fits = fits(approval);
     if resources().next().is_some() && fits {
         let of_command = runs(approval).is_some() && itself(approval);
         if step.is_some() || of_command {
