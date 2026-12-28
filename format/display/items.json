@@ -1,5 +1,5 @@
 {
-  "about": "Everything that the display will be able to show, as crates/types/src/item.rs has it. Files only are shown so far.",
+  "about": "Everything that the display can show, as crates/types/src/item.rs has it.",
   "items": [
     {
       "kind": "file",
@@ -31,7 +31,7 @@
     },
     {
       "kind": "web",
-      "address": "https://example.org/harbors",
+      "address": "page-msg_harbors",
       "profile": "user"
     },
     {

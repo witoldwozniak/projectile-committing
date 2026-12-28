@@ -1,22 +1,96 @@
-//! The display: what the user and the agents look at beside the chat. This crate belongs to the "Display" part of
-//! docs/plan.md. The window still shows files side by side in OpenCode's viewer (`crates/app/src/parts/display/`), kept by
-//! [`Canvases`]. The view here is the shape that ours gets, with a place for the chat of a thread.
+//! The display: what the user and the agents look at beside the chat, in tabs, with two of them side by side when the
+//! window has room. This crate belongs to the "Display" part of docs/plan.md, and `README.md` says how it works and where
+//! an editor plugs in.
 
-use host::{Host, Scene};
-use look::{size, space, text};
-use rune::{El, KeyEvent, Tx, col, row};
-use types::{Item, Update, tracker};
+use std::collections::HashMap;
+use std::time::Duration;
+
+use host::{Beside, Host, Place, Scene};
+use rune::{El, KeyEvent, Tx, Waker};
+use rune_core::time::Instant;
+use serde::{Deserialize, Serialize};
+use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
 mod canvas;
+mod changes;
+mod comment;
+mod files;
+mod folder;
+mod frame;
+mod kind;
+mod links;
+mod merge;
 mod scenes;
+mod shared;
+#[cfg(not(target_arch = "wasm32"))]
+mod term;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
+// The browser and the terminal need the computer. The phone gets a note in their place.
+#[cfg(target_arch = "wasm32")]
+#[path = "elsewhere/term.rs"]
+mod term;
+#[cfg(target_arch = "wasm32")]
+#[path = "elsewhere/web.rs"]
+mod web;
 
-pub use canvas::{Along, Ask, Canvas, Canvases, Missing, Pane, Part, Question, Split};
+pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+pub use files::{Drawn, Id, Raw, typing};
+pub use frame::{layer, view};
+pub use links::{Leads, follow, leads};
+pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
+pub use shared::{Next, QUIET, Shared};
+#[cfg(not(target_arch = "wasm32"))]
+pub use terminal::{TerminalConfig, TerminalSession};
+#[cfg(not(target_arch = "wasm32"))]
+pub use web::ime;
+
+/// How long to wait before asking again for a display that didn't load.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
 
 /// What the display itself keeps, for every session.
 #[derive(Default)]
 pub struct State {
     pub canvases: Canvases,
+    files: files::Files,
+    folders: folder::Folders,
+    changes: changes::All,
+    /// What was asked of the harness and isn't answered yet.
+    asked: HashMap<Ticket, Asked>,
+    comment: Option<comment::Writing>,
+    /// What stands in the dialog over the window, and in which session.
+    over: Option<(String, Item)>,
+    /// On which side the sheet with what can be opened is, by session.
+    plus: HashMap<String, usize>,
+    /// The address that the user writes for a new page.
+    address: rune::TextEdit,
+    web: web::Web,
+    #[cfg(not(target_arch = "wasm32"))]
+    terminals: term::Terminals,
+    /// When to ask again for a display that didn't load.
+    again: Option<Instant>,
+    /// The addresses of the user's own pages.
+    mine: Pages,
+    /// The open tabs that were scrolled to, and in how much room.
+    revealed: Vec<(String, Option<[f32; 2]>)>,
+    /// What an earlier window left was taken in.
+    restored: bool,
+    /// How wide and high things are, by their keys: the displays and the terminals.
+    rooms: HashMap<String, [f32; 2]>,
+    /// Pixels of the screen for one of the window's units.
+    scale: f32,
+}
+
+/// What a ticket of the harness is about.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    Read(files::Id),
+    Write(files::Id),
+    List(folder::Id),
+    Changes(changes::Id),
+    /// The user opened a page of their own in this session.
+    Mine(String),
 }
 
 /// The window, as this part sees it.
@@ -24,84 +98,462 @@ pub trait DisplayHost: Host {
     fn display(&self) -> &State;
     fn display_mut(&mut self) -> &mut State;
 
+    /// Called from any thread to have the window draw again.
+    fn waker(&self) -> Waker;
+
+    /// The session whose display is on screen.
+    fn here(&self) -> Option<String> {
+        match self.place() {
+            Place::Session(session) => Some(session),
+            _ => None,
+        }
+    }
+
+    /// The folder that `session` works in.
+    fn directory(&self, session: &str) -> Option<String> {
+        let known = self.store().session(session).map(|session| session.directory.clone());
+        known.or_else(|| self.draft(session).map(|draft| draft.directory))
+    }
+
     /// The chat of another session, for its place on the display: its messages, with the text box or the request that
     /// waits under them. The window draws it, because this crate doesn't know the parts it is made of. Until "Putting it
     /// together" does that, a note stands there.
     fn chat(&self, session: &str) -> El {
-        let look = self.look();
         let words = format!("The chat with #{} will be here.", self.name(session));
-        let words = rune::text(words).font(text::BODY).color(look.muted);
-        col().key(format!("chat-{session}")).w_full().h_full().center().child(words)
+        rune::col().key(format!("chat-{session}")).w_full().h_full().child(frame::note(self.look(), &words, ""))
+    }
+
+    /// Opens an address of the web or of mail in the user's own programs.
+    fn open_outside(&mut self, address: &str, tx: &mut Tx) {
+        if let Err(why) = tx.open_url(address) {
+            self.say(format!("The link didn't open: {why:?}"));
+        }
+    }
+
+    /// Attaches to a terminal of the harness by its id (`crates/opencode/src/terminal.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
+
+    /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
+    /// here, and saves the file itself.
+    fn draws(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// That view. It calls [`typing`] with each change that the user makes, so that agents wait.
+    fn draw(&self, file: Drawn) -> El {
+        unreachable!("no part draws {}", file.file.1)
+    }
+
+    /// Buttons of other parts for what "+" opens in `session`, such as a new document.
+    fn more(&self, _session: &str) -> Vec<El> {
+        Vec::new()
+    }
+
+    /// The user opened something on the display. A window with room for one column shows the display now.
+    fn bring_forward(&mut self) {}
+}
+
+/// Something that is on screen now.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    session: String,
+    directory: String,
+    /// The tab, or `None` in the dialog.
+    tab: Option<String>,
+    item: Item,
+    /// Grows when it is shown again.
+    shown: u64,
+}
+
+/// What is on screen: the tabs in front, as far as they have room, and the dialog.
+fn seen<H: DisplayHost>(s: &H) -> Vec<Seen> {
+    let Some(session) = s.here() else { return Vec::new() };
+    let state = s.display();
+    let directory = s.directory(&session).unwrap_or_default();
+    let tabs = state.canvases.get(&session).map(|canvas| frame::fronts(state, canvas, &session)).unwrap_or_default();
+    let tabs = tabs.into_iter().map(|tab| Seen {
+        session: session.clone(),
+        directory: directory.clone(),
+        tab: Some(tab.id.clone()),
+        item: tab.item.clone(),
+        shown: tab.shown,
+    });
+    let over = state.over.iter().map(|(session, item)| Seen {
+        session: session.clone(),
+        directory: s.directory(session).unwrap_or_default(),
+        tab: None,
+        item: item.clone(),
+        shown: 0,
+    });
+    tabs.chain(over).collect()
+}
+
+/// Has the size of `el` kept under `key`, for what runs outside of drawing.
+fn measured<H: DisplayHost>(el: El, key: String) -> El {
+    let name = key.clone();
+    el.key(key).on_layout_tx(move |s: &mut H, [_, _, width, height], tx| {
+        let rooms = &mut s.display_mut().rooms;
+        if rooms.insert(name.clone(), [width, height]) == Some([width, height]) {
+            tx.live_only();
+        }
+    })
+}
+
+/// Shows `item` for the user, on the display of `session` or in the dialog.
+pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
+    put_there(s, session, item, how, false);
+}
+
+/// `passing`: a page opened it, and not the user.
+fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, passing: bool) {
+    let state = s.display_mut();
+    if how == Beside::Over {
+        state.over = Some((session.to_owned(), item));
+        return;
+    }
+    // From the dialog to a tab, it isn't closed.
+    state.over.take_if(|(_, over)| *over == item);
+    close_dialog(s);
+    s.display_mut().plus.remove(session);
+    s.bring_forward();
+    let mine = matches!(item, Item::Web { profile: Profile::User, .. });
+    let item = match item {
+        Item::Web { address, profile: Profile::User } => {
+            let new = format!("{NAME}{}", s.message_id());
+            let page = Mine { session: session.to_owned(), address, passing };
+            Item::Web { address: s.display_mut().mine.name(page, new), profile: Profile::User }
+        }
+        item => item,
+    };
+    let ticket = ask(s, session, Ask::Show { item, beside: how == Beside::Side });
+    if mine {
+        s.display_mut().asked.insert(ticket, Asked::Mine(session.to_owned()));
     }
 }
 
-/// The tabs, and under them the item of the open one.
-pub fn view<H: DisplayHost>(s: &H, items: &[Item], open: usize) -> El {
-    let look = s.look();
-    let tabs = items.iter().enumerate().map(|(at, item)| {
-        let (color, line) = if at == open { (look.text, look.accent) } else { (look.muted, look.side) };
-        col().key(format!("tab-{at}")).h_full().child(row().w_full().h(2.0).fill(line)).child(
-            row().grow(1.0).items_center().px(space::L).child(rune::text(title(s, item)).font(text::BODY).color(color)),
-        )
-    });
-    let tabs = row().w_full().h(size::HEADING).shrink_by(0.0).fill(look.side).children(tabs);
-    let content = items.get(open).map(|item| match item {
-        Item::Chat { session } => s.chat(session),
-        other => {
-            let words = rune::text(title(s, other)).font(text::BODY).color(look.muted);
-            col().w_full().h_full().center().child(words)
-        }
-    });
-    col()
-        .key("display")
-        .role("region")
-        .label("Display")
-        .w_full()
-        .h_full()
-        .fill(look.chat)
-        .child(tabs)
-        .child(look::line_across(look))
-        .children(content.map(|content| content.grow(1.0).min_h(0.0)))
+/// The plugin and the agents don't learn which pages the user opens with their own sign-ins. They get a name that means
+/// nothing, and only this window knows the address behind it.
+#[derive(Default)]
+struct Pages(HashMap<String, Mine>);
+
+/// A page of the user's.
+#[derive(Clone, Serialize, Deserialize)]
+struct Mine {
+    session: String,
+    address: String,
+    /// Another page opened it, maybe with a code for a sign-in in its address. The next window doesn't get that.
+    #[serde(skip)]
+    passing: bool,
 }
 
-/// What stands on the tab of `item`.
-pub fn title<H: DisplayHost>(s: &H, item: &Item) -> String {
-    let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
-    match item {
-        Item::File { path, .. } => last(path),
-        Item::Folder { path } if path.is_empty() => "Files".to_owned(),
-        Item::Folder { path } => last(path),
-        Item::Changes { .. } => "Changes".to_owned(),
-        Item::Web { address, .. } => address.split("://").last().unwrap_or(address).to_owned(),
-        Item::Terminal { name } => name.clone(),
-        Item::Chat { session } => format!("# {}", s.name(session)),
+/// How the names begin. No address of the web does.
+const NAME: &str = "page-";
+
+impl Pages {
+    /// The name for a page of the user's: the one it has in this session, or `new`.
+    fn name(&mut self, page: Mine, new: String) -> String {
+        let is = |known: &Mine| (&known.session, &known.address) == (&page.session, &page.address);
+        let name = self.0.iter().find(|(_, known)| is(known)).map_or(new, |(name, _)| name.clone());
+        self.0.entry(name.clone()).or_insert(page);
+        name
+    }
+
+    /// The address that `name` stands for, or itself when it is one. `None`: another window knows it.
+    fn address<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if name.starts_with(NAME) { self.0.get(name).map(|page| &*page.address) } else { Some(name) }
+    }
+
+    /// Those that the next window may still show.
+    fn to_keep(&self, canvases: &Canvases) -> HashMap<&String, &Mine> {
+        let there = |name: &str, page: &Mine| {
+            let is = |tab: &Tab| matches!(&tab.item, Item::Web { address, .. } if address == name);
+            canvases.get(&page.session).is_none_or(|canvas| canvas.tabs().any(is))
+        };
+        self.0.iter().filter(|(name, page)| !page.passing && there(name, page)).collect()
+    }
+}
+
+/// Asks the plugin for something on the display of `session`.
+fn ask<H: DisplayHost>(s: &mut H, session: &str, ask: Ask) -> Ticket {
+    let directory = s.directory(session).unwrap_or_default();
+    let question = s.display().canvases.ask(session, &directory, ask);
+    put(s, question)
+}
+
+fn put<H: DisplayHost>(s: &mut H, question: Question) -> Ticket {
+    let ticket = s.send(question.command());
+    s.display_mut().canvases.asked(ticket, question);
+    ticket
+}
+
+fn request<H: DisplayHost>(s: &mut H, command: Command, about: Asked) {
+    let ticket = s.send(command);
+    s.display_mut().asked.insert(ticket, about);
+}
+
+/// Asks for the display of the open session, unless it's here or on its way.
+pub fn read<H: DisplayHost>(s: &mut H) {
+    let Some(session) = s.here() else { return };
+    let directory = s.directory(&session).unwrap_or_default();
+    let question = s.display_mut().canvases.read(&session, &directory);
+    if let Some(question) = question {
+        put(s, question);
+    }
+}
+
+/// `session` was deleted.
+pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
+    let state = s.display_mut();
+    state.canvases.forget(session);
+    state.mine.0.retain(|_, page| page.session != session);
+    state.plus.remove(session);
+    state.over.take_if(|(over, _)| over == session);
+    state.comment.take_if(|comment| comment.session == session);
+}
+
+/// What to say above the text box: why the display that is on screen may be out of date.
+pub fn trouble<H: DisplayHost>(s: &H) -> Option<String> {
+    let (session, canvases) = (s.here()?, &s.display().canvases);
+    match canvases.missing(&session) {
+        Some(Missing::Failed(why)) if canvases.get(&session).is_some() => {
+            Some(format!("The display may have changed since: {why}"))
+        }
+        _ => None,
     }
 }
 
 /// Takes in what the store doesn't keep: answers about files, and what the display's plugin says.
 pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
-    let Update::Display { ticket, session, answer } = update else { return };
-    let canvases = &mut s.display_mut().canvases;
-    let problem = match (ticket, answer) {
-        (Some(ticket), answer) => canvases.answered(*ticket, answer),
-        (None, Ok(canvas)) => {
-            let odd = canvases.changed(session, canvas).err();
-            odd.map(|problem| format!("The canvas didn't change: {problem}"))
+    match update {
+        Update::Connected => {
+            let state = s.display_mut();
+            state.canvases.gap();
+            // An answer that was on its way may never come, and changes may have been missed.
+            state.asked.clear();
+            state.files.gap();
+            state.folders.gap();
+            state.changes.gap();
+            #[cfg(not(target_arch = "wasm32"))]
+            state.terminals.gap();
+            restore(s);
+            read(s);
         }
-        (None, Err(refusal)) => unreachable!("an event brings a canvas and not {refusal:?}"),
-    };
-    problem.into_iter().for_each(|problem| s.say(problem));
+        Update::PluginsChanged => {
+            s.display_mut().canvases.plugins_changed();
+        }
+        Update::Display { ticket: Some(ticket), session, answer } => {
+            let state = s.display_mut();
+            let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
+            let problem = state.canvases.answered(*ticket, answer);
+            if mine && let (Ok(_), Some(canvas)) = (answer, state.canvases.get(session)) {
+                state.web.allow(session, &canvas.sides[canvas.front].open);
+            }
+            problem.into_iter().for_each(|problem| s.say(problem));
+        }
+        Update::Display { ticket: None, session, answer } => {
+            let canvas =
+                answer.as_ref().unwrap_or_else(|refusal| unreachable!("an event brings a canvas: {refusal:?}"));
+            if let Err(problem) = s.display_mut().canvases.changed(session, canvas) {
+                s.say(format!("The display didn't change: {problem}"));
+            }
+        }
+        Update::File { ticket, file, version } => {
+            if let Some(Asked::Read(id)) = s.display_mut().asked.remove(ticket) {
+                let waker = s.waker();
+                let another = s.draws(&id.1);
+                s.display_mut().files.arrived(&id, file, version, another, waker);
+            }
+        }
+        Update::Written { ticket, version } => {
+            if let Some(Asked::Write(id)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().files.written(&id, version);
+            }
+        }
+        Update::FileChanged { directory, path } => s.display_mut().files.changed(&(directory.clone(), path.clone())),
+        Update::Listed { ticket, entries } => {
+            if let Some(Asked::List(id)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().folders.listed(&id, entries);
+            }
+        }
+        Update::Changes { ticket, changes } => {
+            if let Some(Asked::Changes(id)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().changes.arrived(&id, changes);
+            }
+        }
+        // An agent's run may have changed anything.
+        Update::Works { works: false, .. } => {
+            let state = s.display_mut();
+            state.changes.gap();
+            state.folders.gap();
+        }
+        Update::Refused { ticket, why } => refused(s, *ticket, why),
+        _ => {}
+    }
+}
+
+fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
+    let state = s.display_mut();
+    match state.asked.remove(&ticket) {
+        Some(Asked::Read(id)) => state.files.unread(&id, why.words()),
+        Some(Asked::Write(id)) => state.files.unwritten(&id, why),
+        Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
+        Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
+        Some(Asked::Mine(_)) | None => {}
+    }
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
 pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: DisplayHost>(_: &mut H, _: &mut Tx) -> bool {
-    false
+pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    s.display_mut().scale = tx.scale();
+    match s.display_mut().canvases.rested(Instant::now()) {
+        Ok(Some(question)) => {
+            put(s, question);
+        }
+        Ok(None) => {}
+        Err(left) => tx.wake_after(left),
+    }
+    keep_reading(s, tx);
+    let seen = seen(s);
+    for seen in &seen {
+        match &seen.item {
+            Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
+            Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
+            Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+        }
+    }
+    reveal(s, &seen, tx);
+    files::save(s, tx);
+    left(s);
+    files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+}
+
+/// Keeps the open tabs in view when their row is wider than the display.
+fn reveal<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) {
+    let state = s.display();
+    let tabs = seen.iter().filter_map(|seen| {
+        let room = state.rooms.get(&frame::key(&seen.session)).copied();
+        Some((format!("tab-{}", seen.tab.as_ref()?), room))
+    });
+    let tabs: Vec<_> = tabs.collect();
+    if state.revealed != tabs {
+        tabs.iter().for_each(|(tab, _)| tx.scroll_into_view(tab.clone()));
+        s.display_mut().revealed = tabs;
+    }
+}
+
+/// Asks for the open display again when it isn't here. Without the plugin there is nothing to read.
+fn keep_reading<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let Some(session) = s.here() else { return };
+    match s.display().canvases.missing(&session) {
+        Some(Missing::NoPlugin) => return,
+        _ if s.store().offline.is_some() => return,
+        Some(Missing::Failed(_)) => {
+            let due = *s.display_mut().again.get_or_insert_with(|| Instant::now() + ASK_AGAIN);
+            let left = due.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                tx.wake_after(left);
+                return;
+            }
+        }
+        None => {}
+    }
+    s.display_mut().again = None;
+    read(s);
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
-pub fn key<H: DisplayHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
-    false
+pub fn key<H: DisplayHost>(s: &mut H, ev: &KeyEvent, _: &mut Tx) -> bool {
+    ev.key == rune::Key::Escape && close_over(s)
+}
+
+/// Closes the comment or the dialog, whichever is on top. Returns whether there was one.
+fn close_over<H: DisplayHost>(s: &mut H) -> bool {
+    if s.display_mut().comment.take().is_some() {
+        return true;
+    }
+    let there = s.display().over.is_some();
+    close_dialog(s);
+    there
+}
+
+fn close_dialog<H: DisplayHost>(s: &mut H) {
+    if let Some((session, item)) = s.display_mut().over.take() {
+        files::closes(s, &session, &item);
+    }
+}
+
+/// The part's name for [`host::Host::keep`].
+pub const PART: &str = "display";
+
+/// The window closes: asks for what rests to be saved at once. Go on calling [`hear`] while [`saving`], but not for long.
+pub fn quit<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    s.display_mut().files.hurry();
+    files::save(s, tx);
+}
+
+/// Whether something that the user typed is on its way to a file.
+pub fn saving<H: DisplayHost>(s: &H) -> bool {
+    s.display().files.saving()
+}
+
+/// What to keep as [`PART`] for the next window: what the user typed and no file has, and the addresses of their pages.
+/// `None`: what an earlier window kept wasn't taken in, so it has to stay as it is.
+pub fn to_keep<H: DisplayHost>(s: &H) -> Option<serde_json::Value> {
+    let state = s.display();
+    let kept = serde_json::json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
+    state.restored.then_some(kept)
+}
+
+/// What [`to_keep`] made.
+#[derive(Deserialize)]
+struct Kept {
+    unsaved: Vec<files::Left>,
+    pages: HashMap<String, Mine>,
+}
+
+/// Takes in what an earlier window left, once there is a connection to save it with.
+fn restore<H: DisplayHost>(s: &mut H) {
+    if s.display().restored {
+        return;
+    }
+    let now = s.now();
+    let Some(kept) = s.kept(PART).filter(|kept| !kept.is_null()).cloned() else {
+        s.display_mut().restored = true;
+        return;
+    };
+    let read = serde_json::from_value::<Kept>(kept).map(|Kept { unsaved, pages }| {
+        s.display_mut().files.restore(unsaved, now);
+        s.display_mut().mine.0.extend(pages);
+        s.display_mut().restored = true;
+    });
+    if let Err(problem) = read {
+        s.say(format!("What the last window kept of the display can't be read: {problem}"));
+    }
+}
+
+/// Says when something from an earlier window can't be saved by itself, and lets go of it once all is saved.
+fn left<H: DisplayHost>(s: &mut H) {
+    if !s.display().files.left || s.display().files.saving() {
+        return;
+    }
+    s.display_mut().files.left = false;
+    match s.display().files.stuck_names() {
+        names if names.is_empty() => {
+            let kept = to_keep(s).expect("it was taken in");
+            s.keep(PART, kept);
+        }
+        names => {
+            s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
+        }
+    }
+}
+
+/// Asks to be drawn again at `at`, for something that changes with time alone.
+fn wake_at(now: Time, at: Time, tx: &mut Tx) {
+    tx.wake_after(Duration::from_millis(u64::try_from(at - now).unwrap_or(0).max(1)));
 }
