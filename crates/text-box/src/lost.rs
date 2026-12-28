@@ -112,7 +112,7 @@ impl World {
         }
         s.part.draft_mut(HARBOR).unwrap().edit.focused = true;
         // Half of them follow the settings of the harness at first.
-        if seed % 2 == 0 {
+        if seed.is_multiple_of(2) {
             let known = s.store.session(HARBOR).unwrap().clone();
             s.hear(Update::Session(Box::new(types::Session { permissions: None, ..known })));
         }
