@@ -1551,6 +1551,60 @@ fn a_scroll_and_another_tab_are_written_down_with_the_frame_that_showed_them() {
 }
 
 #[test]
+fn the_same_file_in_the_dialog_leaves_the_place_of_the_one_in_the_tab() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let scroll = |drawn: &mut Runtime<Window>, by: f32| {
+        drawn.wheel(300.0, 200.0, by);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(drawn));
+    };
+    scroll(&mut drawn, -190.0);
+    let before = lines(&last(&drawn)).1.to_vec();
+    drawn.update(|s, tx| show(s, ROOT, a("src/lamp.rs"), Beside::Over, tx));
+    (0..5).for_each(|_| next(&mut drawn));
+    scroll(&mut drawn, -57.0);
+    assert_ne!(lines(&last(&drawn)).1, before, "the dialog stands elsewhere");
+    drawn.state.part.over = None;
+    (0..10).for_each(|_| next(&mut drawn));
+    assert_eq!(lines(&last(&drawn)).1, before);
+}
+
+#[test]
+fn the_same_file_in_another_conversation_has_a_place_of_its_own() {
+    fn draw_here(s: &Window, _: &mut Cx<Window>) -> El {
+        let here = s.here().unwrap();
+        view(s, &here)
+    }
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let mut session = stage.store.session(ROOT).unwrap().clone();
+    session.id = "ses_other".into();
+    stage.hear(Update::Session(Box::new(session)));
+    let tab = json!({"id": "0", "item": a("src/lamp.rs"), "by": "agent", "shown": 1});
+    let canvas = json!({"revision": 1, "next": 1, "front": 0, "ratio": 0.5, "sides": [{"open": "0", "tabs": [tab]}]});
+    let shows = Update::Display { ticket: None, session: "ses_other".into(), answer: Ok(canvas) };
+    hear(&mut stage, &shows, &mut Tx::default());
+    let mut drawn = host::draw(stage, (740.0, 300.0), draw_here);
+    (0..3).for_each(|_| next(&mut drawn));
+    let top = lines(&last(&drawn)).1.to_vec();
+    drawn.wheel(300.0, 200.0, -190.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..3).for_each(|_| next(&mut drawn));
+    let scrolled = lines(&last(&drawn)).1.to_vec();
+    assert_ne!(scrolled, top);
+    // What is written down is always what is drawn: where the text really stands is asked of the frame.
+    for session in ["ses_other", ROOT] {
+        drawn.state.place = Place::Session(session.into());
+        (0..5).for_each(|_| next(&mut drawn));
+        let written = lines(&last(&drawn)).1.to_vec();
+        drawn.wheel(300.0, 200.0, -1.0);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(&mut drawn));
+        let moved = lines(&last(&drawn)).1.to_vec();
+        assert!(moved[0].line.abs_diff(written[0].line) <= 1, "{session}: {:?} {:?}", written[0], moved[0]);
+    }
+}
+
+#[test]
 fn a_change_that_comes_before_the_next_frame_does_not_change_what_was_seen() {
     let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
     let theirs = kind::base64(LAMP.replace("//! The lamp", "//! Something new\n//! The lamp").as_bytes());

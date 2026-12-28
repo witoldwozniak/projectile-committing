@@ -201,7 +201,8 @@ fn a_mark_while_something_changed_has_no_place() {
     assert_eq!(line_of(at(6000)), (3, 3), "after the mark");
     assert_eq!(line_of(at(3000)), (4, 4), "before it");
     // The start of a capture isn't known to the millisecond.
-    for moved in [3800, 4500, 5200] {
+    // Before that, what moves takes a moment to be where the record has it.
+    for moved in [3100, 3800, 4500, 5200] {
         assert_eq!(at(moved), Err(Why::Moved), "{moved}");
     }
 }
@@ -360,6 +361,20 @@ fn a_broken_description_is_refused_without_its_words() {
     assert!(odd.contains("isn't what this app knows") && !odd.contains("secret"), "{odd}");
 }
 
+#[test]
+fn an_impossible_time_has_no_place_and_breaks_nothing() {
+    let temp = Temp::new();
+    let mut odd = annotation(json!([mark("m1", "circle", (4000, 12_500), THIRD)]));
+    odd["createdAtMs"] = json!(Time::MAX);
+    let name = format!("{}-aa.hexannotation", Time::MAX - LENGTH + 900);
+    let pointed = read(&package(&temp.0, &name, &odd), &name, APP, &alone(&temp.0)).unwrap();
+    let mut stage = window(At::Session(ROOT.into()));
+    take_in(&mut stage, pointed.clone());
+    assert_eq!(stage.part.state.offers.len(), 1);
+    take_in(&mut stage, Pointed { id: "least".into(), start: Some(Time::MIN), ..pointed });
+    assert_eq!(stage.part.state.offers.len(), 2);
+}
+
 // Files that lead elsewhere
 
 /// What a capture whose picture is `file` says about it.
@@ -442,7 +457,7 @@ fn what_is_hidden_in_a_picture_file_stays_behind() {
 
 // The folder
 
-fn names(told: &[Told]) -> Vec<String> {
+fn names(told: &Option<Told>) -> Vec<String> {
     let name = |told: &Told| match told {
         Told::Pointed(pointed) => pointed.said.clone(),
         Told::Problem(why) => why.clone(),
@@ -455,7 +470,7 @@ fn only_what_is_finished_while_the_window_is_open_is_told_once() {
     let temp = Temp::new();
     let (mut folder, windows) = (Folder::new(APP), Windows::at(&temp.0.join("lock")));
     let at = temp.0.join("annotations");
-    assert!(folder.look(&at, &windows).is_empty(), "Hex never made a capture");
+    assert!(folder.look(&at, &windows).is_none(), "Hex never made a capture");
     let words = |words: &str| {
         let mut annotation = annotation(json!([]));
         annotation["transcript"]["text"] = json!(words);
@@ -466,15 +481,52 @@ fn only_what_is_finished_while_the_window_is_open_is_told_once() {
     fs::create_dir_all(&going).unwrap();
     fs::create_dir_all(at.join("3-old.scrawl")).unwrap();
     let mut folder = Folder::new(APP);
-    assert!(folder.look(&at, &windows).is_empty());
+    assert!(folder.look(&at, &windows).is_none());
     package(&at, "2-new.hexannotation", &words("new"));
     assert_eq!(names(&folder.look(&at, &windows)), ["new"]);
-    assert!(folder.look(&at, &windows).is_empty());
+    assert!(folder.look(&at, &windows).is_none());
     // Hex adds the words when its model is there.
     std::thread::sleep(std::time::Duration::from_millis(20));
     describe(&going, &words("new and more"));
     assert_eq!(names(&folder.look(&at, &windows)), ["new and more"]);
-    assert!(folder.look(&at, &windows).is_empty());
+    assert!(folder.look(&at, &windows).is_none());
+}
+
+#[test]
+fn several_new_ones_are_read_one_at_a_time_and_none_for_ever() {
+    let temp = Temp::new();
+    let (mut folder, windows) = (Folder::new(APP), Windows::at(&temp.0.join("lock")));
+    let at = temp.0.join("annotations");
+    fs::create_dir_all(&at).unwrap();
+    assert!(folder.look(&at, &windows).is_none());
+    (0..3).for_each(|n| _ = package(&at, &format!("{n}-new.hexannotation"), &annotation(json!([]))));
+    let ids = |folder: &mut Folder| match folder.look(&at, &windows) {
+        Some(Told::Pointed(pointed)) => pointed.id,
+        other => format!("{other:?}"),
+    };
+    let first: Vec<String> = (0..4).map(|_| ids(&mut folder)).collect();
+    assert_eq!(first, ["0-new.hexannotation", "1-new.hexannotation", "2-new.hexannotation", "None"]);
+    // Something writes the first one again and again.
+    let again = (0..10).filter(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        describe(&at.join("0-new.hexannotation"), &annotation(json!([])));
+        folder.look(&at, &windows).is_some()
+    });
+    assert_eq!(again.count(), 3);
+}
+
+#[test]
+fn a_large_picture_goes_out_as_it_is_and_is_small_on_the_card() {
+    let temp = Temp::new();
+    let package = package(&temp.0, NAME, &annotation(json!([mark("m1", "circle", (4000, 5000), THIRD)])));
+    fs::write(package.join("frames/frame-01.png"), png(2560, 1440)).unwrap();
+    let pointed = read(&package, NAME, APP, &alone(&temp.0)).unwrap();
+    assert_eq!(pointed.pictures[0].size, [2560, 1440]);
+    assert_eq!(&*pointed.pictures[0].png, png(2560, 1440));
+    assert_eq!(pointed.pictures[0].pixels.to_rgba().map(|(width, height, _)| (width, height)), Some((1280, 720)));
+    // More pixels than any screen has.
+    fs::write(package.join("frames/frame-01.png"), png(4096, 4096)).unwrap();
+    assert_eq!(picture_at(&package, "frames/frame-01.png").1, ["A picture is missing: it is broken or too large."]);
 }
 
 #[test]
@@ -485,7 +537,7 @@ fn a_folder_that_cannot_be_read_is_said_once() {
     let (mut folder, windows) = (Folder::new(APP), Windows::at(&temp.0.join("lock")));
     let told = names(&folder.look(&at, &windows));
     assert!(told[0].starts_with("Hex's folder with captures can't be read:"), "{told:?}");
-    assert!(folder.look(&at, &windows).is_empty());
+    assert!(folder.look(&at, &windows).is_none());
 }
 
 // The card
@@ -702,6 +754,17 @@ fn more_words_keep_the_places_that_are_forgotten_since() {
 }
 
 #[test]
+fn more_words_with_less_known_of_the_window_do_not_contradict_the_places() {
+    let mut stage = window(At::Session(ROOT.into()));
+    take_in(&mut stage, one());
+    let surface = Surface::Elsewhere(Why::Several);
+    take_in(&mut stage, Pointed { said: "More words".into(), surface, ..one() });
+    let message = message(&stage, &stage.part.state.offers[0], ROOT);
+    assert!(message.contains("More words") && message.contains("line 3"), "{message}");
+    assert!(!message.contains("aren't known"), "{message}");
+}
+
+#[test]
 fn too_many_are_taken_away_but_not_the_one_on_screen() {
     let mut stage = window(At::Session(ROOT.into()));
     (0..=MOST).for_each(|at| take_in(&mut stage, Pointed { id: at.to_string(), ..one() }));
@@ -728,11 +791,28 @@ fn what_was_said_cannot_be_a_command_or_break_out_of_its_line() {
     );
 }
 
+#[test]
+fn no_more_are_taken_than_may_wait() {
+    let mut stage = window(At::Session(ROOT.into()));
+    let (tell, told) = std::sync::mpsc::sync_channel(9);
+    stage.part.state.hears = Some(Hears { told, _wanted: Arc::new(()) });
+    (0..MOST + 2).for_each(|at| tell.send(Told::Pointed(Box::new(Pointed { id: at.to_string(), ..one() }))).unwrap());
+    let ids = |stage: &Window| stage.part.state.offers.iter().map(|offer| offer.pointed.id.clone()).collect::<Vec<_>>();
+    poll(&mut stage, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(ids(&stage), ["0", "1", "2", "3"]);
+    stage.clock += 1.0;
+    dismiss(&mut stage, "0");
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(ids(&stage), ["1", "2", "3", "4"]);
+    assert_eq!(stage.done, [], "none was taken away");
+}
+
 /// The thread itself, from the folder that Hex is told to use.
 #[test]
 fn the_thread_finds_a_capture_and_ends_with_the_window() {
     let temp = Temp::new();
-    let (tell, told) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::sync_channel(1);
     let wanted = Arc::new(());
     let at = temp.0.join("annotations");
     folder::watch_in(APP, temp.0.clone(), temp.0.join("lock"), tell, Arc::downgrade(&wanted), Arc::new(|| {}));

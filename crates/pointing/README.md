@@ -23,7 +23,8 @@ A mark has a place only when all of this holds. Otherwise the message says why t
 - The recording is of one window, says that it was this app's, and there was no other window of this app.
 - It has the size that the window's content had, to one point.
 - It says when it began.
-- The display was the same from 0.3 seconds before the mark until 0.3 seconds after it: no scrolling, no other tab.
+- The display was the same from a second before the mark until 0.3 seconds after it: no scrolling, no other tab, and nothing
+  that still glides to its place.
 - At least 80 percent of the mark is on one thing, and nothing covered it.
 
 A circle means the lines in it, a line below something the row above it, and an arrow its tip. The words of the line go
@@ -59,17 +60,22 @@ With these four, places work here without a change.
 
 ## A capture is not trusted
 
-The folder belongs to another program. A path in a capture that leads out of it, also through a link, isn't followed. Only
-ordinary files up to a size are read, and only PNG and WebP up to 8192 pixels a side are decoded. Words lose control
-characters and signs that nobody sees, quoted lines can't end their quotation, and marks with impossible numbers are left
-out and counted.
+The folder belongs to another program. A path in a capture that leads out of it, also through a link, isn't followed.
+Only ordinary files up to a size are read, and only PNG and WebP up to 8192 pixels a side with at most 10 million pixels
+are decoded, one capture at a time. Words lose control characters and signs that nobody sees, quoted lines can't end
+their quotation, and marks with impossible numbers are left out and counted.
 
 ## Known limits
 
+- The record holds the last 2000 changes too. While the display scrolls, each frame is one, so that can be half a minute
+  instead of ten. An older mark then has no place, never a wrong one.
+- On Windows, Hex seems to measure a window with its title bar (read in its source). Then its size isn't that of the content,
+  and no mark has a place.
 - Hex tells nobody of a new capture, so a thread looks into its folder each second. It follows `capture.folder` in Hex's
   settings.
-- Two windows of this app both offer a capture.
+- Two windows of this app both offer a capture, each to the conversation that was open in it.
 - When Hex sends the capture to an agent itself after the card came up, the card says so only once Hex has written it down.
+- At most 4 captures wait above the text box. The next one comes when one of them was added or thrown away.
 - At most 4 pictures and 40 marks of a capture are taken. The message says when there were more.
 - Menus of the desktop and small explanations beside the pointer aren't known to lie over the display. What the window draws
   itself over it is.

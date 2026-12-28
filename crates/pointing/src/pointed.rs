@@ -83,6 +83,8 @@ impl Shape {
 pub struct Picture {
     pub name: String,
     pub png: Arc<[u8]>,
+    /// What the card shows, maybe smaller.
     pub pixels: Pixels,
+    /// Of the one that goes out.
     pub size: [u32; 2],
 }

@@ -47,8 +47,8 @@ struct Thing {
     /// Its rectangle in [`Kept::rects`].
     key: String,
     what: What,
-    /// A file whose text or picture has a rectangle of its own.
-    file: Option<files::Id>,
+    /// A file whose text or picture has a rectangle of its own, and the key of its view.
+    file: Option<(files::Id, String)>,
 }
 
 /// Has the place of `el` in the window kept under `key`.
@@ -98,15 +98,22 @@ pub fn keep<H: DisplayHost>(s: &mut H) {
     // What was closed can come back in another place.
     let keys: Vec<String> = seen.iter().flat_map(keys).collect();
     s.display_mut().kept.rects.retain(|key, _| keys.contains(key));
+    let views: Vec<String> = seen.iter().filter_map(view_of).collect();
+    s.display().files.only_on(&views);
     s.display_mut().kept.last = Some(Last { clock, at, directory, things });
+}
+
+/// The key of the view of a file.
+fn view_of(seen: &crate::Seen) -> Option<String> {
+    match &seen.item {
+        Item::File { path, .. } => Some(files::key(seen.tab.as_deref(), path)),
+        _ => None,
+    }
 }
 
 /// Everything that is measured of it.
 fn keys(seen: &crate::Seen) -> Vec<String> {
-    let inner = match &seen.item {
-        Item::File { path, .. } => Some(inner_key(&files::key(seen.tab.as_deref(), path))),
-        _ => None,
-    };
+    let inner = view_of(seen).map(|view| inner_key(&view));
     inner.into_iter().chain([key(&seen.session, seen.tab.as_deref())]).collect()
 }
 
@@ -117,15 +124,16 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         Item::File { path, .. } => {
             let id = (seen.directory.clone(), path.clone());
             let path = path.clone();
-            let inner = inner_key(&files::key(seen.tab.as_deref(), &path));
+            let view = files::key(seen.tab.as_deref(), &path);
+            let inner = inner_key(&view);
             match s.display().files.on_screen(&id)? {
                 files::OnScreen::Text(version) => {
-                    (key, file) = (inner, Some(id));
+                    (key, file) = (inner, Some((id, view)));
                     What::Lines { path, version, rows: Vec::new(), words: "".into() }
                 }
                 files::OnScreen::View(Kind::Page) => What::OwnPage { path },
                 files::OnScreen::View(Kind::Picture) => {
-                    (key, file) = (inner, Some(id));
+                    (key, file) = (inner, Some((id, view)));
                     What::Picture { path }
                 }
                 files::OnScreen::View(_) => What::File { path },
@@ -149,10 +157,10 @@ fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
         let Thing { key, mut what, file } = thing;
         let mut rect = *state.kept.rects.get(&key)?;
         match (&mut what, file) {
-            (What::Lines { rows, words, version, .. }, Some(id)) => {
-                (*rows, *words) = state.files.rows(&id, rect, *version)?
+            (What::Lines { rows, words, version, .. }, Some((id, view))) => {
+                (*rows, *words) = state.files.rows(&id, &view, rect, *version)?
             }
-            (What::Picture { .. }, Some(id)) => rect = state.files.picture_in(&id, rect)?,
+            (What::Picture { .. }, Some((id, _))) => rect = state.files.picture_in(&id, rect)?,
             _ => {}
         }
         Some(View { rect, what })
@@ -226,5 +234,20 @@ impl Versions {
             text.clone_into(last);
         }
         *number
+    }
+}
+
+/// Where a text stands in each view of its file: the same one can be in a tab and in the dialog at once, and Rune tells
+/// of a view only when it moves.
+#[derive(Default)]
+pub struct Layouts(RefCell<HashMap<String, rune_kit::CodeLayoutHandle>>);
+
+impl Layouts {
+    pub fn of(&self, view: &str) -> rune_kit::CodeLayoutHandle {
+        self.0.borrow_mut().entry(view.to_owned()).or_default().clone()
+    }
+
+    pub fn only(&self, on: &[String]) {
+        self.0.borrow_mut().retain(|view, _| on.contains(view));
     }
 }

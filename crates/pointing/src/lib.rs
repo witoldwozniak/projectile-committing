@@ -111,7 +111,7 @@ fn plain(words: &str, most: usize) -> (String, bool) {
 /// Starts to look for captures that Hex finishes from now on. `app` is what this app calls itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn connect<H: PointingHost>(s: &mut H, app: &'static str) {
-    let ((tell, told), wanted) = (std::sync::mpsc::channel(), std::sync::Arc::new(()));
+    let ((tell, told), wanted) = (std::sync::mpsc::sync_channel(1), std::sync::Arc::new(()));
     folder::watch(app, tell, std::sync::Arc::downgrade(&wanted), s.waker());
     s.pointing_mut().hears = Some(Hears { told, _wanted: wanted });
 }
@@ -140,9 +140,11 @@ fn remember<H: PointingHost>(s: &mut H) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn hear<H: PointingHost>(s: &mut H) -> bool {
-    let told: Vec<_> = s.pointing().hears.iter().flat_map(|hears| hears.told.try_iter()).collect();
-    let any = !told.is_empty();
-    for told in told {
+    let mut any = false;
+    // Those that can't wait here wait in Hex's folder.
+    while s.pointing().offers.len() < MOST {
+        let Some(told) = s.pointing().hears.as_ref().and_then(|hears| hears.told.try_recv().ok()) else { break };
+        any = true;
         match told {
             folder::Told::Pointed(pointed) => take_in(s, *pointed),
             folder::Told::Problem(why) => s.say(why),
@@ -158,14 +160,18 @@ fn hear<H: PointingHost>(_: &mut H) -> bool {
 }
 
 /// Offers a recording to the conversation in which it was made. Any source of recordings can call this.
-pub fn take_in<H: PointingHost>(s: &mut H, pointed: Pointed) {
+pub fn take_in<H: PointingHost>(s: &mut H, mut pointed: Pointed) {
     let places: Vec<_> = pointed.marks.iter().map(|mark| place(&pointed, mark, s.shown())).collect();
     let state = s.pointing_mut();
     if state.dealt.contains(&pointed.id) {
         return;
     }
     if let Some(offer) = state.offers.iter_mut().find(|offer| offer.pointed.id == pointed.id) {
-        if offer.pointed.marks != pointed.marks {
+        let before = &offer.pointed;
+        if before.marks == pointed.marks {
+            // What was known of the places then is more than what is known now, and all of it belongs together.
+            (pointed.surface, pointed.start) = (before.surface, before.start);
+        } else {
             offer.places = places;
         }
         offer.pointed = pointed;
@@ -173,7 +179,7 @@ pub fn take_in<H: PointingHost>(s: &mut H, pointed: Pointed) {
         state.since = None;
         return;
     }
-    let ended = pointed.start.map(|start| start + pointed.length);
+    let ended = pointed.start.map(|start| start.saturating_add(pointed.length));
     let then = ended.and_then(|ended| state.been.iter().rev().find(|(since, _)| *since <= ended));
     // Without a time, or before this window knew one: the one that is open.
     let session = then.or(state.been.last()).map(|(_, session)| session.clone());

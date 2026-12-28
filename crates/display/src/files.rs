@@ -10,8 +10,7 @@ use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row}
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
-    Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
-    TableState,
+    Cell, CodeEditor, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn, TableState,
 };
 use serde::{Deserialize, Serialize};
 use types::{Attachment, Command, Item, Refusal, Time};
@@ -47,7 +46,7 @@ struct File {
     /// The user chose the text of something that has a formatted view.
     source: bool,
     /// Where the view of the text stands.
-    layout: CodeLayoutHandle,
+    layouts: record::Layouts,
     /// The lines that somebody named, and the [`Seen::shown`] they were scrolled to for.
     lines: Option<(u32, u32)>,
     aimed: Option<u64>,
@@ -117,15 +116,20 @@ impl Files {
         Some(OnScreen::Text(words.versions.of(&words.edit.text)))
     }
 
-    /// The rows of `id` that are to be seen in `rect`, and what their lines begin with, for the text `version`. `None`: that
+    /// The rows of `id` that are to be seen in `rect`, where the view with the key `view` is, and what their lines begin with, for the text `version`. `None`: that
     /// isn't known yet.
-    pub fn rows(&self, id: &Id, rect: [f32; 4], version: u64) -> Option<(Vec<pointing::Row>, Arc<str>)> {
+    pub fn rows(&self, id: &Id, view: &str, rect: [f32; 4], version: u64) -> Option<(Vec<pointing::Row>, Arc<str>)> {
         let known = self.known.get(id)?;
-        let rows = record::rows(&known.layout, rect)?;
+        let rows = record::rows(&known.layouts.of(view), rect)?;
         let words = known.content.as_ref()?.text.as_ref()?;
         let text = Some(&*words.edit.text).filter(|text| words.versions.of(text) == version);
         let beginnings = words.beginnings.of(version, &rows, text);
         Some((rows.into_iter().map(|(row, _)| row).collect(), beginnings))
+    }
+
+    /// Forgets where texts stood in views that aren't on screen any more. `on` has the keys of those that are.
+    pub fn only_on(&self, on: &[String]) {
+        self.known.values().for_each(|known| known.layouts.only(on));
     }
 
     /// Where the picture `id` is in `rect`.
@@ -317,7 +321,7 @@ impl Files {
     /// Where the text of `id` begins on screen.
     #[cfg(test)]
     pub fn top(&self, id: &Id) -> f32 {
-        self.known[id].layout.text_rect().expect("it is drawn")[1]
+        self.known[id].layouts.of(&key(Some("0"), &id.1)).text_rect().expect("it is drawn")[1]
     }
 
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
@@ -493,9 +497,8 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         };
         // A little above it, to see where it stands. The layout is there after the first frame.
         let anchor = SourceAnchor::new((*first as usize).saturating_sub(4), 0, 0, 0.0);
-        if known.layout.text_rect().is_some()
-            && known.layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some()
-        {
+        let layout = known.layouts.of(&key);
+        if layout.text_rect().is_some() && layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some() {
             known.aimed = Some(seen.shown);
         } else {
             changed = true;
@@ -750,7 +753,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
         .language_opt(lang_for_path(&id.1).map(str::to_owned))
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
-        .layout_handle(&known.layout)
+        .layout_handle(&known.layouts.of(key))
         .gutter_line_fills(fill)
         .on_edit(move |s: &mut H| &mut s.display_mut().files.words_mut(&edited).expect("it is drawn").edit)
         .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))

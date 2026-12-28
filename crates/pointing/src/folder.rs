@@ -4,15 +4,17 @@
 //! The files belong to another program. A capture can hold anything that was on the screen, so nothing here writes, logs
 //! or keeps a file of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use rune::{ImageCache, ImageLimits, Pixels, RasterFormat, Waker, encode_png_rgba8, probe_raster_with_format};
+use rune::{
+    ImageCache, ImageLimits, Pixels, RasterFormat, Waker, downsample_rgba, encode_png_rgba8, probe_raster_with_format,
+};
 use types::Time;
 
 use crate::hex;
@@ -30,10 +32,15 @@ const MOST_BYTES: usize = 15 << 20;
 /// The most bytes of a file that is read at all.
 const MOST_MANIFEST: u64 = 16 << 20;
 const MOST_PICTURE: u64 = 30 << 20;
-/// A picture of a screen has at most this many pixels on a side.
+/// A picture of a screen has at most this many pixels on a side, and in all: one of 3840 by 2160 has 8.3 million.
 const MOST_SIDE: u32 = 8192;
+const MOST_PIXELS: u64 = 10_000_000;
+/// The longer side of the picture that the card shows. The one that goes out stays as it is.
+const SHOWN: u32 = 1280;
 /// How long a finished capture is looked at again: Hex adds the words later when its model wasn't ready.
 const MAY_CHANGE: Duration = Duration::from_secs(10 * 60);
+/// How often one is read at most.
+const READS: u8 = 4;
 
 /// What the thread tells the window.
 #[derive(Debug)]
@@ -70,7 +77,7 @@ fn captures(support: &Path) -> PathBuf {
 }
 
 /// Starts to look for new captures, until nobody holds `wanted` any more.
-pub fn watch(app: &'static str, tell: Sender<Told>, wanted: Weak<()>, wake: Waker) {
+pub fn watch(app: &'static str, tell: SyncSender<Told>, wanted: Weak<()>, wake: Waker) {
     match support() {
         Some(support) => watch_in(app, support, crate::windows::file(), tell, wanted, wake),
         None => {
@@ -83,18 +90,31 @@ pub fn watch(app: &'static str, tell: Sender<Told>, wanted: Weak<()>, wake: Wake
 }
 
 /// The same with Hex's files in `support`, and the lock of the windows in `lock`.
-pub fn watch_in(app: &'static str, support: PathBuf, lock: PathBuf, tell: Sender<Told>, wanted: Weak<()>, wake: Waker) {
+pub fn watch_in(
+    app: &'static str,
+    support: PathBuf,
+    lock: PathBuf,
+    tell: SyncSender<Told>,
+    wanted: Weak<()>,
+    wake: Waker,
+) {
     let work = move || {
         let mut folder = Folder::new(app);
         let mut windows = Windows::at(&lock);
+        let mut waits = None;
         while wanted.strong_count() > 0 {
             windows.look();
-            let told = folder.look(&captures(&support), &windows);
-            let any = !told.is_empty();
-            // Nobody hears it when the window closed meanwhile.
-            told.into_iter().for_each(|told| _ = tell.send(told));
-            if any {
-                wake();
+            if waits.is_none() {
+                waits = folder.look(&captures(&support), &windows);
+            }
+            if let Some(told) = waits.take() {
+                match tell.try_send(told) {
+                    Ok(()) => wake(),
+                    // The window hasn't taken the last one, such as while it is minimized.
+                    Err(TrySendError::Full(told)) => waits = Some(told),
+                    // It closed.
+                    Err(TrySendError::Disconnected(_)) => return,
+                }
             }
             std::thread::sleep(LOOKS);
         }
@@ -108,8 +128,8 @@ enum Known {
     Going,
     /// It was there before this window, or is too old to change.
     Done,
-    /// When its description was written.
-    Read(SystemTime),
+    /// When its description was written, and how often it was read.
+    Read(SystemTime, u8),
 }
 
 pub struct Folder {
@@ -126,8 +146,8 @@ impl Folder {
         Folder { app, known: HashMap::new(), at: None, said: false }
     }
 
-    /// What is new in the folder `at`. The first time, only what isn't finished yet can become new.
-    pub fn look(&mut self, at: &Path, windows: &Windows) -> Vec<Told> {
+    /// What is new in the folder `at`, one at a time. The first time, only what isn't finished yet can become new.
+    pub fn look(&mut self, at: &Path, windows: &Windows) -> Option<Told> {
         let first = self.at.as_deref() != Some(at);
         if first {
             (self.at, self.said) = (Some(at.to_owned()), false);
@@ -137,34 +157,41 @@ impl Folder {
             Ok(names) => names,
             Err(problem) => {
                 let told = Told::Problem(format!("Hex's folder with captures can't be read: {problem}"));
-                return if std::mem::replace(&mut self.said, true) { Vec::new() } else { vec![told] };
+                return (!std::mem::replace(&mut self.said, true)).then_some(told);
             }
         };
         self.said = false;
-        self.known.retain(|known, _| names.contains(known));
-        let mut told = Vec::new();
+        let there: HashSet<&String> = names.iter().collect();
+        self.known.retain(|known, _| there.contains(known));
+        let mut told = None;
         for name in names {
+            if matches!(self.known.get(&name), Some(Known::Done)) {
+                continue;
+            }
             let package = at.join(&name);
             // Hex writes the description last, in one step.
             let written = fs::symlink_metadata(package.join("annotation.json"));
             let written = written.ok().filter(fs::Metadata::is_file).and_then(|file| file.modified().ok());
             let known = match (written, self.known.get(&name)) {
-                (_, Some(Known::Done)) => continue,
-                (None, Some(Known::Read(_))) => continue,
+                (None, Some(Known::Read(..))) => continue,
                 (None, _) => Known::Going,
                 (Some(_), None) if first => Known::Done,
-                (Some(now), Some(Known::Read(before))) if now == *before => {
+                (Some(now), Some(Known::Read(before, _))) if now == *before => {
                     if before.elapsed().is_ok_and(|since| since < MAY_CHANGE) {
                         continue;
                     }
                     Known::Done
                 }
-                (Some(now), _) => {
-                    told.push(match read(&package, &name, self.app, windows) {
+                (Some(_), Some(Known::Read(_, READS..))) => Known::Done,
+                // The others have their turn when the window has this one: pictures need much memory.
+                (Some(_), _) if told.is_some() => continue,
+                (Some(now), known) => {
+                    let reads = if let Some(Known::Read(_, reads)) = known { reads + 1 } else { 1 };
+                    told = Some(match read(&package, &name, self.app, windows) {
                         Ok(pointed) => Told::Pointed(Box::new(pointed)),
                         Err(why) => Told::Problem(format!("A capture from Hex can't be used: {why}.")),
                     });
-                    Known::Read(now)
+                    Known::Read(now, reads)
                 }
             };
             self.known.insert(name, known);
@@ -253,7 +280,11 @@ pub fn read(package: &Path, name: &str, app: &str, windows: &Windows) -> Result<
 /// The picture `file` of a package, made new from its pixels.
 fn picture(package: &Path, file: &str, number: usize) -> Result<Picture, String> {
     let bytes = regular(&within(package, file)?, MOST_PICTURE)?;
-    let limits = ImageLimits::new().with_max_side(MOST_SIDE).with_first_frame_only(true);
+    let limits = ImageLimits::new()
+        .with_max_side(MOST_SIDE)
+        .with_max_pixels(MOST_PIXELS)
+        .with_first_frame_only(true)
+        .with_mips(false);
     let broken = || "it is broken or too large".to_owned();
     // Only what Hex writes: an SVG, for one, could lead to other files.
     let (_, format) = probe_raster_with_format(&bytes, limits).map_err(|_| broken())?;
@@ -263,13 +294,18 @@ fn picture(package: &Path, file: &str, number: usize) -> Result<Picture, String>
     let image = ImageCache::new(Arc::new(|| {})).load_with_limits(bytes, limits);
     image.wait().map_err(|_| broken())?;
     let (width, height, rgba) = image.to_rgba().ok_or_else(broken)?;
+    // Two copies of it are enough.
+    drop(image);
     let png = encode_png_rgba8(width, height, &rgba).map_err(|_| broken())?;
-    Ok(Picture {
-        name: format!("capture-{number}.png"),
-        png: png.into(),
-        pixels: Pixels::from_rgba(width, height, rgba),
-        size: [width, height],
-    })
+    let by = f64::from(SHOWN) / f64::from(width.max(height));
+    let pixels = if by < 1.0 {
+        let side = |side: u32| ((f64::from(side) * by).round() as u32).max(1);
+        let small = downsample_rgba(width, height, &rgba, side(width), side(height)).map_err(|_| broken())?;
+        Pixels::from_rgba(side(width), side(height), small)
+    } else {
+        Pixels::from_rgba(width, height, rgba)
+    };
+    Ok(Picture { name: format!("capture-{number}.png"), png: png.into(), pixels, size: [width, height] })
 }
 
 /// The file `name` of a package, unless it leads elsewhere.

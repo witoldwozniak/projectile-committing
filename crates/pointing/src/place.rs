@@ -7,8 +7,11 @@ use crate::pointed::{Mark, Pointed, Shape, Surface};
 use crate::shown::{Record, Row, View, What};
 
 /// The start of a recording is known to about this many milliseconds. What was on screen has to stay the same for this
-/// long before and after a mark.
+/// long after a mark.
 const UNSURE: Time = 300;
+/// The same before a mark. It is longer, because the record says where things go, and they take a moment to glide there, such
+/// as when the chat and the display change places (`look::motion`).
+const GLIDES: Time = 1000;
 /// How far the size of a recording may be from that of the window: it can be rounded.
 const ROUNDED: f64 = 1.0;
 /// The part of a mark that has to be on one thing.
@@ -117,7 +120,9 @@ pub fn place(pointed: &Pointed, mark: &Mark, record: &Record) -> Result<Placed, 
         Surface::Elsewhere(why) => return Err(why),
     };
     let start = pointed.start.ok_or(Why::NoStart)?;
-    let (from, until) = (start + mark.from - UNSURE, start + mark.until + UNSURE);
+    // The times come from another program and can be anything.
+    let from = start.saturating_add(mark.from).saturating_sub(GLIDES);
+    let until = start.saturating_add(mark.until).saturating_add(UNSURE);
     let mut all = record.between(from, until).ok_or(Why::Unknown)?;
     let shown = all.next().ok_or(Why::Unknown)?;
     let same = |other: &crate::shown::Shown| {
