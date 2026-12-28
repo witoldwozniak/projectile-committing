@@ -20,6 +20,7 @@ use crate::calls::refusal;
 use crate::display;
 use crate::engine::plain;
 use crate::going_back::Lost;
+use crate::outdated;
 use crate::permissions;
 use crate::server::encode;
 
@@ -111,6 +112,8 @@ pub struct Shared {
     /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
     /// to. None for a step forward.
     named: Mutex<HashMap<String, (Option<String>, Lost)>>,
+    /// The files of requests that wait.
+    pub asked: outdated::Asked,
     /// How many looks at something were begun.
     looks: AtomicU64,
 }

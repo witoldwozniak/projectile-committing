@@ -13,6 +13,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
+| `outdated.rs` | Whether a file was changed since an agent asked to change it |
 | `permissions.rs` | The three permission modes as OpenCode's rules |
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
@@ -87,8 +88,15 @@ What to know about the rest:
 - **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
   (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
   then `folder` is left out. A hook that changes only the folder can't be
-  noticed. OpenCode works out what `write`, `edit` and `patch` put into a file before it asks. When the person changes
-  the file by hand while the request waits, that is overwritten, and the change that is shown doesn't say so.
+  noticed.
+- **A file that was changed since the agent asked** (`outdated.rs`): OpenCode works out what `write`, `edit` and `patch`
+  put into a file before it asks, and writes that whatever the file holds by then. So the adapter reads the files when it
+  first hears of the request, and again right before it is allowed. When one differs, nothing is allowed
+  (`Refusal::Outdated`) until the person says `Anyway`, which covers the files named last, as they were then. What stays:
+  a window that came after the change by hand sees it only near the places that the agent changes, because OpenCode shows
+  no more of the file. Nothing is compared for a file outside the session's folder (`Approval::uncompared`), for what is
+  allowed without a question (full access, a saved "always"), and for other requests that an "always" answers too. And
+  between the last look and the writing there is a moment that nobody watches.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes

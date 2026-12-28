@@ -150,6 +150,7 @@ pub fn request(pending: &Pending, rest: &Rest) -> Request {
                 step: rest.step.clone(),
                 folder: rest.folder.clone(),
                 cut: rest.cut.clone(),
+                uncompared: rest.uncompared.clone(),
             };
             // A hook changed the command, and maybe the folder with it.
             let folder = approval.folder.clone().filter(|_| approval.fits());
@@ -200,9 +201,9 @@ fn question(field: &theirs::Field) -> Question {
 /// What OpenCode calls the answer to an approval. `None` for the answer to a question.
 pub fn decision(answer: &Answer) -> Option<&'static str> {
     match answer {
-        Answer::Once => Some("once"),
+        Answer::Once | Answer::Anyway => Some("once"),
         Answer::Always => Some("always"),
-        Answer::Reject => Some("reject"),
+        Answer::Reject | Answer::RejectWith(_) => Some("reject"),
         Answer::Answers(_) | Answer::Dismiss => None,
     }
 }

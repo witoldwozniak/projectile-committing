@@ -368,6 +368,13 @@ pub enum Refusal {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclear: Vec<String>,
     },
+    /// These files were changed since the agent asked to change them, and allowing it would undo that. So the request wasn't
+    /// answered and goes on waiting. The paths are those in [`crate::Approval::step`]. It can be allowed all the same with
+    /// [`crate::Answer::Anyway`].
+    Outdated {
+        why: String,
+        files: Vec<String>,
+    },
     /// The connection broke before an answer came: it may have been done.
     Unsure(String),
 }
@@ -613,6 +620,7 @@ impl Refusal {
             | Refusal::Changed(why)
             | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
+            | Refusal::Outdated { why, .. }
             | Refusal::Unsure(why) => why,
         }
     }

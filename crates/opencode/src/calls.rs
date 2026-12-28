@@ -30,6 +30,7 @@ use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
+use crate::outdated;
 use crate::permissions;
 use crate::server::encode;
 use crate::translate;
@@ -134,6 +135,8 @@ pub(crate) enum What {
         request: String,
         directory: Option<String>,
         answer: Answer,
+        /// Whether it would allow a change of files, which may have been changed since.
+        changes: bool,
     },
     /// The person read `session` until then.
     Viewed {
@@ -479,7 +482,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             heard
         }
         What::Approval { session, id } => {
-            let rest = approvals::read(server, &session, &id).await;
+            let rest = approvals::read(server, shared, &session, &id).await;
             vec![Heard::Approval { id, rest }]
         }
         What::AskedChange { session, request, path } => {
@@ -513,9 +516,20 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
 
-        What::Answer { session, request, directory, answer } => {
+        What::Answer { session, request, directory, answer, changes } => {
             let decision = translate::decision(&answer);
+            let anyway = answer == Answer::Anyway;
+            if changes && let Err(why) = outdated::check(server, &shared.asked, &session, &request, anyway).await {
+                return vec![Heard::Answered { request, taken: Some(false) }, refused(ticket, why)];
+            }
             let sent = match (answer, decision) {
+                (Answer::RejectWith(words), Some(decision)) => {
+                    let body = json!({"decision": decision, "message": words});
+                    server
+                        .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))
+                        .await
+                        .map(|_| ())
+                }
                 (_, Some(decision)) => server.reply_permission(&session, &request, decision).await,
                 (Answer::Answers(answers), _) => {
                     server.reply_form_in(&session, &request, answers, directory.as_deref()).await
@@ -527,6 +541,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 Err(error) if error.failed_for_sure() => Some(false),
                 Err(_) => None,
             };
+            if taken == Some(true) {
+                shared.asked.forget(&request);
+            }
             let told = Heard::Answered { request, taken };
             std::iter::once(told).chain(done(ticket, sent)).collect()
         }

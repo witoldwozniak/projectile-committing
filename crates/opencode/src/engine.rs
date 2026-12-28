@@ -667,7 +667,9 @@ impl Opencode {
             let (others, followed) = (HashSet::new(), Vec::new());
             self.decided.push(Decided { request, session, decision, at: Instant::now(), others, followed, how: None });
         }
-        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer });
+        let edits = matches!(&request, Pending::Permission { action, .. } if action == "edit");
+        let changes = edits && matches!(answer, Answer::Once | Answer::Always | Answer::Anyway);
+        self.call(Some(ticket), What::Answer { session, request: id.to_owned(), directory, answer, changes });
     }
 
     fn read_catalog(&mut self, directory: String) {
