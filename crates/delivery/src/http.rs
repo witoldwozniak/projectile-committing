@@ -1,10 +1,16 @@
 //! Plain HTTP to a program on this computer: one call for each connection, and answers that don't end, as the tracker's
-//! changes.
+//! changes. The tracker has to prove first that it is the one: format/README.md, "Finding it and signing in".
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+use ring::hmac;
+
+/// The longest answer with a proof that is read.
+const HEALTH: u64 = 10_000;
+/// How long to wait for a proof.
+const PROOF: Duration = Duration::from_secs(5);
 /// How long to wait for a connection.
 const CONNECT: Duration = Duration::from_secs(5);
 
@@ -13,6 +19,8 @@ const CONNECT: Duration = Duration::from_secs(5);
 pub enum Broken {
     /// Nothing was sent.
     Unreached(String),
+    /// Somebody else is at the address. They weren't sent the call, and no sign-in.
+    Stranger(String),
     /// It broke after that, so what was asked for may have been done.
     Lost(String),
 }
@@ -20,7 +28,7 @@ pub enum Broken {
 impl Broken {
     pub fn words(&self) -> &str {
         match self {
-            Broken::Unreached(why) | Broken::Lost(why) => why,
+            Broken::Unreached(why) | Broken::Stranger(why) | Broken::Lost(why) => why,
         }
     }
 }
@@ -33,6 +41,9 @@ pub struct Call<'a> {
     pub path: &'a str,
     /// The whole value of the header `Authorization`.
     pub sign_in: &'a str,
+    /// The secret with which the other end has to prove who it is before it gets anything of this. The proof counts for one
+    /// connection, so the call follows on the same one. `None` for a program that can't do that.
+    pub proof: Option<&'a str>,
     /// JSON.
     pub body: Option<&'a str>,
     /// The longest silence. Reading fails after it.
@@ -59,12 +70,53 @@ pub fn send(call: &Call) -> Result<Answer, Broken> {
     let mut found = host.to_socket_addrs().map_err(unreached)?;
     let address = found.next().ok_or_else(|| Broken::Unreached(format!("{host} has no address")))?;
     let stream = TcpStream::connect_timeout(&address, CONNECT).map_err(unreached)?;
+    let mut stream = BufReader::new(stream);
+    if let Some(proof) = call.proof
+        && !proves(&mut stream, host, address.port(), proof).map_err(unreached)?
+    {
+        return Err(Broken::Stranger(format!("another program is at {host}, so it isn't sent anything")));
+    }
     exchange(call, host, stream).map_err(|problem| Broken::Lost(format!("{host} didn't answer: {problem}")))
 }
 
-fn exchange(call: &Call, host: &str, mut stream: TcpStream) -> io::Result<Answer> {
-    stream.set_read_timeout(Some(call.silence))?;
-    stream.set_write_timeout(Some(call.silence))?;
+/// Whether the other end knows `proof`, which is never sent. The connection can take a call after that.
+fn proves(stream: &mut BufReader<TcpStream>, host: &str, port: u16, proof: &str) -> io::Result<bool> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(|problem| io::Error::other(problem.to_string()))?;
+    let challenge = hex(&random);
+    stream.get_ref().set_read_timeout(Some(PROOF))?;
+    stream.get_ref().set_write_timeout(Some(PROOF))?;
+    let request = format!("GET /v1/health?challenge={challenge} HTTP/1.1\r\nhost: {host}\r\n\r\n");
+    stream.get_mut().write_all(request.as_bytes())?;
+    let (status, left) = head(stream)?;
+    // One without an end would never leave the connection to the call.
+    let Left::Bytes(length @ 0..=HEALTH) = left else { return Ok(false) };
+    let mut health = String::new();
+    stream.by_ref().take(length).read_to_string(&mut health)?;
+    let health: serde_json::Value = serde_json::from_str(&health).unwrap_or_default();
+    Ok(status == 200 && is_proof(health["proof"].as_str().unwrap_or(""), port, &challenge, proof))
+}
+
+/// Whether `answer` proves that who sent it knows `proof`. With the port in it, a stranger can't have a tracker at another
+/// port answer.
+fn is_proof(answer: &str, port: u16, challenge: &str, proof: &str) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, proof.as_bytes());
+    let digit = |digit: u8| char::from(digit).to_digit(16);
+    let bytes = answer.as_bytes().chunks(2).map(|two| match two {
+        [a, b] => u8::try_from(digit(*a)? * 16 + digit(*b)?).ok(),
+        _ => None,
+    });
+    let bytes: Option<Vec<u8>> = bytes.collect();
+    bytes.is_some_and(|bytes| hmac::verify(&key, format!("{port}:{challenge}").as_bytes(), &bytes).is_ok())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn exchange(call: &Call, host: &str, mut stream: BufReader<TcpStream>) -> io::Result<Answer> {
+    stream.get_ref().set_read_timeout(Some(call.silence))?;
+    stream.get_ref().set_write_timeout(Some(call.silence))?;
     let Call { method, path, sign_in, .. } = call;
     let mut request = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n");
     request += &format!("authorization: {sign_in}\r\naccept: application/json, text/event-stream\r\n");
@@ -73,15 +125,19 @@ fn exchange(call: &Call, host: &str, mut stream: TcpStream) -> io::Result<Answer
     } else {
         request += "\r\n";
     }
-    stream.write_all(request.as_bytes())?;
+    stream.get_mut().write_all(request.as_bytes())?;
+    let (status, left) = head(&mut stream)?;
+    Ok(Answer { status, body: BufReader::new(Body { stream, left }) })
+}
 
-    let mut stream = BufReader::new(stream);
-    let first = line(&mut stream)?;
+/// The status of an answer, and how much follows.
+fn head(stream: &mut BufReader<TcpStream>) -> io::Result<(u16, Left)> {
+    let first = line(stream)?;
     let status = first.split(' ').nth(1).and_then(|status| status.parse().ok());
     let status = status.ok_or_else(|| wrong(format!("{first:?} isn't an answer")))?;
     let mut left = Left::ToTheEnd;
     loop {
-        let line = line(&mut stream)?;
+        let line = line(stream)?;
         if line.is_empty() {
             break;
         }
@@ -96,7 +152,7 @@ fn exchange(call: &Call, host: &str, mut stream: TcpStream) -> io::Result<Answer
     if status == 204 {
         left = Left::Bytes(0);
     }
-    Ok(Answer { status, body: BufReader::new(Body { stream, left }) })
+    Ok((status, left))
 }
 
 fn wrong(what: String) -> io::Error {
@@ -202,7 +258,8 @@ mod tests {
             String::from_utf8(asked).unwrap()
         });
         let silence = Duration::from_secs(5);
-        let got = send(&Call { method: "PUT", base: &base, path: "/a", sign_in: "Bearer t", body, silence });
+        let got =
+            send(&Call { method: "PUT", base: &base, path: "/a", sign_in: "Bearer t", proof: None, body, silence });
         let got = got.and_then(|answer| Ok((answer.status, answer.text()?)));
         (got, server.join().unwrap())
     }
@@ -235,8 +292,51 @@ mod tests {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let base = format!("http://127.0.0.1:{port}");
         let silence = Duration::from_secs(1);
-        let got = send(&Call { method: "GET", base: &base, path: "/", sign_in: "", body: None, silence });
+        let got = send(&Call { method: "GET", base: &base, path: "/", sign_in: "", proof: None, body: None, silence });
         assert!(matches!(got, Err(Broken::Unreached(_))));
+    }
+
+    #[test]
+    fn a_proof_is_the_one_in_the_format_and_no_other() {
+        let example: serde_json::Value =
+            serde_json::from_str(include_str!("../../../format/tracker/health-proof.json")).unwrap();
+        let challenge = example["request"]["path"].as_str().unwrap().split('=').nth(1).unwrap();
+        let answer = example["response"]["body"]["proof"].as_str().unwrap();
+        assert!(is_proof(answer, 4098, challenge, "proof-of-the-tracker"));
+        // Of a tracker elsewhere, to another challenge, with another secret, and none at all.
+        assert!(!is_proof(answer, 4099, challenge, "proof-of-the-tracker"));
+        assert!(!is_proof(answer, 4098, "00", "proof-of-the-tracker"));
+        assert!(!is_proof(answer, 4098, challenge, "another"));
+        for wrong in ["", &answer[1..], &answer[..62], "zz", "+1", "żó"] {
+            assert!(!is_proof(wrong, 4098, challenge, "proof-of-the-tracker"), "{wrong}");
+        }
+    }
+
+    /// Whoever took the tracker's address after a crash sees a challenge, and nothing else.
+    #[test]
+    fn a_stranger_gets_no_sign_in() {
+        let long = "HTTP/1.1 200 OK\r\ncontent-length: 99999999\r\n\r\n{}".to_owned();
+        let endless = "HTTP/1.1 200 OK\r\n\r\n{}".to_owned();
+        let proof = "0".repeat(64);
+        let wrong = format!("HTTP/1.1 200 OK\r\ncontent-length: 76\r\n\r\n{{\"proof\": \"{proof}\"}}");
+        for answer in [long, endless, wrong, "HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n".into()] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let stranger = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+                let mut heard = String::new();
+                // It ends when the other side hangs up, maybe not politely.
+                stream.read_to_string(&mut heard).ok();
+                heard
+            });
+            let (sign_in, proof, silence) = ("Bearer secret", Some("of the tracker"), Duration::from_secs(5));
+            let got =
+                send(&Call { method: "PUT", base: &base, path: "/a", sign_in, proof, body: Some("words"), silence });
+            assert!(matches!(got.map(|answer| answer.status), Err(Broken::Stranger(_))));
+            let heard = stranger.join().unwrap();
+            assert!(!["secret", "PUT", "words", "of the tracker"].iter().any(|word| heard.contains(word)), "{heard}");
+        }
     }
 
     #[test]

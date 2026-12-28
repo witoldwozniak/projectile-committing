@@ -128,7 +128,15 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
     let broken = |problem: Broken| format!("The tracker isn't there: {}", problem.words());
     let sign_in = format!("Bearer {}", access.tokens.delivery);
     let get = |path: &str| {
-        let call = Call { method: "GET", base: &access.url, path, sign_in: &sign_in, body: None, silence: SILENCE };
+        let call = Call {
+            method: "GET",
+            base: &access.url,
+            path,
+            sign_in: &sign_in,
+            proof: Some(&access.proof),
+            body: None,
+            silence: SILENCE,
+        };
         let answer = http::send(&call).map_err(broken)?;
         match answer.status {
             200 => Ok(answer),
@@ -195,8 +203,15 @@ fn put(folder: &Path, id: &str, save: &Save) -> Result<(), (String, bool)> {
     let body = serde_json::to_string(save).expect("a record is JSON");
     let path = format!("/v1/records/{id}");
     let sign_in = format!("Bearer {}", access.tokens.delivery);
-    let call =
-        Call { method: "PUT", base: &access.url, path: &path, sign_in: &sign_in, body: Some(&body), silence: SILENCE };
+    let call = Call {
+        method: "PUT",
+        base: &access.url,
+        path: &path,
+        sign_in: &sign_in,
+        proof: Some(&access.proof),
+        body: Some(&body),
+        silence: SILENCE,
+    };
     let answer = http::send(&call).map_err(|problem| (problem.words().to_owned(), true))?;
     match answer.status {
         200 => Ok(()),
@@ -224,10 +239,24 @@ mod tests {
     /// Answers as the examples in `format/tracker/` do. The list also has a record of a kind that nobody knows yet, and
     /// one that is broken. A change
     /// needs the right body. `asked` gets each call: its first line, its sign-in and its body.
+    /// Answers a challenge as the tracker with the secret from `access.json` does.
+    fn prove(reader: &mut impl std::io::BufRead, stream: &mut std::net::TcpStream) {
+        let head: Vec<String> = reader.lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        let challenge = head[0].strip_prefix("GET /v1/health?challenge=").expect("a challenge first");
+        let challenge = challenge.strip_suffix(" HTTP/1.1").unwrap();
+        assert!(!head.iter().any(|line| line.starts_with("authorization")), "{head:?}");
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b"proof-of-the-tracker");
+        let port = stream.local_addr().unwrap().port();
+        let proof = http::hex(ring::hmac::sign(&key, format!("{port}:{challenge}").as_bytes()).as_ref());
+        let health = format!("{{\"proof\": \"{proof}\"}}");
+        write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{health}", health.len()).unwrap();
+    }
+
     fn stand_in(listener: TcpListener, asked: mpsc::Sender<(String, String, String)>) {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
+            prove(&mut reader, &mut stream);
             let mut lines = Vec::new();
             loop {
                 let mut line = String::new();
@@ -274,11 +303,10 @@ mod tests {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                // Unread, it would break the connection.
-                BufReader::new(&stream)
-                    .lines()
-                    .take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty()))
-                    .count();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                prove(&mut reader, &mut stream);
+                // Unread, the call would break the connection.
+                reader.lines().take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty())).count();
                 write!(stream, "HTTP/1.1 200 OK\r\n\r\n{{\"format\": 2}}").unwrap();
             }
         });

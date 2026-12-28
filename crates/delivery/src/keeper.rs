@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use types::tracker::{Access, Tokens};
 
+use crate::http::hex;
 use crate::{files, tracker};
 
 /// How often it looks whether the tracker still runs.
@@ -121,6 +122,7 @@ fn end(child: &mut Child) {
 
 fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
     fs::create_dir_all(folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
+    give_proof(&folder.join(tracker::ACCESS))?;
     let access = match tracker::access(folder)? {
         // OpenCode was told of it at its start, so a new tracker has to be where the last one was.
         Some(access) if gets_free(&access) => access,
@@ -157,6 +159,17 @@ fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
     command.spawn().map_err(|problem| format!("The tracker `{program}` doesn't start: {problem}"))
 }
 
+/// A file from before trackers proved who they are gets a secret for that. Its address and tokens stay, because OpenCode may
+/// have been told of them.
+fn give_proof(file: &Path) -> Result<(), String> {
+    let Some(mut access) = files::read::<serde_json::Value>(file)? else { return Ok(()) };
+    match access.as_object_mut() {
+        Some(fields) if !fields.contains_key("proof") => fields.insert("proof".into(), token()?.into()),
+        _ => return Ok(()),
+    };
+    files::write(file, &access)
+}
+
 /// Whether nobody listens at the tracker's address, or soon nobody does: a tracker whose keeper was killed is just ending.
 fn gets_free(access: &Access) -> bool {
     let Some(address) = access.url.strip_prefix("http://") else { return false };
@@ -176,13 +189,13 @@ fn new_access() -> Result<Access, String> {
     let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
     let address = port.map_err(|problem| format!("There is no free port for the tracker: {problem}"))?;
     let tokens = Tokens { window: token()?, agents: token()?, delivery: token()? };
-    Ok(Access { url: format!("http://{address}"), tokens })
+    Ok(Access { url: format!("http://{address}"), tokens, proof: token()? })
 }
 
 fn token() -> Result<String, String> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|problem| format!("The system has no random numbers: {problem}"))?;
-    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&random))
 }
 
 #[cfg(test)]
@@ -229,6 +242,8 @@ mod tests {
         let access = tracker::access(&folder).unwrap().unwrap();
         assert!([&access.tokens.window, &access.tokens.agents].iter().all(|token| token.len() == 64));
         assert_ne!(access.tokens.window, access.tokens.agents);
+        assert_eq!(access.proof.len(), 64);
+        assert!(![&access.tokens.window, &access.tokens.agents, &access.tokens.delivery].contains(&&access.proof));
         for ends in 1..=3 {
             assert!(!said.lock().unwrap().iter().any(Option::is_some), "it ended {} times", ends - 1);
             // SAFETY: it is the stand-in that this test started.
@@ -240,6 +255,19 @@ mod tests {
         drop(keeper);
         assert!(!runs(*pids(&folder).last().unwrap()), "it ends with its keeper");
         assert_eq!(tracker::access(&folder), Ok(None));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_from_before_the_proof_gets_one_and_keeps_the_rest() {
+        let folder = nowhere();
+        let file = folder.join(tracker::ACCESS);
+        let new = new_access().unwrap();
+        files::write(&file, &serde_json::json!({ "url": new.url, "tokens": new.tokens })).unwrap();
+        let mut child = start(&stand_in(&folder), &folder).unwrap();
+        end(&mut child);
+        let access = tracker::access(&folder).unwrap().unwrap();
+        assert_eq!((access.url, access.tokens, access.proof.len()), (new.url, new.tokens, 64));
         fs::remove_dir_all(folder).unwrap();
     }
 

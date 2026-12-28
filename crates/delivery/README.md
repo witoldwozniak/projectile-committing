@@ -72,6 +72,10 @@ one longer, from half a second to half a minute. The user is told after the thir
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
 ends with a message.
 
+After a crash somebody else can sit at that address. So every connection of this program begins with a challenge that only the
+tracker can answer, and the call with the token follows on the same one. A `tracker.json` from before that gets the secret it
+needs and keeps its address and tokens. The plugin sends the agents' token without a proof, as OpenCode itself does.
+
 ## What an agent reads
 
 - A letter begins with a line that says from whom it is: the user, or an agent by its id. It says what was done to which

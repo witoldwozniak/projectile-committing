@@ -123,7 +123,7 @@ impl Team {
 
     fn ask(&self, path: &str) -> Value {
         let silence = PATIENCE;
-        let call = Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, body: None, silence };
+        let call = Call { method: "GET", base: &self.server, path, sign_in: SIGN_IN, proof: None, body: None, silence };
         let answer = http::send(&call).unwrap();
         let (status, text) = (answer.status, answer.text().unwrap());
         assert_eq!(status, 200, "{path}: {text}");
@@ -155,7 +155,15 @@ impl Team {
     fn track(&self, method: &str, path: &str, body: Option<&str>) -> Option<Value> {
         let access = self.access()?;
         let sign_in = format!("Bearer {}", access.tokens.window);
-        let call = Call { method, base: &access.url, path, sign_in: &sign_in, body, silence: PATIENCE };
+        let call = Call {
+            method,
+            base: &access.url,
+            path,
+            sign_in: &sign_in,
+            proof: Some(&access.proof),
+            body,
+            silence: PATIENCE,
+        };
         let answer = http::send(&call).ok().filter(|answer| answer.status == 200)?;
         serde_json::from_str(&answer.text().ok()?).ok()
     }
@@ -395,7 +403,15 @@ fn agents_that_only_start_each_other_are_held_until_the_user_writes_there() {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }).to_string();
         let sign_in = format!("Bearer {}", access.tokens.agents);
         let (method, path, body) = ("POST", "/mcp", Some(&*body));
-        let call = Call { method, base: &access.url, path, sign_in: &sign_in, body, silence: PATIENCE };
+        let call = Call {
+            method,
+            base: &access.url,
+            path,
+            sign_in: &sign_in,
+            proof: Some(&access.proof),
+            body,
+            silence: PATIENCE,
+        };
         let text = http::send(&call).unwrap().text().unwrap();
         assert!(!text.contains("isError\":true"), "{text}");
     };

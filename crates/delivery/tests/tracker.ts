@@ -1,11 +1,12 @@
 // Stands in for the tracker (format/README.md), as far as the tests need it. It is started like the real one, with the data
 // folder, and keeps every change in a file there before it says that it has it.
 
+import { createHmac } from "node:crypto"
 import { appendFileSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs"
 import { join } from "node:path"
 
 const folder = process.argv[2]!
-const { url, tokens } = JSON.parse(readFileSync(join(folder, "tracker.json"), "utf8"))
+const { url, tokens, proof } = JSON.parse(readFileSync(join(folder, "tracker.json"), "utf8"))
 const file = join(folder, "stand-in-tracker.jsonl")
 
 interface Change {
@@ -52,7 +53,13 @@ Bun.serve({
 	async fetch(request) {
 		const { pathname, searchParams } = new URL(request.url)
 		const token = request.headers.get("authorization")?.replace("Bearer ", "")
-		if (pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker", format: 1, history: "history_1" })
+		if (pathname === "/v1/health") {
+			const challenge = searchParams.get("challenge")
+			const answer = { program: "projectile-committing-tracker", format: 1, history: "history_1" }
+			if (challenge === null) return Response.json(answer)
+			const proven = createHmac("sha256", proof).update(`${new URL(url).port}:${challenge}`).digest("hex")
+			return Response.json({ ...answer, proof: proven })
+		}
 		if (pathname === "/mcp") {
 			if (token !== tokens.agents) return new Response("no", { status: 401 })
 			const call: any = await request.json()

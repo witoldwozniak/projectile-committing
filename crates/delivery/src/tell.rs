@@ -90,9 +90,10 @@ impl<A: Agents> Agents for Telling<A> {
 fn post(url: &str, sign_in: &str, letter: &Letter) -> Result<(), Refusal> {
     let path = format!("/api/session/{}/synthetic", letter.session);
     let body = Some(&*letter.body);
-    let answer = http::send(&Call { method: "POST", base: url, path: &path, sign_in, body, silence: SILENCE });
+    let answer =
+        http::send(&Call { method: "POST", base: url, path: &path, sign_in, proof: None, body, silence: SILENCE });
     let answer = answer.map_err(|broken| match broken {
-        Broken::Unreached(why) | Broken::Lost(why) => Refusal::Unsure(why),
+        Broken::Unreached(why) | Broken::Stranger(why) | Broken::Lost(why) => Refusal::Unsure(why),
     })?;
     match answer.status {
         200 => Ok(()),

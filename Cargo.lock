@@ -152,6 +152,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "opencode",
+ "ring",
  "rune-dbus",
  "serde",
  "serde_json",
