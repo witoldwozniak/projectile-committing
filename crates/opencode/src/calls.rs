@@ -1396,7 +1396,10 @@ mod tests {
             });
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
-            calls(Call { ticket: None, what: What::Send { session: "s".into(), permissions: None, prompt } });
+            calls(Call {
+                ticket: None,
+                what: What::Send { session: "s".into(), permissions: None, prompt: prompt.into() },
+            });
             heard.recv_timeout(Duration::from_secs(20)).unwrap();
             let asked = asked.lock().unwrap();
             assert_eq!(asked.iter().filter(|asked| asked.contains("/api/model")).count(), most, "{asked:?}");
