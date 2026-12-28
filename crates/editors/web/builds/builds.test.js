@@ -77,6 +77,26 @@ test("an object is picked in the picture, renamed and moved at once", async () =
   await shut();
 });
 
+test("a comment on an object that an agent takes away meanwhile is still about it", async () => {
+  const program = baku();
+  let gone = false;
+  const answer = async (what) => {
+    const all = await program.answer(what);
+    return gone && all.objects ? { ...all, objects: all.objects.filter(({ name }) => name !== "Cube") } : all;
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  await page.locator(".stage").click();
+  await page.click("[name=comment]");
+  await page.keyboard.type("Rounder");
+  gone = true;
+  await page.evaluate(() => editor.changed());
+  await page.keyboard.type(" edges");
+  await page.evaluate(() => editor.finish());
+  const about = 'Object "Cube", seen from 310° around and 25° up';
+  expect(await calls("comment")).toEqual([[{ lines: undefined, about, text: "Rounder edges" }]]);
+  await shut();
+});
+
 test("a change of an agent is shown", async () => {
   const program = baku({ slow: true });
   const { page, shut } = await open("builds", undefined, { answer: program.answer });

@@ -6,8 +6,8 @@ import { ask, connect, tell } from "../frame"
 export interface Port {
   /** `from` is the text that `text` was made from. */
   save(text: string, from: string): void
-  /** Goes into the text box. `lines` are those of the file, the first and the last. */
-  comment(comment: { lines?: [number, number]; about: string; text: string }): void
+  /** Goes into the text box. `lines` are those of the file, the first and the last. Returns whether it got there. */
+  comment(comment: { lines?: [number, number]; about: string; text: string }): Promise<boolean>
   /** Somebody wants to follow a link. The window decides whether it is opened. */
   link(address: string): void
   say(words: string): void
@@ -23,7 +23,11 @@ export interface Port {
 }
 
 let telling: Promise<unknown> = Promise.resolve()
-const tells = (what: object) => void (telling = Promise.all([telling, tell(what)]))
+const tells = (what: object) => {
+  const did = tell(what)
+  telling = Promise.all([telling, did])
+  return did
+}
 /** Until the window has all that it was told. */
 export const told = () => telling
 
@@ -31,9 +35,9 @@ export const told = () => telling
 export function port(kept: unknown): Omit<Port, "save" | "typing"> {
   return {
     comment: (comment) => tells({ comment }),
-    link: (link) => tells({ link }),
-    say: (say) => say && tells({ say }),
-    keep: (keep) => tells({ keep }),
+    link: (link) => void tells({ link }),
+    say: (say) => void (say && tells({ say })),
+    keep: (keep) => void tells({ keep }),
     kept: kept ?? undefined,
     ask,
     pdf: print,

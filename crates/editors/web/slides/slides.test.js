@@ -105,6 +105,104 @@ test("a comment names the lines and goes to the message", async () => {
   await shut();
 });
 
+test("a comment that is being typed stays open while an agent rewrites the file", async () => {
+  const { page, inside, calls, shut } = await editor();
+  await inside.locator("section p").click();
+  await page.click(".bar [data-do=comment]");
+  await page.keyboard.type("Which ");
+  // Two at once, one with a slide before it, and then one in which the words themselves are others.
+  const more = DECK.replace("<main>", "<main>\n<section><p>First</p></section>");
+  await page.evaluate((all) => void all.forEach((text) => editor.show(text)), [DECK.replace("Findings", "Found"), more]);
+  await inside.locator("p", { hasText: "First" }).waitFor({ state: "attached" });
+  await page.keyboard.type("sto");
+  await page.evaluate((text) => editor.show(text), more.replace("three", "four"));
+  await inside.locator("p", { hasText: "four" }).waitFor({ state: "attached" });
+  await page.keyboard.type("rms?");
+  expect([await calls("comment"), await page.inputValue(".bar textarea")]).toEqual([[], "Which storms?"]);
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".bar", { state: "hidden" });
+  const about = "What we learned in ten weeks & three storms";
+  expect(await calls("comment")).toEqual([[{ lines: [9, 9], about, text: "Which storms?" }]]);
+  await shut();
+});
+
+test("a comment whose element is gone still goes out whole", async () => {
+  const { page, inside, calls, shut } = await editor();
+  await inside.locator("section p").click();
+  await page.click(".bar [data-do=comment]");
+  await page.keyboard.type("Whi");
+  await page.evaluate(() => editor.show("<section><h1>New</h1></section>"));
+  await inside.locator("h1", { hasText: "New" }).waitFor();
+  await page.keyboard.type("ch?");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".bar", { state: "hidden" });
+  const about = "What we learned in ten weeks & three storms";
+  expect(await calls("comment")).toEqual([[{ lines: undefined, about, text: "Which?" }]]);
+  await shut();
+});
+
+test("a comment that the window doesn't take stays in its field", async () => {
+  const { page, inside, calls, shut } = await editor();
+  await inside.locator("section p").click();
+  await page.click(".bar [data-do=comment]");
+  await page.keyboard.type("Which storms?");
+  await page.evaluate(() => void (takes = false));
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls("comment")).length).toBe(1);
+  expect([await page.isVisible(".bar textarea"), await page.inputValue(".bar textarea")]).toEqual([true, "Which storms?"]);
+  await page.evaluate(() => void (takes = true));
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".bar", { state: "hidden" });
+  await page.evaluate(() => editor.finish());
+  expect((await calls("comment")).length).toBe(2);
+  await shut();
+});
+
+test("the file's CSS makes nothing editable, and doesn't get in the way of what is", async () => {
+  for (const css of [
+    "#k { -webkit-user-modify: read-write !important }",
+    "@layer a { #k, section { -webkit-user-modify: read-write !important } }",
+    "body, body * { -webkit-user-modify: read-write !important }",
+    "#k#k { -webkit-user-modify: read-only !important }",
+  ]) {
+    const { page, inside, saved, shut } = await editor(`<style>${css}</style><section><p id="k">Keep</p><p>Other</p></section>`);
+    await inside.locator("#k").click();
+    await page.keyboard.type("lost");
+    await page.keyboard.press("Backspace");
+    expect(await inside.locator("#k").textContent()).toBe("Keep");
+    await inside.locator("#k").click();
+    // As a language does in which several keys make a letter. That can't be prevented.
+    const line = await page.context().newCDPSession(page);
+    await line.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await line.send("Input.insertText", { text: "日" });
+    await expect.poll(() => inside.locator("section").textContent()).toBe("KeepOther");
+    await inside.locator("#k").dblclick();
+    await page.keyboard.type("Kept");
+    await page.keyboard.press("Enter");
+    await expect.poll(saved).toEqual([`<style>${css}</style><section><p id="k">Kept</p><p>Other</p></section>`]);
+    await shut();
+  }
+});
+
+test("links in pictures lead nowhere either", async () => {
+  const dot = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const { page, inside, calls, shut } = await editor(`<section><h1>Map</h1>
+<img src="${dot}" width="200" height="100" usemap="#m"><map name="m"><area shape="rect" coords="0,0,200,100" href="https://example.com/area"></map>
+<svg width="200" height="100"><a xlink:href="https://example.com/old"><rect id="old" width="90" height="100"/></a>
+<a href="https://example.com/new" xlink:href="https://example.com/not"><rect id="new" x="100" width="90" height="100"/></a></svg></section>`);
+  for (const what of ["img", "#old", "#new"]) {
+    const there = inside.locator(what);
+    await there.click({ force: true });
+    await there.click({ force: true, button: "middle" });
+    await there.click({ force: true, modifiers: ["Control"] });
+    await page.waitForTimeout(100);
+    expect(await inside.locator("h1").textContent()).toBe("Map");
+  }
+  expect((await calls("link")).flat()).toEqual(["area", "old", "new"].map((one) => `https://example.com/${one}`));
+  expect(page.context().pages().length).toBe(1);
+  await shut();
+});
+
 test("presenting goes through the slides with the arrow keys", async () => {
   const { page, inside, shut } = await editor();
   await page.click("[data-do=present]");

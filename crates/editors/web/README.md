@@ -35,7 +35,7 @@ a text, and `slides/connect-parts.ts` those that ask for parts of a file. `slide
 against it.
 
 `frame.ts` has three calls beside `connect`: `tell` has the window do something, such as putting a comment into the text
-box, `ask` asks the program that has a file that isn't read whole, and `kept` gives what the window keeps for the page.
+box, and returns whether it did, `ask` asks the program that has a file that isn't read whole, and `kept` gives what the window keeps for the page.
 
 ## A new editor
 

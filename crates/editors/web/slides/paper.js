@@ -11,7 +11,9 @@ const OUT = new Set([
   "script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "link", "portal", "template",
 ]);
 const NUMBER = "data-paper";
+const LINK = "data-paper-link";
 const HIDDEN = "paper:";
+const HTML = "http://www.w3.org/1999/xhtml";
 /** Nothing in here is text that someone reads. */
 const NOT_TEXT = new Set(["head", "style", "script", "template", "title", "svg", "math", "textarea", "select", "option"]);
 
@@ -23,6 +25,11 @@ const isElement = (node) => node.tagName !== undefined;
 const isText = (node) => node.nodeName === "#text";
 const attribute = (node, name) => node.attrs?.find((one) => one.name === name)?.value;
 const inside = (node) => node.childNodes ?? [];
+/** Where a link leads. In SVG it can have two addresses, and the one without `xlink:` counts. */
+const addressOf = (node) => {
+  const all = node.attrs?.filter((one) => one.name === "href") ?? [];
+  return (all.find((one) => !one.prefix) ?? all[0])?.value;
+};
 
 function* walk(node) {
   yield node;
@@ -89,10 +96,14 @@ export class Paper {
       if (!numbered && ["a", "area"].includes(node.tagName)) {
         node.attrs = node.attrs.filter(({ name, value }) => name !== "href" || /^(https?:\/\/|mailto:)/i.test(value.trim()));
       }
-      // A link keeps its look and leads nowhere, whichever button opens it. Its address says nothing about this page.
-      const isLink = numbered && ["a", "area"].includes(node.tagName);
-      for (const one of isLink ? node.attrs : []) if (one.name === "href") one.value = "about:invalid";
-      if (isLink) node.attrs = node.attrs.filter(({ name }) => !["ping", "target", "download"].includes(name));
+      // A link leads nowhere, whichever button opens it, and is known by a mark. Only one of HTML itself keeps an address,
+      // for its look, and that one says nothing about this page.
+      const isLink = numbered && ["a", "area"].includes(node.tagName) && addressOf(node) !== undefined;
+      if (isLink) {
+        node.attrs = node.attrs.filter(({ name }) => !["href", "ping", "target", "download"].includes(name));
+        if (node.tagName === "a" && node.namespaceURI === HTML) node.attrs.push({ name: "href", value: "about:invalid" });
+        node.attrs.push({ name: LINK, value: "" });
+      }
       const mark = marks.get(numbers.get(node));
       if (mark) node.attrs.push({ name: mark, value: "" });
       if (numbered) node.attrs.push({ name: NUMBER, value: String(numbers.get(node)) });
@@ -144,9 +155,14 @@ export class Paper {
     return undefined;
   }
 
+  /** The link on the page that `shown` is in. */
+  linkAround(shown) {
+    return shown.closest?.(`[${LINK}]`) ?? undefined;
+  }
+
   /** Where the link `shown` leads in the file. */
   address(shown) {
-    return this.at(shown)?.attrs.find((one) => one.name === "href")?.value;
+    return addressOf(this.at(shown));
   }
 
   /** The first and the last line of what `shown` stands for. */

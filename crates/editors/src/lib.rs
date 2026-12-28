@@ -10,6 +10,7 @@
 //! A file that isn't read whole, because it is large or isn't text, has no [`File`]. Its page asks the [`Answers`] of its
 //! editor instead. README.md says why.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -163,6 +164,8 @@ pub struct State {
     /// The files that aren't read whole.
     #[cfg(not(target_arch = "wasm32"))]
     parts: BTreeMap<(String, String), parts::Part>,
+    /// On whose display each file was last drawn. A comment on it goes there, wherever the user is when it comes.
+    shown: RefCell<BTreeMap<(String, String), String>>,
 }
 
 impl State {
@@ -273,6 +276,7 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
 
 /// The editor with the file, which [`open`] was called for. `session` is whose display it is on.
 pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
+    s.editors().shown.borrow_mut().insert((directory.to_owned(), path.to_owned()), session.to_owned());
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(part) = s.editors().parts.get(&(directory.to_owned(), path.to_owned())) {
         return parts::view(s, session, part);

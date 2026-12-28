@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use host::{Insert, Place};
+use host::Insert;
 use rune::{El, Tx, col};
 use serde_json::{Value, json};
 use types::{Command, Ticket, Update};
@@ -175,23 +175,30 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.say(format!("What others change in {path} doesn't show by itself: {why}"));
     }
     changed |= !told.is_empty();
-    told.into_iter().for_each(|(place, told)| carry_out(s, &place, told, tx));
+    for (place, (what, done)) in told {
+        let did = carry_out(s, &place, what, tx);
+        // A page that was left meanwhile doesn't wait for it.
+        done.send(did).ok();
+    }
+    let State { files, parts, shown, .. } = s.editors_mut();
+    shown.get_mut().retain(|place, _| files.contains_key(place) || parts.contains_key(place));
     changed
 }
 
-/// Does what the page of the file at `place` told.
-fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) {
+/// Does what the page of the file at `place` told. Returns whether it could. The user knows when it couldn't.
+fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) -> bool {
     let path = &place.1;
     let told = match serde_json::from_value(told) {
         Ok(told) => told,
-        Err(odd) => return s.say(format!("The editor of {path} asked for something odd: {odd}")),
+        Err(odd) => {
+            s.say(format!("The editor of {path} asked for something odd: {odd}"));
+            return false;
+        }
     };
-    let here = match s.place() {
-        Place::Session(session) => Some(session),
-        Place::Message(message) => Some(message.session),
-        _ => None,
-    };
-    match (told, here) {
+    // Not where the user is now: they may have gone elsewhere, and what they typed is on its way since then.
+    let session = s.editors().shown.borrow().get(place).cloned();
+    let session = session.filter(|session| !s.store().is_gone(session));
+    match (told, session) {
         (Told::Say(words), _) => s.say(words),
         (Told::Keep(value), _) => keep(s, place, value),
         (Told::Comment { lines, about, text }, Some(session)) => {
@@ -207,8 +214,16 @@ fn carry_out<H: EditorsHost>(s: &mut H, place: &At, told: Value, tx: &mut Tx) {
             }
             false => s.follow(&session, &link, Some(path), false, tx),
         },
-        (Told::Comment { .. } | Told::Link(_), None) => s.say("Open a conversation first.".to_owned()),
+        (Told::Comment { about, text, .. }, None) => {
+            s.say(format!("Your comment on {path} has no conversation to go to. On \"{about}\" you wrote: {text}"));
+            return false;
+        }
+        (Told::Link(_), None) => {
+            s.say("Open a conversation first.".to_owned());
+            return false;
+        }
     }
+    true
 }
 
 /// Whether `link`, in the file at `path`, leads to neither the web, mail, nor a file in the project's folder. A link in a file that an agent wrote could otherwise start a program or show any file of this computer. This
@@ -282,7 +297,36 @@ pub fn view<H: EditorsHost>(s: &H, session: &str, part: &Part) -> El {
 
 #[cfg(test)]
 mod tests {
+    use host::{Done, Place, Stage};
+
     use super::*;
+
+    #[test]
+    fn a_comment_goes_to_the_conversation_whose_display_has_the_file() {
+        let folder = std::env::temp_dir().join(format!("projectile-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.csv"), "a\n1\n").unwrap();
+        let mut s = Stage::new(State::default(), look::Look::dark(), &[], Place::Session("ses_file".into()));
+        let mut tx = Tx::default();
+        let place = (folder.to_string_lossy().into_owned(), "a.csv".to_owned());
+        crate::open(&mut s, &place.0, &place.1, &mut tx);
+        let comment = json!({"comment": {"about": "Row 1", "text": "All of\nthese words"}});
+
+        assert!(!carry_out(&mut s, &place, comment.clone(), &mut tx), "it is on no display");
+        let Some(Done::Said(words)) = s.done.last() else { panic!("{:?}", s.done) };
+        assert!(words.contains("All of\nthese words"), "{words}");
+
+        drop(crate::view(&s, "ses_file", &place.0, &place.1));
+        for elsewhere in [Place::Home, Place::Session("ses_other".into())] {
+            s.place = elsewhere;
+            assert!(carry_out(&mut s, &place, comment.clone(), &mut tx));
+            let Some(Done::Inserted(session, Insert::Text(words))) = s.done.last() else { panic!("{:?}", s.done) };
+            assert_eq!((&**session, &**words), ("ses_file", "a.csv, Row 1: All of\nthese words\n"));
+        }
+        s.hear(Update::Gone("ses_file".into()));
+        assert!(!carry_out(&mut s, &place, comment, &mut tx), "the conversation was deleted");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_the_web_mail_and_the_files_of_the_project_are_followed() {

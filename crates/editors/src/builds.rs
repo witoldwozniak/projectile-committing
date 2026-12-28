@@ -464,7 +464,11 @@ impl Folder {
         let name = format!("projectile-build-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let path = std::env::temp_dir().join(name);
         // Fails when somebody else has made it, so nobody can put a link there.
-        std::fs::create_dir(&path).map_err(|error| format!("There is no place for a picture: {error}"))?;
+        // What is in it is the user's own, and the folder for all programs is open to everybody here.
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(&path).map_err(|error| format!("There is no place for a picture: {error}"))?;
         Ok(Folder(path))
     }
 }

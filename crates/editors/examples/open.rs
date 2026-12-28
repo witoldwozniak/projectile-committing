@@ -88,6 +88,10 @@ fn main() {
             }
         }
         editors::poll(&mut s, &mut tx);
+        for path in paths.iter().filter(|path| s.part.address(&directory, path).is_some()) {
+            // Nobody looks at it, but this says whose display the file is on.
+            drop(editors::view(&s, "ses_try", &directory, path));
+        }
         while let Some(done) = s.done.get(carried_out).cloned() {
             carried_out += 1;
             match done {

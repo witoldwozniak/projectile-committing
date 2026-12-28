@@ -60,10 +60,22 @@ build is open here, this is noticed: when something that the user changed is aga
 version is kept beside the file, such as `chair (yours).blend`, and they are told. It isn't noticed while the build is
 closed.
 
+## Comments
+
+A comment goes to the text box of the conversation whose display the file was last drawn on (`view`), wherever the user is
+by then. The page empties its field only once the window says that the comment is there. When that conversation is gone, the
+user gets a message with all of the comment's words, and they stay in the field too. While an agent rewrites the
+file, a comment that is being typed stays open.
+
+## Both changed the same
+
+In Slides and Design, changes by the user and by somebody else come together line by line. When both changed the same lines,
+the user keeps one of the two files as a whole: "Keep mine" also takes away what the other one changed elsewhere in it.
+
 ## Closing
 
 A page is asked to finish before its file is closed (`Editor.finish` in `web/frame.ts`). It saves an open field, and a
 comment that was typed and not sent goes to the text box as a draft. Data and 3D Builds get 10 seconds for that, the others
 5. When something is still open after that, the file comes back, and the user decides. When its page is gone, they are told
-that it is lost. When the page itself is left, there is no time for an answer, and browsers send at most 64 KB. For a larger file the
-browser asks the person to stay.
+that it is lost. When the page itself is left, there is no time for an answer, and browsers send at most 64 KB. For a
+larger file the browser asks the person to stay.

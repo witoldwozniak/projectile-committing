@@ -12,7 +12,8 @@
 //! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
 //!   when it opened it, and what the user has made of that since. With `&last=1` the page is being left and nothing in it
 //!   is open any more.
-//! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]).
+//! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]). It is answered once
+//!   the window has done it, with 204, or with 200 when it couldn't and has told the user.
 //! - `POST ask?viewer=2` takes a question to the [`Answers`] of a file that isn't read whole, and gives `{"ok": …}` or
 //!   `{"error": "…"}`. It is answered on the thread of its connection, so it may take a while.
 //! - `GET kept` gives what the page had the window keep for this file, or `null`.
@@ -25,6 +26,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -69,8 +71,8 @@ struct Desk {
     given: Vec<(u64, String)>,
     /// What pages sent, with the text it was made from.
     sent: Vec<(Sent, String)>,
-    /// What pages told the window.
-    told: Vec<Value>,
+    /// What pages told the window, and who waits for whether it was done.
+    told: Vec<(Value, Sender<bool>)>,
     kept: Value,
     /// The file was closed.
     gone: bool,
@@ -170,8 +172,8 @@ impl Page {
         self.open.desk().kept = kept;
     }
 
-    /// What pages told the window since the last call.
-    pub fn told(&self) -> Vec<Value> {
+    /// What pages told the window since the last call. The page waits until it hears whether that was done.
+    pub fn told(&self) -> Vec<(Value, Sender<bool>)> {
         std::mem::take(&mut self.open.desk().told)
     }
 
@@ -234,7 +236,11 @@ impl Page {
 impl Drop for Page {
     fn drop(&mut self) {
         self.pages.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.token);
-        self.open.desk().gone = true;
+        let mut desk = self.open.desk();
+        desk.gone = true;
+        // Whoever waits for an answer hears that there is none.
+        desk.told.clear();
+        drop(desk);
         self.open.turned.notify_all();
         // An answer may still be on its way, and ending a program takes time. Neither holds up the window.
         let open = self.open.clone();
@@ -392,10 +398,15 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             if desk.told.len() == MOST_TOLD {
                 return ODD;
             }
-            desk.told.push(told);
+            let (done, hears) = channel();
+            desk.told.push((told, done));
             drop(desk);
             (open.waker)();
-            NOTHING
+            match hears.recv() {
+                Ok(true) => NOTHING,
+                Ok(false) => Reply::Json(Value::Null),
+                Err(_) => GONE,
+            }
         }
         (true, "ask") => {
             let Ok(ask) = serde_json::from_slice(&asked.body) else { return ODD };
@@ -666,12 +677,30 @@ mod tests {
         assert_eq!(ask(&server, "GET", &format!("{at}kept"), "", ""), (200, r#"{"width":390}"#.into()));
         assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 410, "it isn't open yet");
         ask(&server, "POST", &format!("{at}open"), "", "");
-        assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", r#"{"say":"hi"}"#).0, 204);
-        assert_eq!((page.told(), woken.load(Ordering::Relaxed)), (vec![json!({"say": "hi"})], 1));
-        for _ in 0..MOST_TOLD {
-            assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 204);
-        }
-        assert_eq!(ask(&server, "POST", &format!("{at}tell?viewer=1"), "", "{}").0, 400, "nobody listens");
+        let tell = |what: &str| ask(&server, "POST", &format!("{at}tell?viewer=1"), "", what).0;
+        let there = |count: usize| {
+            while page.open.desk().told.len() < count {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        std::thread::scope(|scope| {
+            for (done, status) in [(true, 204), (false, 200)] {
+                let waits = scope.spawn(|| tell(r#"{"say":"hi"}"#));
+                there(1);
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(!waits.is_finished(), "nothing is done yet");
+                let told = page.told();
+                assert_eq!((told.len(), &told[0].0), (1, &json!({"say": "hi"})));
+                told[0].1.send(done).unwrap();
+                assert_eq!(waits.join().unwrap(), status);
+            }
+            assert_eq!(woken.load(Ordering::Relaxed), 2);
+            let wait: Vec<_> = (0..MOST_TOLD).map(|_| scope.spawn(|| tell("{}"))).collect();
+            there(MOST_TOLD);
+            assert_eq!(tell("{}"), 400, "nobody listens");
+            drop(page.told());
+            wait.into_iter().for_each(|one| assert_eq!(one.join().unwrap(), 410, "nobody did it"));
+        });
     }
 
     #[test]

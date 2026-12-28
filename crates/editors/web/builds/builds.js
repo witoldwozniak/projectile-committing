@@ -1,6 +1,8 @@
 // 3D Builds: pictures of a Blender file, which Baku takes from wherever the user looks. Turning the model asks for a new
 // picture. Until it comes, the frames around the objects turn with the pointer.
 
+import { handOver } from "../slides/comment.js";
+
 const WIDE = 35;
 const LOOKS = { Front: [-90, 0], Right: [0, 0], Top: [-90, 90], Corner: [-50, 25] };
 const RAD = Math.PI / 180;
@@ -323,13 +325,18 @@ export function builds(root, port) {
   button("remove").onclick = () => change({ remove: true });
   /** Hands what was typed as a comment to the text box, where it waits for the person to send it. */
   function sendComment() {
-    const text = form.comment.value.trim();
-    if (!text || !picked) return;
-    const { around, up } = eye;
-    const from = `seen from ${Math.round(((around % 360) + 360) % 360)}° around and ${Math.round(up)}° up`;
-    port.comment({ lines: undefined, about: `Object "${picked}", ${from}`, text });
-    form.comment.value = "";
+    const about = objects.some((one) => one.name === picked) ? seen() : commented;
+    handOver(form.comment, (text) => port.comment({ lines: undefined, about, text }));
   }
+  const seen = () => {
+    const { around, up } = eye;
+    return `Object "${picked}", seen from ${Math.round(((around % 360) + 360) % 360)}° around and ${Math.round(up)}° up`;
+  };
+  /** What the comment is on. An agent can take the object away while somebody types. */
+  let commented;
+  form.comment.oninput = () => {
+    if (objects.some((one) => one.name === picked)) commented = seen();
+  };
   button("comment").onclick = sendComment;
 
   function take(answer) {

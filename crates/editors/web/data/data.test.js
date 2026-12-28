@@ -81,6 +81,19 @@ test("a comment names the cell", async () => {
   await shut();
 });
 
+test("a comment that the window doesn't take stays in its field", async () => {
+  const { page, calls, shut } = await open("data", undefined, { answer: reader().answer });
+  await cell(page, 1, 1).click();
+  await page.click("[data-do=comment]");
+  await page.keyboard.type("In cm?");
+  await page.evaluate(() => void (takes = false));
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls("comment")).length).toBe(1);
+  await expect(page.locator(".bar textarea")).toBeVisible();
+  expect(await page.inputValue(".bar textarea")).toBe("In cm?");
+  await shut();
+});
+
 /** Ten million rows, of which each says its number. */
 function endless(changes = true) {
   const asked = [];

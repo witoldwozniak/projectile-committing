@@ -60,7 +60,10 @@ export async function open(name, text, { answer, kept, size = { width: 1000, hei
       const editors = await import(URL.createObjectURL(new Blob([module], { type: "text/javascript" })));
       window.calls = [];
       const log = (what) => (...all) => void window.calls.push([what, structuredClone(all)]);
-      const port = Object.fromEntries(["save", "comment", "link", "say", "keep", "typing"].map((what) => [what, log(what)]));
+      const port = Object.fromEntries(["save", "link", "say", "keep", "typing"].map((what) => [what, log(what)]));
+      // A test can have the window refuse comments.
+      window.takes = true;
+      port.comment = async (...all) => (log("comment")(...all), window.takes);
       port.kept = kept;
       port.pdf = async (...all) => (log("pdf")(...all), "Exported");
       port.ask = async (what) => {

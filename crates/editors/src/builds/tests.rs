@@ -252,3 +252,11 @@ fn a_build_that_is_saved_over_the_users_changes_is_noticed() {
         assert_eq!(build.answer(&Ask::Open).unwrap()["lost"], Value::Null);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copy_of_the_users_build_is_for_them_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new().unwrap();
+    assert_eq!(std::fs::metadata(&folder.0).unwrap().permissions().mode() & 0o777, 0o700);
+}

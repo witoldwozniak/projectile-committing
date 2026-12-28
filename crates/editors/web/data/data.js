@@ -1,6 +1,7 @@
 // Data: the rows of a table, of which only those on the screen are here, and a chart over them. The reader beside the
 // window (`src/data.rs`) has the file. This page asks it.
 
+import { handOver } from "../slides/comment.js";
 import { draw } from "./chart.js";
 
 const ROW = 28;
@@ -486,11 +487,13 @@ export function data(root, port) {
   let commented;
   /** Hands it to the text box, where it waits for the person to send it. */
   function sendComment() {
-    const words = bar.querySelector("textarea");
-    const text = words.value.trim();
-    words.value = "";
+    const about = commented;
     bar.hidden = true;
-    if (text) port.comment({ lines: undefined, about: commented, text });
+    handOver(bar.querySelector("textarea"), async (text) => {
+      const arrived = await port.comment({ lines: undefined, about, text });
+      if (!arrived) bar.hidden = false;
+      return arrived;
+    });
   }
   bar.onsubmit = (event) => {
     event.preventDefault();

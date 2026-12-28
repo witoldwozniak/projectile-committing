@@ -36,10 +36,11 @@ const SMALL = 60_000
 const post = (path: string, body: string) =>
   fetch(path, { method: "POST", body, keepalive: leaving && new Blob([body]).size < SMALL })
 
-/** Has the window do something: see `Told` in ../src/lib.rs. */
-export async function tell(what: object) {
+/** Has the window do something: see `Told` in ../src/lib.rs. Returns whether it did. If not, the user has been told. */
+export async function tell(what: object): Promise<boolean> {
   const answer = await post(`tell?viewer=${await viewing}`, JSON.stringify(what)).catch(() => {})
-  if (answer?.status !== 204) say("The window didn't take this. Please try again.")
+  if (answer?.status !== 204 && answer?.status !== 200) say("The window didn't take this. Please try again.")
+  return answer?.status === 204
 }
 
 /** Asks the `Answers` of a file that isn't read whole. Throws what they say went wrong. */
