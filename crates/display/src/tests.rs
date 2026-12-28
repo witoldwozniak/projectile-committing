@@ -109,6 +109,12 @@ fn what_plus_opens_goes_to_its_own_side() {
     assert_eq!(asked(&both.state).last().unwrap().0, "open");
     click(&mut both, "display-plus");
     assert_eq!(words(&mut both).matches("New terminal").count(), 0);
+    click(&mut both, "display-plus");
+    both.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    for _ in 0..60 {
+        both.frame(1.0 / 60.0);
+    }
+    assert_eq!(words(&mut both).matches("New terminal").count(), 0, "Escape closes it too");
 }
 
 #[test]
