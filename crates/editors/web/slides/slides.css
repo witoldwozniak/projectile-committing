@@ -1,0 +1,32 @@
+.slides, .design { height: 100%; display: flex; flex-direction: column; min-width: 0; }
+.slides header, .design header { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; flex: none;
+  border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.slides .where, .design .where { color: var(--muted); padding: 0 8px; white-space: nowrap; }
+.slides .gap, .design .gap { flex: 1; }
+.slides main { flex: 1; min-height: 0; display: flex; }
+.slides nav { width: 200px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); padding: 12px;
+  background: var(--side); scrollbar-width: thin; scrollbar-color: var(--selected) transparent; }
+.slides .all { position: relative; margin-left: 4px; }
+.slides nav iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+.slides ol { position: relative; list-style: none; margin: 0; padding: 0; }
+.slides li { height: 94.5px; margin-bottom: 10px; }
+.slides li button { width: 168px; height: 94.5px; border-radius: 4px; background: none; position: relative; padding: 0;
+  outline: 1px solid var(--line); }
+.slides li button:hover { outline-color: var(--muted); background: none; }
+.slides li button[aria-current] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.slides li button:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.slides li button::after { content: attr(data-number); position: absolute; left: 4px; bottom: 4px; padding: 0 5px;
+  border-radius: 4px; font-size: 11px; line-height: 16px; color: #fff; background: #000a; }
+.slides .stage, .design .stage { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.slides .stage iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; background: #fff; }
+.slides .none, .design .none { position: absolute; inset: 0; display: grid; place-content: center; margin: 0;
+  color: var(--muted); }
+.slides .none[hidden], .design .none[hidden] { display: none; }
+.slides.presents { position: fixed; inset: 0; z-index: 10; background: #000; }
+.slides.presents header, .slides.presents nav { display: none; }
+.bar { position: absolute; z-index: 2; display: flex; gap: 2px; padding: 4px; border-radius: 6px;
+  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 6px 20px #0006; }
+.bar[hidden], .bar form[hidden], .bar .away, .bar button[hidden] { display: none; }
+.bar form { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.bar textarea { width: 260px; resize: vertical; }
+@media (max-width: 620px) { .slides nav { display: none; } }
