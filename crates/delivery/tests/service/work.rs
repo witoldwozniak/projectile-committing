@@ -1,0 +1,151 @@
+//! What happens while agents work.
+
+use delivery::desktop::News;
+use delivery::windows::Told;
+use types::{Command, Session, Settings, Ticket, Update, Versions};
+
+use crate::world::{Did, World, asks, session};
+
+fn works(session: &str, works: bool) -> Update {
+    Update::Works { session: session.into(), works }
+}
+
+fn awake(world: &mut World) -> Vec<bool> {
+    world.done().iter().filter_map(|did| if let Did::Awake(awake) = did { Some(*awake) } else { None }).collect()
+}
+
+#[test]
+fn the_computer_stays_awake_while_an_agent_works_and_for_a_minute() {
+    let mut world = World::new(Settings::default());
+    world.pass(1000);
+    assert_eq!(awake(&mut world), [false; 0]);
+    world.agents(vec![works("ses_a", true)]);
+    world.pass(3_600_000);
+    assert_eq!(awake(&mut world), [true]);
+    world.agents(vec![works("ses_a", false)]);
+    world.pass(59_000);
+    assert_eq!(awake(&mut world), [false; 0]);
+    world.agents(vec![works("ses_a", true)]);
+    world.agents(vec![works("ses_a", false)]);
+    world.pass(59_999);
+    assert_eq!(awake(&mut world), [false; 0], "a minute from the last one on");
+    world.pass(1);
+    assert_eq!(awake(&mut world), [false]);
+}
+
+#[test]
+fn an_agent_that_waits_for_the_user_does_not_keep_it_awake() {
+    let mut world = World::new(Settings::default());
+    let thread = Session { parent: Some("ses_a".into()), ..session("ses_t") };
+    world.agents(vec![Update::Session(Box::new(thread)), works("ses_a", true), works("ses_t", true)]);
+    assert_eq!(awake(&mut world), [true]);
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_t")))]);
+    world.pass(61_000);
+    assert_eq!(awake(&mut world), [false], "neither the thread nor the one that waits for it");
+    world.agents(vec![Update::Answered("per_1".into())]);
+    assert_eq!(awake(&mut world), [true]);
+    world.agents(vec![Update::Offline("gone".into())]);
+    world.pass(61_000);
+    assert_eq!(awake(&mut world), [false], "nobody knows whether it still works");
+}
+
+#[test]
+fn the_switch_lets_the_computer_sleep() {
+    let off = Settings { stay_awake: false, ..Settings::default() };
+    let mut world = World::new(off.clone());
+    world.agents(vec![works("ses_a", true)]);
+    world.pass(120_000);
+    assert_eq!(awake(&mut world), [false; 0]);
+    world.set(Settings::default());
+    assert_eq!(awake(&mut world), [true]);
+    world.set(off);
+    assert_eq!(awake(&mut world), [false]);
+}
+
+fn commands(world: &mut World) -> Vec<Command> {
+    world.sent().into_iter().map(|(_, command)| command).collect()
+}
+
+#[test]
+fn whether_threads_go_on_after_a_restart_is_said_to_the_harness_each_time() {
+    for go_on in [true, false] {
+        let mut world = World::silent(Settings { go_on, ..Settings::default() });
+        world.pass(1000);
+        assert_eq!(commands(&mut world), []);
+        world.arrive(vec![]);
+        assert!(commands(&mut world).contains(&Command::GoOnAfterRestart(go_on)));
+        world.set(Settings { go_on: !go_on, ..Settings::default() });
+        assert_eq!(commands(&mut world), [Command::GoOnAfterRestart(!go_on)]);
+        world.agents(vec![Update::Offline("gone".into()), Update::Connected]);
+        assert_eq!(commands(&mut world), [Command::GoOnAfterRestart(!go_on)], "it may be another one");
+    }
+}
+
+const DAY: i64 = 24 * 3_600_000;
+
+#[test]
+fn new_versions_are_looked_for_and_said_to_the_windows_unless_that_is_off() {
+    let count = |world: &mut World| commands(world).iter().filter(|command| **command == Command::Versions).count();
+    let mut world = World::silent(Settings::default());
+    world.arrive(vec![]);
+    assert_eq!(count(&mut world), 1);
+    world.pass(DAY);
+    assert_eq!(count(&mut world), 2);
+    world.window(1, false, &[]);
+    world.done();
+    let versions = Versions::default();
+    world.agents(vec![Update::Versions(versions.clone())]);
+    assert_eq!(world.done(), [Did::Told(1, Told::Versions(versions.clone()))]);
+    world.window(2, false, &[]);
+    assert!(world.done().contains(&Did::Told(2, Told::Versions(versions))), "one that opens later hears of it too");
+    world.set(Settings { look_for_updates: false, ..Settings::default() });
+    world.pass(7 * DAY);
+    assert_eq!(count(&mut world), 0);
+}
+
+#[test]
+fn nothing_that_can_wait_is_looked_for_while_the_screen_is_locked_or_power_is_saved() {
+    let looks = |world: &mut World| {
+        let all = commands(world);
+        let of = |wanted: Command| all.iter().filter(|command| **command == wanted).count();
+        (of(Command::Limits) > 0, of(Command::Versions) > 0)
+    };
+    for (rests, wakes) in
+        [(News::Locked(true), News::Locked(false)), (News::SavesPower(true), News::SavesPower(false))]
+    {
+        let mut world = World::new(Settings::default());
+        world.window(1, false, &[]);
+        world.desktop(rests.clone());
+        assert!(world.done().contains(&Did::Told(1, Told::Rests(true))));
+        world.agents(vec![works("ses_a", true)]);
+        world.pass(DAY);
+        let did = world.done();
+        assert!(did.contains(&Did::Awake(true)) && !did.contains(&Did::Awake(false)), "agents go on");
+        assert!(!did.iter().any(|did| matches!(did, Did::Sent(..))), "{did:?}");
+        world.desktop(wakes);
+        assert_eq!(looks(&mut world), (true, true), "it makes up for it");
+
+        world.set(Settings { rest_when_locked: false, ..Settings::default() });
+        world.desktop(rests);
+        world.pass(DAY);
+        assert_eq!(looks(&mut world), (true, true), "the switch is off");
+    }
+}
+
+#[test]
+fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    world.done();
+    world.hear(delivery::service::Heard::Settings(Err("a mistake".into())));
+    world.hear(delivery::service::Heard::Settings(Err("a mistake".into())));
+    assert_eq!(world.done(), [Did::Told(1, Told::Problems(vec!["a mistake".into()]))]);
+    world.window(2, true, &[]);
+    assert!(world.done().contains(&Did::Told(2, Told::Problems(vec!["a mistake".into()]))));
+    world.set(Settings::default());
+    assert!(world.done().contains(&Did::Told(1, Told::Problems(vec![]))));
+    // A refusal that a person can't do anything about is no problem.
+    let why = types::Refusal::NotSupported("not yet".into());
+    world.agents(vec![Update::Refused { ticket: Ticket(1), why }]);
+    assert_eq!(world.done(), []);
+}

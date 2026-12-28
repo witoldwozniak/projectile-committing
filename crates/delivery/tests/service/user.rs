@@ -1,0 +1,422 @@
+//! What the user is told, and what they hear.
+
+use delivery::desktop;
+use delivery::notices::{Kind, Notice, Opens};
+use delivery::service::Heard;
+use delivery::tracker::News;
+use delivery::windows::{self, Said, Told};
+use types::tracker::{Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Reminder, Task, TaskState};
+use types::agents::Place;
+use types::{Halt, Halted, Notifications, Outcome, Session, Settings, Sound, Update};
+
+use crate::world::{Did, HOME, START, World, answered, asks, ended, on, record, said, session};
+
+fn everything() -> Settings {
+    Settings { notifications: Notifications::Everything, ..Settings::default() }
+}
+
+fn sounds(did: &[Did]) -> Vec<Sound> {
+    did.iter().filter_map(|did| if let Did::Played(sound) = did { Some(*sound) } else { None }).collect()
+}
+
+fn titles(did: &[Did]) -> Vec<&str> {
+    did.iter().filter_map(|did| if let Did::Shown { title, .. } = did { Some(&**title) } else { None }).collect()
+}
+
+fn notes(did: &[Did]) -> Vec<&Notice> {
+    did.iter().filter_map(|did| if let Did::Told(_, Told::Note(note)) = did { Some(note) } else { None }).collect()
+}
+
+fn project() -> types::tracker::Record {
+    let project = Project { name: "Lighthouse".into(), directory: HOME.into(), state: ProjectState::Active };
+    record(1, "project_1", Author::User, Content::Project(project))
+}
+
+fn event(revision: u64, what: Happened, task: Option<&str>, at: i64) -> types::tracker::Record {
+    let event = Event {
+        project: "project_1".into(),
+        task: task.map(str::to_owned),
+        who: Author::Agent("ses_w".into()),
+        what,
+        text: "The lamp".into(),
+        why: None,
+        leads_to: None,
+        at,
+    };
+    record(revision, &format!("event_{revision}"), Author::Agent("ses_a".into()), Content::Event(event))
+}
+
+/// Something of each kind happens, one after the other. Returns what was done at each.
+fn all_of_it(world: &mut World) -> Vec<Vec<Did>> {
+    let mut all = Vec::new();
+    world.record(project());
+    world.done();
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_a")))]);
+    world.pass(10_000);
+    all.push(world.done());
+    let now = world.now;
+    world.run_ends(ended("ses_f", now, Outcome::Failed), vec![said("msg_1", "Go")]);
+    world.pass(10_000);
+    all.push(world.done());
+    let now = world.now;
+    world.record(event(2, Happened::Merged, None, now));
+    world.pass(10_000);
+    all.push(world.done());
+    let now = world.now;
+    let thread = Session { parent: Some("ses_a".into()), ..ended("ses_t", now, Outcome::Succeeded) };
+    world.run_ends(thread, vec![said("msg_1", "Go"), answered("msg_2", "Done")]);
+    world.pass(10_000);
+    all.push(world.done());
+    let now = world.now;
+    world.run_ends(ended("ses_m", now, Outcome::Succeeded), vec![said("msg_1", "Go"), answered("msg_2", "Here")]);
+    world.pass(10_000);
+    all.push(world.done());
+    let reminder = Reminder { on: on("ses_a", "msg_1"), at: world.now, note: "Look".into(), done: false };
+    world.record(record(3, "reminder_1", Author::User, Content::Reminder(reminder)));
+    world.pass(10_000);
+    all.push(world.done());
+    all
+}
+
+const TITLES: [&str; 6] = [
+    "Waits for you in lighthouse",
+    "Title of ses_f failed in lighthouse",
+    "Merged in Lighthouse",
+    "Title of ses_t finished in lighthouse",
+    "Title of ses_m answered in lighthouse",
+    "Reminder in lighthouse",
+];
+const SOUNDS: [Option<Sound>; 6] =
+    [Some(Sound::Question), Some(Sound::Failure), Some(Sound::Merge), Some(Sound::Finished), Some(Sound::Message), None];
+
+/// Each setting, with the window closed, in the background and in front: what comes, how, and once.
+#[test]
+fn each_setting_sends_what_it_should_once_wherever_the_window_is() {
+    let settings = [
+        (Notifications::Off, [false; 6]),
+        (Notifications::NeedsUser, [true, true, false, false, false, true]),
+        (Notifications::Everything, [true; 6]),
+    ];
+    for (notifications, comes) in settings {
+        for (window, in_front) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let mut world = World::new(Settings { notifications, ..Settings::default() });
+            if let Some(focused) = window {
+                world.window(1, focused, &["ses_other"]);
+            }
+            for (at, did) in all_of_it(&mut world).iter().enumerate() {
+                let name = format!("{notifications:?}, window {window:?}, {}", TITLES[at]);
+                let wanted: Vec<&str> = comes[at].then_some(TITLES[at]).into_iter().collect();
+                let by_window: Vec<&str> = notes(did).iter().map(|note| &*note.title).collect();
+                let none: Vec<&str> = Vec::new();
+                let (system, note) = if in_front { (none, wanted) } else { (wanted, none) };
+                assert_eq!((titles(did), by_window), (system, note), "{name}");
+                let sound = SOUNDS[at].filter(|_| comes[at]);
+                assert_eq!(sounds(did), sound.into_iter().collect::<Vec<_>>(), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_is_said_about_the_thread_on_screen_or_a_muted_project_and_notes_can_be_off() {
+    let mut world = World::new(everything());
+    world.window(1, true, &["ses_a"]);
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_a")))]);
+    world.pass(10_000);
+    let did = world.done();
+    assert_eq!((titles(&did).len(), notes(&did).len(), sounds(&did).len()), (0, 0, 0), "it is on screen");
+
+    let mut world = World::new(Settings { notes_in_window: false, ..everything() });
+    world.window(1, true, &[]);
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_a")))]);
+    world.pass(10_000);
+    let did = world.done();
+    assert_eq!((titles(&did).len(), notes(&did).len()), (0, 0));
+
+    let muted = Settings { muted: [HOME.to_owned()].into(), ..everything() };
+    let mut world = World::new(muted);
+    let all = all_of_it(&mut world);
+    let shown: Vec<&str> = all.iter().flat_map(|did| titles(did)).collect();
+    assert_eq!((shown, all.iter().flat_map(|did| sounds(did)).count()), (vec!["Reminder in lighthouse"], 0));
+}
+
+#[test]
+fn what_is_told_is_not_told_again_after_a_restart_and_what_came_meanwhile_is() {
+    let mut world = World::new(everything());
+    let failed = ended("ses_a", START, Outcome::Failed);
+    world.agents(vec![
+        Update::Asked(asks("per_1", Some("ses_a"))),
+        Update::Session(Box::new(ended("ses_f", START + 10, Outcome::Failed))),
+    ]);
+    world.pass(2000);
+    world.messages("ses_f", vec![]);
+    assert_eq!(world.shown().len(), 2);
+    world.kill();
+    world.pass(1000);
+    let since = world.now;
+    world.arrive(vec![failed, ended("ses_f", START + 10, Outcome::Failed), ended("ses_g", since, Outcome::Failed)]);
+    world.agents(vec![
+        Update::Asked(asks("per_1", Some("ses_a"))),
+        Update::Asked(asks("per_2", None)),
+        Update::Waits(types::Waits::Known),
+    ]);
+    world.pass(2000);
+    world.messages("ses_g", vec![]);
+    assert_eq!(world.shown(), ["Waits for you in lighthouse", "Title of ses_g failed in lighthouse"]);
+}
+
+#[test]
+fn a_question_that_is_answered_elsewhere_is_taken_back_or_never_comes() {
+    let mut world = World::new(Settings::default());
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_a")))]);
+    world.agents(vec![Update::Answered("per_1".into())]);
+    world.pass(1000);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    world.agents(vec![Update::Asked(asks("per_2", Some("ses_a")))]);
+    world.pass(1000);
+    assert_eq!(world.shown().len(), 1);
+    world.agents(vec![Update::Answered("per_2".into())]);
+    assert!(world.done().contains(&Did::Closed("request per_2".into())));
+}
+
+#[test]
+fn an_agent_that_stays_quiet_or_goes_on_is_not_told_of() {
+    let mut world = World::new(everything());
+    let now = world.now;
+    let before = answered("msg_2", "An older answer");
+    let quiet = vec![before.clone(), said("msg_3", "👍"), answered("msg_4", "")];
+    world.run_ends(ended("ses_a", now, Outcome::Succeeded), quiet);
+    assert_eq!(world.shown(), [] as [&str; 0], "it said nothing");
+
+    let ends = |at| Update::Session(Box::new(ended("ses_a", at, Outcome::Succeeded)));
+    world.agents(vec![ends(world.now)]);
+    world.agents(vec![Update::Works { session: "ses_a".into(), works: true }]);
+    world.pass(5000);
+    assert_eq!(world.shown(), [] as [&str; 0], "it went on");
+    let thread = Session { parent: Some("ses_a".into()), ..session("ses_t") };
+    world.agents(vec![
+        Update::Works { session: "ses_a".into(), works: false },
+        Update::Session(Box::new(thread)),
+        Update::Works { session: "ses_t".into(), works: true },
+        ends(world.now),
+    ]);
+    world.pass(5000);
+    assert_eq!(world.shown(), [] as [&str; 0], "its thread works on");
+    world.agents(vec![Update::Works { session: "ses_t".into(), works: false }, ends(world.now)]);
+    world.pass(5000);
+    world.messages("ses_a", vec![before]);
+    assert_eq!(world.shown(), ["Title of ses_a answered in lighthouse"]);
+}
+
+fn with_task(world: &mut World) {
+    world.record(project());
+    let task = Task {
+        project: "project_1".into(),
+        issue: None,
+        goal: "Light it".into(),
+        agent: None,
+        model: None,
+        permissions: None,
+        place: Place::Folder(HOME.into()),
+        check: String::new(),
+        state: TaskState::Working,
+        session: Some("ses_w".into()),
+        commits: Vec::new(),
+        pull_requests: Vec::new(),
+        position: 1.0,
+    };
+    world.record(record(2, "task_1", Author::User, Content::Task(Box::new(task))));
+}
+
+#[test]
+fn a_task_and_its_session_are_told_of_together() {
+    let mut world = World::new(everything());
+    with_task(&mut world);
+    let now = world.now;
+    world.run_ends(ended("ses_w", now, Outcome::Succeeded), vec![answered("msg_1", "Done")]);
+    assert_eq!(world.shown(), [] as [&str; 0], "the end of a run is not the end of a task");
+    world.record(event(3, Happened::Finished, Some("task_1"), now));
+    world.pass(1000);
+    assert_eq!(world.shown(), ["Finished in Lighthouse"]);
+    let now = world.now;
+    world.run_ends(ended("ses_w", now, Outcome::Failed), vec![]);
+    world.record(event(4, Happened::Failed, Some("task_1"), now));
+    world.pass(1000);
+    assert_eq!(world.shown().len(), 1, "one failure");
+}
+
+#[test]
+fn old_events_and_those_for_the_timeline_are_not_news() {
+    let mut world = World::new(everything());
+    world.record(project());
+    let night = world.now - 8 * 3_600_000;
+    world.record(event(2, Happened::Merged, None, night));
+    for (revision, what) in (3..).zip([
+        Happened::Started,
+        Happened::Undone,
+        Happened::Decided,
+        Happened::Wrote,
+        Happened::Asked,
+        Happened::Answered,
+    ]) {
+        let now = world.now;
+        world.record(event(revision, what, None, now));
+    }
+    world.pass(10_000);
+    let did = world.done();
+    assert_eq!((titles(&did).len(), sounds(&did).len()), (0, 0));
+}
+
+#[test]
+fn a_reminder_comes_when_it_is_due_and_once() {
+    let due = START + 3_600_000;
+    let reminder = |revision, at, done| {
+        let content = Content::Reminder(Reminder { on: on("ses_a", "msg_1"), at, note: "Look".into(), done });
+        record(revision, "reminder_1", Author::User, content)
+    };
+    let mut world = World::new(Settings::default());
+    world.record(reminder(1, due, false));
+    world.pass(3_599_999);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    world.pass(1);
+    let did = world.done();
+    assert_eq!(titles(&did), ["Reminder in lighthouse"]);
+    let done = Content::Reminder(Reminder { on: on("ses_a", "msg_1"), at: due, note: "Look".into(), done: true });
+    assert!(did.contains(&Did::Saved("reminder_1".into(), done.clone())));
+
+    // Killed before the tracker had it: it is only marked.
+    world.kill();
+    world.arrive(vec![session("ses_a")]);
+    world.done();
+    world.tracker(News::All { revision: 1, records: vec![reminder(1, due, false)] });
+    world.pass(1000);
+    let did = world.done();
+    assert_eq!(titles(&did), [] as [&str; 0]);
+    assert!(did.contains(&Did::Saved("reminder_1".into(), done)));
+    // It is asked for once, also when the tracker refuses it.
+    world.tracker(News::NotSaved { id: "reminder_1".into(), why: "no".into() });
+    world.pass(60_000);
+    assert_eq!(world.done(), []);
+
+    // The user sets it again.
+    world.record(reminder(2, due, true));
+    world.record(reminder(3, due + 7_200_000, false));
+    world.pass(7_200_000);
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+}
+
+#[test]
+fn a_reminder_waits_while_notifications_are_off() {
+    let mut world = World::new(Settings { notifications: Notifications::Off, ..Settings::default() });
+    let reminder = Reminder { on: on("ses_a", "msg_1"), at: START + 10, note: String::new(), done: false };
+    world.record(record(1, "reminder_1", Author::User, Content::Reminder(reminder)));
+    world.pass(60_000);
+    let did = world.done();
+    assert!(!did.iter().any(|did| matches!(did, Did::Shown { .. } | Did::Saved(..))), "{did:?}");
+    world.set(Settings::default());
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+}
+
+#[test]
+fn a_session_that_stands_still_after_a_restart_waits_for_the_user() {
+    let halted = |until| Session { halted: Some(Halted { why: Halt::Restart, until }), ..session("ses_h") };
+    let mut world = World::new(Settings::default());
+    world.agents(vec![Update::Session(Box::new(halted(None)))]);
+    world.pass(5000);
+    assert_eq!(world.shown(), ["Stands still after a restart in lighthouse"]);
+    world.agents(vec![Update::Session(Box::new(session("ses_h")))]);
+    assert!(world.done().contains(&Did::Closed("halted ses_h".into())));
+    world.agents(vec![Update::Session(Box::new(halted(Some(START + 1_000_000))))]);
+    world.pass(5000);
+    assert_eq!(world.shown(), [] as [&str; 0], "it goes on by itself");
+}
+
+#[test]
+fn a_click_opens_the_message_in_the_window_that_was_used_last() {
+    let mut world = World::new(everything());
+    world.window(1, true, &[]);
+    world.pass(10);
+    world.looks(1, false, &[]);
+    world.window(2, false, &[]);
+    let now = world.now;
+    world.run_ends(ended("ses_a", now, Outcome::Succeeded), vec![said("msg_1", "Go"), answered("msg_2", "Here")]);
+    assert_eq!(world.shown().len(), 1);
+    let click = desktop::News::Clicked { key: "run ses_a".into(), token: Some("t".into()) };
+    world.desktop(click.clone());
+    let opens = Opens::Message(on("ses_a", "msg_2"));
+    assert_eq!(world.done(), [Did::Told(1, Told::Open { opens: opens.clone(), token: Some("t".into()) })]);
+
+    // Without a window one is started, and hears of it.
+    world.hear(Heard::Windows(windows::News::Left(1)));
+    world.hear(Heard::Windows(windows::News::Left(2)));
+    let now = world.now;
+    world.run_ends(ended("ses_a", now, Outcome::Succeeded), vec![said("msg_1", "Go"), answered("msg_2", "Here")]);
+    world.done();
+    world.desktop(click);
+    assert_eq!(world.done(), [Did::Started]);
+    world.pass(3000);
+    world.window(3, true, &[]);
+    assert!(world.done().contains(&Did::Told(3, Told::Open { opens, token: None })));
+}
+
+#[test]
+fn an_event_opens_what_it_leads_to() {
+    let mut world = World::new(everything());
+    world.record(project());
+    let now = world.now;
+    let mut merged = event(2, Happened::Merged, None, now);
+    let Content::Event(event) = &mut merged.content else { unreachable!() };
+    event.leads_to = Some(LeadsTo::Message(on("ses_a", "msg_7")));
+    world.window(1, true, &[]);
+    world.record(merged);
+    let did = world.done();
+    let note = notes(&did)[0];
+    assert_eq!((note.kind, &note.opens), (Kind::Merge, &Opens::Message(on("ses_a", "msg_7"))));
+}
+
+#[test]
+fn several_sounds_at_once_become_the_most_pressing_one() {
+    let mut world = World::new(everything());
+    world.record(project());
+    let now = world.now;
+    world.record(event(2, Happened::Finished, None, now));
+    world.record(event(3, Happened::Merged, None, now));
+    world.record(event(4, Happened::Failed, None, now));
+    world.record(event(5, Happened::Merged, None, now));
+    world.pass(1000);
+    assert_eq!(sounds(&world.done()), [Sound::Failure]);
+    world.record(event(6, Happened::Merged, None, now));
+    world.pass(500);
+    assert_eq!(sounds(&world.done()), [], "the last one was just now");
+    world.pass(2000);
+    assert_eq!(sounds(&world.done()), [Sound::Merge]);
+}
+
+#[test]
+fn no_sound_while_somebody_talks_or_wants_quiet_or_when_it_is_off() {
+    let plays = |world: &mut World, revision| {
+        let now = world.now;
+        world.record(event(revision, Happened::Merged, None, now));
+        world.pass(5000);
+        sounds(&world.done()).len()
+    };
+    let mut world = World::new(everything());
+    world.record(project());
+    let talks = |talks| Heard::Windows(windows::News::Said(9, Said::Talks(talks)));
+    world.hear(talks(true));
+    assert_eq!(plays(&mut world, 2), 0);
+    world.hear(talks(false));
+    assert_eq!(plays(&mut world, 3), 1);
+    world.hear(talks(true));
+    world.hear(Heard::Windows(windows::News::Left(9)));
+    assert_eq!(plays(&mut world, 4), 1, "whoever talked is gone");
+    world.desktop(desktop::News::Quiet(true));
+    assert_eq!(plays(&mut world, 5), 0);
+    world.desktop(desktop::News::Quiet(false));
+    world.set(Settings { sounds: false, ..everything() });
+    assert_eq!(plays(&mut world, 6), 0);
+    world.set(Settings { silent: [Sound::Merge].into(), ..everything() });
+    assert_eq!(plays(&mut world, 7), 0);
+    world.set(everything());
+    assert_eq!(plays(&mut world, 8), 1);
+}
