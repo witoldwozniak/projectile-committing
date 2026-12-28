@@ -45,7 +45,7 @@ looked at, so a mistake there isn't enough to get in.
 | A lost phone | `remove` counts from the next request on, and ends the streams that are open |
 | Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
 | A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
-| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
+| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Web pages and terminals can't be put on the computer's display. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
 | Another program that took the tracker's port | The tracker's token goes out only on a connection on which the tracker proved who it is ([format/README.md](../../format/README.md)) |
 | Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
 
@@ -75,6 +75,9 @@ cargo test -p phone -p phone-server
 cd crates/phone && bun install && bunx playwright install chromium && bun run check   # needs `bun install` in team/ too
 bun crates/phone/build.ts --quick                                                     # larger, and much faster
 ```
+
+Run the browser tests with `bun run test`, which gives each file a process of its own. In one process, as plain `bun test` does it,
+the browser of a later file stops answering. Why isn't known.
 
 `crates/phone/tests/world.ts` starts all that the phone needs: a real OpenCode server, the stand-in model, a stand-in for the
 user's own server, one for the push service and one for the tracker. With the tracker's own program (`tracker/README.md` says how
