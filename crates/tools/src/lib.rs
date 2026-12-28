@@ -3,6 +3,7 @@
 //! plugin for OpenCode in `team/config/setups/`. This crate belongs to the "Tools and project setups" part of
 //! docs/plan.md.
 
+mod file;
 mod found;
 mod known;
 mod page;
@@ -16,12 +17,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use host::{Host, Place, Scene};
 use rune::{KeyEvent, TextEdit, Tx};
 use types::agents::DisplayRefusal;
-use types::{Command, Setup, Setups, Update, tracker};
+use types::{Command, Setup, Setups, Ticket, Update, tracker};
 
+pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
 pub use page::view;
-pub use rules::{note, suggested};
+#[cfg(all(test, unix))]
+mod allow_tests;
+pub use rules::{Becomes, Contradicted, contradicted, switched_off};
 pub use write::{Block, put, rules as rules_text, setup as setup_text};
 
 pub fn scenes() -> Vec<Scene> {
@@ -41,6 +45,10 @@ pub struct State {
     wrong: Option<(&'static str, String)>,
     /// The rule whose words are being changed.
     rewriting: Option<(String, TextEdit)>,
+    /// Rules that begin to hold once the tracker says so, by the change that does it.
+    beginning: Vec<(Ticket, String, tracker::Rule)>,
+    /// The last block that was written, and into which project. It is said beside its button.
+    wrote: Option<(String, Block)>,
 }
 
 /// What is typed for a new line, by the name of its field.
@@ -85,8 +93,17 @@ pub trait ToolsHost: Host {
     /// Replaces them, and stores them.
     fn change_setups(&mut self, setups: Setups);
 
-    /// Opens a terminal on the display and runs `command` in it, for the user to sign in.
-    fn terminal(&mut self, command: &str, tx: &mut Tx);
+    /// Why what is stored isn't what the window stored last, until the user decides.
+    fn differs(&self) -> Option<Differs>;
+
+    /// Stores again what the window stored last.
+    fn put_back(&mut self);
+
+    /// Takes what is stored now for the window's own.
+    fn keep_it(&mut self);
+
+    /// Opens a terminal on the display with something in it that only the user can do.
+    fn terminal(&mut self, run: Run, tx: &mut Tx);
 
     /// Puts a block into the `AGENTS.md` of the project in the folder `home` ([`put`]).
     fn write(&mut self, home: &str, block: Block, text: String);
@@ -95,10 +112,29 @@ pub trait ToolsHost: Host {
     fn anywhere(&self) -> Option<String>;
 }
 
+/// What runs in a terminal for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// Of the terminal.
+    pub name: String,
+    /// For the shell.
+    pub command: String,
+    /// What the user can do instead where no terminal can open. A half sentence behind "or".
+    pub by_hand: String,
+}
+
+/// Changes the setups, whatever part of them.
+fn change_all<H: ToolsHost>(s: &mut H, change: impl FnOnce(&mut Setups)) {
+    let mut setups = s.setups().clone();
+    change(&mut setups);
+    s.change_setups(setups);
+    // What the plugin finds depends on it, such as whether a secret can be read.
+    s.tools_mut().asked.clear();
+}
+
 /// Changes the general setup, or that of the project in the folder `home`. Lines that a project has no more leave it.
 fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut Setup)) {
-    let mut setups = s.setups().clone();
-    match home {
+    change_all(s, |setups| match home {
         None => change(&mut setups.general),
         Some(home) => {
             let own = setups.projects.entry(home.to_owned()).or_default();
@@ -107,10 +143,7 @@ fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut 
                 setups.projects.remove(home);
             }
         }
-    }
-    s.change_setups(setups);
-    // What the plugin finds depends on it, such as whether a secret can be read.
-    s.tools_mut().asked.clear();
+    });
 }
 
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
@@ -130,6 +163,16 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     }
 }
 
+/// The setup was changed elsewhere, so the plugin is asked again.
+pub fn changed<H: ToolsHost>(s: &mut H) {
+    s.tools_mut().asked.clear();
+}
+
+/// A block that [`ToolsHost::write`] was asked for is in the file.
+pub fn wrote<H: ToolsHost>(s: &mut H, home: &str, block: Block) {
+    s.tools_mut().wrote = Some((home.to_owned(), block));
+}
+
 fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
         DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
@@ -139,7 +182,13 @@ fn why(refusal: &DisplayRefusal) -> String {
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: ToolsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
+pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
+    match update {
+        tracker::Update::Done(ticket) => rules::saved(s, *ticket, true),
+        tracker::Update::Refused { ticket, .. } => rules::saved(s, *ticket, false),
+        _ => {}
+    }
+}
 
 /// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
 /// what is there, once and again after each change.
@@ -160,7 +209,7 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, contradicting, general, project, stage, suggestion};
+    use crate::scenes::{Window, changed, contradicting, general, project, stage};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -249,9 +298,23 @@ mod tests {
             assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
         }
         click(&mut drawn, "sign-in-gh");
-        assert_eq!(drawn.state.part.ran, ["gh auth login"]);
+        let signs_in = &drawn.state.part.ran[0];
+        assert_eq!((signs_in.name.as_str(), signs_in.command.as_str()), ("Sign in to gh", "gh auth login"));
         click(&mut drawn, "envrc-allow");
-        assert!(drawn.state.part.ran[1].contains("[ \"$answer\" = y ] && direnv allow '/work/lighthouse'"));
+        assert_eq!(drawn.state.part.ran[1], page::allow("/work/lighthouse"));
+        assert_eq!(drawn.state.part.ran[1].name, "Read and allow .envrc");
+    }
+
+    #[test]
+    fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
+        for (tool, helps) in
+            [("gh", "GitHub refuses that"), ("pass-cli", "Make a token for them with pass-cli agent create")]
+        {
+            let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
+            let said = words(&mut drawn);
+            assert!(said.contains(helps) && said.contains("start the team again"), "{said}");
+            assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
+        }
     }
 
     #[test]
@@ -267,6 +330,34 @@ mod tests {
         write(&mut drawn, "secret-place", "pass://agents/lamp/key");
         click(&mut drawn, "add-secret");
         assert_eq!(own(&drawn).secrets["LAMP_KEY"].reference(), "pass://agents/lamp/key");
+    }
+
+    #[test]
+    fn the_agents_sign_in_can_be_in_another_place() {
+        let place =
+            |drawn: &Runtime<Window>| drawn.state.setups().agents_token.as_ref().map(|one| one.reference().to_owned());
+        let mut drawn = page(general);
+        click(&mut drawn, "remove-token");
+        assert_eq!(place(&drawn), None);
+        assert!(words(&mut drawn).contains(types::AGENTS_TOKEN));
+        write(&mut drawn, "token-place", "pst_hunter2");
+        click(&mut drawn, "add-token");
+        assert!(place(&drawn).is_none() && !words(&mut drawn).contains("hunter2"));
+        write(&mut drawn, "token-place", "pass://Own/agents/token");
+        click(&mut drawn, "add-token");
+        assert_eq!(place(&drawn).as_deref(), Some("pass://Own/agents/token"));
+        assert!(!words(&mut page(project)).contains("The agents' sign-in"));
+    }
+
+    #[test]
+    fn a_setup_that_something_else_changed_is_put_back_or_kept() {
+        for (button, decided) in [("put-back", "put back"), ("keep-it", "keep")] {
+            let mut drawn = draw(changed(Look::dark()), SIZE, general);
+            assert!(words(&mut drawn).contains("Something other than this app changed"));
+            click(&mut drawn, button);
+            assert_eq!(drawn.state.part.decided, [decided]);
+            assert!(!words(&mut drawn).contains("Something other than this app changed"));
+        }
     }
 
     #[test]
@@ -318,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_suggestion_is_accepted_for_one_project_or_all_with_other_words_or_waved_away() {
-        let mut drawn = page(suggestion);
+        let mut drawn = page(project);
         click(&mut drawn, "accept-here-rule_new");
         let (id, rule) = saved(&drawn);
         assert_eq!((id.as_str(), rule.state, rule.project.as_deref()), ("rule_new", RuleState::On, Some("project_1")));
@@ -332,30 +423,98 @@ mod tests {
         assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into(), revision: 1 })));
     }
 
+    /// Every rule that was saved, by its id.
+    fn states(drawn: &Runtime<Window>) -> Vec<(String, RuleState)> {
+        let changes = drawn.state.done.iter().map(|done| match done {
+            Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 }) => (id.clone(), rule.state),
+            other => panic!("this isn't a rule that was saved: {other:?}"),
+        });
+        changes.collect()
+    }
+
+    /// The tracker made the last change, or refused it.
+    fn answer(drawn: &mut Runtime<Window>, done: bool) {
+        let ticket = Ticket(drawn.state.done.len() as u64);
+        let why = types::Refusal::Failed("It can't.".into());
+        let update = if done { tracker::Update::Done(ticket) } else { tracker::Update::Refused { ticket, why } };
+        hear_tracker(&mut drawn.state, &update, &mut Tx::default());
+    }
+
     #[test]
-    fn of_two_rules_that_contradict_each_other_one_holds() {
-        let states = |drawn: &Runtime<Window>, skip: usize| -> Vec<(String, RuleState)> {
-            let changes = drawn.state.done.iter().skip(skip).map(|done| match done {
-                Done::Saved(Change::Save { id, content: Content::Rule(rule), revision: 1 }) => (id.clone(), rule.state),
-                other => panic!("this isn't a rule that was saved: {other:?}"),
-            });
-            changes.collect()
-        };
-        let pair = |new, old| vec![("rule_new".to_owned(), new), ("rule_short".to_owned(), old)];
-        let mut drawn = draw(contradicting(Look::dark()), SIZE, suggestion);
+    fn a_rule_takes_the_place_of_another_only_for_the_same_projects_and_once_it_holds() {
+        let on = ("rule_new".to_owned(), RuleState::On);
+        let off = ("rule_short".to_owned(), RuleState::Off);
+        let fresh = || draw(contradicting(Look::dark()), SIZE, project);
+        // The old one is for all projects. For all, the new one takes its place, once the tracker has it.
+        let mut drawn = fresh();
         let said = words(&mut drawn);
-        assert!(said.contains("Write long commit messages") && said.contains("Write short commit messages"), "{said}");
-        click(&mut drawn, "accept-here-rule_new");
-        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
-        // On the page too, and one that contradicts nothing takes nothing with it.
-        let mut drawn = draw(contradicting(Look::dark()), SIZE, project);
+        assert!(said.contains("Taken for Lighthouse, the new one is an exception there."), "{said}");
         click(&mut drawn, "accept-all-rule_new");
-        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
+        assert_eq!(states(&drawn), std::slice::from_ref(&on));
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [on.clone(), off]);
+        // When the tracker refuses the new one, the old one stays.
+        let mut drawn = fresh();
+        click(&mut drawn, "accept-all-rule_new");
+        answer(&mut drawn, false);
+        assert_eq!(states(&drawn), std::slice::from_ref(&on));
+        // For one project it is an exception, and the old one stays.
+        let mut drawn = fresh();
+        click(&mut drawn, "accept-here-rule_new");
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [on]);
+        // One that contradicts nothing takes nothing with it.
+        let mut drawn = fresh();
         click(&mut drawn, "switch-rule_dusk");
-        assert_eq!(states(&drawn, 2), [("rule_dusk".to_owned(), RuleState::On)]);
-        // Waving it away leaves the old one as it is.
-        click(&mut drawn, "wave-away-rule_new");
-        assert_eq!(drawn.state.done.len(), 4);
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [("rule_dusk".to_owned(), RuleState::On)]);
+    }
+
+    /// The new rule was taken in the place of the old one, for all projects.
+    #[test]
+    fn a_rule_that_is_switched_on_again_says_what_becomes_of_the_other() {
+        let mut stage = contradicting(Look::dark());
+        let mut records: Vec<tracker::Record> = stage.store().records.iter().cloned().collect();
+        for record in &mut records {
+            let Content::Rule(rule) = &mut record.content else { continue };
+            match record.id.as_str() {
+                "rule_new" => (rule.state, rule.project) = (RuleState::On, None),
+                "rule_short" => rule.state = RuleState::Off,
+                _ => {}
+            }
+        }
+        stage.hear_tracker(tracker::Update::All(records));
+        let mut drawn = draw(stage, SIZE, general);
+        let said = words(&mut drawn);
+        assert!(said.contains("It is switched off when you switch on the one above") && !said.contains("the new one"));
+        click(&mut drawn, "switch-rule_short");
+        answer(&mut drawn, true);
+        assert_eq!(states(&drawn), [("rule_short".into(), RuleState::On), ("rule_new".into(), RuleState::Off)]);
+    }
+
+    #[test]
+    fn the_more_special_rule_wins_in_its_project() {
+        let mut stage = contradicting(Look::dark());
+        let new = stage.store().records.get("rule_new").unwrap().clone();
+        let Content::Rule(new) = new.content else { unreachable!("it is a rule") };
+        let becomes = |stage: &Window, project: Option<&str>| {
+            let taken = tracker::Rule { project: project.map(str::to_owned), ..new.clone() };
+            let records = &stage.store().records;
+            let found = contradicted(records, "rule_new", &taken);
+            let off = switched_off(records, "rule_new", &taken).len();
+            (found.iter().map(|one| (one.id.clone(), one.becomes)).collect::<Vec<_>>(), off)
+        };
+        let old = |becomes| vec![("rule_short".to_owned(), becomes)];
+        assert_eq!(becomes(&stage, Some("project_1")), (old(Becomes::HoldsElsewhere), 0));
+        assert_eq!(becomes(&stage, None), (old(Becomes::Off), 1));
+        // Now the old one is for one project.
+        let mut record = stage.store().records.get("rule_short").unwrap().clone();
+        let Content::Rule(rule) = &mut record.content else { unreachable!("it is a rule") };
+        rule.project = Some("project_1".into());
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        assert_eq!(becomes(&stage, None), (old(Becomes::HoldsThere), 0));
+        assert_eq!(becomes(&stage, Some("project_1")), (old(Becomes::Off), 1));
+        assert_eq!(becomes(&stage, Some("project_2")), (vec![], 0));
     }
 
     #[test]

@@ -16,6 +16,7 @@ look.workspace = true
 opencode.workspace = true
 projects.workspace = true
 text-box.workspace = true
+tools.workspace = true
 tracker.workspace = true
 types.workspace = true
 rune.workspace = true

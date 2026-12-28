@@ -198,4 +198,27 @@ mod tests {
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         assert!(click(&mut drawn), "it is the first click since then, but the card could be read before");
     }
+
+    #[test]
+    fn an_approval_that_came_behind_another_page_has_to_be_read_when_the_person_is_back() {
+        let mut drawn = window();
+        drawn.state.page = Page::Setup;
+        frame(&mut drawn);
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        assert!(drawn.find(CARD).is_none(), "it isn't on this page");
+        [Key::Tab, Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        drawn.state.page = Page::Talk;
+        frame(&mut drawn);
+        let click = |drawn: &mut Runtime<App>| {
+            let (x, y) = drawn.find("once-per_ses_root").expect("the card is here");
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            frame(drawn);
+            drawn.state.store.answering("per_ses_root")
+        };
+        assert!(!click(&mut drawn), "nobody could read it yet");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        assert!(click(&mut drawn));
+    }
 }
