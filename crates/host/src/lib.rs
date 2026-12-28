@@ -118,6 +118,8 @@ pub enum Place {
     /// The page about limits, tokens and cost.
     Usage,
     Settings,
+    /// What agents have to work with in the project in this folder, or, without one, in all projects.
+    Setup(Option<String>),
 }
 
 /// Where something new is shown.

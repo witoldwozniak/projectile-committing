@@ -22,7 +22,7 @@ use self::halts::Halts;
 use crate::calls::{self, Call, Calls, Heard, New, Requeue, What};
 use crate::catalog::{Answers, Reader};
 use crate::computer::Computer;
-use crate::display::{self, Question};
+use crate::display::{self, About, Question};
 use crate::files;
 use crate::flights::Flights;
 use crate::requests::{GLOBAL, Requests};
@@ -57,9 +57,9 @@ pub(crate) struct Link {
     pub reads: AsyncQueue<Read>,
     pub writes: AsyncQueue<Write>,
     pub inbox: Receiver<Incoming>,
-    /// What is asked of the display's plugin, and its answers.
+    /// What is asked of our own plugins, and their answers.
     pub display: AsyncQueue<Question>,
-    pub display_inbox: Receiver<display::Answer>,
+    pub display_inbox: Receiver<Update>,
     /// What this adapter asks by itself, and its answers.
     pub calls: Calls,
     pub calls_inbox: Receiver<Heard>,
@@ -189,15 +189,11 @@ impl Agents for Opencode {
     fn poll(&mut self) -> Vec<Update> {
         if let Some(link) = &self.link {
             let arrived: Vec<Incoming> = link.inbox.try_iter().collect();
-            let answers: Vec<display::Answer> = link.display_inbox.try_iter().collect();
+            let answers: Vec<Update> = link.display_inbox.try_iter().collect();
             let heard: Vec<Heard> = link.calls_inbox.try_iter().collect();
             arrived.into_iter().for_each(|message| self.take(message));
             heard.into_iter().for_each(|heard| self.hear_call(heard));
-            self.news.extend(answers.into_iter().map(|display::Answer { ticket, session, answer }| Update::Display {
-                ticket: Some(ticket),
-                session,
-                answer,
-            }));
+            self.news.extend(answers);
             self.take_catalogs();
             if self.alarm.1.try_iter().count() > 0 {
                 self.alarm_set = false;
@@ -373,8 +369,10 @@ impl Opencode {
                 self.write(Write::View { session, idle: until });
             }
             Command::Display { session, directory, method, input } => {
-                let question = Question { ticket, session, directory, method, input };
-                self.link().display.send(question).expect("the display's client stopped");
+                self.ask_plugin(Question { ticket, about: About::Display { session }, directory, method, input });
+            }
+            Command::Setups { directory, method, input } => {
+                self.ask_plugin(Question { ticket, about: About::Setups, directory, method, input });
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
             Command::Limits => self.call(Some(ticket), What::Limits),
@@ -391,8 +389,8 @@ impl Opencode {
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
-            Command::StartTerminal { session, name } => {
-                self.file(ticket, files::What::StartTerminal { session, name });
+            Command::StartTerminal { session, name, command } => {
+                self.file(ticket, files::What::StartTerminal { session, name, command });
             }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
@@ -400,6 +398,10 @@ impl Opencode {
                 self.file(ticket, files::What::EndTerminal { terminal, session });
             }
         }
+    }
+
+    fn ask_plugin(&self, question: Question) {
+        self.link().display.send(question).expect("the client of the plugins stopped");
     }
 
     fn file(&mut self, ticket: Ticket, what: files::What) {
@@ -1097,6 +1099,10 @@ impl Opencode {
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
             "project.updated" => self.read_list(List::Projects),
+            display::SETUPS_CHANGED => {
+                let directory = data["directory"].as_str().unwrap_or_default().to_owned();
+                self.news.push(Update::Setups { ticket: None, directory, answer: Ok(data.clone()) });
+            }
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();
                 self.news.push(Update::Display { ticket: None, session, answer: Ok(data["canvas"].clone()) });

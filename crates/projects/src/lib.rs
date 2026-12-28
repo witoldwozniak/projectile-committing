@@ -62,8 +62,8 @@ pub struct Columns {
 pub fn window<H: ProjectsHost>(s: &H, columns: Columns, places: Places) -> El {
     let look = s.look();
     let beside = match s.place() {
-        // The pages for usage and settings aren't there yet.
-        Place::Home | Place::Usage | Place::Settings => home(s, places).grow(1.0).min_w(0.0),
+        // The pages for usage, settings and setups aren't there yet.
+        Place::Home | Place::Usage | Place::Settings | Place::Setup(_) => home(s, places).grow(1.0).min_w(0.0),
         _ => row()
             .grow(1.0)
             .min_w(0.0)
@@ -83,7 +83,7 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
         Place::Session(session) => s.store().home(&session).map(str::to_owned),
         Place::Project(home) | Place::New(home) => Some(home),
         Place::Message(message) => s.store().home(&message.session).map(str::to_owned),
-        Place::Home | Place::Request(_) | Place::Usage | Place::Settings => None,
+        Place::Home | Place::Request(_) | Place::Usage | Place::Settings | Place::Setup(_) => None,
     }
 }
 

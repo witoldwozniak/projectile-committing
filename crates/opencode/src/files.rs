@@ -50,6 +50,7 @@ pub(crate) enum What {
     StartTerminal {
         session: String,
         name: String,
+        command: Option<String>,
     },
     /// `session` is where it runs, when that is known.
     EndTerminal {
@@ -61,8 +62,24 @@ pub(crate) enum What {
 pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
         What::Terminals { session } => return terminals(server, ticket, session).await,
-        What::StartTerminal { session, name } => {
-            let started = server.terminal_create(&session, &TerminalCreate::new(name)).await;
+        What::StartTerminal { session, name, command } => {
+            let terminal = TerminalCreate::new(name);
+            let terminal = match command {
+                // The server ends a terminal with its program, so the person's shell follows.
+                Some(command) => {
+                    let line = format!("{command}\nexec \"${{SHELL:-sh}}\"");
+                    terminal.command(Some("sh".into()), vec!["-c".into(), line])
+                }
+                None => terminal,
+            };
+            // Without a folder the server starts it in the root of the file system.
+            let started = match server.get(&format!("/api/session/{session}")).await {
+                Ok(info) => {
+                    let folder = info["data"]["location"]["directory"].as_str().map(str::to_owned);
+                    server.terminal_create(&session, &terminal.cwd(folder)).await
+                }
+                Err(error) => Err(error),
+            };
             return changed_terminals(server, ticket, started.map(|_| ()), Some(session)).await;
         }
         What::EndTerminal { terminal, session } => {

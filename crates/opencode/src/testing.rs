@@ -17,7 +17,7 @@ use types::agents::Place;
 
 use crate::Opencode;
 use crate::calls::{Call, What};
-use crate::display::Question;
+use crate::display::{About, Question};
 use crate::engine::{LOOKUP, Link};
 pub use crate::requests::GLOBAL;
 
@@ -42,11 +42,13 @@ pub fn opencode() -> (Opencode, Asked) {
         std::future::ready(ControlFlow::Continue(()))
     });
     let display = async_queue("display", move |question: Question| {
-        let end = question.session == END;
-        let Question { session, method, input, .. } = question;
-        drawn
-            .send(if end { END.into() } else { format!("display {session} {method} {}", without_session(input)) })
-            .ok();
+        let Question { about, directory, method, input, .. } = question;
+        let end = method == END;
+        let whose = match about {
+            About::Display { session } => format!("display {session}"),
+            About::Setups => format!("setups {directory}"),
+        };
+        drawn.send(if end { END.into() } else { format!("{whose} {method} {}", without_session(input)) }).ok();
         std::future::ready(ControlFlow::Continue(()))
     });
     let (inbox, display_inbox) = (channel().1, channel().1);
@@ -117,8 +119,8 @@ impl Asked {
     pub fn take(&self, opencode: &Opencode) -> Vec<String> {
         opencode.read(Read::Worktrees { project: END.into(), root: String::new() });
         opencode.write(Write::Cancel { session: String::new(), item: String::new() });
-        let (session, method) = (END.to_owned(), String::new());
-        let question = Question { ticket: Ticket(0), session, directory: String::new(), method, input: json!({}) };
+        let (about, method) = (About::Setups, END.to_owned());
+        let question = Question { ticket: Ticket(0), about, directory: String::new(), method, input: json!({}) };
         opencode.link().display.send(question).expect("the queue stopped");
         let mut ends = 0;
         let mut all = Vec::new();

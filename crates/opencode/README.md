@@ -16,7 +16,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
 | `catalog.rs` | The agents and models of a folder |
-| `display.rs` | Calls to the display's plugin |
+| `display.rs` | Calls to our own plugins: the display's, and the one for tools and project setups |
 | `terminal.rs` | Terminals for the display. It belongs to that part, and holds only its plan so far |
 | `server.rs` | Finds the server and the folder on it |
 | `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
@@ -58,6 +58,10 @@ What to know about the rest:
 - **`Write`** reads the file and compares it first, because OpenCode's call takes no version. A change in the moment between
   the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that leads to
   the file.
+
+- **`Setups`** asks a plugin with the name `projectile-committing.setups` that doesn't exist yet, so the answer is
+  `NoPlugin`. Its event is `rpc.projectile-committing.setups.changed`, and has to name the folder as `directory`.
+- **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
 ### Sessions that stand still
 

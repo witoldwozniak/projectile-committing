@@ -166,6 +166,15 @@ fn the_displays_plugin_is_reached_from_both_sides() {
 }
 
 #[test]
+fn the_plugin_for_setups_is_said_to_be_missing_until_somebody_makes_it() {
+    let mut live = start(&json!({"rules": []}));
+    let directory = live.folder();
+    let ticket = live.send(Command::Setups { directory: directory.clone(), method: "read".into(), input: json!({}) });
+    let missing = Update::Setups { ticket: Some(ticket), directory, answer: Err(DisplayRefusal::NoPlugin) };
+    live.until("its absence", |live| live.told.iter().any(|told| told.update == missing));
+}
+
+#[test]
 fn a_server_that_comes_back_is_caught_up_with() {
     let script = json!({"rules": [{"turns": [{"text": "Before."}, {"text": "After."}]}]});
     let mut live = start(&script);
@@ -710,11 +719,18 @@ fn a_session_has_terminals() {
     let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
     let session = live.say_first("Hello");
     live.until_quiet(&session);
-    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Tests".into() });
+    let command = Some("echo ran > ran.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Tests".into(), command });
     let terminals = |live: &Live| live.store.talk(&session).unwrap().terminals.clone();
     live.until("the terminal", |live| terminals(live).len() == 1);
     let terminal = terminals(&live)[0].clone();
-    assert!(terminal.runs && terminal.name == "Tests", "{terminal:?}");
+    let ran = live.project.join("ran.txt");
+    live.until("the command", |_| ran.exists());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Plain".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(terminals(&live).iter().all(|terminal| terminal.runs), "the first stays when its command ends");
+    assert_eq!(terminal.name, "Tests");
     live.carry_out(Command::EndTerminal { terminal: terminal.id });
-    live.until("its end", |live| terminals(live).is_empty());
+    live.until("its end", |live| terminals(live).len() == 1);
 }

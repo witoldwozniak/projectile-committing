@@ -773,3 +773,14 @@ fn an_approval_says_what_it_would_allow_from_then_on() {
     code.hear_call(Heard::Always { session: ROOT.into(), patterns });
     assert_eq!(always(window.hear(&mut code), "per_listed"), Some(vec!["ls *".into()]));
 }
+
+#[test]
+fn the_plugin_for_setups_is_asked_and_says_what_changed() {
+    let (mut code, asked) = asking();
+    let (directory, method) = ("/work".to_owned(), "read".to_owned());
+    code.send(Command::Setups { directory: directory.clone(), method, input: json!({"a": 1}) });
+    assert_eq!(asked.take(&code), [r#"setups /work read {"a":1}"#]);
+    let data = json!({"directory": "/work", "tools": []});
+    code.hear_event(display::SETUPS_CHANGED, &data);
+    assert!(code.poll().contains(&Update::Setups { ticket: None, directory, answer: Ok(data) }));
+}
