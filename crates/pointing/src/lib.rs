@@ -58,7 +58,9 @@ pub struct State {
 #[cfg(not(target_arch = "wasm32"))]
 struct Hears {
     told: std::sync::mpsc::Receiver<folder::Told>,
-    _wanted: std::sync::Arc<()>,
+    wanted: std::sync::Arc<folder::Wanted>,
+    /// Those that came while no more could wait: at most two, one on its way and one that the thread had read.
+    held: Vec<Box<Pointed>>,
 }
 
 /// A recording that waits for the user to decide.
@@ -111,9 +113,9 @@ fn plain(words: &str, most: usize) -> (String, bool) {
 /// Starts to look for captures that Hex finishes from now on. `app` is what this app calls itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn connect<H: PointingHost>(s: &mut H, app: &'static str) {
-    let ((tell, told), wanted) = (std::sync::mpsc::sync_channel(1), std::sync::Arc::new(()));
+    let ((tell, told), wanted) = (std::sync::mpsc::sync_channel(1), std::sync::Arc::default());
     folder::watch(app, tell, std::sync::Arc::downgrade(&wanted), s.waker());
-    s.pointing_mut().hears = Some(Hears { told, _wanted: wanted });
+    s.pointing_mut().hears = Some(Hears { told, wanted, held: Vec::new() });
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
@@ -140,16 +142,37 @@ fn remember<H: PointingHost>(s: &mut H) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn hear<H: PointingHost>(s: &mut H) -> bool {
-    let mut any = false;
-    // Those that can't wait here wait in Hex's folder.
-    while s.pointing().offers.len() < MOST {
-        let Some(told) = s.pointing().hears.as_ref().and_then(|hears| hears.told.try_recv().ok()) else { break };
-        any = true;
+    let state = s.pointing_mut();
+    let Some(hears) = &mut state.hears else { return false };
+    let told: Vec<_> = hears.told.try_iter().collect();
+    let mut any = !told.is_empty();
+    let mut arrived = std::mem::take(&mut hears.held);
+    for told in told {
         match told {
-            folder::Told::Pointed(pointed) => take_in(s, *pointed),
             folder::Told::Problem(why) => s.say(why),
+            folder::Told::Pointed(pointed) => match arrived.iter_mut().find(|one| one.id == pointed.id) {
+                Some(before) => **before = *pointed,
+                None => arrived.push(pointed),
+            },
         }
     }
+    let mut held = Vec::new();
+    for pointed in arrived {
+        let state = s.pointing();
+        let known = state.offers.iter().any(|offer| offer.pointed.id == pointed.id);
+        if known || state.offers.len() < MOST {
+            any = true;
+            take_in(s, *pointed);
+        } else {
+            // It was on its way when the last place was taken.
+            held.push(pointed);
+        }
+    }
+    let state = s.pointing_mut();
+    let full = state.offers.len() >= MOST;
+    let hears = state.hears.as_mut().expect("it was there above");
+    hears.held = held;
+    hears.wanted.full.store(full, std::sync::atomic::Ordering::Relaxed);
     any
 }
 
