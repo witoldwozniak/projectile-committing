@@ -45,7 +45,7 @@ async function licenses(inputs: string[]) {
       const about = readme ? await Bun.file(join(here, folder, readme)).text() : ""
       text = about.match(/^#+ *licen[cs]e\b[\s\S]*/im)?.[0] ?? ""
     }
-    if (!/permission|apache license|zero|public domain|creative commons/i.test(text))
+    if (!/permission|redistribution and use|apache license|zero|public domain|creative commons/i.test(text))
       throw new Error(`${name} ${version} comes without the text of its license: put it into licenses/`)
     return `${name} ${version}: ${license}\n\n${text.trim()}\n`
   })

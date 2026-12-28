@@ -429,6 +429,7 @@ dependencies = [
  "look",
  "rune",
  "rune-kit-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "types",
