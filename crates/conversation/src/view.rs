@@ -668,13 +668,16 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     };
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    // It flies here from where it was written, when that names it alike.
-    let said = col().w_full().children(words(s, d, &message.id, &message.text, false));
-    let said = said.matched(format!("sent-{}", message.id)).matched_motion(motion::SEND);
+    let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
     inside.extend(files);
     inside.extend(below(s, d, &message.id));
     framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
+}
+
+/// The words of a message of the person, which fly here from where they were written.
+pub(crate) fn sent_key(message: &str) -> String {
+    format!("sent-{message}")
 }
 
 /// Who said the message `id`.
