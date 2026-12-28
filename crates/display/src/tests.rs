@@ -1504,3 +1504,252 @@ mod browser {
         until(&mut whole, "the first page again", |title| title == "on", |_| ());
     }
 }
+
+// The record of what was on screen
+
+/// A window that goes on like the real one: it looks at its state before each frame.
+fn runs(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = host::draw(stage, size, draw);
+    (0..3).for_each(|_| next(&mut drawn));
+    drawn
+}
+
+fn next(drawn: &mut Runtime<Window>) {
+    drawn.update(|s, tx| {
+        s.clock += 1.0;
+        s.now += 1000;
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+}
+
+/// What was on screen last, as far as it is written down.
+fn last(drawn: &Runtime<Window>) -> pointing::Shown {
+    let now = drawn.state.now;
+    let all = record(&drawn.state.part).between(now, now).expect("something is written down");
+    all.last().expect("between begins with one").clone()
+}
+
+fn lines(shown: &pointing::Shown) -> (&str, &[pointing::Row]) {
+    let of = |view: &'_ pointing::View| matches!(view.what, pointing::What::Lines { .. });
+    match &shown.views.iter().find(|view| of(view)).expect("a text is there").what {
+        pointing::What::Lines { path, rows, .. } => (path, rows),
+        _ => unreachable!("it was looked for"),
+    }
+}
+
+#[test]
+fn the_lines_of_code_are_written_down_where_they_are_drawn() {
+    let drawn = runs(split(Look::dark()), (1240.0, 760.0));
+    let shown = last(&drawn);
+    assert_eq!((shown.views.len(), &*shown.directory), (2, "/work/lighthouse"));
+    assert!(matches!(&shown.views[0].what, pointing::What::File { path } if path == "docs/guide.md"));
+    let (path, rows) = lines(&shown);
+    assert_eq!((path, rows[0].line, rows.len()), ("src/lamp.rs", 1, 27));
+    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 188.
+    let middle = (rows[5].top + rows[5].bottom) / 2.0;
+    assert!((middle - 188.0).abs() < 2.0, "{middle}");
+    assert!((rows[5].bottom - rows[5].top - 19.0).abs() < 0.5);
+    let pointing::What::Lines { words, .. } = &shown.views[1].what else { panic!() };
+    assert_eq!(words.lines().nth(5), Some("const TURN: Duration = Duration::from_secs(12);"));
+}
+
+#[test]
+fn a_scroll_and_another_tab_are_written_down_with_the_frame_that_showed_them() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let before = lines(&last(&drawn)).1.to_vec();
+    assert!(before.len() < 27, "only what is to be seen");
+    let since = drawn.state.now;
+    drawn.wheel(300.0, 200.0, -190.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    // Nobody looks at the window for a minute, and then something is drawn again.
+    drawn.state.now += 60_000;
+    next(&mut drawn);
+    let shown = last(&drawn);
+    let (_, after) = lines(&shown);
+    assert!(after[0].line > before[0].line + 5, "{after:?}");
+    assert!(shown.at <= since, "it counts from when it was drawn, not from when that was found out");
+
+    drawn.update(|s, _| s.part.canvases.open(ROOT, "1"));
+    // One frame draws it, the next hears where it is, and one more writes it down.
+    (0..3).for_each(|_| next(&mut drawn));
+    assert!(matches!(last(&drawn).views[..], [pointing::View { what: pointing::What::Changes, .. }]));
+}
+
+#[test]
+fn the_same_file_in_the_dialog_leaves_the_place_of_the_one_in_the_tab() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let scroll = |drawn: &mut Runtime<Window>, by: f32| {
+        drawn.wheel(300.0, 200.0, by);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(drawn));
+    };
+    scroll(&mut drawn, -190.0);
+    let before = lines(&last(&drawn)).1.to_vec();
+    drawn.update(|s, tx| show(s, ROOT, a("src/lamp.rs"), Beside::Over, tx));
+    (0..5).for_each(|_| next(&mut drawn));
+    scroll(&mut drawn, -57.0);
+    assert_ne!(lines(&last(&drawn)).1, before, "the dialog stands elsewhere");
+    drawn.state.part.over = None;
+    (0..10).for_each(|_| next(&mut drawn));
+    assert_eq!(lines(&last(&drawn)).1, before);
+}
+
+#[test]
+fn lines_that_were_named_in_a_tab_and_in_the_dialog_are_each_gone_to_once() {
+    let named = |lines| Item::File { path: "src/lamp.rs".into(), lines: Some(lines) };
+    let mut drawn = runs(one(Look::dark(), named((23, 24))), (740.0, 300.0));
+    let first = |drawn: &Runtime<Window>| lines(&last(drawn)).1[0].line;
+    let goes = |drawn: &mut Runtime<Window>, to: (u32, u32)| {
+        drawn.update(|s, tx| show(s, ROOT, named(to), Beside::Over, tx));
+        (0..5).for_each(|_| next(drawn));
+    };
+    goes(&mut drawn, (22, 22));
+    let there = first(&drawn);
+    assert!(there > 5, "the dialog goes to its own lines: {there}");
+    drawn.wheel(300.0, 200.0, 900.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..5).for_each(|_| next(&mut drawn));
+    assert_eq!(first(&drawn), 1, "it stays where the wheel left it");
+    // Another link to the same file.
+    drawn.state.part.over = None;
+    (0..3).for_each(|_| next(&mut drawn));
+    goes(&mut drawn, (22, 22));
+    assert_eq!(first(&drawn), there);
+}
+
+#[test]
+fn the_same_file_in_another_conversation_has_a_place_of_its_own() {
+    fn draw_here(s: &Window, _: &mut Cx<Window>) -> El {
+        let here = s.here().unwrap();
+        view(s, &here)
+    }
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    let mut session = stage.store.session(ROOT).unwrap().clone();
+    session.id = "ses_other".into();
+    stage.hear(Update::Session(Box::new(session)));
+    let tab = json!({"id": "0", "item": a("src/lamp.rs"), "by": "agent", "shown": 1});
+    let canvas = json!({"revision": 1, "next": 1, "front": 0, "ratio": 0.5, "sides": [{"open": "0", "tabs": [tab]}]});
+    let shows = Update::Display { ticket: None, session: "ses_other".into(), answer: Ok(canvas) };
+    hear(&mut stage, &shows, &mut Tx::default());
+    let mut drawn = host::draw(stage, (740.0, 300.0), draw_here);
+    (0..3).for_each(|_| next(&mut drawn));
+    let top = lines(&last(&drawn)).1.to_vec();
+    drawn.wheel(300.0, 200.0, -190.0);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..3).for_each(|_| next(&mut drawn));
+    let scrolled = lines(&last(&drawn)).1.to_vec();
+    assert_ne!(scrolled, top);
+    // What is written down is always what is drawn: where the text really stands is asked of the frame.
+    for session in ["ses_other", ROOT] {
+        drawn.state.place = Place::Session(session.into());
+        (0..5).for_each(|_| next(&mut drawn));
+        let written = lines(&last(&drawn)).1.to_vec();
+        drawn.wheel(300.0, 200.0, -1.0);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        (0..3).for_each(|_| next(&mut drawn));
+        let moved = lines(&last(&drawn)).1.to_vec();
+        assert!(moved[0].line.abs_diff(written[0].line) <= 1, "{session}: {:?} {:?}", written[0], moved[0]);
+    }
+}
+
+#[test]
+fn a_change_that_comes_before_the_next_frame_does_not_change_what_was_seen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let theirs = kind::base64(LAMP.replace("//! The lamp", "//! Something new\n//! The lamp").as_bytes());
+    let file = Attachment { data: Some(theirs), ..Attachment::default() };
+    let since = drawn.state.now;
+    drawn.state.part.files.arrived(&id("src/lamp.rs"), &file, "2", false, std::sync::Arc::new(|| {}));
+    next(&mut drawn);
+    let words = |shown: &pointing::Shown| match &shown.views[0].what {
+        pointing::What::Lines { words, version, .. } => (words.lines().next().unwrap().to_owned(), *version),
+        _ => panic!(),
+    };
+    let before = last(&drawn);
+    assert!(before.at <= since);
+    assert_eq!(words(&before).0, "//! The lamp at the top of the lighthouse.");
+    (0..3).for_each(|_| next(&mut drawn));
+    let after = last(&drawn);
+    assert_eq!(words(&after).0, "//! Something new");
+    assert_ne!(words(&before).1, words(&after).1);
+}
+
+#[test]
+fn typing_into_a_large_file_makes_the_record_no_larger_than_what_is_on_screen() {
+    let mut drawn = runs(one(Look::dark(), a("src/lamp.rs")), (740.0, 300.0));
+    let large = format!("{}{}", "x".repeat(5000), "\nlet tide = 1;".repeat(80_000));
+    for letters in 0..20 {
+        files::typed(&mut drawn.state, &id("src/lamp.rs"), &format!("{letters}{large}"));
+        next(&mut drawn);
+    }
+    let all = record(&drawn.state.part).between(drawn.state.now - 15_000, drawn.state.now).unwrap();
+    let sizes: Vec<usize> = all
+        .flat_map(|shown| &shown.views)
+        .map(|view| match &view.what {
+            pointing::What::Lines { words, rows, .. } => words.len() + std::mem::size_of_val(&rows[..]),
+            _ => 0,
+        })
+        .collect();
+    assert!(sizes.len() > 10, "each letter is another text");
+    assert!(sizes.iter().all(|size| *size < 2000), "{sizes:?}");
+}
+
+#[test]
+fn a_file_in_an_editor_is_in_the_record_by_its_name() {
+    let shown = last(&runs(one(Look::dark(), a("docs/a.reef")), LONE));
+    assert!(
+        matches!(&shown.views[..], [pointing::View { what: pointing::What::File { path }, .. }] if path == "docs/a.reef")
+    );
+}
+
+#[test]
+fn what_lies_over_the_display_hides_it_from_the_record() {
+    let mut drawn = runs(dialog(Look::dark()), (1240.0, 760.0));
+    let shown = last(&drawn);
+    let [pointing::View { what: pointing::What::File { path }, rect }] = &shown.views[..] else { panic!() };
+    assert_eq!(path, "docs/rooms.csv");
+    assert!(rect[0] > 100.0 && rect[2] < 930.0, "only the dialog: {rect:?}");
+    drawn.state.kept.insert("covered".into(), true.into());
+    next(&mut drawn);
+    assert!(last(&drawn).views.is_empty());
+}
+
+#[test]
+fn the_address_of_a_page_of_the_users_own_is_not_in_the_record() {
+    let mut stage = one(Look::dark(), a("docs/guide.md"));
+    let page = Item::Web { address: "https://bank.example/me".into(), profile: Profile::User };
+    show(&mut stage, ROOT, page, Beside::Tab, &mut Tx::default());
+    let Some(Done::Sent(Command::Display { input, .. })) = stage.done.last().cloned() else { panic!() };
+    let canvas = json!({"revision": 9, "next": 9, "front": 0, "ratio": 0.5,
+        "sides": [{"open": "8", "tabs": [{"id": "8", "item": input["item"], "by": "user", "shown": 1}]}]});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let shown = last(&runs(stage, LONE));
+    assert!(matches!(shown.views[..], [pointing::View { what: pointing::What::Page { address: None }, .. }]));
+}
+
+#[test]
+fn a_picture_is_written_down_where_it_is_and_not_the_room_around_it() {
+    let shown = last(&runs(picture(Look::dark()), LONE));
+    let [pointing::View { what: pointing::What::Picture { path }, rect: [_, _, width, height] }] = &shown.views[..]
+    else {
+        panic!("{}", shown.views.len())
+    };
+    assert_eq!(path, "docs/map.svg");
+    let drawn = include_str!("scenes/map.svg");
+    let side = |name: &str| {
+        let from = drawn.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        drawn[from..].split('"').next().unwrap().parse::<f32>().unwrap()
+    };
+    assert!((width / height - side("width") / side("height")).abs() < 0.01, "{width} by {height}");
+}
+
+#[test]
+fn code_that_is_longer_than_its_room_scrolls_and_goes_to_the_lines_an_agent_named() {
+    let named = Item::File { path: "src/lamp.rs".into(), lines: Some((23, 24)) };
+    let mut drawn = drawn(one(Look::dark(), named), (740.0, 300.0));
+    assert!(drawn.find("file-0-src/lamp.rs/scroll").is_some(), "there is something to scroll");
+    (0..3).for_each(|_| next(&mut drawn));
+    let shown = last(&drawn);
+    let (_, rows) = lines(&shown);
+    assert!(rows.iter().any(|row| row.line == 23), "{rows:?}");
+}
