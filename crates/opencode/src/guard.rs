@@ -45,6 +45,8 @@ pub enum Stopped {
     Unreadable(Vec<String>),
     /// The person stopped it while it was on its way.
     ByPerson,
+    /// The server doesn't have this model now.
+    Model(String),
 }
 
 impl From<WireError> for Stopped {
@@ -67,6 +69,7 @@ impl Stopped {
                 files.join(" and ")
             )),
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
+            Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
         }
     }
 

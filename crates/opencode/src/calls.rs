@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
+use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -43,6 +44,8 @@ const RECENT: usize = 20;
 /// How often, and how far apart, a message that was taken out is added again while the connection is gone.
 const PUT_BACK: usize = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(500);
+/// How often the server is asked whether it has a model before work goes on.
+const MODEL_TRIES: usize = 20;
 
 pub(crate) struct Call {
     /// The command that it carries out. `None`: the adapter wants it by itself.
@@ -939,6 +942,7 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         server.switch_model(session, model).await?;
     }
     keep(server, session, note.as_ref(), false).await?;
+    has_model(server, session, model.as_ref()).await?;
     match waiting {
         Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
         None => {
@@ -947,6 +951,33 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         }
     }
     Ok(())
+}
+
+/// Waits until the server has the model that `session` goes on with: `model`, or its own, or the default one. While OpenCode
+/// loads its plugins again it has none for a moment, and a run that begins then fails and isn't tried again.
+async fn has_model(server: &Server, session: &str, model: Option<&ModelRef>) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    let query = location_query(info["location"]["directory"].as_str());
+    let own = &info["model"];
+    let named = model.map(|model| (&*model.provider, &*model.id));
+    let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
+    for again in 0..MODEL_TRIES {
+        if again > 0 {
+            sleep_async(TRY_AGAIN).await;
+        }
+        let there = match named {
+            Some((provider, id)) => {
+                let models = server.get_ready(&format!("/api/model{query}")).await?;
+                let mut models = models["data"].as_array().into_iter().flatten();
+                models.any(|model| model["providerID"] == *provider && model["id"] == *id)
+            }
+            None => server.get_ready(&format!("/api/model/default{query}")).await?["data"].is_object(),
+        };
+        if there {
+            return Ok(());
+        }
+    }
+    Err(Stopped::Model(named.map_or("any model".into(), |(provider, id)| format!("the model {provider}/{id}"))))
 }
 
 async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, change: Requeue, runs: bool) -> Vec<Heard> {
@@ -1256,6 +1287,55 @@ mod tests {
             let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
             let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
             assert!(changes.first().is_none_or(has), "{changes:?}");
+        }
+    }
+
+    /// OpenCode has no models for a moment while it loads its plugins again. A run that begins then fails for good.
+    #[test]
+    fn work_goes_on_only_when_the_server_has_a_model_for_it() {
+        let model = |id: &str| json!({"providerID": "p", "id": id});
+        for (own, other) in [(Value::Null, None), (model("m"), None), (model("gone"), Some("m"))] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let session = own.clone();
+            let (server, asked) = played(move |_, words| {
+                let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+                let looks = || count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
+                let data = match path {
+                    "/api/session/s/message/m" => {
+                        return Some((404, json!({"_tag": "MessageNotFoundError", "message": ""})));
+                    }
+                    "/api/session/s" => json!({"id": "s", "model": session, "location": {"directory": "/work"}}),
+                    "/api/model/default" => {
+                        if looks() {
+                            json!({"providerID": "p", "id": "m"})
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    "/api/model" => {
+                        if looks() {
+                            json!([{"providerID": "p", "id": "m"}])
+                        } else {
+                            json!([])
+                        }
+                    }
+                    _ => json!([]),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let other = other.map(|id| {
+                translate::their_model(&types::ModelChoice { provider: "p".into(), id: id.into(), effort: None })
+            });
+            let go_on =
+                GoOn { session: "s".into(), stop: false, id: "m".into(), model: other, waiting: None, note: None };
+            calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { failed: None, .. }) {}
+            let asked = asked.lock().unwrap();
+            let looks = asked.iter().filter(|asked| asked.starts_with("GET /api/model")).count();
+            assert_eq!(looks, 3, "{own} {asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/synthetic"), "{asked:?}");
         }
     }
 

@@ -172,7 +172,9 @@ What to know about the rest:
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
-  window has to be open at that time. Several send the same message id, so it arrives once.
+  window has to be open at that time. Several send the same message id, so it arrives once. Before
+  work goes on, by itself or not, the adapter waits up to ten seconds until the server has the model for it. While
+  OpenCode loads its plugins again it has none for a moment, and a run that begins then fails for good.
 
 ### Usage
 
