@@ -906,7 +906,7 @@ fn less_motion_fades_the_swap() {
 fn a_message_is_found_by_words_that_stand_far_apart() {
     let mut stage = start(Look::dark());
     let text = format!("The lamp {} is out, says the boat", "goes on and on and ".repeat(20));
-    let message = types::UserMessage { id: "msg_far".into(), created: Some(stage.now), text, files: Vec::new() };
+    let message = types::UserMessage { id: "msg_far".into(), created: Some(stage.now), text, ..Default::default() };
     let message = Box::new(types::Message::User(message));
     stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
     let on = tracker::MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message: "msg_far".into() };
