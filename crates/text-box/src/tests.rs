@@ -250,6 +250,52 @@ fn a_message_that_is_refused_comes_back_with_everything() {
     }
 }
 
+/// The person can stop the agent before it reads a message that the harness has already.
+#[test]
+fn a_message_that_was_sent_can_still_come_back_with_everything() {
+    let mut stage = window(Look::dark(), HARBOR);
+    let writes = stage.part.draft_mut(HARBOR).unwrap();
+    writes.edit.insert_pill("file:docs/guide.md", "@guide.md");
+    writes.attach(picture().into());
+    let written = writes.written();
+    let mut drawn = on(stage);
+    press_with(&mut drawn, Key::Enter, CTRL);
+    let prompt = sent(&drawn).0;
+    hear(&mut drawn, Update::Sent { session: HARBOR.into(), message: prompt.id.clone() });
+    assert!(!draft(&drawn).sending() && draft(&drawn).unarrived().is_empty());
+    // Other messages of the queue don't change that.
+    let waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+    let why = Refusal::Failed("You stopped it before the agent read it.".into());
+    hear(&mut drawn, Update::NotSent { session: HARBOR.into(), message: prompt.id, text: prompt.text, why });
+    assert_eq!(draft(&drawn).written(), written);
+    assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("You stopped it")));
+}
+
+/// Its files can be large, so they aren't kept any longer than that.
+#[test]
+fn a_message_that_the_agent_has_read_is_let_go_of() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    let messages = drawn.state.store.talk(SESSION).unwrap().messages.clone();
+    let reply = |message: &types::Message| matches!(message, types::Message::Reply(_));
+    let last = messages.iter().rposition(reply).unwrap();
+    let said = |message: &types::Message| match message {
+        types::Message::User(said) => Some(said.id.clone()),
+        _ => None,
+    };
+    let read = messages[..last].iter().rev().find_map(said).unwrap();
+    change(&mut drawn, |draft| {
+        for id in [&read, "msg_unread"] {
+            draft.edit.insert_pill("file:docs/guide.md", "@guide.md");
+            draft.post(id.to_string(), Default::default(), None);
+        }
+    });
+    for id in [&read, "msg_unread"] {
+        hear(&mut drawn, Update::Sent { session: SESSION.into(), message: id.into() });
+    }
+    assert_eq!(draft(&drawn).taken(), ["msg_unread"]);
+}
+
 /// However a command goes out, it never goes to the agent.
 #[test]
 fn an_own_command_is_never_a_message() {

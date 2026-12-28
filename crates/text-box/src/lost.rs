@@ -11,7 +11,7 @@ use host::{Done, Insert, Place};
 use look::Look;
 use rune::{ClipboardContent, Key, KeyEvent, Mods, Tx};
 use types::agents::{Waiting, When};
-use types::{Attachment, Command as Ask, Refusal, Ticket, Update, UserMessage};
+use types::{Attachment, Command as Ask, Prompt, Refusal, Ticket, Update, UserMessage};
 
 use crate::dictation::{self, Ears, Heard};
 use crate::scenes::{HARBOR, Window, window};
@@ -56,6 +56,8 @@ struct World {
     going: BTreeMap<u64, Vec<String>>,
     /// What the harness has.
     arrived: BTreeSet<String>,
+    /// Messages that the harness has and can still give back, with their words.
+    taken: Vec<(String, Prompt, Vec<String>)>,
     /// Words that were typed into a message of the queue, and into which.
     changes: BTreeMap<String, String>,
     /// The second conversation. It is deleted now and then, and another one takes its place.
@@ -92,6 +94,7 @@ impl World {
             alive: BTreeSet::new(),
             going: BTreeMap::new(),
             arrived: BTreeSet::new(),
+            taken: Vec::new(),
             changes: BTreeMap::new(),
             other: "ses_maps".into(),
             seen: 0,
@@ -138,7 +141,7 @@ impl World {
     fn step(&mut self) {
         let session = self.here();
         let tx = &mut Tx::default();
-        let choice = self.dice.upto(32);
+        let choice = self.dice.upto(33);
         let draft = self.s.part.draft(&session).unwrap();
         let (listens, changing) = (draft.listens, draft.changing().map(str::to_owned));
         self.log.push(format!("{choice} in {session}, listens: {listens}, changes: {changing:?}"));
@@ -270,6 +273,7 @@ impl World {
             }
             30 => self.key(Key::Enter, CTRL),
             31 => self.delete(),
+            32 => self.give_back(),
             _ => {}
         }
         // Whoever opens a list picks something or closes it.
@@ -360,8 +364,9 @@ impl World {
         let why = if how == 1 { Refusal::Unsure("lost".into()) } else { Refusal::Failed("no".into()) };
         match (ask, how) {
             (Ask::Send { session, prompt, .. }, 0) => {
-                self.arrived.extend(words);
-                self.hear(Update::Sent { session, message: prompt.id });
+                self.arrived.extend(words.iter().cloned());
+                self.hear(Update::Sent { session: session.clone(), message: prompt.id.clone() });
+                self.taken.push((session, prompt, words));
             }
             (Ask::Send { session, prompt, .. }, 1 | 2) => {
                 self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
@@ -372,6 +377,20 @@ impl World {
             }
             _ => self.hear(Update::Refused { ticket: Ticket(ticket), why }),
         }
+    }
+
+    /// The person stopped the agent before it read a message that the harness has.
+    fn give_back(&mut self) {
+        // One of a conversation that is deleted is gone with it.
+        let part = &self.s.part;
+        self.taken.retain(|(session, ..)| part.draft(session).is_some());
+        if self.taken.is_empty() {
+            return;
+        }
+        let (session, prompt, words) = self.taken.remove(self.dice.upto(self.taken.len()));
+        words.iter().for_each(|word| _ = self.arrived.remove(word));
+        let why = Refusal::Failed("stopped".into());
+        self.hear(Update::NotSent { session, message: prompt.id, text: prompt.text, why });
     }
 
     /// Everything that is somewhere.

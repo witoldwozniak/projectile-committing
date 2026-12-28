@@ -597,6 +597,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Sent { session, message } => {
             forget_sending(s, message);
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.sent(message));
+            forget_read(s, session);
         }
         Update::NotSent { session, message, text, why } => {
             forget_sending(s, message);
@@ -611,6 +612,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Queue { session, waiting } => {
             let ids: Vec<&str> = waiting.iter().map(|waiting| &*waiting.message.id).collect();
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.queue_is(&ids));
+            forget_read(s, session);
         }
         Update::Found { ticket, paths } => {
             let found = &mut s.text_box_mut().found;
@@ -678,6 +680,19 @@ fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
 fn forget_sending<H: TextBoxHost>(s: &mut H, message: &str) {
     let this = |asked: &Asked| matches!(asked, Asked::Send { message: sent, .. } if sent == message);
     s.text_box_mut().asked.retain(|_, asked| !this(asked));
+}
+
+/// The agent has read what stands before a reply of its own.
+fn forget_read<H: TextBoxHost>(s: &mut H, session: &str) {
+    let Some(talk) = s.store().talk(session) else { return };
+    let last = talk.messages.iter().rposition(|message| matches!(message, types::Message::Reply(_)));
+    let read = talk.messages[..last.unwrap_or(0)].iter().filter_map(|message| match message {
+        types::Message::User(said) => Some(&said.id),
+        _ => None,
+    });
+    let waits = |id: &String| talk.waiting.iter().any(|waiting| waiting.message.id == *id);
+    let read: std::collections::HashSet<String> = read.filter(|id| !waits(id)).cloned().collect();
+    s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.read(|id| read.contains(id)));
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.

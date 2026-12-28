@@ -161,6 +161,20 @@ impl Written {
         words.push_str(&self.text[at..]);
         (shortcut, words.trim().to_owned())
     }
+
+    /// The same message after its words for the agent became `words`. When they changed, only the command in front of them
+    /// and the files are still where they were.
+    pub(crate) fn reworded(self, words: &str) -> Written {
+        if self.words().1 == words.trim() {
+            return self;
+        }
+        let command = self.chips.into_iter().find(|(start, _, chip)| *start == 0 && matches!(chip, Chip::Shortcut(_)));
+        let text = match &command {
+            Some((_, end, _)) => format!("{} {words}", &self.text[..*end]),
+            None => words.to_owned(),
+        };
+        Written { text, chips: command.into_iter().collect(), files: self.files }
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +216,17 @@ mod tests {
         let wanted = "and @docs/żółty przewodnik.md and #first-room (session ses_first_room) and \
                       Large (garden/tools/large) and";
         assert_eq!(words, wanted);
+    }
+
+    #[test]
+    fn new_words_keep_the_command_and_the_files() {
+        let files = vec![Attached::from(Attachment { name: "lamp.png".into(), ..Attachment::default() })];
+        let written = Written { files: files.clone(), ..full() };
+        assert_eq!(written.clone().reworded(&written.words().1), written);
+        let new = written.reworded("the lamp");
+        assert_eq!((new.text.as_str(), &new.files), ("/review the lamp", &files));
+        assert_eq!(new.words(), (Some("command:review".into()), "the lamp".into()));
+        assert_eq!(Written::plain("a").reworded("b"), Written::plain("b"));
     }
 
     #[test]

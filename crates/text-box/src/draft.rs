@@ -42,6 +42,9 @@ pub struct Draft {
     recalled: Option<(String, String)>,
     /// Messages on their way to the harness, by id. The ids grow.
     outbox: BTreeMap<String, Written>,
+    /// Messages that the harness has, whole, until the agent has read them: up to then they can still come back, such as
+    /// when the person stops the agent.
+    taken: BTreeMap<String, Written>,
     unsent: Vec<Unsent>,
 }
 
@@ -109,6 +112,7 @@ impl Draft {
             change: None,
             recalled: None,
             outbox: BTreeMap::new(),
+            taken: BTreeMap::new(),
             unsent: Vec::new(),
         }
     }
@@ -386,13 +390,27 @@ impl Draft {
 
     /// The harness took message `id`.
     pub(crate) fn sent(&mut self, id: &str) {
-        self.touched |= self.outbox.remove(id).is_some();
+        if let Some(written) = self.outbox.remove(id) {
+            self.taken.insert(id.to_owned(), written);
+            self.touched = true;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> Vec<&str> {
+        self.taken.keys().map(String::as_str).collect()
+    }
+
+    /// The agent has read the messages that `is_read` names. They don't come back any more.
+    pub(crate) fn read(&mut self, is_read: impl Fn(&str) -> bool) {
+        self.taken.retain(|id, _| !is_read(id));
     }
 
     /// Message `id` didn't get to the harness.
     pub(crate) fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
         // One that this window didn't send has only its text.
-        let back = self.outbox.remove(id).unwrap_or_else(|| Written::plain(text));
+        let taken = self.taken.remove(id).map(|written| written.reworded(text));
+        let back = self.outbox.remove(id).or(taken).unwrap_or_else(|| Written::plain(text));
         let words = why.words();
         let why = if matches!(why, Refusal::Unsure(_)) {
             // It may run with what went out with it.
