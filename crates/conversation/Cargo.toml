@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 host.workspace = true
 look.workspace = true
+# How browsers write a host. In the lock file already, for OpenCode's search.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 rune.workspace = true
 rune-kit.workspace = true
 rune-theme-opencode.workspace = true

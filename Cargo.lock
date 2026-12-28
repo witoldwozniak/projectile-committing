@@ -321,6 +321,7 @@ name = "conversation"
 version = "0.1.0"
 dependencies = [
  "host",
+ "icu_normalizer",
  "look",
  "rune",
  "rune-kit-core",

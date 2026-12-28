@@ -31,8 +31,10 @@ fn a_first_message_starts_a_conversation_and_the_reply_streams_in() {
     let session = live.say_first("Hello");
     live.until_quiet(&session);
     assert_eq!(replies(&live, &session)[0].text(), text);
-    let pieces = live.told.iter().filter(|told| matches!(told.update, Update::Text { .. })).count();
-    assert!(pieces > 2, "{pieces} pieces");
+    // Not by a number of pieces: a busy computer bundles them.
+    let early = |told: &types::recordings::Told| matches!(&told.update, Update::Message { message, .. } if matches!(&**message, Message::Reply(reply) if reply.completed.is_none() && !reply.text().is_empty() && reply.text() != text));
+    let grew = live.told.iter().any(|told| matches!(&told.update, Update::Text { .. })) || live.told.iter().any(early);
+    assert!(grew, "nothing was shown before the reply was done");
     let info = live.store.session(&session).unwrap();
     assert_eq!((info.outcome, info.directory.clone()), (Some(Outcome::Succeeded), live.folder()));
     assert!(info.unread());
@@ -445,10 +447,19 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     live.until("the step forward", |live| !rewound(live));
     assert_eq!(read(&file).as_deref(), Some("two\n"));
 
+    // The question can stay open for long: "overwrite" is only about what was named, as it was then.
+    let other = live.project.join("other.md");
     std::fs::write(&file, "by hand\n").unwrap();
+    assert_eq!(refused(&mut live, back(true, true)), ["mine.md"], "nobody was told yet");
+    std::fs::write(&other, "by hand\n").unwrap();
+    assert_eq!(refused(&mut live, back(true, true)), ["mine.md", "other.md"], "one more");
+    std::fs::write(&file, "by hand, and more\n").unwrap();
+    assert_eq!(refused(&mut live, back(true, true)), ["mine.md", "other.md"], "other contents");
+    assert!(!rewound(&live));
+    assert_eq!(read(&file).as_deref(), Some("by hand, and more\n"));
     live.carry_out(back(true, true));
     live.until("the step back", rewound);
-    assert_eq!(read(&file), None);
+    assert_eq!((read(&file), read(&other)), (None, None));
 }
 
 /// Changes that are gone from view by now: between two turns, and while the agent worked.
@@ -483,12 +494,45 @@ fn going_back_says_what_was_changed_in_the_meantime() {
     std::fs::write(live.project.join("own.md"), "own, and more\n").unwrap();
     until_said(&mut live, &session, "Done two.");
 
-    let ticket = live.send(Command::Rewind { session: session.clone(), to, files: true, overwrite: false });
+    let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
+    let ticket = live.send(back(false));
     let answer = live.answer(ticket);
     let Update::Refused { why: Refusal::Overwrites { files, unclear, .. }, .. } = &answer else { panic!("{answer:?}") };
     assert_eq!(files[..], ["left.md", "mine.md"], "{answer:?}");
     assert_eq!(unclear[..], ["crlf.txt", "link", "own.md", "ready"], "{answer:?}");
     assert_eq!(std::fs::read_to_string(live.project.join("own.md")).unwrap(), "own, and more\n");
+    // One where nobody can tell counts by its contents too.
+    std::fs::write(live.project.join("own.md"), "own, and much more\n").unwrap();
+    let ticket = live.send(back(true));
+    let answer = live.answer(ticket);
+    assert!(matches!(&answer, Update::Refused { why: Refusal::Overwrites { .. }, .. }), "{answer:?}");
+    assert_eq!(std::fs::read_to_string(live.project.join("own.md")).unwrap(), "own, and much more\n");
+    live.carry_out(back(true));
+    live.until("the step back", |live| live.store.session(&session).unwrap().rewound_to.is_some());
+    assert_eq!(std::fs::read_to_string(live.project.join("own.md")).unwrap(), "own\n");
+}
+
+/// What the agent does last is only known once it is stopped, so the files are looked at after that.
+#[test]
+fn going_back_looks_at_the_files_again_after_it_stopped_the_agent() {
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [write("mine.md"), {"text": "And so on. ".repeat(200), "pace": 200}]},
+    ]});
+    let mut live = start(&rules);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "One", When::Now);
+    let file = live.project.join("mine.md");
+    live.until("the agent's file, and more text", |live| {
+        file.exists() && replies(live, &session).last().is_some_and(|reply| reply.text().starts_with("And"))
+    });
+    std::fs::write(&file, "by hand\n").unwrap();
+    assert!(live.store.works(&session));
+    let ticket = live.send(Command::Rewind { session: session.clone(), to, files: true, overwrite: false });
+    let answer = live.answer(ticket);
+    assert!(matches!(&answer, Update::Refused { why: Refusal::Overwrites { .. }, .. }), "{answer:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "by hand\n");
 }
 
 #[test]
@@ -754,6 +798,30 @@ fn every_message_puts_the_rules_right_first() {
     live.say(&session, "Go", When::Now);
     until_said(&mut live, &session, "Done.");
     assert!(!live.project.join("locked.md").exists());
+}
+
+/// It holds the session tighter than its mode does, and a window that opens later must not undo that.
+#[test]
+fn what_another_program_denied_stays_denied() {
+    let shell = json!({"name": "shell", "input": {"command": "touch ran", "description": "Try"}});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "Go", "turns": [{"tools": [shell]}, write("open.md"), {"text": "Done."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let rule = |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
+    let path = format!("/api/session/{session}");
+    live.ask("PATCH", &path, &json!({"permissions": [rule("*", "ask"), rule("shell", "deny")]}));
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    live.until("the conversation", |live| said(live, &session).len() == 2);
+    live.say(&session, "Go", When::Now);
+    until_said(&mut live, &session, "Done.");
+    assert!(!live.project.join("ran").exists(), "the shell is still denied");
+    assert!(live.project.join("open.md").exists(), "the rest has the mode that the user chose");
 }
 
 /// It has the rules of who started it, and an agent of its own.
