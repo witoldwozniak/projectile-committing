@@ -182,6 +182,8 @@ pub struct Opencode {
     pub(crate) rests_asked: HashMap<String, Instant>,
     /// The terminals of each session, as they were last told.
     terminals: HashMap<String, Vec<String>>,
+    /// The number of the look that brought the terminals of each session.
+    terminals_looks: HashMap<String, u64>,
     /// Sessions, each with its directory, whose requests couldn't be read.
     pub(crate) unread: HashSet<(String, String)>,
     /// Those that were asked for and haven't arrived.
@@ -303,6 +305,7 @@ impl Opencode {
             decided: None,
             rests_asked: HashMap::new(),
             terminals: HashMap::new(),
+            terminals_looks: HashMap::new(),
             unread: HashSet::new(),
             asking: HashSet::new(),
             asked_in: HashSet::new(),
@@ -1019,12 +1022,15 @@ impl Opencode {
     /// An answer to what this adapter asked by itself.
     pub(crate) fn hear_call(&mut self, heard: Heard) {
         match heard {
-            Heard::Update(update) => {
-                if let Update::Terminals { session, terminals } = &update {
+            Heard::Update(update) => self.news.push(update),
+            Heard::Terminals { session, look, terminals } => {
+                let last = self.terminals_looks.entry(session.clone()).or_default();
+                if look > *last {
+                    *last = look;
                     let ids = terminals.iter().map(|terminal| terminal.id.clone()).collect();
                     self.terminals.insert(session.clone(), ids);
+                    self.news.push(Update::Terminals { session, terminals });
                 }
-                self.news.push(update);
             }
             Heard::Incoming(message) => self.take(message),
             Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
@@ -1106,8 +1112,8 @@ impl Opencode {
                     self.read_context(&session);
                 }
             }
-            Heard::Details { session, details } => self.learn_details(&session, details),
-            Heard::AllDetails { asked, sessions: Ok(rows) } => self.learn_all(&rows, asked),
+            Heard::Details { session, look, details } => self.learn_details(&session, details, look),
+            Heard::AllDetails { asked, look, sessions: Ok(rows) } => self.learn_all(&rows, asked, look),
             Heard::AllDetails { sessions: Err(error), .. } => {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
                 self.news.push(Update::Problem(why));

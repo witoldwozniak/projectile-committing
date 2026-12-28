@@ -2,6 +2,7 @@
 //! rules behind both and lets the last one win, so they have to be repeated there, and kept up to date.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -101,6 +102,8 @@ pub struct Shared {
     known: Mutex<HashMap<Place, Vec<Value>>>,
     /// Messages on their way that the person stopped.
     stopped: Mutex<HashSet<String>>,
+    /// How many looks at something were begun.
+    looks: AtomicU64,
 }
 
 fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,6 +111,11 @@ fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// The number of a look that begins now. What a later one brings is newer: every change is followed by another look.
+    pub fn look(&self) -> u64 {
+        self.looks.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     pub fn stop(&self, message: &str) {
         hold(&self.stopped).insert(message.to_owned());
     }

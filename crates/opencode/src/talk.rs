@@ -35,6 +35,8 @@ pub struct Talk {
     /// Those that the server says wait for the agent.
     waiting: Vec<Waiting>,
     posted: Vec<Posted>,
+    /// Messages that were taken back, each with the number of the last list that was asked for before that.
+    gone: HashMap<String, u64>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
     direct: HashSet<String>,
     /// How often the server was asked, and the number of the last list of those that wait that arrived.
@@ -72,6 +74,7 @@ impl Talk {
             whole: true,
             waiting: Vec::new(),
             posted: Vec::new(),
+            gone: HashMap::new(),
             direct: HashSet::new(),
             asked: 0,
             answered: 0,
@@ -274,11 +277,13 @@ impl Talk {
     }
 
     /// The server's list of the messages that wait arrived, asked for with the number `asked`.
-    pub fn waits(&mut self, waiting: Vec<Waiting>, asked: u64) {
+    pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) {
         if asked < self.answered {
             return;
         }
         self.answered = asked;
+        self.gone.retain(|_, before| asked <= *before);
+        waiting.retain(|waiting| !self.gone.contains_key(&waiting.message.id));
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
         self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
         self.waiting = waiting;
@@ -445,6 +450,7 @@ impl Talk {
         self.outbox.entry(id.to_owned()).or_default();
         self.give_back(id);
         self.waiting.retain(|waiting| waiting.message.id != id);
+        self.gone.insert(id.to_owned(), self.asked);
     }
 
     /// Message `id` didn't get to the server. Returns it.

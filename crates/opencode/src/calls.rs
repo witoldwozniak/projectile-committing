@@ -18,7 +18,7 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
-use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
+use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
 use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMessage};
 
 use crate::approvals::{self, Rest};
@@ -280,15 +280,22 @@ pub(crate) enum Heard {
     },
     Details {
         session: String,
+        look: u64,
         details: Details,
     },
     AllDetails {
         asked: u64,
+        look: u64,
         sessions: Result<Vec<Value>, WireError>,
     },
     Approval {
         id: String,
         rest: Rest,
+    },
+    Terminals {
+        session: String,
+        look: u64,
+        terminals: Vec<Terminal>,
     },
     Failure {
         session: String,
@@ -404,7 +411,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
     let Call { ticket, what } = call;
     let asked_by = || ticket.expect("only a command asks for this");
     match what {
-        What::Page { session, asked, whole } => page(server, session, asked, whole).await,
+        What::Page { session, asked, whole } => page(server, shared, session, asked, whole).await,
         What::Older { session, cursor } => {
             let path = at(&session, &format!("/message?limit={PAGE}&cursor={}", encode(&cursor)));
             let answer = messages(server, &path).await;
@@ -415,14 +422,15 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             vec![Heard::Queue { session, asked, waiting }]
         }
         What::Context { session } => vec![fullness(server, session).await],
-        What::Details { session } => details(server, session).await.into_iter().collect(),
+        What::Details { session } => details(server, shared, session).await.into_iter().collect(),
         What::AllDetails { asked } => {
+            let look = shared.look();
             let answer = server.get("/api/session?archived=false&order=desc&limit=500").await;
             let sessions = answer.map(|mut answer| match answer["data"].take() {
                 Value::Array(rows) => rows,
                 _ => Vec::new(),
             });
-            vec![Heard::AllDetails { asked, sessions }]
+            vec![Heard::AllDetails { asked, look, sessions }]
         }
         What::Failure { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
@@ -469,7 +477,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let resumed = last.is_ok_and(|last| went_on_by_itself(last["data"].as_array().map_or(&[], Vec::as_slice)));
             resumed.then_some(Heard::Resumed { session }).into_iter().collect()
         }
-        What::File(what) => files::answer(server, ticket, what).await,
+        What::File(what) => files::answer(server, shared, ticket, what).await,
         What::Usage { of, from, to } => vec![match usage::spent(server, of, from, to).await {
             Ok(spent) => Heard::Update(Update::Usage { ticket: asked_by(), spent }),
             Err(why) => refused(ticket, Refusal::Failed(why)),
@@ -548,13 +556,13 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 (Some(ticket), Ok(())) => vec![Heard::Update(Update::Done(ticket))],
                 (ticket, Err(stopped)) => vec![refused(ticket, stopped.why())],
             };
-            heard.extend(details(server, go_on.session.clone()).await);
+            heard.extend(details(server, shared, go_on.session.clone()).await);
             heard.push(Heard::WentOn { session: go_on.session, failed, asked_for: ticket.is_some() });
             heard
         }
         What::Keep { session, note, stop } => {
             let mut heard = done(ticket, keep(server, &session, note.as_ref(), stop).await);
-            heard.extend(details(server, session).await);
+            heard.extend(details(server, shared, session).await);
             heard
         }
         What::Fork { session, before } => match server.fork_session(&session, before.as_deref()).await {
@@ -591,10 +599,10 @@ async fn fullness(server: &Server, session: String) -> Heard {
     Heard::Context { session, context }
 }
 
-async fn page(server: &Server, session: String, asked: u64, whole: bool) -> Vec<Heard> {
+async fn page(server: &Server, shared: &Shared, session: String, asked: u64, whole: bool) -> Vec<Heard> {
     // Before the messages: one that the agent reads in between stands among both then, and in neither the other way.
     let waiting = waiting(server, &session).await;
-    let details = if whole { details(server, session.clone()).await } else { None };
+    let details = if whole { details(server, shared, session.clone()).await } else { None };
     let path = at(&session, &format!("/message?limit={PAGE}&order=desc"));
     let page = match messages(server, &path).await {
         Ok(messages) => Heard::Page { session: session.clone(), asked, messages },
@@ -647,9 +655,10 @@ fn context(window: &Value) -> Context {
 }
 
 /// `None` when it couldn't be read: the next change of the session asks again.
-async fn details(server: &Server, session: String) -> Option<Heard> {
+async fn details(server: &Server, shared: &Shared, session: String) -> Option<Heard> {
+    let look = shared.look();
     let info = server.get(&at(&session, "")).await.ok()?;
-    Some(Heard::Details { session, details: Details::of(&info["data"]) })
+    Some(Heard::Details { session, look, details: Details::of(&info["data"]) })
 }
 
 /// Whether the newest thing that sent the agent to work was the server itself, after a restart. `messages` are the last

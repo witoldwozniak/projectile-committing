@@ -13,7 +13,7 @@ use types::agents::{Entry, Refusal, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
-use crate::guard::is_no_file;
+use crate::guard::{Shared, is_no_file};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -63,9 +63,9 @@ pub(crate) enum What {
     },
 }
 
-pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
+pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
-        What::Terminals { session } => return terminals(server, ticket, session).await,
+        What::Terminals { session } => return terminals(server, shared, ticket, session).await,
         What::StartTerminal { session, name, command } => {
             let terminal = TerminalCreate::new(name);
             let terminal = match command {
@@ -84,11 +84,11 @@ pub(crate) async fn answer(server: &Server, ticket: Option<Ticket>, what: What) 
                 }
                 Err(error) => Err(error),
             };
-            return changed_terminals(server, ticket, started.map(|_| ()), Some(session)).await;
+            return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;
         }
         What::EndTerminal { terminal, session } => {
             let ended = server.terminal_remove(&terminal).await;
-            return changed_terminals(server, ticket, ended, session).await;
+            return changed_terminals(server, shared, ticket, ended, session).await;
         }
         What::Watch { directory, path } => {
             let watched = format!("/api/experimental/fs/watch{}", location_query(Some(&directory)));
@@ -313,7 +313,8 @@ fn mime(path: &str, bytes: &[u8]) -> &'static str {
 
 // Terminals
 
-async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
+async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
+    let look = shared.look();
     match server.terminal_list(&session).await {
         Ok(list) => {
             let terminals = list.into_iter().map(|info| Terminal {
@@ -321,7 +322,7 @@ async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> 
                 name: info.user_title.unwrap_or(info.title),
                 runs: matches!(info.status, PtyStatus::Running),
             });
-            vec![Heard::Update(Update::Terminals { session, terminals: terminals.collect() })]
+            vec![Heard::Terminals { session, look, terminals: terminals.collect() }]
         }
         Err(error) => vec![refused(ticket, terminal_refusal(&error))],
     }
@@ -329,6 +330,7 @@ async fn terminals(server: &Server, ticket: Option<Ticket>, session: String) -> 
 
 async fn changed_terminals(
     server: &Server,
+    shared: &Shared,
     ticket: Option<Ticket>,
     result: Result<(), WireError>,
     session: Option<String>,
@@ -338,7 +340,7 @@ async fn changed_terminals(
     }
     let mut heard: Vec<Heard> = ticket.map(|ticket| Heard::Update(Update::Done(ticket))).into_iter().collect();
     if let Some(session) = session {
-        heard.extend(terminals(server, None, session).await);
+        heard.extend(terminals(server, shared, None, session).await);
     }
     heard
 }

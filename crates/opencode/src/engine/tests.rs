@@ -665,7 +665,7 @@ fn ran(id: &str, busy: Time, idle: Option<Time>, more: Value) -> Value {
 /// The server is back and has `rows`. Nothing runs, also not after a while.
 fn comes_back(code: &mut Opencode, rows: Vec<Value>) {
     code.hear(Incoming::Reconnected);
-    code.hear_call(Heard::AllDetails { asked: code.sessions.now(), sessions: Ok(rows) });
+    code.hear_call(Heard::AllDetails { asked: code.sessions.now(), look: 1, sessions: Ok(rows) });
     code.hear_running(&[]);
 }
 
@@ -772,9 +772,11 @@ fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
         info["metadata"][crate::halts::NOTE] = json!({"session": ROOT, "made": 5, "limit": limit, "later": later});
         crate::halts::Details::of(&info)
     };
-    let details = |code: &mut Opencode, at| {
+    let mut look = 1;
+    let mut details = |code: &mut Opencode, at| {
         code.hear_info(theirs::parse_session(&ran(ROOT, 1, Some(2), json!({}))));
-        code.hear_call(Heard::Details { session: ROOT.into(), details: later(at) });
+        look += 1;
+        code.hear_call(Heard::Details { session: ROOT.into(), look, details: later(at) });
     };
     details(&mut code, at + 60_000);
     assert_eq!(window.hear(&mut code).session(ROOT).unwrap().halted.as_ref().unwrap().until, Some(at + 60_000));
@@ -893,6 +895,93 @@ fn what_was_told_stands_in_the_order_of_the_server_whatever_arrives_first() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+}
+
+/// Several looks at a session are on their way at once. Whatever the order in which they land, the newest counts, and work
+/// that the person stopped never begins again.
+#[test]
+fn an_old_look_at_a_session_changes_nothing() {
+    use types::agents::PermissionMode::{AskFirst, FullAccess};
+    let limit = types::UsedUp { provider: "q".into(), ..Default::default() };
+    let later = |id: &str| json!({"at": now() - 1, "id": id});
+    let details = |mode, later: Value| {
+        let note = json!({"session": ROOT, "made": 5, "limit": limit, "later": later});
+        let mut metadata = crate::permissions::keep(&Value::Null, mode);
+        metadata[crate::halts::NOTE] = note;
+        crate::halts::Details::of(&ran_with(metadata))
+    };
+    // Three looks: the first saw what was to go on, the last two came after the person's word.
+    let looks = [
+        (1, details(FullAccess, later("msg_later"))),
+        (2, details(FullAccess, Value::Null)),
+        (3, details(AskFirst, Value::Null)),
+    ];
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for stopped_after in 0..=3 {
+            let (mut code, asked) = asking();
+            let mut window = Window::default();
+            code.hear_info(theirs::parse_session(&ran_with(json!({}))));
+            let mut begins = false;
+            for step in 0..=3 {
+                if step == stopped_after {
+                    code.send(Command::Stop { session: ROOT.into() });
+                    asked.take(&code);
+                }
+                if let Some(at) = order.get(step) {
+                    let (look, details) = looks[*at].clone();
+                    code.hear_call(Heard::Details { session: ROOT.into(), look, details });
+                }
+                code.halts.forget_clock();
+                window.hear(&mut code);
+                let told = asked.take(&code).iter().any(|asked| asked.starts_with("go on"));
+                begins |= told && step >= stopped_after;
+            }
+            assert!(!begins, "{order:?}, stopped after {stopped_after}");
+            let info = window.0.session(ROOT).unwrap();
+            assert_eq!(info.permissions, Some(AskFirst), "{order:?}");
+            assert_eq!(info.halted.as_ref().and_then(|halted| halted.until), None, "{order:?}");
+        }
+    }
+    // What another window plans after that does begin.
+    let (mut code, asked) = asking();
+    code.hear_info(theirs::parse_session(&ran_with(json!({}))));
+    code.hear_call(Heard::Details { session: ROOT.into(), look: 1, details: looks[0].1.clone() });
+    code.send(Command::Stop { session: ROOT.into() });
+    code.hear_call(Heard::Details { session: ROOT.into(), look: 2, details: details(FullAccess, later("msg_new")) });
+    code.halts.forget_clock();
+    code.poll();
+    assert!(asked.take(&code).iter().any(|asked| asked.starts_with("go on")));
+}
+
+fn ran_with(metadata: Value) -> Value {
+    let mut info = ran(ROOT, 1, Some(2), json!({}));
+    info["metadata"] = metadata;
+    info
+}
+
+#[test]
+fn an_old_list_shows_neither_a_terminal_nor_a_message_again() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    let terminal = |id: &str| types::agents::Terminal { id: id.into(), name: "sh".into(), runs: true };
+    let list = |look, ids: &[&str]| {
+        let terminals = ids.iter().map(|id| terminal(id)).collect();
+        Heard::Terminals { session: ROOT.into(), look, terminals }
+    };
+    code.hear_call(list(2, &["b"]));
+    code.hear_call(list(1, &["a", "b"]));
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().terminals, [terminal("b")]);
+
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Wait".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+    let message = UserMessage { id: id.clone(), text: "Wait".into(), ..UserMessage::default() };
+    let waiting = vec![Waiting { message: message.clone(), when: When::Queued }];
+    let asked = code.talks.get_mut(ROOT).unwrap().ask();
+    code.hear_call(Heard::TakenBack { session: ROOT.into(), message });
+    code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
+    assert!(window.hear(&mut code).talk(ROOT).unwrap().waiting.is_empty());
 }
 
 #[test]
