@@ -84,6 +84,10 @@ fn an_icon_dropped_on_another_makes_a_folder_and_beside_it_moves() {
     assert_eq!(strip_of(&drawn.state), "Li(GaHa)(OrMu)");
     drag(&mut drawn, "project-/work/garden", "project-/work/lighthouse", -18.0);
     assert_eq!(strip_of(&drawn.state), "GaLi(Ha)(OrMu)");
+    drag(&mut drawn, "project-/work/lighthouse", "to-home", 0.0);
+    assert_eq!(strip_of(&drawn.state), "LiGa(Ha)(OrMu)", "whatever is above the first one means the top");
+    drag(&mut drawn, "project-/work/garden", "project-/work/lighthouse", -6.0);
+    assert_eq!(strip_of(&drawn.state), "GaLi(Ha)(OrMu)");
     assert!(drawn.state.part.drag.is_none(), "nothing is dragged any more");
     // It is there in the next window.
     let kept: Kept = serde_json::from_value(drawn.state.kept[kept::PART].clone()).unwrap();
