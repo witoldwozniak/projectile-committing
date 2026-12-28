@@ -4,6 +4,7 @@
 //!
 //! What the user puts away, groups and moves is in [`kept`], which outlives the window.
 
+mod asks;
 mod bits;
 mod channels;
 mod columns;
@@ -17,6 +18,7 @@ mod notes;
 mod sample;
 mod scenes;
 mod settings;
+mod settled;
 mod strip;
 #[cfg(test)]
 mod tests;
@@ -29,14 +31,22 @@ use look::size;
 use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
+pub use asks::{
+    UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked,
+    wanted as wanted_reports, without_record,
+};
 pub use channels::view as channels;
 pub use columns::{BOTH, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
-pub use notes::{Note, show as show_note, take_back as take_back_note};
+pub use notes::{
+    Choice, Chosen, Note, choose, chosen as chosen_in_notes, not_passed_on, questions, questions_gone,
+    show as show_note, take_back as take_back_note,
+};
 pub use scenes::scenes;
+pub use settings::{delivered as delivered_versions, delivers, rest};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -58,7 +68,9 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
-    notes: Vec<notes::Shown>,
+    notes: notes::Notes,
+    asks: asks::Asks,
+    settled: settled::Settled,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
@@ -244,7 +256,7 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
     let state = s.projects();
-    state.finder.is_some() || state.menu.is_some() || !state.notes.is_empty()
+    state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
 }
 
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
@@ -288,6 +300,7 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
+    asks::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
@@ -304,7 +317,8 @@ pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
-pub fn hear_tracker<H: ProjectsHost>(s: &mut H, _: &tracker::Update, _: &mut Tx) {
+pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update, _: &mut Tx) {
+    asks::hear_tracker(s, update);
     finder::stirred(s);
 }
 
@@ -321,8 +335,11 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
     changed |= settings::poll(s, tx);
+    changed |= asks::poll(s, tx);
     changed |= read_thread(s);
-    changed | notes::poll(s, tx)
+    changed |= notes::poll(s, tx);
+    settled::poll(s);
+    changed
 }
 
 /// Reads what an earlier window kept.

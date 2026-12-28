@@ -119,8 +119,7 @@ the server's variables, because every command of an agent would inherit those.
 
 ## Talking to it
 
-**The app's window doesn't do this yet.** Until it does, notes, the buttons on them, `problems` and what a click opens reach the
-person through the desktop and the log only. This is what is ready for it:
+The window's end of it is `crates/app/src/parts/projects/delivery.rs`.
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
 open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
