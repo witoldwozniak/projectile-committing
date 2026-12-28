@@ -1,0 +1,318 @@
+//! Questions of an agent. All of one request stand below each other, so picking an answer never puts another question under
+//! the pointer. Nothing is sent before the button is pressed.
+
+use std::collections::HashMap;
+
+use look::{badge, corner, size, space, text};
+use rune::{El, TextEdit, Tx, col, row, text_input};
+use serde_json::{Map, Value};
+use types::{Answer, Question, QuestionKind, Questions, Request};
+
+use crate::card::{self, Card, Pick};
+use crate::{ApprovalsHost, asks, give};
+
+/// How tall the questions get before they scroll.
+const QUESTIONS: f32 = 400.0;
+
+/// What was picked and written for one question, by [`Question::key`]. Nobody has it yet.
+pub type Given = HashMap<String, Choice>;
+
+#[derive(Default)]
+pub struct Choice {
+    /// The [`types::Choice::value`]s.
+    picks: Vec<String>,
+    own: TextEdit,
+    /// Whether what stands in the field counts. Picking another answer lets it stand there unused.
+    own_counts: bool,
+}
+
+/// Whether the person can write an answer.
+fn writes(question: &Question) -> bool {
+    match question.kind {
+        QuestionKind::Number => true,
+        QuestionKind::YesNo => false,
+        QuestionKind::Text | QuestionKind::Many => question.own_answer || question.options.is_empty(),
+    }
+}
+
+impl Choice {
+    fn own(&self) -> Option<&str> {
+        Some(self.own.text.trim()).filter(|own| self.own_counts && !own.is_empty())
+    }
+
+    pub fn pick(&mut self, question: QuestionKind, value: &str) {
+        let had = self.picks.iter().position(|pick| pick == value);
+        if question != QuestionKind::Many {
+            self.picks.clear();
+            self.own_counts = false;
+        }
+        match had {
+            Some(at) if question == QuestionKind::Many => drop(self.picks.remove(at)),
+            // A second click takes it back.
+            Some(_) => {}
+            None => self.picks.push(value.to_owned()),
+        }
+    }
+
+    fn write(&mut self, question: QuestionKind) {
+        self.own_counts = !self.own.text.trim().is_empty();
+        if self.own_counts && question != QuestionKind::Many {
+            self.picks.clear();
+        }
+    }
+
+    /// The answer. `Ok(None)`: there is none yet. `Err`: what is wrong with it.
+    fn answer(&self, question: &Question) -> Result<Option<Value>, String> {
+        let own = self.own().map(str::to_owned);
+        match question.kind {
+            QuestionKind::Text => Ok(own.or_else(|| self.picks.first().cloned()).map(Value::from)),
+            QuestionKind::YesNo => Ok(self.picks.first().map(|pick| Value::Bool(pick == YES))),
+            QuestionKind::Number => match own.map(|own| own.parse::<f64>().ok().filter(|number| number.is_finite())) {
+                None => Ok(None),
+                Some(Some(number)) => Ok(Some(Value::from(number))),
+                Some(None) => Err("needs a number".into()),
+            },
+            QuestionKind::Many => {
+                let all: Vec<String> = self.picks.iter().cloned().chain(own).collect();
+                match (all.len(), question.fewest, question.most) {
+                    (0, ..) => Ok(None),
+                    (count, Some(fewest), _) if count < fewest => Err(format!("needs {fewest} answers at least")),
+                    (count, _, Some(most)) if count > most => Err(format!("takes {most} answers at most")),
+                    _ => Ok(Some(Value::from(all))),
+                }
+            }
+        }
+    }
+}
+
+const YES: &str = "yes";
+
+fn name(question: &Question) -> &str {
+    if question.title.is_empty() { &question.text } else { &question.title }
+}
+
+/// The answers to send. `Err` says what is missing.
+fn answers(questions: &Questions, given: Option<&Given>) -> Result<Map<String, Value>, String> {
+    let mut answers = Map::new();
+    for question in &questions.questions {
+        let answer = given.and_then(|given| given.get(&question.key)).map_or(Ok(None), |given| given.answer(question));
+        match answer.map_err(|wrong| format!("“{}” {wrong}", name(question)))? {
+            Some(answer) => drop(answers.insert(question.key.clone(), answer)),
+            None if question.required => return Err(format!("“{}” needs an answer", name(question))),
+            None => {}
+        }
+    }
+    if answers.is_empty() { Err("Nothing is answered yet".into()) } else { Ok(answers) }
+}
+
+pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions: &Questions) -> El {
+    let look = s.look();
+    let id = &*request.id;
+    let live = !s.store().answering(id);
+    let given = s.approvals().given.get(id);
+    let answers = answers(questions, given);
+    let count = questions.questions.len();
+
+    let mut card = Card::new(look, id);
+    card.add(asks(s, session, request, if count == 1 { "asks a question" } else { "asks questions" }, None));
+    if count == 0 {
+        card.add(card::words(look, "It asks for something that this app can't show. Answer it in OpenCode's own app."));
+    } else {
+        let all = questions.questions.iter().map(|question| one(s, id, question, given, live));
+        let all = col().w_full().shrink_by(0.0).gap(space::L).children(all);
+        let about = if count == 1 { "1 question".into() } else { format!("{count} questions") };
+        card.add(card::long(s, format!("questions-{id}"), QUESTIONS, &about, all));
+        let says = match &answers {
+            Ok(answers) if answers.len() < count => format!("{} of {count} questions are answered", answers.len()),
+            Ok(_) => "Everything is answered".into(),
+            Err(missing) => missing.clone(),
+        };
+        card.add(card::note(look, says).shrink_by(0.0));
+    }
+
+    let answer = |answer: Answer| {
+        let (place, request) = (session.to_owned(), id.to_owned());
+        move |s: &mut H, _: &mut Tx| give(s, &place, &request, answer.clone())
+    };
+    let mut buttons =
+        vec![card::button(look, format!("dismiss-{id}"), "Don't answer", live.then(|| answer(Answer::Dismiss)))];
+    if count > 0 {
+        let send = answers.ok().filter(|_| live).map(|answers| answer(Answer::Answers(Value::Object(answers))));
+        buttons.push(card::main(look, card::button(look, format!("send-{id}"), "Send answer", send)));
+    }
+    card.view(buttons)
+}
+
+/// How many answers a question takes, when that isn't plain.
+fn how_many(question: &Question) -> Option<String> {
+    let many = question.kind == QuestionKind::Many;
+    let says = match (question.fewest, question.most) {
+        _ if !many => return question.required.then(|| "Needs an answer".to_owned()),
+        (Some(fewest), Some(most)) if fewest == most => format!("Pick {fewest}"),
+        (Some(fewest), Some(most)) => format!("Pick {fewest} to {most}"),
+        (Some(fewest), None) if fewest > 1 => format!("Pick {fewest} or more"),
+        (_, Some(most)) => format!("Pick up to {most}"),
+        _ => "Pick one or more".to_owned(),
+    };
+    Some(if question.required { format!("{says}. Needs an answer") } else { says })
+}
+
+fn one<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: Option<&Given>, live: bool) -> El {
+    let look = s.look();
+    let given = given.and_then(|given| given.get(&question.key));
+    let kind = question.kind;
+    let title = (!question.title.is_empty() && !question.text.is_empty()).then(|| badge(look, &question.title));
+    let how_many = how_many(question).map(|says| card::note(look, says));
+    let above = title.is_some() || how_many.is_some();
+    let above = above.then(|| row().items_center().flex_wrap().gap(space::S).children(title).children(how_many));
+    let asked = if question.text.is_empty() { &question.title } else { &question.text };
+
+    let yes_no = [(YES, "Yes", ""), ("no", "No", "")];
+    let options: Vec<(&str, &str, &str)> = match kind {
+        QuestionKind::YesNo => yes_no.into(),
+        _ => question.options.iter().map(|o| (&*o.value, &*o.label, &*o.description)).collect(),
+    };
+    let options = options.into_iter().map(|(value, label, about)| {
+        let (request, asked, picked) = (id.to_owned(), question.key.clone(), value.to_owned());
+        let press = move |s: &mut H, _: &mut Tx| {
+            if let Some(given) = s.approvals_mut().choice(&request, &asked) {
+                given.pick(kind, &picked);
+            }
+        };
+        let on = given.is_some_and(|given| given.picks.iter().any(|pick| pick == value));
+        let key = format!("pick-{id}-{}-{value}", question.key);
+        Pick { key, label, about, on, square: kind == QuestionKind::Many }.view(look, live.then_some(press))
+    });
+    let options: Vec<El> = options.collect();
+    let field = given.filter(|_| writes(question)).map(|given| {
+        let says = match kind {
+            QuestionKind::Number => "A number",
+            _ if options.is_empty() => "Your answer",
+            _ => "Or your own answer",
+        };
+        field(s, id, question, given, says, live)
+    });
+    col()
+        .w_full()
+        .shrink_by(0.0)
+        .gap(space::XS)
+        .children(above)
+        .child(card::words(look, asked).font(text::NAME))
+        .child(col().w_full().gap(2.0).children(options))
+        .children(field)
+}
+
+fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice, says: &str, live: bool) -> El {
+    let look = s.look();
+    let (request, asked, kind) = (id.to_owned(), question.key.clone(), question.kind);
+    let (written, key) = ((request.clone(), asked.clone()), format!("own-{id}-{asked}"));
+    let input = text_input(&given.own, text::BODY)
+        .key(key)
+        .label(format!("{says}: {}", name(question)))
+        .placeholder(says, look.muted)
+        .color(look.text)
+        .w_full()
+        .on_edit_opt(move |s: &mut H| s.approvals_mut().choice(&request, &asked).map(|given| &mut given.own))
+        .on_input_change(move |s: &mut H, _: &mut Tx| {
+            if let Some(given) = s.approvals_mut().choice(&written.0, &written.1) {
+                given.write(kind);
+            }
+        })
+        // Enter makes a new line. It doesn't send: somebody who was writing a message may hit it.
+        .return_inserts_newline(true)
+        .read_only(!live);
+    col()
+        .w_full()
+        .px(space::S)
+        .py(5.0)
+        .radius(corner::ROW)
+        .border(size::LINE, if given.own().is_some() { look.link } else { look.line })
+        .fill(look.raised)
+        .child(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn question(kind: QuestionKind) -> Question {
+        let option = |value: &str| types::Choice { value: value.into(), label: value.into(), description: "".into() };
+        Question {
+            key: "k".into(),
+            title: "Lamp".into(),
+            text: "Which lamp?".into(),
+            kind,
+            options: vec![option("small"), option("big"), option("none")],
+            own_answer: true,
+            required: false,
+            fewest: None,
+            most: None,
+        }
+    }
+
+    fn written(kind: QuestionKind, words: &str) -> Choice {
+        let mut choice = Choice { own: TextEdit::new(words), ..Choice::default() };
+        choice.write(kind);
+        choice
+    }
+
+    #[test]
+    fn the_last_answer_counts_when_there_can_be_one() {
+        let one = question(QuestionKind::Text);
+        let mut choice = Choice::default();
+        assert_eq!(choice.answer(&one), Ok(None));
+        choice.pick(one.kind, "small");
+        choice.pick(one.kind, "big");
+        assert_eq!(choice.answer(&one), Ok(Some(json!("big"))));
+        choice.own = TextEdit::new(" a candle ");
+        choice.write(one.kind);
+        assert_eq!(choice.answer(&one), Ok(Some(json!("a candle"))));
+        assert!(choice.picks.is_empty());
+        choice.pick(one.kind, "small");
+        assert_eq!(choice.answer(&one), Ok(Some(json!("small"))), "what was written stands there unused");
+        choice.pick(one.kind, "small");
+        assert_eq!(choice.answer(&one), Ok(None), "a second click takes it back");
+    }
+
+    #[test]
+    fn several_answers_are_a_list_within_its_limits() {
+        let many = Question { fewest: Some(2), most: Some(2), ..question(QuestionKind::Many) };
+        let mut choice = written(many.kind, "a candle");
+        assert_eq!(choice.answer(&many), Err("needs 2 answers at least".into()));
+        choice.pick(many.kind, "small");
+        assert_eq!(choice.answer(&many), Ok(Some(json!(["small", "a candle"]))));
+        choice.pick(many.kind, "big");
+        assert_eq!(choice.answer(&many), Err("takes 2 answers at most".into()));
+        choice.pick(many.kind, "small");
+        assert_eq!(choice.answer(&many), Ok(Some(json!(["big", "a candle"]))));
+    }
+
+    #[test]
+    fn numbers_and_yes_or_no_have_their_own_kind() {
+        let number = question(QuestionKind::Number);
+        assert_eq!(written(number.kind, "2.5").answer(&number), Ok(Some(json!(2.5))));
+        assert_eq!(written(number.kind, "two").answer(&number), Err("needs a number".into()));
+        assert_eq!(written(number.kind, "inf").answer(&number), Err("needs a number".into()));
+        let yes_no = question(QuestionKind::YesNo);
+        for (value, answer) in [(YES, true), ("no", false)] {
+            let mut choice = Choice::default();
+            choice.pick(yes_no.kind, value);
+            assert_eq!(choice.answer(&yes_no), Ok(Some(json!(answer))));
+        }
+    }
+
+    #[test]
+    fn what_is_needed_has_to_be_answered() {
+        let needed = Question { required: true, ..question(QuestionKind::Text) };
+        let other = Question { key: "other".into(), title: "Pictures".into(), ..question(QuestionKind::Many) };
+        let questions = Questions { title: String::new(), questions: vec![needed, other] };
+        assert_eq!(answers(&questions, None), Err("“Lamp” needs an answer".into()));
+        let mut given = Given::new();
+        given.entry("other".into()).or_default().pick(QuestionKind::Many, "big");
+        assert_eq!(answers(&questions, Some(&given)), Err("“Lamp” needs an answer".into()));
+        given.entry("k".into()).or_default().pick(QuestionKind::Text, "small");
+        let answers = answers(&questions, Some(&given)).unwrap();
+        assert_eq!(Value::Object(answers), json!({"k": "small", "other": ["big"]}));
+    }
+}

@@ -1,26 +1,48 @@
-//! What an agent waits for, in the place of the text box. This crate belongs to the "Approvals and questions" part of
-//! docs/plan.md. The window still shows OpenCode's approvals and questions (`crates/app/src/parts/approvals.rs`), guarded
-//! by the [`State`] here, and the view here is the shape that ours get.
+//! What an agent waits for, in the place of the text box: approvals, questions, and the question about a used-up limit. This
+//! crate belongs to the "Approvals and questions" part of docs/plan.md.
+//!
+//! A wrong click costs the most here. So what is allowed, where and for how long always stands in the card, nothing in it
+//! is cut without a line that says so, and a click counts only when the card has been there for [`TOO_SOON`].
 
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use host::{Host, Scene};
-use look::{corner, size, space, text};
-use rune::{El, KeyEvent, Tx, col, el, row};
-use types::{Answer, Ask, Command, Request, Update, tracker};
+use look::{space, text};
+use rune::{El, KeyEvent, Tx, col, row};
+use rune_core::time::Instant;
+use types::{Answer, Ask, Command, Request, Ticket, Update, UsedUpBy, tracker};
 
+mod approval;
+mod card;
+mod question;
 mod scenes;
+mod time;
+mod used_up;
 
 pub use scenes::scenes;
 
 /// A click this soon after an approval appeared was meant for what stood there before it.
 pub const TOO_SOON: Duration = Duration::from_millis(400);
 
-/// What stands in the text box's place, and since when.
+/// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
 pub struct State {
     shown: Option<String>,
     since: Option<Instant>,
+    /// What stands first in each session where something waits, since when. A thread can be on the display while its
+    /// conversation is in the chat, and each changes by itself.
+    fronts: HashMap<String, (String, Option<Instant>)>,
+    /// By [`Request::id`].
+    given: HashMap<String, question::Given>,
+    /// By [`used_up::id`].
+    plans: HashMap<String, used_up::Plan>,
+    /// Sessions that were told how to go on, until the harness answered.
+    going: HashMap<Ticket, String>,
+    /// The long texts that don't fit, by their key, and whether the end of each is on screen.
+    ends: HashMap<String, bool>,
+    /// Folders whose models were asked for.
+    asked: HashSet<String>,
 }
 
 impl State {
@@ -34,7 +56,8 @@ impl State {
         new
     }
 
-    /// Something else is under the pointer now, so a click on its way isn't meant for it.
+    /// Something else is under the pointer now, so a click on its way isn't meant for it. To call whenever the window or
+    /// the display shows another session.
     pub fn moved(&mut self, request: Option<String>) {
         self.shown = request;
         self.since = Some(Instant::now());
@@ -42,13 +65,32 @@ impl State {
 
     /// Whether what stands there has been there long enough to be read before it was clicked.
     pub fn settled(&self) -> bool {
-        self.since.is_none_or(|since| since.elapsed() >= TOO_SOON)
+        old(self.since)
+    }
+
+    /// The same for what stands first in `session`, wherever that is shown.
+    pub fn settled_in(&self, session: &str) -> bool {
+        self.settled() && self.fronts.get(session).is_none_or(|(_, since)| old(*since))
     }
 
     /// For tests: what stands there has been there for long.
     pub fn grow_old(&mut self) {
-        self.since = Instant::now().checked_sub(TOO_SOON);
+        let long_ago = Instant::now().checked_sub(TOO_SOON);
+        self.since = long_ago;
+        self.fronts.values_mut().for_each(|(_, since)| *since = long_ago);
     }
+
+    fn choice(&mut self, request: &str, question: &str) -> Option<&mut question::Choice> {
+        self.given.get_mut(request)?.get_mut(question)
+    }
+
+    fn goes_on(&self, session: &str) -> bool {
+        self.going.values().any(|going| going == session)
+    }
+}
+
+fn old(since: Option<Instant>) -> bool {
+    since.is_none_or(|since| since.elapsed() >= TOO_SOON)
 }
 
 /// The window, as this part sees it.
@@ -63,54 +105,186 @@ pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -
     store.requests().iter().filter(|request| store.shows(session, directory, request)).collect()
 }
 
-/// The request that stands in the text box's place in `session`. `None`: nothing waits there, so the text box is drawn.
-/// It can be drawn for a thread on the display and in the chat at once, so every key in it has to name the request.
-pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
-    let look = s.look();
-    let request = waiting(s, session, directory).first().copied()?;
-    let words = rune::text(request.words()).font(text::BODY).color(look.text).wrap_anywhere();
-    let answer = |key: &str, says: &str, answer: Answer| {
-        let id = request.id.clone();
-        look::button(look, &format!("{key}-{id}"), says)
-            .on_press(move |s: &mut H, _: &mut Tx| give(s, id.clone(), answer.clone()))
-    };
-    let answers = match &request.ask {
-        Ask::Approval(_) => {
-            vec![answer("reject", "Reject", Answer::Reject), answer("once", "Allow once", Answer::Once)]
-        }
-        Ask::Questions(_) => vec![answer("dismiss", "Dismiss", Answer::Dismiss)],
-    };
-    let card = col()
-        .key(format!("request-{}", request.id))
-        .role("alert")
-        .w_full()
-        .gap(space::M)
-        .padding(space::L)
-        .radius(corner::ROW)
-        .border(size::LINE, look.waits)
-        .fill(look.raised)
-        .child(words)
-        .child(row().w_full().justify_end().gap(space::S).children(answers));
-    Some(el().w_full().padding(space::S).fill(look.chat).child(card))
+/// The limits that stopped `session` or a thread that it started.
+fn used_up<'a, H: ApprovalsHost>(s: &'a H, session: &str) -> Vec<UsedUpBy<'a>> {
+    let store = s.store();
+    let mut found = store.used_up();
+    found.retain(|by| by.sessions.iter().any(|stopped| store.family.descends(&stopped.id, session)));
+    found
 }
 
-/// Answers `request`, unless the click came too soon to be meant for it.
-pub fn give<H: ApprovalsHost>(s: &mut H, request: String, answer: Answer) {
+/// Names what stands in the text box's place in `session`. `None`: the text box does. When the name changes, something else
+/// is under the pointer.
+pub fn face<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
+    let first = waiting(s, session, directory).first().map(|request| request.id.clone());
+    first.or_else(|| {
+        // A thread that joins changes what the button does.
+        let named = |by: &UsedUpBy| {
+            let sessions = by.sessions.iter().map(|session| &*session.id);
+            [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
+        };
+        used_up(s, session).first().map(named)
+    })
+}
+
+/// The key of the card that stands there, to give it the keyboard.
+pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
+    let first = waiting(s, session, directory).first().map(|request| request.id.clone());
+    let id = first.or_else(|| used_up(s, session).first().map(|by| used_up::id(by.used_up)))?;
+    Some(card::key(&id))
+}
+
+/// What stands in the text box's place in `session`. `None`: nothing waits there, so the text box is drawn. It can be drawn
+/// for a thread on the display and in the chat at once.
+pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
+    let look = s.look();
+    let requests = waiting(s, session, directory);
+    let limits = used_up(s, session);
+    let card = match (requests.first(), limits.first()) {
+        (Some(request), _) => match &request.ask {
+            Ask::Approval(approval) => approval::view(s, session, request, approval),
+            Ask::Questions(questions) => question::view(s, session, request, questions),
+        },
+        (None, Some(by)) => used_up::view(s, session, by),
+        (None, None) => return None,
+    };
+    let after = requests.get(1).map(|next| {
+        let who = next.session.as_deref().map_or_else(|| "a tool".to_owned(), |asker| s.name(asker));
+        format!("Next, {who}: {}", next.words())
+    });
+    let after = after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a used-up limit".into()));
+    let more = requests.len() + limits.len() - 1;
+    let line = after.map(|next| {
+        let count = rune::text(format!("{more} more")).font(text::SMALL).color(look.waits).nowrap().shrink_by(0.0);
+        let next = rune::text(card::plain(&next).replace('\n', " ")).font(text::SMALL).color(look.muted);
+        let next = next.truncate().shrink().min_w(0.0);
+        row().w_full().shrink_by(0.0).gap(space::S).px(space::M).child(count).child(next)
+    });
+    // One card is higher than the next. The buttons must not glide from the one place to the other under the pointer.
+    let foot = col().key(format!("waits-in-{session}")).instant_changes().w_full().min_h(0.0);
+    // In a low window the messages above give way first, and then what scrolls in the card, but never its buttons.
+    let foot = foot.gap(space::XS).padding(space::S).shrink_by(0.001);
+    Some(foot.fill(look.chat).children(line).child(card))
+}
+
+/// Who asks, and for what kind of thing.
+fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, what: Option<El>) -> El {
+    let look = s.look();
+    let name = request.session.as_deref().map_or_else(|| "A tool".to_owned(), |asker| s.name(asker));
+    // A thread's request also stands in the conversation that started it.
+    let thread = request.session.as_deref().is_some_and(|asker| asker != session);
+    let color = look.tint(&name).name;
+    let name = card::title(look, if thread { format!("# {name}") } else { name }).color(color);
+    row()
+        .w_full()
+        .shrink_by(0.0)
+        .items_center()
+        .flex_wrap()
+        .gap(space::S)
+        .child(card::waits(look, &request.id))
+        .child(name.shrink())
+        .child(card::words(look, verb).shrink_by(0.0))
+        .children(what)
+}
+
+/// Answers `request`, which stands in `session`, unless the click came too soon to be meant for it.
+pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer) {
     // The second click of a double click must not answer the request that just took the first one's place.
-    if s.approvals().settled() && !s.store().answering(&request) {
-        s.send(Command::Answer { request, answer });
+    if s.approvals().settled_in(session) && !s.store().answering(request) {
+        s.send(Command::Answer { request: request.to_owned(), answer });
     }
 }
 
 /// Takes in what the store doesn't keep, such as an answer that was refused.
-pub fn hear<H: ApprovalsHost>(_: &mut H, _: &Update, _: &mut Tx) {}
+pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, _: &mut Tx) {
+    if let Update::Done(ticket) | Update::Refused { ticket, .. } = update {
+        s.approvals_mut().going.remove(ticket);
+    }
+}
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
 pub fn hear_tracker<H: ApprovalsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: ApprovalsHost>(_: &mut H, _: &mut Tx) -> bool {
-    false
+pub fn poll<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let changed = fronts(s);
+    if changed {
+        // So that a card that comes by itself fades in.
+        tx.animated();
+    }
+    keep_answers(s);
+    ask_for_models(s);
+    changed
+}
+
+/// Notes what stands first in each session where something waits.
+fn fronts<H: ApprovalsHost>(s: &mut H) -> bool {
+    let store = s.store();
+    let stopped = store.used_up().into_iter().flat_map(|by| by.sessions).map(|session| &*session.id);
+    let asking = store.requests().iter().filter_map(|request| request.session.as_deref());
+    let mut places: HashSet<&str> = HashSet::new();
+    for asker in asking.chain(stopped) {
+        let mut place = Some(asker);
+        while let Some(session) = place.filter(|session| places.insert(session)) {
+            place = store.family.parent(session);
+        }
+    }
+    let front = |session: &str| {
+        let directory = store.session(session).map_or("", |session| &session.directory);
+        face(s, session, directory).map(|face| (session.to_owned(), face))
+    };
+    let now: HashMap<String, String> = places.into_iter().filter_map(front).collect();
+    let known = &mut s.approvals_mut().fronts;
+    let count = known.len();
+    known.retain(|session, _| now.contains_key(session));
+    let mut changed = known.len() != count;
+    for (session, face) in now {
+        if known.get(&session).is_none_or(|(known, _)| *known != face) {
+            known.insert(session, (face, Some(Instant::now())));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Makes room for the answers to what waits, and lets go of the others.
+fn keep_answers<H: ApprovalsHost>(s: &mut H) {
+    let mut keys: HashMap<String, Vec<String>> = HashMap::new();
+    for request in s.store().requests() {
+        if let Ask::Questions(questions) = &request.ask {
+            keys.insert(request.id.clone(), questions.questions.iter().map(|question| question.key.clone()).collect());
+        }
+    }
+    let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
+    let ids = |by: UsedUpBy| by.sessions.iter().map(|session| session.id.clone()).collect();
+    let limits: HashMap<String, HashSet<String>> =
+        s.store().used_up().into_iter().map(|by| (used_up::id(by.used_up), ids(by))).collect();
+    let state = s.approvals_mut();
+    state.given.retain(|request, _| keys.contains_key(request));
+    for (request, questions) in keys {
+        let given = state.given.entry(request).or_default();
+        for question in questions {
+            given.entry(question).or_default();
+        }
+    }
+    state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
+    state.ends.retain(|key, _| {
+        let of = |id: &String| key.strip_suffix(&**id).is_some_and(|rest| rest.ends_with('-'));
+        waits.iter().any(of) || limits.keys().any(of)
+    });
+}
+
+/// Asks for the models that threads can go on with, once for each folder.
+fn ask_for_models<H: ApprovalsHost>(s: &mut H) {
+    let store = s.store();
+    let stopped = store.used_up().into_iter().flat_map(|by| by.sessions).map(|session| &session.directory);
+    let missing = stopped.filter(|directory| store.catalog(directory).is_none());
+    let missing: HashSet<String> =
+        missing.filter(|directory| !s.approvals().asked.contains(*directory)).cloned().collect();
+    for directory in missing {
+        s.approvals_mut().asked.insert(directory.clone());
+        s.send(Command::Catalog { directory });
+    }
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

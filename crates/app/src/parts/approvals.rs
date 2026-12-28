@@ -1,22 +1,19 @@
-//! The "Approvals and questions" part: OpenCode's, until ours replace them. What may be clicked, and when, is ours.
+//! The "Approvals and questions" part, connected to the window.
 
 use approvals::{ApprovalsHost, State};
-use opencode_i18n::t;
 use opencode_kit::model::{AutomationTrigger, Pending};
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Align, Item, Menu, MenuButton as _};
+use opencode_ui::popup;
 use rune::{El, KeyEvent, Tx};
 use session_view::dock::{self, Dock, DockHost};
 use types::{Answer, Ask, Questions, Request, Update, tracker};
 
 use crate::app::{App, Page};
 
-/// The menu beside "Allow always".
-const APPROVE_MENU: &str = "approve-options";
-
 #[derive(Default)]
 pub struct Part {
     pub state: State,
+    /// Nothing is drawn from it. See [`DockHost`] below.
     dock: Dock,
 }
 
@@ -29,37 +26,45 @@ impl ApprovalsHost for App {
     }
 }
 
-/// Swaps the text box for the request that waits, and back.
+/// What stands in the text box's place in the open session.
+fn face(s: &App) -> Option<String> {
+    (s.page == Page::Talk).then(|| approvals::face(s, s.here(), &s.writing().directory)).flatten()
+}
+
+/// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.page == Page::Start {
-        return false;
-    }
-    let changed = ::approvals::poll(s, tx) | dock::permission::sync(s) | dock::question::poll(s, s.clock, tx);
-    let face = dock::shown(s);
-    if !s.approvals.state.shows(face) {
+    let changed = ::approvals::poll(s, tx) | dock::permission::sync(s);
+    let face = face(s);
+    let waits = face.is_some();
+    if s.page == Page::Start || !s.approvals.state.shows(face) {
         return changed;
     }
     popup::dismiss(s, tx);
-    dock::morph(s, tx);
-    // It gives the keyboard back to the text box, and a thread has none.
-    let writes = s.writes();
-    s.writing_mut().edit.focused &= writes;
+    if waits {
+        focus(s, tx);
+    } else {
+        // The text box takes the keyboard back, and a thread has none.
+        let writes = s.writes();
+        s.writing_mut().edit.focused = writes;
+    }
     true
 }
 
 /// The window shows something else now.
 pub fn moved(s: &mut App) {
-    let face = if s.page == Page::Start { None } else { dock::shown(s) };
+    let face = face(s);
     s.approvals.state.moved(face);
 }
 
-/// Gives the keyboard to the request that waits here, if one does.
+/// Gives the keyboard to what waits here, if something does. It goes to the card and not to a button, so that a key that
+/// was meant for the text box presses nothing.
 pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
-    let waits = dock::shown(s).is_some();
-    if waits {
-        dock::focus(s, tx);
+    let card = approvals::card(s, s.here(), &s.writing().directory);
+    if let Some(card) = &card {
+        s.writing_mut().edit.focused = false;
+        tx.focus(card.clone(), false);
     }
-    waits
+    card.is_some()
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -68,13 +73,10 @@ pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     ::approvals::hear(s, update, tx);
-    if let Update::Answered(request) = update {
-        s.approvals.dock.forget(request);
-    }
 }
 
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    dock::question_key(s, ev, tx) || ::approvals::key(s, ev, tx)
+    ::approvals::key(s, ev, tx)
 }
 
 /// The request to answer first in `session`.
@@ -82,9 +84,9 @@ pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
     approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
 }
 
-/// The request that waits in a thread, which has no text box to stand in for.
-pub fn request(s: &App, p: &Pal) -> Option<El> {
-    session_view::composer::request_dock(s, p)
+/// What waits in the open session, in the place of its text box.
+pub fn request(s: &App, _: &Pal) -> Option<El> {
+    approvals::view(s, s.here(), &s.writing().directory)
 }
 
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
@@ -95,6 +97,8 @@ pub fn trouble(s: &App) -> Option<String> {
     waits.iter().any(empty).then(|| words.to_owned())
 }
 
+/// OpenCode's text box asks whether something waits in its place, and doesn't take keys then. This goes with it. What waits
+/// is drawn and answered by our own view.
 impl DockHost for App {
     fn dock(&self) -> &Dock {
         &self.approvals.dock
@@ -110,20 +114,13 @@ impl DockHost for App {
     fn dock_parent(&self, id: &str) -> Option<String> {
         self.store.family.parent(id).map(str::to_owned)
     }
-    fn dock_session_label(&self, id: &str) -> Option<String> {
-        self.store.session(id).map(|session| session.title.clone())
+    fn dock_permission_menu(&self, _: &str, _: El) -> El {
+        unreachable!("OpenCode's approvals aren't drawn")
     }
-    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
-        let id = id.to_owned();
-        trigger
-            .key(APPROVE_MENU)
-            .expanded(self.projects.popup.open_at(APPROVE_MENU))
-            .menu_button(APPROVE_MENU, move |s: &mut App, tx| open_approve_menu(s, &id, tx))
+    fn dock_automation_schedule(&self, _: &AutomationTrigger) -> String {
+        unreachable!("OpenCode's approvals aren't drawn")
     }
-    /// Automations aren't part of this app, and an approval for one says so instead of when it runs.
-    fn dock_automation_schedule(&self, _trigger: &AutomationTrigger) -> String {
-        "On a schedule set in OpenCode".into()
-    }
+    /// Only the window's tests call it.
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         let answer = match decision {
             "once" => Answer::Once,
@@ -131,42 +128,16 @@ impl DockHost for App {
             "reject" => Answer::Reject,
             other => unreachable!("OpenCode knows no decision {other}"),
         };
-        approvals::give(self, id.to_owned(), answer);
+        let here = self.here().to_owned();
+        approvals::give(self, &here, id, answer);
     }
-    fn dock_submit_form(&mut self, id: &str) {
-        if !self.approvals.state.settled() {
-            return;
-        }
-        let form = self.agents.raw_requests().find(|request| request.id() == id);
-        let Some(Pending::Form { fields, .. }) = form else { return };
-        let Some(answer) = self.approvals.dock.answer(id, fields) else {
-            self.problem = Some("Answer the questions first.".into());
-            return;
-        };
-        approvals::give(self, id.to_owned(), Answer::Answers(answer));
+    fn dock_submit_form(&mut self, _: &str) {
+        unreachable!("OpenCode's questions aren't drawn")
     }
-    fn dock_dismiss_form(&mut self, id: &str) {
-        approvals::give(self, id.to_owned(), Answer::Dismiss);
+    fn dock_dismiss_form(&mut self, _: &str) {
+        unreachable!("OpenCode's questions aren't drawn")
     }
     fn dock_waiting(&self, id: &str) -> bool {
         self.store.request(id).is_some()
     }
-    fn dock_busy(&self, id: &str) -> bool {
-        self.store.answering(id)
-    }
-}
-
-fn open_approve_menu(s: &mut App, id: &str, tx: &mut Tx) {
-    let menu = Menu::new(t!("rune.permission.options"))
-        .item(Item::new("once", t!("ui.permission.allowOnce")))
-        .above()
-        .align(Align::End)
-        .gap(6.0);
-    let id = id.to_owned();
-    popup::open_drawn(s, menu, APPROVE_MENU, tx, move |s, picked, tx| {
-        // The menu closes when another request takes the place of the one it was opened for.
-        if let Some(decision) = picked.filter(|_| dock::shown(s).as_ref() == Some(&id)) {
-            dock::permission::decide(s, &id, decision, tx);
-        }
-    });
 }

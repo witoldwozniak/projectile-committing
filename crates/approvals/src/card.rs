@@ -1,0 +1,227 @@
+//! What an approval, a question and the question about a used-up limit are drawn with.
+//!
+//! The card stands at the bottom of its column, and its buttons at the bottom of the card. So whatever changes above them,
+//! such as another request that joins the line, never moves them under the pointer.
+
+use look::{Look, corner, motion, size, space, text};
+use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
+
+use crate::ApprovalsHost;
+
+/// What a card is about. The rest of it goes below.
+pub struct Card<'a> {
+    pub look: &'a Look,
+    /// Names what waits, for the keys in it.
+    pub id: &'a str,
+    pub children: Vec<El>,
+}
+
+impl<'a> Card<'a> {
+    pub fn new(look: &'a Look, id: &'a str) -> Card<'a> {
+        Card { look, id, children: Vec::new() }
+    }
+
+    pub fn add(&mut self, child: El) {
+        self.children.push(child);
+    }
+
+    /// The whole of it. `buttons` stand at its bottom, on the right.
+    pub fn view(self, buttons: Vec<El>) -> El {
+        let look = self.look;
+        // What waits is where the pointer goes, so it appears in its place: it fades in, and nothing slides.
+        let appears = Transition::opacity();
+        let buttons =
+            row().w_full().shrink_by(0.0).flex_wrap().justify_end().gap(space::S).children(buttons).instant_changes();
+        let inside = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .gap(space::S)
+            .px(space::M)
+            .py(space::M)
+            .children(self.children)
+            .child(buttons);
+        row()
+            .key(key(self.id))
+            .role("alert")
+            // It takes the keyboard when it appears, and no key does anything on it: what somebody was typing must not
+            // press a button. Tab goes on to the first one.
+            .focusable(true)
+            .w_full()
+            .min_h(0.0)
+            .shrink()
+            .radius(corner::ROW)
+            .border(size::LINE, look.line)
+            .fill(look.sunken)
+            .child(el().w(3.0).h_full().shrink_by(0.0).fill(look.waits))
+            .child(inside)
+            .transition(appears)
+            .transition_motion(motion::ARRIVE.enter, Anim::INSTANT)
+    }
+}
+
+/// The key of the card about `id`.
+pub fn key(id: &str) -> String {
+    format!("request-{id}")
+}
+
+/// The dot in front of who waits. It nods twice when the card appears.
+pub fn waits(look: &Look, id: &str) -> El {
+    let dot = el().key(format!("waits-{id}")).size(8.0, 8.0).shrink_by(0.0).radius(4.0).fill(look.waits);
+    dot.sequence(motion::waits())
+}
+
+pub fn words(look: &Look, words: impl Into<String>) -> El {
+    rune::text(words.into()).font(text::BODY).color(look.text).wrap_anywhere().min_w(0.0)
+}
+
+pub fn note(look: &Look, words: impl Into<String>) -> El {
+    rune::text(words.into()).font(text::SMALL).color(look.muted).wrap_anywhere().min_w(0.0)
+}
+
+pub fn title(look: &Look, words: impl Into<String>) -> El {
+    rune::text(words.into()).font(text::NAME).color(look.text).wrap_anywhere().min_w(0.0)
+}
+
+/// What a tool is given, exactly as it is, apart from [`plain`]. It wraps and is never cut.
+pub fn code(look: &Look, words: &str) -> El {
+    rune::text(plain(words)).font(text::CODE).color(look.text).wrap_anywhere().selectable(true).min_w(0.0)
+}
+
+/// A button. `press` is `None` while it can't be used.
+pub fn button<H: ApprovalsHost>(
+    look: &Look,
+    key: String,
+    says: &str,
+    press: Option<impl Fn(&mut H, &mut Tx) + 'static>,
+) -> El {
+    let button = look::button(look, &key, says);
+    match press {
+        Some(press) => button.press_scale(motion::PRESSED).on_press(press),
+        None => button.opacity(0.5).disabled(true).focusable(false),
+    }
+}
+
+/// The button that does what was asked for.
+pub fn main(look: &Look, button: El) -> El {
+    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12))
+}
+
+/// Something that can be long, in a box of at most `most`. When it doesn't fit, a line under it says so, and how much there
+/// is in all: nobody may think that they read all of it. `about` is that amount, such as "84 lines".
+pub fn long<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: El) -> El {
+    let look = s.look();
+    let at_end = s.approvals().ends.get(&key).copied();
+    let heard = key.clone();
+    let area = col()
+        .key(key)
+        .w_full()
+        .max_h(most)
+        .min_h(0.0)
+        .shrink()
+        .scroll(ScrollSpec::default())
+        .on_at_bottom(move |s: &mut H, end| {
+            let ends = &mut s.approvals_mut().ends;
+            // What fits is at its end from the start, and has no line under it.
+            if !end || ends.contains_key(&heard) {
+                ends.insert(heard.clone(), end);
+            }
+        })
+        .child(what);
+    let line = at_end.map(|end| {
+        let (says, color) = if end { ("The end", look.muted) } else { ("More below, scroll to read it", look.waits) };
+        rune::text(format!("{says} · {about} in all")).font(text::SMALL).color(color).shrink_by(0.0)
+    });
+    col().w_full().min_h(0.0).shrink().gap(space::XS).child(area).children(line)
+}
+
+/// How much there is of `text`.
+pub fn amount(text: &str) -> String {
+    match (text.lines().count(), text.chars().count()) {
+        (0 | 1, 1) => "1 character".into(),
+        (0 | 1, characters) => format!("{characters} characters"),
+        (lines, _) => format!("{lines} lines"),
+    }
+}
+
+/// A row that can be picked, with a mark in front. `square`: several can be.
+pub struct Pick<'a> {
+    pub key: String,
+    pub label: &'a str,
+    pub about: &'a str,
+    pub on: bool,
+    pub square: bool,
+}
+
+impl Pick<'_> {
+    pub fn view<H: ApprovalsHost>(self, look: &Look, press: Option<impl Fn(&mut H, &mut Tx) + 'static>) -> El {
+        let edge = if self.square { 3.0 } else { 7.0 };
+        let mark = el()
+            .size(14.0, 14.0)
+            .shrink_by(0.0)
+            .center()
+            .radius(edge)
+            .border(size::LINE, if self.on { look.link } else { look.muted })
+            .children(self.on.then(|| el().size(8.0, 8.0).radius(edge / 2.0).fill(look.link)));
+        let about = (!self.about.is_empty()).then(|| note(look, self.about));
+        let says = col().grow(1.0).min_w(0.0).child(words(look, self.label)).children(about);
+        let row = row()
+            .key(self.key)
+            .role(if self.square { "checkbox" } else { "radio" })
+            .label(self.label.to_owned())
+            .checked(self.on)
+            .w_full()
+            .shrink_by(0.0)
+            .items_center()
+            .gap(space::S)
+            .px(space::S)
+            .py(space::XS)
+            .radius(corner::ROW)
+            .fill(if self.on { look.selected } else { look.sunken })
+            .motion(motion::TOUCH)
+            .child(mark)
+            .child(says);
+        match press {
+            Some(press) => row.focusable(true).focus_ring(2.0, 0.0, look.accent).hover(look.raised).on_press(press),
+            None => row.opacity(0.5).disabled(true),
+        }
+    }
+}
+
+/// `text` with every character shown that would hide something or change how the rest reads: an agent could write
+/// a command that looks like another one.
+pub fn plain(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}')
+            || matches!(c, '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hides(c) {
+            shown.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_in_a_command_hides() {
+        assert_eq!(plain("rm a\n\tls"), "rm a\n\tls");
+        assert_eq!(plain("ls \u{202e}txt.sh\r\u{200b}\u{a0}"), "ls ⟨U+202E⟩txt.sh⟨U+000D⟩⟨U+200B⟩⟨U+00A0⟩");
+        assert_eq!(plain("żółw 🐢"), "żółw 🐢");
+    }
+
+    #[test]
+    fn an_amount_is_in_lines_or_in_characters() {
+        assert_eq!([amount("ls"), amount("a\nb\nc")], ["2 characters", "3 lines"]);
+    }
+}

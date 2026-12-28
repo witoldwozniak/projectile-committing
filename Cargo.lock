@@ -9,6 +9,8 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-core",
+ "serde_json",
  "types",
 ]
 
@@ -773,7 +775,6 @@ dependencies = [
  "look",
  "opencode",
  "opencode-feature-files",
- "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
  "opencode-pickers",
