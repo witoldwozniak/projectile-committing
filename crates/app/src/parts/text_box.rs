@@ -2,7 +2,6 @@
 
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use session_view::composer;
 use text_box::{State, TextBoxHost};
 use types::{Command, Update, tracker};
 
