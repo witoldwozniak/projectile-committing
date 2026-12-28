@@ -1,18 +1,22 @@
 //! Finds a command inside a line for a shell. It knows just enough of the shell's language to never take words for a
 //! command that aren't one, and finds nothing when in doubt.
 
-/// Whether `part` is one of the commands in `line`, from its beginning to its end.
-pub fn has(line: &str, part: &str) -> bool {
-    let (line, part) = (even(line), even(part));
-    let (line, part) = (line.trim(), part.trim());
-    if part.is_empty() {
-        return false;
-    }
+/// Whether each of `parts` is one of the commands in `line`, from its beginning to its end. The line is read once, however
+/// many parts there are.
+pub fn has_all<'a>(line: &str, parts: impl IntoIterator<Item = &'a str>) -> bool {
+    let line = even(line);
+    let line = line.trim();
+    let begins = begins(line);
     let ends = |rest: &str| {
         let rest = rest.trim_start_matches(' ');
         rest.is_empty() || rest.starts_with([';', '&', '|', ')', '`', '\n'])
     };
-    line == part || begins(line).into_iter().any(|at| line[at..].strip_prefix(part).is_some_and(ends))
+    parts.into_iter().all(|part| {
+        let part = even(part);
+        let part = part.trim();
+        let found = || begins.iter().any(|at| line[*at..].strip_prefix(part).is_some_and(ends));
+        !part.is_empty() && (line == part || found())
+    })
 }
 
 /// `text` with one space for each gap. A line that goes on behind a backslash is one line.
@@ -137,6 +141,20 @@ fn leads(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has(line: &str, part: &str) -> bool {
+        has_all(line, [part])
+    }
+
+    #[test]
+    fn each_of_several_has_to_be_a_command() {
+        let line = "cd docs && rm a | sort; echo 'rm b'";
+        assert!(has_all(line, ["rm a", "sort", "echo 'rm b'"]));
+        assert!(has_all(line, []));
+        for wrong in [["rm b", "rm a"], ["rm a", "rm b"], ["rm a", ""]] {
+            assert!(!has_all(line, wrong), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn a_command_is_found_where_one_can_begin() {

@@ -68,7 +68,7 @@ impl Approval {
         // Another action, such as the use of a folder outside, names something else than the command.
         let own = |step: &&Step| self.automation.is_some() || step.tool == self.action;
         let step = self.step.as_deref().filter(own).and_then(|step| step.input["command"].as_str());
-        runs.or(step).is_none_or(|command| self.resources.iter().all(|resource| command::has(command, resource)))
+        runs.or(step).is_none_or(|command| command::has_all(command, self.resources.iter().map(String::as_str)))
     }
 }
 
