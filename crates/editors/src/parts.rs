@@ -37,6 +37,8 @@ pub struct Part {
     blind: Option<String>,
     /// It is being closed, and until when its page has time.
     closes: Option<f64>,
+    /// It was closed before, and came back because its page didn't finish. Closing it once more lets go of what is open.
+    came_back: bool,
 }
 
 impl Part {
@@ -77,6 +79,7 @@ pub fn open<H: EditorsHost>(s: &mut H, editor: &'static dyn Editor, place: &At, 
         watch: None,
         blind: None,
         closes: None,
+        came_back: false,
     };
     s.editors_mut().parts.insert(place.clone(), part);
     true
@@ -102,6 +105,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let State { parts, pages, server, .. } = s.editors_mut();
     let (mut watch, mut blind, mut told) = (Vec::new(), Vec::new(), Vec::new());
     let (mut changed, mut closed) = (false, Vec::new());
+    let (mut lost, mut back) = (Vec::new(), Vec::new());
     for (place, part) in parts.iter_mut() {
         if !std::mem::replace(&mut part.watched, true) {
             watch.push(place.clone());
@@ -125,10 +129,21 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
         let Some(page) = &part.page else { continue };
         // Before what was told is taken: nothing comes after that then.
-        let (_, finished) = page.is_busy();
+        let (busy, finished) = page.is_busy();
+        // A page that is slow and has nothing open isn't worth a word.
+        let open = busy || page.is_asking();
+        part.came_back &= open;
         if let Some(until) = part.closes {
-            if finished || now >= until {
+            if finished || now >= until && !open {
                 closed.push(place.clone());
+            } else if now >= until && (part.came_back || page.is_gone()) {
+                lost.push(format!("What was still open in {} is lost: its page didn't answer.", place.1));
+                closed.push(place.clone());
+            } else if now >= until {
+                page.ask_to_finish(false);
+                (part.closes, part.came_back) = (None, true);
+                back.push(place.1.clone());
+                continue;
             }
             tx.wake_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
         }
@@ -147,6 +162,14 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         if let Some(part) = s.editors_mut().parts.get_mut(&(directory, path)) {
             part.watch = Some(ticket);
         }
+    }
+    changed |= !lost.is_empty() || !back.is_empty();
+    lost.into_iter().for_each(|words| s.say(words));
+    for path in back {
+        s.say(format!(
+            "{path} is open again: the editor didn't finish what you are in the middle of. Closing it once more lets go of it."
+        ));
+        s.show(types::Item::File { path, lines: None }, host::Beside::Tab, tx);
     }
     for (path, why) in blind {
         s.say(format!("What others change in {path} doesn't show by itself: {why}"));

@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
@@ -27,6 +27,7 @@ export async function open(name: string, text?: string) {
   let file: Stands = { stands: "reads" }
   let address: string | undefined
   const heard: any[] = []
+  const said: string[] = []
   let ended: string | undefined
   child.on("exit", (code, signal) => (ended = `the program ended: ${signal ?? code}`))
   let rest = ""
@@ -36,6 +37,7 @@ export async function open(name: string, text?: string) {
     for (const line of lines.map((line) => JSON.parse(line))) {
       if (line.file) ({ file, address } = line)
       else heard.push(line)
+      if (line.said) said.push(line.said)
     }
   })
   browser ??= chromium.launch({ executablePath: process.env.CHROMIUM })
@@ -76,6 +78,8 @@ export async function open(name: string, text?: string) {
     page: undefined as unknown as Page,
     view,
     stands: () => file,
+    /** What was said to the user. */
+    said: () => said,
     address: () => address,
     text: () => readFileSync(path, "utf8"),
     json: () => JSON.parse(readFileSync(path, "utf8")),
@@ -97,7 +101,8 @@ export async function open(name: string, text?: string) {
     },
   }
   const about = () => {
-    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", it.text(), ...log, ...problems]
+    const text = existsSync(path) ? it.text() : "There is no file."
+    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
     return seen.join("\n")
   }
   files.add(about)

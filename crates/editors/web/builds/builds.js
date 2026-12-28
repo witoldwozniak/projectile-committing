@@ -292,6 +292,7 @@ export function builds(root, port) {
         picture();
       }
     });
+    port.saving?.(last);
     return last;
   }
 

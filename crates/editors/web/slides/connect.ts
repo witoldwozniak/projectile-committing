@@ -15,6 +15,8 @@ export interface Port {
   keep(value: unknown): void
   kept?: any
   typing(on: boolean): void
+  /** Something is being saved until `done`. Until then the file isn't let go. */
+  saving?(done: Promise<unknown>): void
   ask(what: object): Promise<any>
   /** Prints `html`, a page of paper for each slide. Returns what to say about it. */
   pdf(html: string): Promise<string>

@@ -149,3 +149,22 @@ test("the browser asks to stay only when something large would be lost, and neve
     await it.close()
   }
 })
+
+test("a table whose page doesn't finish comes back once, and what is lost after that is said", async () => {
+  const it = await open("a.csv", "a,b\n1,2\n")
+  await turned(it.page, 1)
+  await cell(it.page).dblclick()
+  await it.page.keyboard.type("Typed")
+  // The page hangs: nothing of it arrives any more.
+  await it.page.route(/ask|finished/, () => {})
+  it.say("close a.csv")
+  await until(() => it.heard.length > 0, "it is said", 15_000)
+  expect(it.heard[0].said).toContain("is open again")
+  expect(it.address()).toBeTruthy()
+  it.say("close a.csv")
+  await until(() => !it.address(), "it is closed", 15_000)
+  await until(() => it.heard.length > 1, "it is said")
+  expect(it.heard[1].said).toContain("is lost")
+  expect(it.text()).toBe("a,b\n1,2\n")
+  await it.close()
+})

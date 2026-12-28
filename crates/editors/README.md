@@ -64,5 +64,6 @@ closed.
 
 A page is asked to finish before its file is closed (`Editor.finish` in `web/frame.ts`). It saves an open field, and a
 comment that was typed and not sent goes to the text box as a draft. Data and 3D Builds get 10 seconds for that, the others
-2. When the page itself is left, there is no time for an answer, and browsers send at most 64 KB. For a larger file the
+5. When something is still open after that, the file comes back, and the user decides. When its page is gone, they are told
+that it is lost. When the page itself is left, there is no time for an answer, and browsers send at most 64 KB. For a larger file the
 browser asks the person to stay.

@@ -337,6 +337,7 @@ export function data(root, port) {
       pick(row, what.set.column);
       edit(what.set.to, true);
     });
+    port.saving?.(last);
     return last;
   }
 

@@ -14,10 +14,11 @@ export function parts(make: (root: HTMLElement, port: Port) => Asks, name: strin
   const root = document.getElementById("root")!
   root.className = name
   let types = false
+  let saves = 0
   let shown: Asks | undefined
   const changed = connect({
     text: () => "",
-    busy: () => types,
+    busy: () => types || saves > 0,
     async finish() {
       await shown?.finish()
       await told()
@@ -27,6 +28,14 @@ export function parts(make: (root: HTMLElement, port: Port) => Asks, name: strin
       else shown = make(root, { ...port(kept), save: () => {}, typing(on) {
           types = on
           changed()
+        },
+        saving(done) {
+          saves++
+          changed()
+          done.finally(() => {
+            saves--
+            changed()
+          })
         },
       })
     },
