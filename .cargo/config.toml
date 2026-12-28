@@ -1,0 +1,7 @@
+# Where the display's browser comes from: OpenCode's own build of Chromium for the browser pane, version 158.0.7-76. It isn't
+# part of the program. The first page downloads it once (139 MB), and only an archive with one of these hashes is ever
+# unpacked. crates/display/README.md, "The browser", says how to move to another version.
+[env]
+OPENCODE_BROWSER_ENGINE_SOURCE = "https://opencode.ai/update/api/latest/browser-engine/opencode"
+OPENCODE_BROWSER_ENGINE_TRUST = "sha256:6105ec8794f4f1d6c1646642d737b054f9a3b420ad5b4ca73c4c6e343fa4ef6d,dfa5032252fb9377a78aa84e94b267c74993baafa8ac76233bee80cb655f12b1,0f239eeaea20a43986d91b6141a13438cb56e7ff08a1fec5b13e98b6d8c53ef3,fa86e546cde3c9082199cd1ab0d989b4903d5b5a0474e155eb72b064a0ad0d5f"
+OPENCODE_BROWSER_CEF_TRUST = "sha256:ee19d19d4f5c6d23def5fd7f10172f4717e8cbbd84196ebdc5eaba1ddf1af5b1,4e4bdf2fa19e9fc36b9569e9fcd842326b2c6ddf50854e177fd97357423fc9ea"
