@@ -1,0 +1,1289 @@
+//! The rows of a conversation: dense, across the whole width, and only those that can be seen.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use host::{Beside, Place};
+use look::{Look, Mark, corner, motion, size, space, text};
+use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
+use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
+use rune_theme_opencode::icons as shared;
+use types::tracker::{Author, MessageRef};
+use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
+
+use crate::actions::{self, On};
+use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
+use crate::state::{Kind, Older, Room, Writing};
+use crate::steps::{self, dots, files, lines, step};
+use crate::{ConversationHost, dense, icons, links, offset, state};
+
+/// How close the top has to be for older messages to be asked for: a few screens, so that they are there in time.
+const NEAR_TOP: f32 = 1500.0;
+/// So far above the end, the button that leads back to it shows.
+const BEHIND: f32 = 400.0;
+/// How many steps of a turn are drawn before one asks for all of them.
+const STEPS: usize = 40;
+/// How long a new word takes to appear, in seconds.
+const WORD: f32 = 0.18;
+/// Names what the menu of selected words adds.
+const MORE: &str = "more";
+/// The widest that a card gets.
+const CARD: f32 = 440.0;
+
+/// What all rows of one conversation are drawn with. It is made once for each frame that changes something.
+pub(crate) struct Drawing {
+    pub session: Rc<str>,
+    pub kit: Arc<Kit>,
+    style: MarkdownStyle,
+    page: Page,
+    offset: i32,
+    /// The agent's name, when a message doesn't say it.
+    agent: String,
+}
+
+pub(crate) fn view_key(session: &str) -> String {
+    format!("conversation-{session}")
+}
+
+/// What scrolls.
+pub(crate) fn list_key(session: &str) -> String {
+    format!("messages-{session}")
+}
+
+/// The messages of `session`, which scroll and take all the room they get. The same view is used in the chat and for a
+/// thread on the display, also both at once, so every key in it names the session or the message.
+pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
+    let look = s.look();
+    let room = s.conversation().room(session);
+    let offset = offset(s);
+    let kit = look.kit();
+    let agent = s.store().session(session).and_then(|session| session.agent.clone());
+    let d = Rc::new(Drawing {
+        session: session.into(),
+        style: MarkdownStyle::from_kit(&kit).body_font(text::BODY),
+        kit: Arc::clone(&kit),
+        page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
+        offset,
+        agent: agent.unwrap_or_else(|| "agent".into()),
+    });
+    let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
+    let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
+    let list = col()
+        .key(format!("rows-{session}"))
+        .w_full()
+        .pb(space::L)
+        .selection_group(true)
+        .growth(GrowthSpec { spring: motion::GROW, ..GrowthSpec::default() })
+        .virtual_rows_key_with(
+            count,
+            72.0,
+            move |_: &H, at, emit| emit(keys.page.rows.get(at).map_or("", |row| &row.key)),
+            move |s: &H, at| rows.page.rows.get(at).map_or_else(el, |row| main_row(s, &rows, row)),
+        )
+        // New messages would scroll away what was selected.
+        .on_selection_change(move |_: &mut H, change: &SelectionChange, tx: &mut Tx| {
+            if !change.dragging() && change.selection().is_some_and(|chosen| !chosen.text().is_empty()) {
+                tx.release_stick_bottom(chosen.clone());
+            }
+        });
+    let scrolls = col()
+        .key(list_key(session))
+        .label("Messages")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::stick_bottom())
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .on_near_top_if(NEAR_TOP, move |s: &mut H, is| state::near_top(s, &near, is))
+        .on_scroll_tail_gap_if(BEHIND, move |s: &mut H, is| {
+            std::mem::replace(&mut s.conversation_mut().room_mut(&tail).behind, is) != is
+        })
+        .child(top(s, session, room))
+        .child(list);
+    col()
+        .key(view_key(session))
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .w_full()
+        .fill(look.chat)
+        .child(scrolls)
+        .children(hidden::<H>(s, session, &d.page))
+        .children(room.behind.then(|| to_the_end::<H>(s, session)))
+        .children(room.leads_to.as_ref().map(|address| leads_to::<H>(s, session, address)))
+        .children(actions::menu(s, session, &kit))
+}
+
+/// What stands above the oldest message that is here.
+fn top<H: ConversationHost>(s: &H, session: &str, room: &Room) -> El {
+    let look = s.look();
+    let note =
+        |words: &str| rune::text(words.to_owned()).font(text::SMALL).color(look.muted).wrap().shrink().min_w(0.0);
+    let bar = row().key(format!("top-{session}")).w_full().shrink_by(0.0).px(space::L).py(space::M).gap(space::M);
+    let bar = bar.items_center().no_scroll_anchor();
+    let talk = s.store().talk(session);
+    let again = |key: String, does: fn(&mut H, &str)| {
+        let session = session.to_owned();
+        look::button(look, &key, "Try again").on_press(move |s: &mut H, _: &mut Tx| does(s, &session))
+    };
+    match talk {
+        Some(talk) if talk.loaded => match &room.older {
+            _ if !talk.older && talk.messages.is_empty() => bar.child(note("Nothing was said here yet.")),
+            _ if !talk.older => bar.child(note("The conversation begins here.")),
+            Older::Refused(why) => bar.child(note(&format!("The messages before these didn't load: {why}"))).child(
+                again(format!("older-again-{session}"), |s, session| {
+                    s.conversation_mut().room_mut(session).older = Older::Idle;
+                    state::ask_older(s, session);
+                }),
+            ),
+            Older::Asked(_) => bar.child(note("Loading the messages before these")).child(dots(look)),
+            Older::Idle | Older::Arrived => bar.child(note("There are older messages.")),
+        },
+        Some(Talk { problem: Some(why), .. }) => bar.child(note(&format!("The messages didn't load: {why}"))).child(
+            again(format!("load-again-{session}"), |s, session| {
+                s.send(Command::Reload { session: session.to_owned() });
+            }),
+        ),
+        _ if s.store().session(session).is_some() => bar.child(note("Loading the messages")).child(dots(look)),
+        _ => bar.child(note("Nothing was said here yet.")),
+    }
+}
+
+/// What the user went back over, until the next message.
+fn hidden<H: ConversationHost>(s: &H, session: &str, page: &Page) -> Option<El> {
+    let look = s.look();
+    let words = match (page.hidden, page.hidden_older) {
+        (0, false) => return None,
+        (count, true) => format!("At least {count} messages are hidden, and older ones are being counted."),
+        (1, false) => "1 message is hidden.".to_owned(),
+        (count, false) => format!("{count} messages are hidden."),
+    };
+    let words = format!("{words} What is hidden is gone for good once you send the next message.");
+    let back = session.to_owned();
+    let words = rune::text(words).font(text::SMALL).color(look.muted).wrap().shrink().min_w(0.0);
+    let button = look::button(look, &format!("undo-rewind-{session}"), "Bring them back");
+    let button = button.on_press(move |s: &mut H, _: &mut Tx| actions::undo_rewind(s, &back));
+    let bar = row().key(format!("hidden-{session}")).mx(space::L).my(space::S).padding(space::M).gap(space::M);
+    let bar = bar.items_center().radius(corner::ROW).fill(look.sunken).transition(motion::arrive());
+    Some(bar.child(words.grow(1.0)).child(button))
+}
+
+fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
+    let list = list_key(session);
+    let button = look::button(s.look(), &format!("to-the-end-{session}"), "Jump to the newest");
+    let button = button.border(size::LINE, s.look().line).press_scale(motion::PRESSED);
+    let button = button.on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_to_bottom(list.clone()));
+    let button = button.pin(None, None, Some(space::L), Some(space::M));
+    button.transition(motion::arrive())
+}
+
+/// How high an address can be before it scrolls.
+const ADDRESS: f32 = 96.0;
+
+/// Where a link leads, before it opens: for a finger, which can't rest on it, and for one that names another address.
+fn leads_to<H: ConversationHost>(s: &H, session: &str, address: &str) -> El {
+    let look = s.look();
+    let (stays, opens, stay) = (session.to_owned(), session.to_owned(), address.to_owned());
+    let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).leads_to = None;
+    let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
+    // The host decides whose page it is, so it stands alone and can't be pushed out of sight.
+    let host = links::host(address)
+        .map(|host| line(links::end(&host)).key(format!("host-{session}")).font(text::NAME).color(look.text));
+    let seems = links::seems(address).map(|seems| {
+        let words = format!("Careful: it looks like {}, but other letters are in it.", links::end(&seems));
+        line(words).font(text::BODY).color(look.waits)
+    });
+    let whole = line(address.to_owned()).font(text::SMALL).color(look.muted);
+    let open =
+        look::button(look, &format!("open-link-{session}"), "Open it").on_press(move |s: &mut H, tx: &mut Tx| {
+            s.conversation_mut().room_mut(&opens).leads_to = None;
+            let other = tx.mods().cmd;
+            s.follow(&opens, &stay, None, other, tx);
+        });
+    let stay = look::button(look, &format!("leave-link-{session}"), "Don't").on_press(close.clone());
+    col()
+        .key(format!("leads-to-{session}"))
+        .role("alertdialog")
+        .pin(Some(space::L), None, Some(space::L), Some(space::M))
+        .padding(space::M)
+        .gap(space::S)
+        .radius(corner::MENU)
+        .fill(look.raised)
+        .border(size::LINE, look.line)
+        .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.4))
+        .transition(motion::arrive())
+        .on_escape(close)
+        .child(line("This link leads to".to_owned()).font(text::BODY).color(look.text))
+        .children(host)
+        .children(seems)
+        .child(
+            col()
+                .key(format!("address-{session}"))
+                .w_full()
+                .max_h(ADDRESS)
+                .scroll(ScrollSpec::default())
+                .child(whole.w_full().shrink_by(0.0)),
+        )
+        .child(row().flex_wrap().gap(space::S).child(open).child(stay))
+}
+
+/// A button that is no higher than a line.
+fn small_button(look: &Look, key: &str, words: &str) -> El {
+    el().key(key.to_owned())
+        .role("button")
+        .label(words.to_owned())
+        .focusable(true)
+        .shrink_by(0.0)
+        .h(dense(look, 22.0))
+        .px(space::S)
+        .center()
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .hover(look.selected)
+        .press_scale(motion::PRESSED)
+        .focus_ring(2.0, 0.0, look.accent)
+        .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).nowrap())
+}
+
+/// What opens and closes: `inside` is there while any of it can be seen.
+pub(crate) fn fold(key: String, open: bool, inside: Option<El>) -> El {
+    let inside = inside.map(|inside| inside.w_full().shrink_by(0.0));
+    el().key(key).w_full().clip_y().animated_height_auto(open, motion::FOLD).children(inside)
+}
+
+// Rows
+
+fn main_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row) -> El {
+    let look = s.look();
+    let day = one.day.map(|at| {
+        let words = crate::when::day(at, s.now(), d.offset);
+        let line = || el().h(size::LINE).grow(1.0).fill(look.line);
+        let words = rune::text(words).font(text::SMALL).color(look.muted).nowrap();
+        row().w_full().px(space::L).py(space::S).gap(space::S).items_center().child(line()).child(words).child(line())
+    });
+    let news = one.news.then(|| {
+        let mark = new_mark(look);
+        let line = el().h(size::LINE).grow(1.0).fill(look.news);
+        row().key(format!("news-{}", d.session)).w_full().px(space::L).items_center().child(line).child(mark)
+    });
+    let row = col().w_full().children(day).children(news).child(message(s, d, one, &MAIN));
+    if s.conversation().room(&d.session).is_fresh(&one.key) { row.transition(state::arrives()) } else { row }
+}
+
+fn new_mark(look: &Look) -> El {
+    let mark = rune::text("NEW").font(text::BADGE).color(look.on_fill);
+    el().shrink_by(0.0).px(6.0).py(2.0).radius(corner::ROW).fill(look.news).child(mark)
+}
+
+/// A row of the main chat, or of a reply thread.
+fn message<H: ConversationHost>(s: &H, d: &Rc<Drawing>, one: &Row, room: &Frame) -> El {
+    let Some(talk) = s.store().talk(&d.session) else { return el() };
+    match (&one.what, at(talk, &one.what)) {
+        (What::Turn(turn), _) => turn_row(s, d, talk, one, turn, room),
+        (_, Some(Message::User(message))) => user_row(s, d, talk, message, room),
+        (_, Some(Message::Notice(notice))) => aside(s, &notice.id, &notice.text),
+        (_, Some(Message::Compaction(compaction))) => compaction_row(s, d, compaction),
+        _ => el(),
+    }
+}
+
+fn at<'a>(talk: &'a Talk, what: &What) -> Option<&'a Message> {
+    match what {
+        What::User(at) | What::Notice(at) | What::Compaction(at) => talk.messages.get(*at),
+        What::Turn(_) => None,
+    }
+}
+
+/// How much room the picture beside a message and the edges take.
+struct Frame {
+    picture: f32,
+    gap: f32,
+    side: f32,
+}
+
+const MAIN: Frame = Frame { picture: size::PICTURE, gap: space::L, side: space::L };
+/// In a reply thread, whose card is narrower.
+const INNER: Frame = Frame { picture: 24.0, gap: space::S, side: space::XS };
+
+/// The picture on the left and everything else beside it, with the bar of the message when the pointer is on it.
+fn framed<H: ConversationHost>(
+    s: &H,
+    d: &Drawing,
+    frame: &Frame,
+    (key, id, also): (&str, Option<&str>, &[&str]),
+    picture: El,
+    inside: Vec<El>,
+) -> El {
+    let look = s.look();
+    let marks = id.and_then(|id| d.page.marks.get(id));
+    let above = marks.and_then(|marks| marks.answers.as_deref()).map(|on| answered(s, d, frame, on));
+    let row = row()
+        .w_full()
+        .gap(frame.gap)
+        .child(el().shrink_by(0.0).pt(2.0).child(picture))
+        .child(col().grow(1.0).min_w(0.0).children(inside));
+    let framed = col().w_full().px(frame.side).py(6.0).children(above).child(row).hover(look.hover);
+    match id {
+        Some(id) => touched(s, d, format!("message-{key}"), (id, also), framed),
+        None => framed.key(format!("message-{key}")),
+    }
+}
+
+/// Makes `block` the message `id`: it shows the bar under the pointer, opens the menu, and stands out after a jump. The
+/// key of a turn isn't that of its answer, because the answer changes while the agent works and the row has to stay.
+/// `also` are the other replies of the turn that have no block of their own.
+fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&str, &[&str]), block: El) -> El {
+    let room = s.conversation().room(&d.session);
+    let on = On::new(&d.session, id);
+    let pointed = room.pointed.as_deref().is_some_and(|pointed| pointed == id || also.contains(&pointed));
+    let shows = pointed || s.conversation().menu_on(&d.session, id).is_some();
+    let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
+    let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id || also.contains(&message.as_str()));
+    let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
+    // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
+    let words = on.clone();
+    let block = block.selection_menu(
+        |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
+        move |s: &mut H, picked, _, _: &mut Tx| {
+            if picked == MORE {
+                actions::open_all(s, &words);
+            }
+        },
+    );
+    col()
+        .w_full()
+        .child(block)
+        .key(key)
+        .motion(motion::TOUCH)
+        .focusable(true)
+        .tab_index(-1)
+        .focus_ring(1.0, -1.0, s.look().accent)
+        .on_hover_change(move |s: &mut H, is, _: &mut Tx| {
+            let pointed = &mut s.conversation_mut().room_mut(&over.0.session).pointed;
+            if is {
+                *pointed = Some(over.0.message.clone());
+            } else {
+                pointed.take_if(|known| *known == over.0.message);
+            }
+        })
+        .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
+            let opens = ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
+            if opens {
+                actions::open_all(s, &enter);
+            }
+            opens
+        })
+        .on_secondary_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &right))
+        // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
+        })
+        .role("group")
+        .children(bar)
+}
+
+/// The name, the label beside it, the time, and what the user keeps about the messages `ids` of the row.
+fn heading<H: ConversationHost>(s: &H, d: &Drawing, who: &Who, time: String, ids: &[&str]) -> El {
+    let look = s.look();
+    let marks = || ids.iter().filter_map(|id| Some((*id, d.page.marks.get(*id)?)));
+    // A press on what is kept takes it back or shows what there is.
+    let sign = |key: String, says: String, glyph: &'static rune::Icon, color| {
+        el().key(key)
+            .role("button")
+            .label(says.clone())
+            .help(says)
+            .focusable(true)
+            .shrink_by(0.0)
+            .size(dense(look, 16.0), dense(look, 16.0))
+            .center()
+            .radius(corner::ROW)
+            .hover(look.selected)
+            .focus_ring(2.0, 0.0, look.accent)
+            .child(icon(glyph, 12.0).color(color))
+    };
+    let keep = marks().find(|(_, marks)| !marks.bookmarks.is_empty()).map(|(id, _)| {
+        let on = On::new(&d.session, id);
+        sign(on.key("kept"), "You bookmarked this. Remove the bookmark".into(), &icons::BOOKMARK, look.accent)
+            .on_press(move |s: &mut H, _: &mut Tx| actions::bookmark(s, &on))
+    });
+    let next = marks().flat_map(|(id, marks)| marks.reminders.iter().map(move |one| (id, one)));
+    let remind = next.min_by_key(|(_, (_, _, at))| *at).map(|(id, (by, _, at))| {
+        let on = On::new(&d.session, id);
+        let time = format!("{} {}", crate::when::day(*at, s.now(), d.offset), crate::when::clock(*at, d.offset));
+        let says = match by {
+            Author::User => format!("You are reminded: {time}"),
+            by => format!("{} set a reminder: {time}", author(s, by)),
+        };
+        sign(on.key("reminded"), says, &icons::CLOCK, look.waits)
+            .on_press(move |s: &mut H, _: &mut Tx| actions::open(s, &on, Kind::Remind))
+    });
+    let name = rune::text(who.name.clone()).font(text::NAME).color(look.tint(&who.name).name);
+    let corrected = marks().any(|(_, marks)| matches!(marks.edit, Some((_, Some(_)))));
+    let time = if corrected { format!("{time} (edited)") } else { time };
+    let time = (!time.is_empty()).then(|| rune::text(time).font(text::SMALL).color(look.muted).nowrap());
+    row()
+        .items_center()
+        .gap(space::S)
+        .child(name.truncate().shrink().min_w(0.0))
+        .children(who.label.as_deref().map(|label| look::badge(look, label)))
+        .children(time)
+        .children(keep)
+        .children(remind)
+}
+
+/// Who says something.
+struct Who {
+    name: String,
+    /// The model.
+    label: Option<String>,
+}
+
+/// Stands for a name when it can't be told who wrote a message. It must never pass for the user's.
+const NOBODY_KNOWS: &str = "Sent from another program";
+
+/// The name of an agent, as the harness shows it, or its id with a capital letter.
+fn agent_name(store: &Store, session: &str, id: &str) -> String {
+    let catalog = store.session(session).and_then(|session| store.catalog(&session.directory));
+    let known = catalog.and_then(|catalog| catalog.as_ref().ok());
+    let known = known.and_then(|catalog| catalog.agents.iter().find(|agent| agent.id == id));
+    if let Some(agent) = known.filter(|agent| !agent.name.is_empty()) {
+        return agent.name.clone();
+    }
+    let mut letters = id.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// What the message says, with its correction, or that it was deleted.
+fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live: bool) -> Vec<El> {
+    let look = s.look();
+    if let Some(writing) = s.conversation().room(&d.session).edits.get(id) {
+        return vec![editor::<H>(s, d, id, writing)];
+    }
+    let small = |words: &str| rune::text(words.to_owned()).font(text::SMALL).color(look.muted);
+    match d.page.marks.get(id).and_then(|marks| marks.edit.as_ref()) {
+        Some((record, None)) => {
+            let talk = s.store().talk(&d.session);
+            let mine = talk.and_then(|talk| said_by(s, d, talk, id)) == Some(Author::User);
+            let back = mine.then(|| {
+                let record = record.clone();
+                small_button(look, &format!("undelete-{id}"), "Bring it back")
+                    .on_press(move |s: &mut H, _: &mut Tx| actions::undelete(s, &record))
+            });
+            vec![row().items_center().gap(space::S).child(small("This message was deleted.")).children(back)]
+        }
+        Some((_, Some(text))) => {
+            let words = said_in::<H>(d, id, text);
+            std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
+        }
+        None => std::iter::once(markdown::<H>(d, id, original, live)).chain(disguised(look, original)).collect(),
+    }
+}
+
+fn markdown<H: ConversationHost>(d: &Drawing, id: &str, words: &str, live: bool) -> El {
+    let view = said_in::<H>(d, id, words).streaming(live);
+    let view = if live { view.reveal(WORD) } else { view };
+    drawn(d, view)
+}
+
+/// Each text would be a selection of its own. Without that, one goes on across messages.
+fn drawn(d: &Drawing, words: Markdown) -> El {
+    words.render(&d.style).w_full().selection_group(false)
+}
+
+/// Says where links lead that name another address.
+fn disguised(look: &Look, words: &str) -> Option<El> {
+    let found = links::disguised(words);
+    let line = |(says, leads): (String, String)| {
+        let words = format!("Careful: \u{201c}{says}\u{201d} leads to {leads}");
+        rune::text(words).font(text::SMALL).color(look.waits).selectable(true).wrap_anywhere()
+    };
+    (!found.is_empty()).then(|| col().w_full().pt(space::XS).children(found.into_iter().map(line)))
+}
+
+/// What somebody said, as Markdown. Pictures in it show only their description, so nothing is fetched because an agent
+/// wrote it.
+fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
+    let session = Rc::clone(&d.session);
+    let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
+    Markdown::new(words.trim())
+        .key(format!("text-{id}"))
+        .selectable(true)
+        .hard_breaks(true)
+        .html_as_text(true)
+        .wrap_anywhere(true)
+        .scroll_wide(true)
+        // For a pointer that rests on it, and for a screen reader.
+        .link_help(|address| Some(format!("Leads to {address}")))
+        .on_link_tx(move |s: &mut H, link, tx| {
+            if tx.touch_tap() || links::seems(link).is_some() || careful.iter().any(|leads| leads == link) {
+                s.conversation_mut().room_mut(&session).leads_to = Some(link.to_owned());
+                return;
+            }
+            let other = tx.mods().cmd;
+            s.follow(&session, link, None, other, tx);
+        })
+}
+
+fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) -> El {
+    let look = s.look();
+    let (field, submit) = (On::new(&d.session, id).0, On::new(&d.session, id).0);
+    let stop = field.clone();
+    let area = TextArea::new(&writing.edit)
+        .read_only(writing.saving)
+        .label("What the message says")
+        .auto_grow(1, 12)
+        .width(None)
+        .on_edit_opt(move |s: &mut H| {
+            let edits = &mut s.conversation_mut().room_mut(&field.session).edits;
+            edits.get_mut(&field.message).map(|writing| &mut writing.edit)
+        })
+        .on_submit(move |s: &mut H, _: &mut Tx| actions::save_edit(s, &submit.session, &submit.message))
+        .build(&d.kit)
+        .min_h(look.row)
+        .key(format!("edit-{id}"));
+    let about =
+        if writing.saving { "Saving" } else { "Enter saves it and tells the agent. Escape leaves it as it was." };
+    let about = rune::text(about);
+    col()
+        .w_full()
+        .gap(space::XS)
+        .on_escape(move |s: &mut H, _: &mut Tx| {
+            s.conversation_mut().room_mut(&stop.session).edits.remove(&stop.message);
+        })
+        .child(area)
+        .child(about.font(text::SMALL).color(look.muted).wrap())
+}
+
+fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &UserMessage, frame: &Frame) -> El {
+    let look = s.look();
+    let who = match said_by(s, d, talk, &message.id) {
+        Some(Author::User) => Who { name: "You".into(), label: None },
+        Some(by) => Who { name: author(s, &by), label: None },
+        None => Who { name: NOBODY_KNOWS.into(), label: None },
+    };
+    let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
+    let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
+    // It flies here from where it was written, when that names it alike.
+    let said = col().w_full().children(words(s, d, &message.id, &message.text, false));
+    let said = said.matched(format!("sent-{}", message.id)).matched_motion(motion::SEND);
+    let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
+    inside.extend(files);
+    inside.extend(below(s, d, &message.id));
+    framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
+}
+
+/// Who said the message `id`.
+fn said_by<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, id: &str) -> Option<Author> {
+    let message = talk.messages.iter().rfind(|message| message.id() == id)?;
+    state::source(s, &d.session).author(message)
+}
+
+/// The reactions and the reply thread of a message.
+fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
+    let look = s.look();
+    let mut below = Vec::new();
+    if let Some(marks) = d.page.marks.get(id).filter(|marks| !marks.reactions.is_empty()) {
+        let chips = marks.reactions.iter().map(|(emoji, given)| {
+            let (on, one) = (On::new(&d.session, id), emoji.clone());
+            let mine = given.iter().any(|(by, _)| *by == Author::User);
+            let mut people: Vec<&Author> = Vec::new();
+            // Two windows can have stored the same one twice.
+            for (by, _) in given {
+                if !people.contains(&by) {
+                    people.push(by);
+                }
+            }
+            let chip = look::reaction(look, emoji, people.len())
+                .h(dense(look, 24.0))
+                .key(format!("reaction-{emoji}-{id}"))
+                .role("button")
+                .label(format!("{emoji} {}, by {}", people.len(), givers(s, &people)))
+                .help(givers(s, &people))
+                .focusable(true)
+                .press_scale(motion::PRESSED)
+                .transition(motion::pop())
+                .on_press(move |s: &mut H, _: &mut Tx| actions::react(s, &on, &one));
+            if mine { chip.border(size::LINE, look.accent) } else { chip }
+        });
+        let on = On::new(&d.session, id);
+        let more = el()
+            .key(format!("react-more-{id}"))
+            .role("button")
+            .label("React with another emoji")
+            .help("React")
+            .focusable(true)
+            .h(dense(look, 24.0))
+            .px(space::S)
+            .center()
+            .radius(corner::MENU)
+            .fill(look.raised)
+            .hover(look.selected)
+            .press_scale(motion::PRESSED)
+            .child(icon(&icons::SMILE, 14.0).color(look.muted))
+            .on_press(move |s: &mut H, _: &mut Tx| actions::open(s, &on, Kind::Emoji));
+        below.push(row().flex_wrap().gap(space::XS).pt(space::XS).children(chips).child(more));
+    }
+    let rules = d.page.marks.get(id).map(|marks| marks.rules.as_slice()).unwrap_or_default();
+    below.extend(rules.iter().map(|(rule, words)| suggestion(s, d, rule, words)));
+    below.extend(thread(s, d, id));
+    below
+}
+
+/// The note about a rule that an agent suggests out of a correction. Nothing becomes a rule without the user.
+fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) -> El {
+    let look = s.look();
+    let does = |act: fn(&mut H, &str, &str)| {
+        let (session, id) = (Rc::clone(&d.session), id.to_owned());
+        move |s: &mut H, _: &mut Tx| act(s, &session, &id)
+    };
+    let edit = s.conversation().room(&d.session).wordings.get(id);
+    let words = match edit {
+        Some(writing) => {
+            let (field, rule) = (Rc::clone(&d.session), id.to_owned());
+            let (stop, stopped) = (Rc::clone(&d.session), id.to_owned());
+            let area = TextArea::new(&writing.edit)
+                .read_only(writing.saving)
+                .label("What the rule says")
+                .auto_grow(1, 6)
+                .width(None)
+                .on_edit_opt(move |s: &mut H| {
+                    let wordings = &mut s.conversation_mut().room_mut(&field).wordings;
+                    wordings.get_mut(&rule).map(|writing| &mut writing.edit)
+                })
+                .on_submit(does(actions::save_wording))
+                .build(&d.kit)
+                .min_h(look.row)
+                .key(format!("wording-{id}"));
+            el().w_full().child(area).on_escape(move |s: &mut H, _: &mut Tx| {
+                s.conversation_mut().room_mut(&stop).wordings.remove(&stopped);
+            })
+        }
+        None => {
+            let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).selectable(true);
+            row().w_full().child(words.wrap_anywhere().shrink().min_w(0.0))
+        }
+    };
+    let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
+    let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
+    let buttons = row()
+        .w_full()
+        .flex_wrap()
+        .gap(space::XS)
+        .child(button("rule-here", "For this project", |s, session, id| actions::accept_rule(s, session, id, false)))
+        .child(button("rule-all", "For all projects", |s, session, id| actions::accept_rule(s, session, id, true)))
+        .children(edit.is_none().then(|| button("rule-edit", "Change the wording", actions::begin_wording)))
+        .child(button("rule-away", "No", actions::wave_away));
+    col()
+        .key(format!("suggestion-{id}"))
+        .w_full()
+        .max_w(CARD)
+        .mt(space::S)
+        .padding(space::M)
+        .gap(space::S)
+        .radius(corner::ROW)
+        .fill(look.sunken)
+        .transition(motion::arrive())
+        .child(title.wrap())
+        .child(words)
+        .child(buttons)
+}
+
+fn givers<H: ConversationHost>(s: &H, given: &[&Author]) -> String {
+    given.iter().map(|by| author(s, by)).collect::<Vec<_>>().join(", ")
+}
+
+fn author<H: ConversationHost>(s: &H, by: &Author) -> String {
+    match by {
+        Author::User => "you".into(),
+        Author::Agent(session) => {
+            let agent = s.store().session(session).and_then(|session| session.agent.clone());
+            agent.map_or_else(|| s.name(session), |id| agent_name(s.store(), session, &id))
+        }
+        Author::Program(name) => name.clone(),
+    }
+}
+
+/// The message that this one answers, above it and joined to it by a line.
+fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) -> El {
+    let look = s.look();
+    let talk = s.store().talk(&d.session);
+    let found = talk.and_then(|talk| talk.messages.iter().rfind(|message| message.id() == on));
+    let (name, words) = match found {
+        Some(message) => (speaker(s, d, message), one_line(&now_says(d, message))),
+        None => (String::new(), "a message further up".to_owned()),
+    };
+    let half = frame.picture / 2.0;
+    let join = el().size(half + frame.gap - space::S, 10.0).shrink_by(0.0).ml(half).mt(8.0);
+    let join = join.border_sides([2.0, 0.0, 0.0, 2.0], look.selected);
+    let name = (!name.is_empty())
+        .then(|| rune::text(format!("@{name}")).font(text::SMALL).color(look.tint(&name).name).nowrap());
+    let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().shrink().min_w(0.0);
+    let to = MessageRef { session: d.session.to_string(), message: on.to_owned() };
+    row()
+        .key(format!("answers-{on}"))
+        .role("link")
+        .min_h(dense(look, 0.0))
+        .w_full()
+        .gap(space::S)
+        .items_center()
+        .child(join)
+        .children(name)
+        .child(words)
+        .on_press(move |s: &mut H, _: &mut Tx| state::seek(s, &to))
+}
+
+fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String {
+    match message {
+        Message::User(_) => match state::source(s, &d.session).author(message) {
+            Some(Author::User) => "You".into(),
+            Some(by) => author(s, &by),
+            None => NOBODY_KNOWS.into(),
+        },
+        Message::Reply(reply) => agent_name(s.store(), &d.session, reply.agent.as_deref().unwrap_or(&d.agent)),
+        Message::Notice(_) | Message::Compaction(_) => String::new(),
+    }
+}
+
+/// What a message says after its correction.
+fn now_says(d: &Drawing, message: &Message) -> String {
+    match d.page.marks.get(message.id()).and_then(|marks| marks.edit.as_ref()) {
+        Some((_, text)) => text.clone().unwrap_or_else(|| "This message was deleted.".into()),
+        None => said(message),
+    }
+}
+
+fn one_line(words: &str) -> String {
+    let words = words.split_whitespace().take(40).collect::<Vec<_>>().join(" ");
+    words.replace(['`', '*'], "")
+}
+
+// Reply threads
+
+/// The replies to a message: a card with how many there are, which opens in its place.
+fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
+    let look = s.look();
+    let room = s.conversation().room(&d.session);
+    let rows = d.page.threads.get(id).map(Vec::as_slice).unwrap_or_default();
+    let draft = room.drafts.get(id);
+    let unsent = draft.is_some_and(|draft| !draft.text.trim().is_empty());
+    let key = state::thread_fold(id);
+    if rows.is_empty() && !unsent && !room.draws(&key) {
+        return None;
+    }
+    let talk = s.store().talk(&d.session)?;
+    let open = room.is_open(&key);
+    let small = |words: String, color| rune::text(words).font(text::SMALL).color(color);
+    let last = rows.iter().rev().find_map(|row| last_of(talk, row));
+    let name = rows.first().and_then(|row| at(talk, &row.what)).map(|message| one_line(&now_says(d, message)));
+    let title = rune::text(name.unwrap_or_else(|| "New thread".into())).font(text::NAME).color(look.text);
+    let count = match rows.len() {
+        0 => "No replies yet".to_owned(),
+        1 => "1 reply".to_owned(),
+        count => format!("{count} replies"),
+    };
+    let newest = rows.iter().rev().find_map(|row| row.newest_reply(talk)).filter(|reply| reply.completed.is_some());
+    let news = newest.is_some_and(|reply| room.is_news(talk, id, &reply.id)).then(|| new_mark(look));
+    let unsent = (unsent && !open).then(|| small("not sent yet".to_owned(), look.waits).nowrap());
+    let says = [news.is_some().then_some("new messages"), unsent.is_some().then_some("a reply that is not sent yet")];
+    let says = says.into_iter().flatten().fold(format!("Thread, {count}"), |all, one| format!("{all}, {one}"));
+    let works = rows.iter().any(|row| matches!(&row.what, What::Turn(turn) if turn.live));
+    let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
+    let (session, toggled, root) = (Rc::clone(&d.session), key.clone(), id.to_owned());
+    let head = row()
+        .key(key.clone())
+        .role("button")
+        .label(says)
+        .min_h(dense(look, 0.0))
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .gap(space::S)
+        .items_center()
+        .radius(corner::ROW)
+        .focus_ring(2.0, 0.0, look.accent)
+        .child(title.truncate().shrink().min_w(0.0))
+        .child(small(count, look.link).nowrap())
+        .children(news)
+        .children(unsent)
+        .children(works.then(|| dots(look)))
+        .child(icon(arrow, 12.0).color(look.link))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.clock();
+            let room = s.conversation_mut().room_mut(&session);
+            room.toggle(&toggled, now);
+            if room.is_open(&toggled) {
+                room.drafts.entry(root.clone()).or_default().focused = true;
+            }
+        });
+    let last = last.filter(|_| !open).map(|message| {
+        let who = speaker(s, d, message);
+        let time = when(message).map_or(String::new(), |at| format!(" · {}", crate::when::clock(at, d.offset)));
+        let words = one_line(&now_says(d, message));
+        row()
+            .w_full()
+            .child(small(format!("{who}: {words}"), look.muted).truncate().shrink().min_w(0.0))
+            .child(small(time, look.muted).nowrap())
+    });
+    let inside = room.draws(&key).then(|| {
+        let field = draft.map(|edit| composer::<H>(d, look.row, id, edit));
+        col().w_full().pt(space::S).children(rows.iter().map(|row| message(s, d, row, &INNER))).children(field)
+    });
+    let card = col()
+        .key(format!("card-{key}"))
+        .w_full()
+        .mt(space::S)
+        .padding(space::M)
+        .radius(corner::ROW)
+        .fill(look.sunken)
+        .child(head)
+        .children(last)
+        .child(fold(format!("inside-{key}"), open, inside));
+    Some(if open { card } else { card.max_w(CARD) })
+}
+
+/// What a row says: its message, or the answer of a turn that has one.
+fn last_of<'a>(talk: &'a Talk, row: &Row) -> Option<&'a Message> {
+    match &row.what {
+        What::Turn(turn) => {
+            let answer = turn.answer(talk)?;
+            talk.messages.iter().rfind(|message| message.id() == answer.id)
+        }
+        what => at(talk, what),
+    }
+}
+
+/// The field at the end of an open reply thread.
+fn composer<H: ConversationHost>(d: &Drawing, row: f32, root: &str, edit: &rune::TextEdit) -> El {
+    let here = || (Rc::clone(&d.session), root.to_owned());
+    let (field, submit, other) = (here(), here(), here());
+    let area = TextArea::new(edit)
+        .label("Reply in this thread")
+        .placeholder("Reply in this thread")
+        .auto_grow(1, 8)
+        .width(None)
+        .on_edit_opt(move |s: &mut H| s.conversation_mut().room_mut(&field.0).drafts.get_mut(&field.1))
+        .on_key_preview(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
+            let sends = ev.key == rune::Key::Enter && ev.mods.cmd;
+            if sends {
+                actions::send_reply(s, &other.0, &other.1, true);
+            }
+            sends
+        })
+        .on_submit(move |s: &mut H, _: &mut Tx| actions::send_reply(s, &submit.0, &submit.1, false))
+        .build(&d.kit)
+        .min_h(row)
+        .key(format!("reply-{root}"));
+    el().w_full().pt(space::S).child(area)
+}
+
+// Turns
+
+fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, turn: &Turn, frame: &Frame) -> El {
+    let look = s.look();
+    let room = s.conversation().room(&d.session);
+    let first = turn.replies(talk).next();
+    let last = turn.replies(talk).next_back();
+    let answer = turn.answer(talk);
+    let ids: Vec<&str> = turn.replies(talk).map(|reply| reply.id.as_str()).collect();
+    let id = answer.or(last).map(|reply| reply.id.as_str());
+    // Replies with only steps have no block of their own, so the row stands for them too. A menu that is open on one stays
+    // open when the next reply begins.
+    let silent = |reply: &&Reply| Some(reply.id.as_str()) != id && (reply.text().trim().is_empty() || is_quiet(reply));
+    let silent: Vec<&str> = turn.replies(talk).filter(silent).map(|reply| reply.id.as_str()).collect();
+    let menu = silent.iter().copied().find(|id| s.conversation().menu_on(&d.session, id).is_some());
+    let agent = agent_name(s.store(), &d.session, last.and_then(|last| last.agent.as_deref()).unwrap_or(&d.agent));
+    let model = last.and_then(|last| last.model.as_ref()).map(|choice| {
+        let catalog = s.store().session(&d.session).and_then(|session| s.store().catalog(&session.directory));
+        let known = catalog.and_then(|catalog| catalog.as_ref().ok()).and_then(|catalog| catalog.model(choice));
+        known.map_or_else(|| choice.id.clone(), |model| model.name.clone())
+    });
+    let doing = turn.live.then(|| s.store().state(&d.session, None));
+    let who = Who { name: agent, label: model };
+    let time = first.map(|first| first.created).or_else(|| turn.live.then(|| s.now()));
+    let time = time.map_or_else(String::new, |at| crate::when::clock(at, d.offset));
+    let mut inside = vec![heading(s, d, &who, time, &ids)];
+
+    let open = turn.live || room.is_open(&one.key);
+    if turn.worked(talk) && !turn.live {
+        let (session, key) = (Rc::clone(&d.session), one.key.clone());
+        let words = format!("Worked for {}", turn.took(talk).map_or("a while".into(), crate::when::took));
+        let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
+        let failed = turn.failed(talk);
+        let failed = (failed > 0).then(|| format!("{failed} failed"));
+        let label = failed.iter().fold(words.clone(), |words, failed| format!("{words}, {failed}"));
+        inside.push(
+            row()
+                .key(format!("worked-{}", one.key))
+                .role("button")
+                .label(label)
+                .expanded(open)
+                .focusable(true)
+                .self_start()
+                .h(dense(look, 20.0))
+                .gap(space::XS)
+                .items_center()
+                .radius(corner::ROW)
+                .focus_ring(2.0, 0.0, look.accent)
+                .child(rune::text(words).font(text::SMALL).color(look.muted))
+                .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
+                .child(icon(arrow, 12.0).color(look.muted))
+                .on_press(move |s: &mut H, _: &mut Tx| {
+                    let now = s.clock();
+                    s.conversation_mut().room_mut(&session).toggle(&key, now);
+                }),
+        );
+    }
+    let draws = turn.live || room.draws(&one.key);
+    let work = draws.then(|| work(s, d, talk, one, turn));
+    inside.push(fold(format!("work-{}", one.key), open, work));
+    if let Some(answer) = answer {
+        let writes = turn.live && answer.completed.is_none();
+        inside.extend(words(s, d, &answer.id, &answer.text(), writes));
+    }
+    if let Some(retry) = last.and_then(|last| last.retry.as_ref()).filter(|_| turn.live) {
+        let words = format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message);
+        inside.push(rune::text(words).font(text::SMALL).color(look.waits).wrap_anywhere());
+    }
+    // What failed after the answer was written would otherwise be out of sight, and the answer would mislead.
+    if !turn.live && !open {
+        let after = turn.failed_after(talk);
+        inside.extend(after.iter().map(|(reply, step)| {
+            let why = step.error.as_deref().and_then(|error| error.lines().next());
+            let why = why.map_or_else(String::new, |why| format!(". {why}"));
+            let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "broke off" } else { "failed" };
+            failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
+        }));
+    }
+    inside.extend(turn.failures(talk).into_iter().map(|failure| failure_line(look, &failure.message)));
+    if turn.broke_off(talk) {
+        inside.push(failure_line(look, "The answer broke off here."));
+    }
+    inside.extend(status(s, talk, turn, doing));
+    let mut cards = workers(s, d, talk, turn);
+    cards.extend((!turn.live).then(|| changed(s, d, talk, one, turn)).flatten());
+    if !cards.is_empty() {
+        inside.push(col().w_full().pt(space::S).gap(space::XS).children(cards));
+    }
+    // What was given to a reply whose block can't be seen stands here, so that it never gets lost.
+    let unseen = ids.iter().filter(|other| Some(**other) != id && (!open || silent.contains(other)));
+    inside.extend(unseen.flat_map(|id| below(s, d, id)));
+    inside.extend(id.into_iter().flat_map(|id| below(s, d, id)));
+
+    let picture = look::picture(look, &who.name, frame.picture);
+    let picture = match doing {
+        Some(Doing::Waits) => picture.key(format!("waits-{}", d.session)).sequence(motion::waits()),
+        Some(_) if !runs(talk, turn) => picture.key(format!("thinks-{}", d.session)).looping(motion::THINKS),
+        _ => picture,
+    };
+    framed(s, d, frame, (&one.key, menu.or(id), &silent), picture, inside)
+}
+
+/// Why something failed, in a row or between steps.
+fn failure_line(look: &Look, words: &str) -> El {
+    let words = rune::text(words.to_owned()).font(text::BODY).color(look.failed).selectable(true).wrap_anywhere();
+    row()
+        .role("alert")
+        .w_full()
+        .gap(space::S)
+        .py(space::XS)
+        .child(el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, 14.0).color(look.failed)))
+        .child(words.shrink().min_w(0.0))
+}
+
+/// Whether a tool runs right now.
+fn runs(talk: &Talk, turn: &Turn) -> bool {
+    let last = turn.replies(talk).next_back();
+    last.is_some_and(|last| last.steps().last().is_some_and(|step| turn.goes(talk, last, step) == Goes::Runs))
+}
+
+/// What the agent is up to, when nothing else in the row says it.
+fn status<H: ConversationHost>(s: &H, talk: &Talk, turn: &Turn, doing: Option<Doing>) -> Option<El> {
+    let look = s.look();
+    let writes = turn.replies(talk).next_back().is_some_and(|last| {
+        last.completed.is_none()
+            && !is_quiet(last)
+            && matches!(last.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
+    });
+    match doing? {
+        Doing::Waits => Some(look::mark(look, Mark::Waits, "Waits for you")),
+        _ if writes || runs(talk, turn) => None,
+        _ => Some(look::mark(look, Mark::Works, "Thinking")),
+    }
+}
+
+/// Everything a turn did besides its answer, in order.
+fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, turn: &Turn) -> El {
+    let look = s.look();
+    let answer = turn.answer(talk).map(|reply| reply.id.as_str());
+    let drawn = |reply: &Reply, part: &Part| match part {
+        Part::Text { text } => !text.trim().is_empty() && answer != Some(&reply.id) && !is_quiet(reply),
+        Part::Reasoning { text, .. } => !text.trim().is_empty(),
+        Part::Step(_) => true,
+    };
+    // Each reply's parts, and why it failed at its end. The last failure stands below the answer.
+    let mut parts: Vec<(&Reply, usize, Option<&Part>)> = Vec::new();
+    for reply in turn.replies(talk) {
+        let all = reply.parts.iter().enumerate().filter(|(_, part)| drawn(reply, part));
+        parts.extend(all.map(|(at, part)| (reply, at, Some(part))));
+        if reply.failure.is_some() && !turn.is_last(talk, reply) {
+            parts.push((reply, reply.parts.len(), None));
+        }
+    }
+    let all = format!("all-{}", one.key);
+    let left = parts.len().saturating_sub(STEPS);
+    let left = if s.conversation().room(&d.session).is_open(&all) { 0 } else { left };
+    let earlier = (left > 0).then(|| {
+        let (session, all) = (Rc::clone(&d.session), all.clone());
+        small_button(look, &all.clone(), &format!("Show {left} earlier steps")).self_start().on_press(
+            move |s: &mut H, _: &mut Tx| {
+                s.conversation_mut().room_mut(&session).open.insert(all.clone());
+            },
+        )
+    });
+    let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
+    let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
+        None => failure_line(look, reply.failure.as_ref().map_or("", |failure| &failure.message)),
+        Some(Part::Step(one)) => step(s, d, one, turn.goes(talk, reply, one)),
+        Some(Part::Reasoning { text, started, completed }) => {
+            let label = match completed {
+                Some(end) => format!("Thought for {}", crate::when::took(end - started)),
+                None if turn.live && turn.is_last(talk, reply) => "Thinking".to_owned(),
+                None => "Thought".to_owned(),
+            };
+            thought(s, d, &format!("thought-{}-{at}", reply.id), text, label)
+        }
+        Some(Part::Text { text }) => {
+            // Each reply can have several texts. The marks of the message stand under the last.
+            let writes = turn.live && newest == Some(reply.id.as_str()) && reply.completed.is_none();
+            let last = reply.parts.iter().rposition(|part| matches!(part, Part::Text { .. })) == Some(at);
+            if last {
+                let mut said = words(s, d, &reply.id, &reply.text(), writes);
+                said.extend(below(s, d, &reply.id));
+                touched(
+                    s,
+                    d,
+                    format!("message-{}", reply.id),
+                    (&reply.id, &[]),
+                    col().w_full().py(space::XS).children(said),
+                )
+            } else {
+                debug_assert!(!text.is_empty(), "empty texts are left out above");
+                el()
+            }
+        }
+    });
+    col().w_full().py(space::XS).children(earlier).children(parts)
+}
+
+/// What the model thought: a line that opens.
+fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, label: String) -> El {
+    let look = s.look();
+    let room = s.conversation().room(&d.session);
+    let open = room.is_open(key);
+    let (session, toggled) = (Rc::clone(&d.session), key.to_owned());
+    let line = row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.clone())
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_h(dense(look, 24.0))
+        .px(space::XS)
+        .gap(space::S)
+        .items_center()
+        .radius(corner::ROW)
+        .hover(look.hover)
+        .focus_ring(2.0, 0.0, look.accent)
+        .child(icon(&shared::OUTLINE_BRAIN, 14.0).color(look.muted))
+        .child(rune::text(label).font(text::SMALL).color(look.muted))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.clock();
+            s.conversation_mut().room_mut(&session).toggle(&toggled, now);
+        });
+    let inside = room.draws(key).then(|| {
+        let words = rune::text(words.trim().to_owned()).font(text::SMALL).color(look.muted).selectable(true);
+        row().w_full().pl(space::XS + 14.0 + space::S).pb(space::S).child(words.wrap_anywhere().shrink().min_w(0.0))
+    });
+    col().w_full().child(line).child(fold(format!("inside-{key}"), open, inside))
+}
+
+// Cards
+
+/// A card for each thread that the turn started, with what its Worker is up to.
+fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) -> Vec<El> {
+    let look = s.look();
+    let mut seen: Vec<&str> = Vec::new();
+    for thread in turn.steps(talk).filter_map(|step| step.thread.as_deref()) {
+        if !seen.contains(&thread) {
+            seen.push(thread);
+        }
+    }
+    let card = |thread: &&str| {
+        let thread = *thread;
+        let store = s.store();
+        let (mark, words) = match store.state(thread, None) {
+            Doing::Waits => (Mark::Waits, "waits for you"),
+            Doing::Works => (Mark::Works, "works"),
+            Doing::Failed => (Mark::Failed, "failed"),
+            Doing::Later => (Mark::Quiet, "goes on later"),
+            _ if store.is_gone(thread) => (Mark::Quiet, "deleted"),
+            _ if store.session(thread).is_some_and(|known| known.idle.is_some()) => (Mark::Done, "done"),
+            _ => (Mark::Quiet, ""),
+        };
+        let agent = store.session(thread).and_then(|known| known.agent.as_deref());
+        let agent = agent.map(|agent| agent_name(store, thread, agent));
+        let name = s.name(thread);
+        let works = mark == Mark::Works;
+        let picture = look::picture(look, &name, 24.0);
+        let picture = if works { picture.looping(motion::THINKS) } else { picture };
+        let (go, beside) = (thread.to_owned(), thread.to_owned());
+        let open = look::icon_button(look, &format!("beside-{thread}"), "Open beside this chat", &shared::SPLIT);
+        row()
+            .key(format!("worker-{}-{thread}", d.session))
+            .role("button")
+            .label(format!("Open the thread {name}, {words}"))
+            .focusable(true)
+            .w_full()
+            .max_w(CARD)
+            .py(space::S)
+            .px(space::M)
+            .gap(space::S)
+            .items_center()
+            .radius(corner::ROW)
+            .fill(look.sunken)
+            .hover(look.raised)
+            .press_scale(0.99)
+            .focus_ring(2.0, 0.0, look.accent)
+            .child(picture)
+            .child(rune::text(format!("# {name}")).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0))
+            .children(agent.map(|agent| look::badge(look, &agent)))
+            .child(rune::spacer())
+            .child(look::mark(look, mark, words))
+            .children(works.then(|| dots(look)))
+            .child(open.on_press(move |s: &mut H, tx: &mut Tx| {
+                s.show(Item::Chat { session: beside.clone() }, Beside::Side, tx);
+            }))
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(go.clone()), tx))
+    };
+    seen.iter().map(card).collect()
+}
+
+/// The files that a finished turn changed.
+fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn: &Turn) -> Option<El> {
+    /// Without a click, no more files than this stand on the card.
+    const FILES: usize = 5;
+    let look = s.look();
+    let files = turn.changes(talk);
+    if files.is_empty() {
+        return None;
+    }
+    let counts = files.iter().filter_map(|file| file.lines).reduce(|(a, b), (c, d)| (a + c, b + d));
+    let title = if files.len() == 1 { "1 file changed".to_owned() } else { format!("{} files changed", files.len()) };
+    let see = small_button(look, &format!("changes-{}", one.key), "See all changes");
+    let see = see.on_press(|s: &mut H, tx: &mut Tx| {
+        s.show(Item::Changes { since: types::agents::Since::LastCommit }, Beside::Tab, tx);
+    });
+    let head = row()
+        .w_full()
+        .gap(space::S)
+        .items_center()
+        .child(rune::text(title).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0))
+        .children(counts.map(|counts| lines(look, Some(counts))))
+        .child(rune::spacer())
+        .child(see);
+    let all = format!("files-{}", one.key);
+    let shown = if s.conversation().room(&d.session).is_open(&all) { files.len() } else { FILES.min(files.len()) };
+    let more = (shown < files.len()).then(|| {
+        let (session, all) = (Rc::clone(&d.session), all.clone());
+        let words = format!("Show {} more", files.len() - shown);
+        small_button(look, &all.clone(), &words).self_start().on_press(move |s: &mut H, _: &mut Tx| {
+            s.conversation_mut().room_mut(&session).open.insert(all.clone());
+        })
+    });
+    let rows = files.iter().take(shown).map(|file| {
+        let path = file.path.clone();
+        row()
+            .key(format!("file-{}-{path}", one.key))
+            .role("button")
+            .label(format!("Open {path}"))
+            .focusable(true)
+            .w_full()
+            .h(dense(look, 24.0))
+            .px(space::XS)
+            .gap(space::S)
+            .items_center()
+            .radius(corner::ROW)
+            .hover(look.hover)
+            .focus_ring(2.0, 0.0, look.accent)
+            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(rune::text(path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0))
+            .child(rune::spacer())
+            .child(lines(look, file.lines))
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                s.show(Item::File { path: path.clone(), lines: None }, Beside::Tab, tx);
+            })
+    });
+    let card = col().w_full().max_w(CARD).py(space::S).px(space::M).gap(space::XS);
+    Some(card.radius(corner::ROW).fill(look.sunken).child(head).children(rows).children(more))
+}
+
+// What nobody said
+
+fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
+    let look = s.look();
+    let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+    row()
+        .key(format!("message-{id}"))
+        .w_full()
+        .px(space::L)
+        .py(space::XS)
+        .gap(space::L)
+        .child(
+            row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::INFO, 14.0).color(look.muted)),
+        )
+        .child(words.shrink().min_w(0.0))
+}
+
+fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> El {
+    let look = s.look();
+    let key = format!("summary-{}", one.id);
+    let room = s.conversation().room(&d.session);
+    let open = room.is_open(&key);
+    let (words, color) = match (&one.failure, one.state) {
+        (Some(failure), _) => (format!("Making room failed: {}", failure.message), look.failed),
+        (None, StepState::Done) => ("What was said so far was summed up to make room".to_owned(), look.muted),
+        (None, _) if s.store().works(&d.session) => {
+            ("Summing up what was said so far, to make room".to_owned(), look.muted)
+        }
+        (None, _) => ("Summing up what was said so far broke off".to_owned(), look.failed),
+    };
+    let runs = one.failure.is_none() && one.state != StepState::Done && s.store().works(&d.session);
+    let (session, toggled) = (Rc::clone(&d.session), key.clone());
+    let line = row()
+        .key(key.clone())
+        .role("button")
+        .label(words.clone())
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_h(dense(look, 24.0))
+        .gap(space::L)
+        .items_center()
+        .focus_ring(2.0, 0.0, look.accent)
+        .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::COLLAPSE, 14.0).color(color)))
+        .child(rune::text(words).font(text::SMALL).color(color).wrap().shrink().min_w(0.0))
+        .children(runs.then(|| dots(look)))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.clock();
+            s.conversation_mut().room_mut(&session).toggle(&toggled, now);
+        });
+    let inside = room
+        .draws(&key)
+        .then(|| el().w_full().pl(space::MESSAGE - space::L).child(markdown::<H>(d, &one.id, &one.summary, false)));
+    let row = col().key(format!("message-{}", one.id)).w_full().px(space::L).py(space::XS);
+    row.child(line).child(fold(format!("inside-{key}"), open, inside))
+}
