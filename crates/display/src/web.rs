@@ -72,6 +72,13 @@ impl Web {
         self.stand_in = Some(picture);
     }
 
+    /// The title of the page that was opened last, and how the browser is.
+    #[cfg(test)]
+    pub fn says(&self) -> (String, String) {
+        let title = self.host.as_ref().and_then(|host| host.tabs().last()).map(|tab| tab.title.clone());
+        (title.unwrap_or_default(), format!("{:?}", self.host.as_ref().map(BrowserHost::status)))
+    }
+
     fn tab(&self, page: &Page) -> Option<&BrowserTab> {
         self.host.as_ref()?.tab(self.pages.get(page)?.id)
     }
@@ -362,6 +369,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let field = {
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
         TextInput::new(&open.address)
+            .label("Address")
             .on_edit(move |s: &mut H| &mut s.display_mut().web.pages.get_mut(&edited).expect("it is drawn").address)
             .on_focus_change(move |s: &mut H, focused, _: &mut Tx| {
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
@@ -392,7 +400,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .gap(space::XS)
         .child(press("web-back", "Back", &icons::ARROW_LEFT, back, |host, id| host.back(id)))
         .child(press("web-forward", "Forward", &icons::ARROW_RIGHT, forward, |host, id| host.forward(id)))
-        .child(press("web-reload", "Load again", &icons::RESET, true, |host, id| host.reload(id)))
+        .child(press("web-reload", "Load again", &icons::REFRESH, true, |host, id| host.reload(id)))
         .child(field.grow(1.0).min_w(0.0))
         .child(rune::text(whose).font(text::SMALL).color(look.muted).nowrap())
         .child(outside);
@@ -401,7 +409,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .h_full()
         .child(bar)
         .children(shown.and_then(|tab| dialog(s, tab)))
-        .child(col().w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
+        .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
 }
 
 /// A page of the project.

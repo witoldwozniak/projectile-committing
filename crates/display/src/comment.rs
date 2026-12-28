@@ -48,6 +48,7 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
     let about =
         if first == last { format!("{name}, line {first}") } else { format!("{name}, lines {first} to {last}") };
     let words = TextArea::new(&comment.words)
+        .label("Comment")
         .rows(2)
         .placeholder("Comment for the agent")
         .on_edit(|s: &mut H| match &mut s.display_mut().comment {
@@ -59,7 +60,8 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
             ev.key == rune::Key::Escape && s.display_mut().comment.take().is_some()
         })
         .build(&look.kit())
-        .key("comment-words");
+        .key("comment-words")
+        .w_full();
     let button = look::button(look, "comment-add", "Add to message").fill(look.accent);
     let buttons = row()
         .w_full()
@@ -72,6 +74,6 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
         )
         .child(button.on_press(|s: &mut H, tx: &mut Tx| add(s, tx)));
     let bar = rune::col().w_full().shrink_by(0.0).padding(space::S).gap(space::S).fill(look.side);
-    let bar = bar.border(size::LINE, look.line).child(words).child(buttons);
+    let bar = bar.border(size::LINE, look.line).child(buttons).child(words);
     Some(bar.key("comment"))
 }

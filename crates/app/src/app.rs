@@ -130,7 +130,6 @@ impl App {
     fn attach(&mut self, waker: Waker) {
         self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
-        self.display.attach(&waker);
         self.waker = Some(waker);
     }
 
@@ -181,7 +180,7 @@ impl App {
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
         }
-        changed | display::watch(self)
+        changed
     }
 
     /// The store knows of everything at once, and the window acts on it when it draws next.
@@ -362,7 +361,7 @@ impl App {
         if directory != before {
             text_box_part::moved(self, before, &directory);
         }
-        display::read_canvas(self);
+        display::read(self);
         self.ask(Command::Open { session: self.open.clone(), directory });
         self.moved(tx);
         if !approvals::focus(self, tx) && writes {
@@ -373,8 +372,7 @@ impl App {
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
-        self.display.forget(session);
-        display::forget_files(self, session);
+        display::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (text, directory, open) = (draft.unarrived_text(), draft.directory.clone(), self.open == session);
@@ -609,14 +607,14 @@ impl Host for App {
             Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
         }
     }
-    fn show(&mut self, item: Item, _: Beside, _: &mut Tx) {
-        display::show(self, item);
+    fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
+        display::show(self, item, how, tx);
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
-    fn follow(&mut self, session: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
-        display::follow(self, session, link, tx);
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
+        display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);

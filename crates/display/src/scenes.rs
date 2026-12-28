@@ -240,7 +240,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),
-        Scene::new("display/changes", "What changed in the code", ONE, |look| one(look, changes()), draw),
+        Scene::new(
+            "display/changes",
+            "What changed in the code",
+            ONE,
+            |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
+            draw,
+        ),
         Scene::new(
             "display/terminal",
             "A terminal",

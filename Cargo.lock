@@ -660,41 +660,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opencode-code-view"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "opencode-i18n",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "serde_json",
-]
-
-[[package]]
-name = "opencode-feature-files"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-dependencies = [
- "browser-policy",
- "harness-log",
- "opencode-code-view",
- "opencode-i18n",
- "opencode-kernel",
- "opencode-kit",
- "opencode-search",
- "opencode-ui",
- "rune",
- "rune-kit-core",
- "rune-theme-opencode",
- "rustc-hash",
- "serde_json",
-]
-
-[[package]]
 name = "opencode-i18n"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode?rev=e78283a2217c8c7501c5b45a4687ab1781f8e8c2#e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
@@ -895,7 +860,6 @@ dependencies = [
  "host",
  "look",
  "opencode",
- "opencode-feature-files",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",

@@ -124,6 +124,9 @@ pub trait DisplayHost: Host {
     /// Attaches to a terminal of the harness by its id (`crates/opencode/src/terminal.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
+
+    /// The user opened something on the display. A window with room for one column shows the display now.
+    fn bring_forward(&mut self) {}
 }
 
 /// Something that is on screen now.
@@ -181,6 +184,7 @@ pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _
     }
     state.over = None;
     state.plus.remove(session);
+    s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
     let ticket = ask(s, session, Ask::Show { item, beside: how == Beside::Side });
     if mine {

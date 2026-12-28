@@ -104,7 +104,8 @@ impl TimelineHost for App {
     }
     /// A file of the project shows on the canvas.
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
-        opencode_feature_files::open_reply_link(self, url, tx);
+        let (session, other) = (self.here().to_owned(), tx.mods().ctrl || tx.mods().cmd);
+        super::display::follow(self, &session, url, None, other, tx);
     }
     session_view::delegate_view_state!(view);
 }

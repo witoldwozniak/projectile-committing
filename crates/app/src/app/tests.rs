@@ -495,8 +495,10 @@ fn a_thread_does_not_get_the_keyboard_when_its_request_was_answered() {
 // The canvas
 
 fn canvas_event(app: &mut App, revision: u64, file: &str) {
-    let pane = json!({"kind": "pane", "id": "1", "shown": revision, "file": file});
-    let data = json!({"session": ROOT, "canvas": {"revision": revision, "next": 2, "root": pane}});
+    let tab = json!({"id": "1", "item": {"kind": "file", "path": file}, "by": "agent", "shown": revision});
+    let sides = json!([{"open": "1", "tabs": [tab]}]);
+    let canvas = json!({"revision": revision, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+    let data = json!({"session": ROOT, "canvas": canvas});
     event(app, CHANGED, data);
 }
 
@@ -515,7 +517,10 @@ fn a_canvas_is_read_when_its_conversation_opens_and_after_a_lost_connection() {
     assert!(!asked.has(&app.agents, READ), "events keep it current");
     hear(&mut app, Incoming::Reconnected);
     assert!(asked.has(&app.agents, READ));
-    assert_eq!(app.display.state.canvases.get(ROOT).unwrap().panes()[0].file, "a.md");
+    assert_eq!(
+        app.display.state.canvases.get(ROOT).unwrap().sides[0].tabs[0].item,
+        Item::File { path: "a.md".into(), lines: None }
+    );
 }
 
 #[test]
@@ -530,69 +535,44 @@ fn a_canvas_goes_with_its_conversation() {
 #[test]
 fn a_canvas_this_app_does_not_understand_is_said() {
     let mut app = app();
-    let tv = json!({"session": ROOT, "canvas": {"revision": 1, "root": {"kind": "tv"}}});
+    let tv = json!({"session": ROOT, "canvas": {"revision": 1, "sides": "tv"}});
     event(&mut app, CHANGED, tv);
-    assert!(app.problem.unwrap().starts_with("The canvas didn't change"));
+    assert!(app.problem.unwrap().starts_with("The display didn't change"));
+}
+
+fn follow(app: &mut App, link: &str) {
+    session_view::TimelineHost::open_link(app, link, &mut Tx::default());
+}
+
+fn files_open_on_the_display(app: &mut App) {
+    let settings = Settings { file_links: types::FileLinks::Display, ..app.settings().clone() };
+    app.change_settings(settings);
 }
 
 #[test]
-fn links_lead_to_the_web_or_into_the_project_and_nowhere_else() {
-    use opencode_feature_files::FilesHost;
+fn a_link_in_the_chat_shows_a_file_of_the_project_and_refuses_others() {
     let (mut app, asked) = asking();
-    let mut tx = Tx::default();
-    for link in ["/etc/passwd", "~/.ssh/id_ed25519", "file:///etc/passwd", "/work/../etc/passwd"] {
-        app.problem = None;
-        assert!(app.plugin_open_link(link, &mut tx), "{link}");
-        assert!(app.problem.as_ref().unwrap().contains(link));
-    }
-    for link in ["ssh://host", "javascript:alert(1)", "vscode://file/etc/passwd"] {
-        app.problem = None;
-        app.open_web(link, &mut tx);
-        assert!(app.problem.take().unwrap().contains(link));
-    }
-    for link in ["https://example.org", "/work/docs/a.md", "docs/a.md", "#rules"] {
-        assert!(!app.plugin_open_link(link, &mut tx), "{link}");
-    }
+    exists(&mut app);
+    follow(&mut app, "/etc/passwd");
+    assert!(app.problem.take().unwrap().contains("/etc/passwd"));
+    assert!(!asked.take(&app.agents).iter().any(|ask| ask.starts_with("display ses_root show")));
+    files_open_on_the_display(&mut app);
+    follow(&mut app, "docs/a.md");
     assert_eq!(app.problem, None);
-    let tab = format!("file:{}", opencode_feature_files::data::file_tab_id("docs/a.md"));
-    app.open_side_tab(ROOT, &tab, false, false, false, &mut tx);
-    assert!(asked.has(&app.agents, r#"display ses_root show {"file":"docs/a.md"}"#));
-}
-
-fn follow(app: &mut App, tab: &str) {
-    opencode_feature_files::FilesHost::open_side_tab(app, ROOT, tab, false, false, true, &mut Tx::default());
-}
-
-#[test]
-fn a_link_to_a_folder_says_that_the_canvas_shows_only_files() {
-    let (mut app, asked) = asking();
-    follow(&mut app, opencode_feature_files::data::OPEN_TAB_KEY);
-    assert!(app.problem.as_ref().unwrap().contains("folder"));
-    assert_eq!(asked.take(&app.agents), [""; 0]);
+    let shows = asked.take(&app.agents);
+    assert!(shows.iter().any(|ask| ask.starts_with("display ses_root show") && ask.contains("docs/a.md")), "{shows:?}");
 }
 
 #[test]
 fn a_window_with_room_for_one_shows_the_file_a_person_opened_but_not_what_an_agent_shows() {
     let mut app = app();
     exists(&mut app);
-    canvas_event(&mut app, 1, "a.md");
     app.page = Page::Talk;
-    assert!(app.place_files(&mut Tx::default()));
+    canvas_event(&mut app, 1, "a.md");
     assert!(!app.projects.canvas_first);
-    follow(&mut app, &opencode_feature_files::data::file_tab_key("a.md"));
+    files_open_on_the_display(&mut app);
+    follow(&mut app, "a.md");
     assert!(app.projects.canvas_first);
-}
-
-#[test]
-fn a_link_beside_a_file_may_name_lines() {
-    use opencode_feature_files::FilesHost;
-    let mut app = app();
-    for link in ["../src/app.rs:12", "app.rs:12-20", "app.rs:12:5", "../../outside.md"] {
-        assert!(!app.plugin_open_link(link, &mut Tx::default()), "{link}");
-    }
-    assert_eq!(app.problem, None);
-    assert!(app.plugin_open_link("/etc/passwd:3", &mut Tx::default()));
-    assert!(app.plugin_open_link("file:///etc/passwd:3", &mut Tx::default()));
 }
 
 #[test]
@@ -606,7 +586,7 @@ fn an_old_canvas_that_could_not_be_read_again_is_said() {
     app.display.state.canvases.asked(Ticket(1_000), question);
     let failed = Err(types::agents::DisplayRefusal::Failed("no answer".into()));
     app.display.state.canvases.answered(Ticket(1_000), &failed);
-    assert_eq!(app.chat_trouble(), ["The canvas may have changed since: no answer"]);
+    assert_eq!(app.chat_trouble(), ["The display may have changed since: no answer"]);
     canvas_event(&mut app, 2, "a.md");
     assert!(app.chat_trouble().is_empty());
 }

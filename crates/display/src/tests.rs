@@ -263,3 +263,133 @@ fn a_display_with_an_unknown_shape_is_said() {
     hear(&mut stage, &odd, &mut Tx::default());
     assert!(matches!(&stage.done[..], [Done::Said(words)] if words.starts_with("The display didn't change")));
 }
+
+/// The real browser, on this computer. The first run downloads it.
+#[cfg(target_os = "linux")]
+mod browser {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{Duration, Instant};
+
+    /// Says in its title what it got: the cookie it has, and what was typed into its field.
+    const PAGE: &str = "<!doctype html><title>new</title><body style='margin:0'>\
+        <textarea id=t style='width:100%;height:100vh;box-sizing:border-box'></textarea><script>\
+        const mine = 'lamp' + location.port + '=lit';\
+        const had = document.cookie.includes(mine) ? 'lit' : 'none'; document.cookie = mine + '; max-age=60';\
+        const t = document.getElementById('t');\
+        const say = () => { document.title = [had, document.activeElement === t ? 'on' : 'off', t.value, innerWidth].join('|') };\
+        t.oninput = t.onfocus = say; onresize = say; say()</script>";
+
+    /// Serves [`PAGE`] for as long as the test runs, and says which paths were asked for.
+    fn serve_page() -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let (paths, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut request = BufReader::new(stream.unwrap());
+                let mut lines = Vec::new();
+                while let Ok(1..) = request.read_line({
+                    lines.push(String::new());
+                    lines.last_mut().unwrap()
+                }) {
+                    if lines.last().is_some_and(|line| line.trim().is_empty()) {
+                        break;
+                    }
+                }
+                if paths.send(lines[0].clone()).is_err() {
+                    return;
+                }
+                let head =
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\naccess-control-allow-origin: *\r\nconnection: close";
+                let _ = write!(request.get_mut(), "{head}\r\ncontent-length: {}\r\n\r\n{PAGE}", PAGE.len());
+            }
+        });
+        (address, asked)
+    }
+
+    /// Lets the window run, with `each` before every frame, until the page's title is what `done` wants.
+    fn until(
+        drawn: &mut Runtime<Window>,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+        mut each: impl FnMut(&mut Runtime<Window>),
+    ) -> String {
+        let start = Instant::now();
+        loop {
+            each(drawn);
+            drawn.update(|s, tx| drop(poll(s, tx)));
+            drawn.frame(1.0 / 60.0);
+            let (title, state) = drawn.state.part.web.says();
+            if done(&title) {
+                return title;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}: {title:?}, {state}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn web(address: &str, profile: Profile) -> Runtime<Window> {
+        let mut stage = shows(Look::dark(), &[]);
+        stage.part.web.allow(ROOT, "0");
+        let item = Item::Web { address: address.to_owned(), profile };
+        let tab = json!({"id": "0", "item": item, "by": "user", "shown": 1});
+        let canvas =
+            json!({"revision": 2, "next": 2, "front": 0, "ratio": 0.5, "sides": [{"open": "0", "tabs": [tab]}]});
+        stage.part.canvases.changed(ROOT, &canvas).unwrap();
+        drawn(stage, LONE)
+    }
+
+    #[test]
+    #[ignore = "downloads a browser of 139 MB and needs a display server: crates/display/README.md"]
+    fn pages_can_be_typed_in_and_resized_and_keep_to_their_profile() {
+        let (address, asked) = serve_page();
+        let mut mine = web(&address, Profile::User);
+        until(&mut mine, "the page loads", |title| title.starts_with("none|"), |_| ());
+        let area = mine.find("page-area").expect("the page is drawn");
+        // Chromium drops the clicks that come before a page's first picture, so one click may not be enough.
+        let mut clicks = 0;
+        until(
+            &mut mine,
+            "a click arrives",
+            |title| title.starts_with("none|on|"),
+            |mine| {
+                clicks += 1;
+                if clicks % 30 == 1 {
+                    mine.pointer_down(area.0, area.1);
+                    mine.pointer_up(area.0, area.1);
+                }
+            },
+        );
+        for letter in ["ż", "a", "r"] {
+            mine.key(KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+        }
+        let title = until(&mut mine, "typing arrives", |title| title.contains("|żar|"), |_| ());
+        assert!(title.ends_with("|740"), "{title}");
+        mine.set_viewport((620.0, 700.0), 1.0);
+        until(&mut mine, "the page gets its new width", |title| title.ends_with("|620"), |_| ());
+
+        // The user's second page has the cookie, and the agents' hasn't.
+        let mut again = web(&address, Profile::User);
+        until(&mut again, "a second page", |title| title.starts_with("lit|"), |_| ());
+        let mut agents = web(&address, Profile::Agents);
+        until(&mut agents, "a page of the agents", |title| title.starts_with("none|"), |_| ());
+
+        // A page of the project reaches neither the network, nor files, nor sign-ins.
+        while asked.try_recv().is_ok() {}
+        let script = format!(
+            "<!doctype html><title>new</title><script>(async () => {{ const got = async (what) => {{ try {{ const r = await \
+             fetch(what); return r.ok ? 'reached' : 'refused' }} catch {{ return 'refused' }} }};\
+             const all = [await got('{address}secret'), await got('file:///etc/passwd'), await got('lamp.rs'), \
+             await got('../../src/lamp.rs'), document.cookie || 'none']; document.title = all.join('|') }})()</script>"
+        );
+        let mut stage = one(Look::dark(), a("docs/page.html"));
+        let file = Attachment { data: Some(kind::base64(script.as_bytes())), ..Attachment::default() };
+        stage.part.files.arrived(&id("docs/page.html"), &file, "2", std::sync::Arc::new(|| {}));
+        let mut alone = drawn(stage, LONE);
+        until(&mut alone, "a page of the project", |title| title == "refused|refused|refused|refused|none", |_| ());
+        // The web pages above are still open and may ask for their icon.
+        let reached: Vec<String> = asked.try_iter().filter(|line| !line.starts_with("GET /favicon.ico ")).collect();
+        assert!(reached.is_empty(), "it reached the network: {reached:?}");
+    }
+}

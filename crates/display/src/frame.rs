@@ -275,6 +275,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     let address = {
         let session = session.to_owned();
         TextInput::new(&s.display().address)
+            .label("Address of a web page")
             .placeholder("Address of a web page")
             .on_edit(|s: &mut H| &mut s.display_mut().address)
             .on_submit(move |s: &mut H, tx: &mut Tx| {

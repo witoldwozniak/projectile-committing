@@ -28,6 +28,9 @@ impl DisplayHost for App {
         // Also a new conversation, which the harness doesn't have yet.
         (self.page == Page::Talk).then(|| App::here(self).to_owned())
     }
+    fn bring_forward(&mut self) {
+        self.projects.canvas_first = true;
+    }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
     }
@@ -40,9 +43,5 @@ pub fn view(s: &App) -> El {
 /// Shows `item` on the display of the open session, or in the dialog.
 pub fn show(s: &mut App, item: Item, how: Beside, tx: &mut Tx) {
     let session = App::here(s).to_owned();
-    if how != Beside::Over {
-        // Otherwise it would open unseen in a window with room for the chat only.
-        s.projects.canvas_first = true;
-    }
     display::show(s, &session, item, how, tx);
 }

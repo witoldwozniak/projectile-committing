@@ -349,7 +349,7 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     };
     let choice = |key: &str, words: &str, keep: Keep| {
         let id = id.clone();
-        look::button(look, key, words).h(24.0).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).h(24.0).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.now();
             let Some(known) = s.display_mut().files.known.get_mut(&id).and_then(|known| known.content.as_mut()) else {
                 return;
