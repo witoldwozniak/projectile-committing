@@ -29,14 +29,21 @@ async function started(broken?: string) {
 	const hooks = new Map<string, (event: any) => unknown>()
 	const methods: Record<string, (input: unknown, context: unknown) => Promise<unknown>> = {}
 	const order: string[] = []
+	const breaks = { part: broken }
+	/** What is registered now. */
+	const there: string[] = []
+	const registered = (name: string) => {
+		there.push(name)
+		return { dispose: async () => void there.splice(there.indexOf(name), 1) }
+	}
 	const kept = new Map<string, unknown>()
 	const fails = (part: string) => {
 		order.push(part)
-		if (part === broken) throw new Error(`${part} is broken`)
+		if (part === breaks.part) throw new Error(`${part} is broken`)
 	}
 	const domain = (name: string) => ({
-		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), hooks.set(`${name}.${event}`, run)),
-		transform: async () => fails(`${name}.transform`),
+		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), hooks.set(`${name}.${event}`, run), registered(`${name}.${event}`)),
+		transform: async () => (fails(`${name}.transform`), registered(`${name}.transform`)),
 		reload: async () => {},
 		list: async () => ({ data: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }] }),
 	})
@@ -56,7 +63,7 @@ async function started(broken?: string) {
 		return event
 	}
 	const look = () => methods.look!({}, { error: (_: string, message: string) => new Error(message) })
-	return { stop, decide, look, order }
+	return { stop, decide, look, order, breaks, there }
 }
 
 test("what decides is there before all else", async () => {
@@ -75,6 +82,19 @@ test("a plugin that doesn't start allows nothing, and says why", async () => {
 		stop()
 	}
 })
+
+test("a start that failed is tried again once its cause is gone, and leaves nothing twice", async () => {
+	const { there: usual, stop: end } = await started()
+	const { stop, decide, breaks, there } = await started("tool.transform")
+	breaks.part = undefined
+	// Not at once, or every call would start it.
+	expect(await decide("ls")).toMatchObject({ effect: "deny", message: expect.stringContaining("The next call tries again by itself") })
+	await Bun.sleep(3100)
+	expect((await decide("ls")).effect).toBe("allow")
+	expect(there.toSorted()).toEqual(usual.toSorted())
+	stop()
+	end()
+}, 15_000)
 
 test("a judge that fails leads to a question", async () => {
 	const { stop, decide } = await started()

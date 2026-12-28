@@ -429,6 +429,7 @@ dependencies = [
  "look",
  "rune",
  "rune-kit-core",
+ "rusqlite",
  "serde",
  "serde_json",
  "types",
@@ -1508,6 +1509,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "text-box",
+ "tools",
  "tracker",
  "types",
 ]

@@ -3,6 +3,7 @@
 
 import { existsSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
@@ -77,6 +78,7 @@ async function start(signal?: AbortSignal) {
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
+	const agentsPass = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -85,7 +87,8 @@ async function start(signal?: AbortSignal) {
 		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
 		renameSync(partial, project)
 	}
-	return { server: await serve(env, signal), env, password }
+	// Only the server gets it, and none of the other programs that are started with `env`.
+	return { server: await serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }, signal), env, password }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -174,6 +177,7 @@ class Team {
 			env: {
 				...process.env,
 				PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+				PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 				OPENCODE_SERVER_URL: url,
 				OPENCODE_SERVER_PASSWORD: password,
 				XDG_ACTIVATION_TOKEN: request.token,
@@ -228,6 +232,26 @@ async function token(signal?: AbortSignal) {
 	return found
 }
 
+/** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
+ * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
+async function passToken(signal?: AbortSignal) {
+	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
+	if (given) return given
+	if (!Bun.which("pass-cli")) return undefined
+	const without = (why: string) => console.error(`Projects can't use secrets: ${why} config/setups/README.md says how to set it up.`)
+	try {
+		// The page for all projects says where it is.
+		const place = new SetupFile().setups().agents_token
+		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return found
+		without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
+	} catch (problem) {
+		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
+		without(`their token for Proton Pass can't be read. ${problem.message}`)
+	}
+	return undefined
+}
+
 /** What the server and the commands of its agents get. */
 async function environment(token: string, password: string): Promise<Env> {
 	const identity = async (name: string) => {
@@ -259,6 +283,7 @@ async function environment(token: string, password: string): Promise<Env> {
 		GIT_CONFIG_GLOBAL: gitconfig,
 		GIT_TERMINAL_PROMPT: "0",
 		PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+		PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 		GITHUB_TOKEN: undefined,
 		SSH_AUTH_SOCK: undefined,
 		// With a key here, Claude Code would bill the key instead of the subscription.

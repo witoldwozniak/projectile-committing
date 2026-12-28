@@ -7,3 +7,4 @@ pub mod conversation;
 pub mod display;
 pub mod projects;
 pub mod text_box;
+pub mod tools;
