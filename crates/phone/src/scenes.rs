@@ -85,6 +85,6 @@ pub fn scenes() -> Vec<Scene> {
 }
 
 fn in_look_of(mut app: App, look: Look) -> App {
-    app.look = look;
+    app.look = look.for_touch();
     app
 }

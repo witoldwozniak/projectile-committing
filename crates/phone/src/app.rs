@@ -108,6 +108,7 @@ fn look(settings: &Settings) -> Look {
         Colors::Dark => Look::dark(),
         Colors::Lighter => Look::lighter(),
     }
+    .for_touch()
 }
 
 impl App {
@@ -512,7 +513,7 @@ impl Host for App {
             Place::Session(session) => self.open_session(&session, tx),
             Place::Message(tracker::MessageRef { session, .. }) => self.open_session(&session, tx),
             Place::Request(request) => self.open_request(&request, tx),
-            Place::Usage | Place::Settings => self.say("This page isn't there yet.".into()),
+            Place::Usage | Place::Settings | Place::Setup(_) => self.say("This page isn't there yet.".into()),
         }
     }
     fn show(&mut self, item: Item, _: Beside, tx: &mut Tx) {

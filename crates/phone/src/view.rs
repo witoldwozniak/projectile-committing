@@ -11,8 +11,6 @@ use crate::app::{App, Tab};
 
 /// The tabs, without the room that the phone keeps at its lower edge.
 const TABS: f32 = 52.0;
-/// The least height of what a finger touches.
-const TOUCH: f32 = 44.0;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -59,17 +57,11 @@ fn notes(s: &App) -> Vec<El> {
     let away = s.unreachable().map(|words| line("unreachable", words));
     let trouble = s.trouble().iter().enumerate().map(|(at, words)| line(&format!("trouble-{at}"), words.clone()));
     let problem = s.problem.clone().map(|words| {
-        let close = pressed("close-problem", "Close this message")
-            .size(TOUCH, TOUCH)
-            .child(icon(&icons::CLOSE_SMALL, 16.0).color(look.muted))
+        let close = look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
         line("problem", words).child(close)
     });
     away.into_iter().chain(trouble).chain(problem).collect()
-}
-
-fn pressed(key: &str, says: &str) -> El {
-    el().key(key.to_owned()).role("button").label(says.to_owned()).focusable(true).shrink_by(0.0).center()
 }
 
 fn tabs(s: &App) -> El {
@@ -111,7 +103,7 @@ fn tabs(s: &App) -> El {
         .w_full()
         .shrink_by(0.0)
         .fill(look.side)
-        .child(tab(Tab::Home, "tab-home", "Home", &icons::NOTIFICATIONS, count, waits))
+        .child(tab(Tab::Home, "tab-home", "Home", &icons::CHECKLIST, count, waits))
         .child(tab(Tab::Projects, "tab-projects", "Projects", &icons::FOLDER, dot, projects.to_owned()))
         .child(tab(Tab::Chat, "tab-chat", "Chat", &icons::SPEECH_BUBBLE, None, "Chat".to_owned()))
 }
@@ -131,7 +123,6 @@ fn projects_and_channels(s: &App) -> El {
     let channels = match projects::open(s) {
         Some(home) => {
             let new = look::button(look, "new-conversation", "New conversation")
-                .min_h(TOUCH)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.go(Place::New(home.clone()), tx));
             col()
                 .key("scroll-channels")
@@ -162,9 +153,7 @@ fn chat(s: &App) -> El {
         return empty(s, "Open a conversation under Projects.").fill(look.chat);
     };
     if let Some((_, item)) = &s.shown {
-        let close = pressed("close-shown", "Back to the chat")
-            .size(TOUCH, TOUCH)
-            .child(icon(&icons::ARROW_LEFT, 20.0).color(look.text))
+        let close = look::icon_button(look, "close-shown", "Back to the chat", &icons::ARROW_LEFT)
             .on_press(|s: &mut App, _: &mut Tx| s.shown = None);
         let shown = display::view(s, std::slice::from_ref(item), 0);
         return col()
@@ -209,13 +198,13 @@ fn heading(s: &App, session: &str) -> El {
     let project = project.map(|project| rune::text(project).font(text::SMALL).color(look.muted).truncate());
     let stop = s.store().works(session).then(|| {
         let session = session.to_owned();
-        look::button(look, "stop", "Stop").min_h(TOUCH).on_press(move |s: &mut App, _: &mut Tx| {
+        look::button(look, "stop", "Stop").on_press(move |s: &mut App, _: &mut Tx| {
             s.send(Command::Stop { session: session.clone() });
         })
     });
     row()
         .w_full()
-        .min_h(size::HEADING.max(TOUCH + space::S))
+        .min_h(size::TOUCH + space::S)
         .shrink_by(0.0)
         .items_center()
         .gap(space::S)
