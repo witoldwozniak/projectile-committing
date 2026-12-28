@@ -173,6 +173,36 @@ mod tests {
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }
 
+    #[test]
+    fn a_tap_right_after_a_question_came_does_not_answer_it() {
+        use approvals::ApprovalsHost as _;
+        let mut recorded = recorded();
+        let question: types::Request = serde_json::from_value(serde_json::json!({
+            "id": "frm_waits",
+            "session": LIGHTHOUSE_COORDINATOR,
+            "ask": { "questions": { "questions": [{ "key": "color", "title": "Color", "text": "Which?", "kind": "yes_no" }] } },
+        }))
+        .unwrap();
+        recorded.says.retain(|update| !matches!(update, Update::Asked(_)));
+        recorded.says.push_back(Update::Asked(question));
+        let asked = recorded.asked.clone();
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        app.poll(0.0, &mut Tx::default());
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        drawn.window_focus(true);
+        drawn.state.poll(0.1, &mut Tx::default());
+        drawn.invalidate();
+        drawn.frame(FRAME);
+        let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
+        host::click(&mut drawn, "dismiss-frm_waits");
+        assert!(!answered(), "it was answered before it could be read");
+        drawn.state.approvals_mut().shown_for(READ);
+        host::click(&mut drawn, "dismiss-frm_waits");
+        assert!(answered(), "{:?}", asked.borrow());
+    }
+
     const FRAME: f64 = 1.0 / 60.0;
     /// Long enough to read a card.
     const READ: std::time::Duration = std::time::Duration::from_secs(1);

@@ -127,7 +127,7 @@ class StandInTracker {
 			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
 			if ((known?.revision ?? this.removed.get(id) ?? 0) !== revision) return changed()
 			const mark = { by: signed.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
-			const record = { id, kind, fields, revision: ++this.revision, made: known?.made ?? mark, changed: mark }
+			const record = { id, kind, fields, revision: ++this.revision, changed_from: revision, made: known?.made ?? mark, changed: mark }
 			this.records.set(id, record)
 			this.removed.delete(id)
 			for (const tell of this.listeners) tell()
