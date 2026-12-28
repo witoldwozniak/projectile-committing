@@ -33,15 +33,22 @@ fn mark(given: std.json.Value) -> Mark { Mark { by: at(given, "by").encode(), at
 fn fill(samples: Vec<std.json.Value>) needs { Store } fails { Wrong, StoreError } {
     for sample in samples {
         let kind = kind_named(text_at(sample, "kind"))?
-        let _ = Store.write(Record {
+        let made = mark(at(sample, "made"))
+        let record = Record {
             id: text_at(sample, "id")
             from: 0
-            made: mark(at(sample, "made"))
-            changed: mark(at(sample, "changed"))
+            made: made.clone()
+            changed: made
             kind: kind.name.clone()
             fields: check(kind, at(sample, "fields"))?
             about: about(kind, at(sample, "fields"))
-        })?
+        }
+        let first = Store.write(record)?
+        let from = number_at(sample, "changed_from")
+        if from == 0 { continue }
+        // It was made in one step, and changed in the next.
+        assert from == first
+        let _ = Store.write(Record { from, changed: mark(at(sample, "changed")), ..move record })?
     }
 }
 
@@ -77,7 +84,7 @@ layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestC
         let step = http.Exchange.pull(meta, flight, mut out)
         if step != .Wait { return step }
         match waits.fetch_add(1, .AcqRel) {
-            0 => { assert (try remove("reaction_2", 15, .User)) is .Ok(_) }
+            0 => { assert (try remove("reaction_2", 17, .User)) is .Ok(_) }
             1 => std.sys.Clock.TestControl.advance(std.time.millis(15_000))
             _ => return .Done
         }
