@@ -1,0 +1,186 @@
+//! PDFs for the scenes and tests, written here from nothing.
+
+use reader_core::{CancelToken, Document, RenderRequest};
+
+/// A4, in points.
+const PAGE: (f32, f32) = (595.0, 842.0);
+const MARGIN: f32 = 72.0;
+
+/// Collects the objects of a file and writes the table that says where each one is.
+#[derive(Default)]
+struct Writer {
+    objects: Vec<Vec<u8>>,
+}
+
+impl Writer {
+    /// Adds an object and returns its number.
+    fn add(&mut self, object: impl Into<Vec<u8>>) -> usize {
+        self.objects.push(object.into());
+        self.objects.len()
+    }
+
+    fn stream(&mut self, about: &str, data: &[u8]) -> usize {
+        let mut object = format!("<< {about} /Length {} >>\nstream\n", data.len()).into_bytes();
+        object.extend_from_slice(data);
+        object.extend_from_slice(b"\nendstream");
+        self.add(object)
+    }
+
+    /// The file. `pages` are the numbers of the page objects, which name `parent` as their parent.
+    fn finish(mut self, parent: usize, pages: &[usize]) -> Vec<u8> {
+        let kids: Vec<String> = pages.iter().map(|page| format!("{page} 0 R")).collect();
+        self.objects[parent - 1] =
+            format!("<< /Type /Pages /Count {} /Kids [{}] >>", pages.len(), kids.join(" ")).into_bytes();
+        let root = self.add(format!("<< /Type /Catalog /Pages {parent} 0 R >>"));
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.objects.len() + 1);
+        for (at, object) in self.objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", file.len());
+            file.extend_from_slice(format!("{} 0 obj\n", at + 1).as_bytes());
+            file.extend_from_slice(object);
+            file.extend_from_slice(b"\nendobj\n");
+        }
+        let start = file.len();
+        let size = self.objects.len() + 1;
+        file.extend_from_slice(table.as_bytes());
+        file.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root {root} 0 R >>\nstartxref\n{start}\n%%EOF\n").as_bytes(),
+        );
+        file
+    }
+}
+
+/// A link on a page: its place from the bottom left, and what it does.
+struct Link {
+    place: [f32; 4],
+    action: String,
+}
+
+fn page(writer: &mut Writer, parent: usize, resources: &str, content: &[u8], links: &[Link]) -> usize {
+    let content = writer.stream("", content);
+    let links: Vec<String> = links
+        .iter()
+        .map(|Link { place: [x0, y0, x1, y1], action }| {
+            let annotation = "/Type /Annot /Subtype /Link /Border [0 0 0]";
+            let number = writer.add(format!("<< {annotation} /Rect [{x0} {y0} {x1} {y1}] /A << {action} >> >>"));
+            format!("{number} 0 R")
+        })
+        .collect();
+    let (w, h) = PAGE;
+    writer.add(format!(
+        "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 {w} {h}] /Resources << {resources} >> \
+         /Contents {content} 0 R /Annots [{}] >>",
+        links.join(" ")
+    ))
+}
+
+const SENTENCES: [&str; 7] = [
+    "The keeper lights the lamp half an hour before sunset and puts it out at sunrise.",
+    "Each watch writes down the wind, the state of the sea and every ship that passes.",
+    "The lens is cleaned with a dry cloth, always from the top to the bottom.",
+    "When fog comes in, the horn sounds every two minutes until the far shore can be seen.",
+    "Oil is kept in the lower store, away from the stairs and from the stove.",
+    "The clockwork that turns the lens is wound by hand every three hours.",
+    "A boat that asks for help is answered first and written down after.",
+];
+
+/// Where the link to a web page is, on the first page of [`long`]: from the top left, in points.
+#[cfg(test)]
+pub const WEB_LINK: (f32, f32) = (120.0, 794.0);
+/// Where the link to page 7 is.
+#[cfg(test)]
+pub const PAGE_LINK: (f32, f32) = (320.0, 794.0);
+/// Where a link is that asks to run a program.
+#[cfg(test)]
+pub const LAUNCH_LINK: (f32, f32) = (480.0, 794.0);
+
+/// A handbook of `pages` pages with text. The word "beacon" stands on every fifth page, once.
+pub fn long(pages: usize) -> Vec<u8> {
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let font = |name| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>");
+    let (body, bold) = (writer.add(font("Times-Roman")), writer.add(font("Helvetica-Bold")));
+    let resources = format!("/Font << /F1 {body} 0 R /F2 {bold} 0 R >>");
+    let mut numbers = Vec::new();
+    for at in 0..pages {
+        let mut content = String::new();
+        let mut write = |font: &str, size: f32, x: f32, y: f32, words: &str| {
+            content += &format!("BT /{font} {size} Tf {x} {y} Td ({words}) Tj ET\n");
+        };
+        if at == 0 {
+            write("F2", 26.0, MARGIN, PAGE.1 - 110.0, "The keeper's handbook");
+        } else {
+            write("F2", 18.0, MARGIN, PAGE.1 - 100.0, &format!("{at}. Night {at} of the watch"));
+        }
+        let mut y = PAGE.1 - 150.0;
+        for paragraph in 0..5 {
+            for line in 0..5 {
+                write("F1", 12.0, MARGIN, y, SENTENCES[(at * 3 + paragraph * 2 + line) % SENTENCES.len()]);
+                y -= 17.0;
+            }
+            y -= 14.0;
+        }
+        if at % 5 == 4 {
+            write("F1", 12.0, MARGIN, y, "The beacon on the north rock is checked on this day.");
+        }
+        write("F1", 10.0, PAGE.0 / 2.0 - 4.0, 28.0, &(at + 1).to_string());
+        let mut links = Vec::new();
+        if at == 0 {
+            content += "0.1 0.3 0.7 rg\n";
+            let mut link = |x: f32, words: &str, action: &str| {
+                content += &format!("BT /F1 12 Tf {x} 44 Td ({words}) Tj ET\n");
+                links.push(Link { place: [x, 38.0, x + 110.0, 58.0], action: action.to_owned() });
+            };
+            link(MARGIN, "The tide tables", "/S /URI /URI (https://example.org/tides)");
+            link(270.0, "Go to page 7", "/S /GoTo /D [6 /Fit]");
+            link(430.0, "Start the horn", "/S /Launch /F (horn.sh)");
+        }
+        numbers.push(page(&mut writer, parent, &resources, content.as_bytes(), &links));
+    }
+    writer.finish(parent, &numbers)
+}
+
+/// The first pages of [`long`] as a scanner makes them: a gray picture for each, a little crooked and without text.
+pub fn scanned(pages: usize) -> Vec<u8> {
+    let text = Document::from_bytes(long(pages), None).expect("a file from here opens");
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let numbers: Vec<usize> = (0..pages)
+        .map(|at| {
+            let drawn = text.render(&RenderRequest::page(at, 2.0), &CancelToken::new()).expect("and draws");
+            // Paper that isn't quite white, with grain that is the same every time.
+            let mut grain = 0x2545_f491_u32;
+            let gray: Vec<u8> = drawn
+                .data
+                .chunks_exact(4)
+                .map(|pixel| {
+                    grain ^= grain << 13;
+                    grain ^= grain >> 17;
+                    grain ^= grain << 5;
+                    (40.0 + f32::from(pixel[1]) * 0.76) as u8 + (grain % 14) as u8
+                })
+                .collect();
+            let about = format!(
+                "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8",
+                drawn.width, drawn.height
+            );
+            let picture = writer.stream(&about, &gray);
+            let turn = [0.012_f32, -0.008][at % 2];
+            let (sin, cos) = turn.sin_cos();
+            let (w, h) = PAGE;
+            let place = format!("q {} {} {} {} 4 -4 cm /Scan Do Q", w * cos, w * sin, -h * sin, h * cos);
+            page(&mut writer, parent, &format!("/XObject << /Scan {picture} 0 R >>"), place.as_bytes(), &[])
+        })
+        .collect();
+    writer.finish(parent, &numbers)
+}
+
+/// A file that opens only with a password.
+#[cfg(test)]
+pub fn locked() -> Vec<u8> {
+    let nothing = "00".repeat(32);
+    let lock =
+        format!("/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <{nothing}> /U <{nothing}> >> /ID [<00> <00>]");
+    let open = String::from_utf8(long(1)).expect("it is plain text");
+    open.replace("trailer\n<< ", &format!("trailer\n<< {lock} ")).into_bytes()
+}
