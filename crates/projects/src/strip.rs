@@ -1,0 +1,324 @@
+//! The strip of projects on the far left: home, one icon for each project, and folders of them. Icons are dragged between
+//! others to move them, and onto another to put both into a folder.
+
+use std::collections::HashMap;
+
+use host::Place;
+use look::{Look, corner, motion, size, space, text};
+use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
+
+use crate::bits::{self, count};
+use crate::doing::{Sum, sums};
+use crate::finder::{self, Mode};
+use crate::kept::{Dragged, Folder, Spot, Target};
+use crate::menu::{self, Of};
+use crate::{ProjectsHost, keep, open};
+
+/// The height that each icon has for itself.
+const SLOT: f32 = size::PROJECT + space::S;
+/// How close to the edge of a slot still means "beside it".
+const EDGE: f32 = SLOT / 4.0;
+/// The room that opens where a dragged icon will land.
+const GAP: f32 = 14.0;
+
+/// What is dragged right now, and where it would land.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drag {
+    pub what: Dragged,
+    pub over: Option<Target>,
+}
+
+pub fn view<H: ProjectsHost>(s: &H) -> El {
+    let look = s.look();
+    let spots = s.projects().kept().shown(s.store().projects.order());
+    let sums = sums(s);
+    let here = open(s);
+    let strip = Strip { s, look, sums: &sums, here: here.as_deref(), drag: s.projects().drag.as_ref() };
+    let mut icons: Vec<El> = Vec::new();
+    for (at, spot) in spots.iter().enumerate() {
+        icons.extend(strip.gap(&Target::Between(at)));
+        icons.push(match spot {
+            Spot::Project(home) => strip.project(home),
+            Spot::Folder(folder) => strip.folder(folder),
+        });
+    }
+    icons.extend(strip.gap(&Target::Between(spots.len())));
+    let list = col()
+        .key("strip-list")
+        .w_full()
+        .motion(motion::ASIDE)
+        .children(icons)
+        .accepts_payload(|_: &H, payload| payload.is::<Dragged>())
+        .on_payload_hover(|s: &mut H, hover, _| {
+            let over = match (hover.phase(), hover.point()) {
+                (PayloadHoverPhase::Leave, _) | (_, None) => None,
+                (_, Some(point)) => aimed(s, point.y),
+            };
+            if let Some(drag) = &mut s.projects_mut().drag {
+                drag.over = over;
+            }
+        })
+        .on_payload_drop_as(|s: &mut H, what: &Dragged, point, _| {
+            if let Some(target) = aimed(s, point.y) {
+                land(s, what, &target);
+            }
+        });
+    let add = bits::pressable(look, "add-project", "Open a folder as a project")
+        .size(size::PROJECT, size::PROJECT)
+        .center()
+        .radius(corner::PROJECT)
+        .fill(look.raised)
+        .hover(look.selected)
+        .help("Open a folder as a project")
+        .help_side(Side::Right)
+        .child(bits::glyph(look, &bits::PLUS, 18.0))
+        .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Folder, tx));
+    let at_home = matches!(s.place(), Place::Home | Place::Usage | Place::Settings);
+    let start = el()
+        .size(size::PROJECT, size::PROJECT)
+        .center()
+        .radius(corner::PROJECT)
+        .fill(if at_home { look.accent } else { look.raised })
+        .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
+    let start =
+        strip.slot("to-home", "Home", at_home, false, start).on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
+    let scrolls = col()
+        .key("strip-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(list)
+        .child(row().w_full().h(SLOT).center().child(add));
+    col()
+        .key("strip")
+        .role("navigation")
+        .label("Projects")
+        .focus_group()
+        .w(size::STRIP)
+        .h_full()
+        .shrink_by(0.0)
+        .items_center()
+        .pt(space::XS)
+        .fill(look.side)
+        .child(start)
+        .child(el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line))
+        .child(scrolls)
+}
+
+struct Strip<'a, H> {
+    s: &'a H,
+    look: &'a Look,
+    sums: &'a HashMap<String, Sum>,
+    here: Option<&'a str>,
+    drag: Option<&'a Drag>,
+}
+
+impl<H: ProjectsHost> Strip<'_, H> {
+    fn slot(&self, key: &str, says: &str, here: bool, news: bool, icon: El) -> El {
+        let look = self.look;
+        let mark = if here {
+            size::PROJECT
+        } else if news {
+            space::S
+        } else {
+            0.0
+        };
+        let mark = el().w(4.0).h(mark).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text).motion(motion::TOUCH);
+        let mark = col().absolute(0.0, 0.0).h(SLOT).justify_center().child(mark);
+        row()
+            .key(key.to_owned())
+            .role("button")
+            .label(says.to_owned())
+            .focusable(true)
+            .a11y_selected(here)
+            .help(says.to_owned())
+            .help_side(Side::Right)
+            .w(size::STRIP)
+            .h(SLOT)
+            .shrink_by(0.0)
+            .center()
+            .focus_ring(2.0, -2.0, look.accent)
+            .press_scale(motion::PRESSED)
+            .child(icon)
+            .child(mark)
+    }
+
+    fn project(&self, home: &str) -> El {
+        let look = self.look;
+        let name = self.s.store().projects.name(home);
+        let sum = self.sums.get(home).copied().unwrap_or_default();
+        let muted = self.s.settings().muted.contains(home);
+        // A muted project says only that it waits.
+        let news = if muted { sum.waits > 0 } else { sum.news() };
+        let says = match (news, muted) {
+            (true, _) => format!("{name}: {}", sum.words()),
+            (false, true) => format!("{name}, muted"),
+            (false, false) => name.to_owned(),
+        };
+        let dragged = Dragged::Project(home.to_owned());
+        let icon = look::project(look, name, size::PROJECT);
+        let icon = if muted { icon.opacity(0.5) } else { icon };
+        let icon = if self.aims(&Target::With(home.to_owned())) { icon.border(2.0, look.text) } else { icon };
+        let (key, folder) = (format!("project-{home}"), home.to_owned());
+        let slot = self.slot(&key, &says, self.here == Some(home), news, icon);
+        let slot = self.dragging(slot, dragged);
+        menu::opens::<H>(slot, Of::Project(home.to_owned()), key, Side::Right)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))
+    }
+
+    fn folder(&self, folder: &Folder) -> El {
+        let look = self.look;
+        let mut sum = Sum::default();
+        folder.projects.iter().filter_map(|home| self.sums.get(home)).for_each(|project| sum.add(*project));
+        let key = format!("folder-{}", folder.id);
+        let name = name(folder);
+        let says = if folder.open { format!("{name}, open") } else { format!("{name}: {}", sum.words()) };
+        let here = !folder.open && folder.projects.iter().any(|home| self.here == Some(home));
+        let aimed = matches!(self.drag, Some(Drag { over: Some(Target::Within(id, _)), .. }) if *id == folder.id);
+        let ground = look.link.alpha(if aimed { 0.22 } else { 0.1 });
+        let icon = el().size(size::PROJECT, size::PROJECT).radius(corner::PROJECT).center();
+        let icon = if folder.open {
+            icon.child(bits::glyph(look, &bits::FOLDER, 18.0).color(look.link))
+        } else {
+            let small = folder.projects.iter().take(4).map(|home| {
+                let name = self.s.store().projects.name(home);
+                let letter = look::letters(name).chars().take(1).collect::<String>();
+                let letter = rune::text(letter).font(text::BADGE).color(look.on_fill);
+                el().size(14.0, 14.0).center().radius(3.0).fill(look.tint(name).fill).child(letter)
+            });
+            icon.fill(ground).child(row().flex_wrap().w(31.0).gap(3.0).children(small))
+        };
+        let id = folder.id;
+        let head = self.slot(&key, &says, here, !folder.open && sum.news(), icon).expanded(folder.open);
+        let head = self.dragging(head, Dragged::Folder(id));
+        let head = menu::opens::<H>(head, Of::Folder(id), key, Side::Right).on_press(move |s: &mut H, _: &mut Tx| {
+            keep(s, |kept| kept.folder(id, |folder| folder.open = !folder.open))
+        });
+        if !folder.open {
+            return head;
+        }
+        let mut inside = Vec::new();
+        for (at, home) in folder.projects.iter().enumerate() {
+            inside.extend(self.gap(&Target::Within(id, at)));
+            inside.push(self.project(home));
+        }
+        inside.extend(self.gap(&Target::Within(id, folder.projects.len())));
+        let ground = el().pin(Some(8.0), Some(2.0), Some(8.0), Some(2.0)).radius(corner::PROJECT).fill(ground);
+        col().key(format!("folder-{id}-open")).w_full().child(ground).child(head).children(inside)
+    }
+
+    fn dragging(&self, slot: El, what: Dragged) -> El {
+        let slot = if self.drag.is_some_and(|drag| drag.what == what) { slot.opacity(0.35) } else { slot };
+        let starts = what.clone();
+        slot.drag_payload(what)
+            .on_payload_drag_start(move |s: &mut H, _, _| {
+                let what = starts.clone();
+                s.projects_mut().drag = Some(Drag { what, over: None });
+            })
+            .on_payload_drag_end(|s: &mut H, _, _| s.projects_mut().drag = None)
+    }
+
+    fn aims(&self, target: &Target) -> bool {
+        self.drag.and_then(|drag| drag.over.as_ref()) == Some(target)
+    }
+
+    /// The room for what is dragged, at `target`.
+    fn gap(&self, target: &Target) -> Option<El> {
+        let line = || el().w(size::PROJECT).h(2.0).radius(1.0).fill(self.look.text);
+        self.aims(target).then(|| row().key("lands-here").w_full().h(GAP).center().child(line()))
+    }
+}
+
+/// What the folder is called: the name that the user gave it, or the number of projects.
+pub fn name(folder: &Folder) -> String {
+    let given = folder.name.trim();
+    if given.is_empty() { count(folder.projects.len(), "project", "projects") } else { given.to_owned() }
+}
+
+/// Where the pointer aims at `y` in the list, with the room that is open there right now left out.
+fn aimed<H: ProjectsHost>(s: &H, mut y: f32) -> Option<Target> {
+    let drag = s.projects().drag.as_ref()?;
+    let spots = s.projects().kept().shown(s.store().projects.order());
+    if let Some(over) = &drag.over
+        && let Some(gap) = gap_at(&spots, over)
+        && y > gap
+    {
+        if y < gap + GAP {
+            return drag.over.clone();
+        }
+        y -= GAP;
+    }
+    Some(target_at(&spots, y, &drag.what))
+}
+
+pub(crate) fn land<H: ProjectsHost>(s: &mut H, what: &Dragged, target: &Target) {
+    let (known, id) = (s.store().projects.order().to_vec(), s.now() as u64);
+    keep(s, |kept| kept.put(&known, what, target, id));
+}
+
+fn height(spot: &Spot) -> f32 {
+    match spot {
+        Spot::Folder(folder) if folder.open => SLOT * (1 + folder.projects.len()) as f32,
+        _ => SLOT,
+    }
+}
+
+fn gap_at(spots: &[Spot], target: &Target) -> Option<f32> {
+    let above = |at: usize| spots[..at.min(spots.len())].iter().map(height).sum::<f32>();
+    match target {
+        Target::Between(at) => Some(above(*at)),
+        Target::Within(id, place) => {
+            let open = |spot: &Spot| matches!(spot, Spot::Folder(folder) if folder.id == *id && folder.open);
+            spots.iter().position(open).map(|at| above(at) + SLOT * (1 + place) as f32)
+        }
+        Target::With(_) => None,
+    }
+}
+
+fn target_at(spots: &[Spot], y: f32, what: &Dragged) -> Target {
+    let mut top = 0.0;
+    for (at, spot) in spots.iter().enumerate() {
+        let (inside, tall) = (y - top, height(spot));
+        top += tall;
+        if inside >= tall {
+            continue;
+        }
+        let half = Target::Between(if inside < tall / 2.0 { at } else { at + 1 });
+        let Dragged::Project(dragged) = what else { return half };
+        return match spot {
+            _ if inside < EDGE => Target::Between(at),
+            Spot::Project(home) if home == dragged => half,
+            Spot::Project(_) if inside > SLOT - EDGE => Target::Between(at + 1),
+            Spot::Project(home) => Target::With(home.clone()),
+            Spot::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::Between(at + 1),
+            Spot::Folder(folder) if inside < SLOT => Target::Within(folder.id, folder.projects.len()),
+            Spot::Folder(folder) => Target::Within(folder.id, ((inside - SLOT) / SLOT).round() as usize),
+        };
+    }
+    Target::Between(spots.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_of_an_icon_groups_and_its_edges_move() {
+        let folder = |id, open| Folder { id, name: String::new(), open, projects: vec!["b".into(), "c".into()] };
+        let spots = [Spot::Project("a".into()), Spot::Folder(folder(1, true)), Spot::Folder(folder(2, false))];
+        let at = |y: f32| target_at(&spots, y * SLOT, &Dragged::Project("d".into()));
+        assert_eq!(at(0.1), Target::Between(0));
+        assert_eq!(at(0.5), Target::With("a".into()));
+        assert_eq!(at(0.9), Target::Between(1));
+        assert_eq!(at(1.5), Target::Within(1, 2), "on the open folder itself");
+        assert_eq!(at(2.2), Target::Within(1, 0));
+        assert_eq!(at(3.1), Target::Within(1, 1));
+        assert_eq!(at(3.9), Target::Within(1, 2));
+        assert_eq!(at(4.5), Target::Within(2, 2));
+        assert_eq!(at(4.9), Target::Between(3));
+        assert_eq!(at(9.0), Target::Between(3));
+        let folder = |y: f32| target_at(&spots, y * SLOT, &Dragged::Folder(2));
+        assert_eq!((folder(0.4), folder(3.0)), (Target::Between(0), Target::Between(2)));
+    }
+}

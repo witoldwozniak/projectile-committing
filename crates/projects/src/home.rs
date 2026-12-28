@@ -1,0 +1,332 @@
+//! The start screen: what waits for the user, a card for each project, and what the tracker knows.
+
+use host::Place;
+use look::{corner, motion, size, space, text};
+use rune::{Color, El, Tx, col, el, row, spacer};
+use types::tracker::{Change, Content, MessageRef, Record, Reminder, TaskState};
+use types::{Message, State as Doing, Waits};
+
+use crate::bits::{self, count};
+use crate::doing::{Sum, going_on, sums, words};
+use crate::{Places, ProjectsHost, timeline};
+
+/// The narrowest that a project's card gets before they stand in fewer columns.
+const CARD: f32 = 260.0;
+/// How many channels a card names, and how many tasks the home page lists.
+const NAMED: usize = 4;
+const TASKS: usize = 8;
+
+pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
+    let look = s.look();
+    let section = |key: &str, words: &str, content: Vec<El>| {
+        col().key(key.to_owned()).w_full().gap(space::S).child(bits::title(look, words)).children(content)
+    };
+    // What nobody else drew comes from the tracker's records.
+    let places = Places {
+        tasks: places.tasks.or_else(|| tasks(s)),
+        timeline: places.timeline.or_else(|| timeline::view(s)),
+        reports: places.reports.or_else(|| reports(s)),
+        bookmarks: places.bookmarks.or_else(|| bookmarks(s)),
+        reminders: places.reminders.or_else(|| reminders(s)),
+        ..places
+    };
+    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", cards(s))];
+    all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
+    bits::page(look, "home", all)
+}
+
+fn card(look: &look::Look) -> El {
+    col().w_full().radius(corner::ROW).fill(look.raised)
+}
+
+// What waits
+
+fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
+    let look = s.look();
+    let store = s.store();
+    let requests = store.requests().iter().map(|request| {
+        let home = store.home_of_request(request);
+        let name = request.session.as_deref().map(|id| format!("#{}", s.name(id)));
+        let place = Place::Request(request.id.clone());
+        waiting(s, format!("waits-{}", request.id), home, name, request.words(), place)
+    });
+    // The question itself is asked in the threads, by the part "Approvals and questions".
+    let used_up = store.used_up().into_iter().map(|by| {
+        let first = by.sessions[0];
+        let threads = count(by.sessions.len(), "thread waits", "threads wait");
+        let limit = by.used_up.limit.as_deref().map(|limit| format!(" \"{limit}\"")).unwrap_or_default();
+        let renews = by.used_up.renews.map(|at| format!(" It renews {}.", bits::when(s.now(), at))).unwrap_or_default();
+        let words = format!("The limit{limit} of {} is used up, and {threads}.{renews}", by.used_up.provider);
+        let key = format!("waits-limit-{}-{}", by.used_up.provider, by.used_up.limit.as_deref().unwrap_or_default());
+        let place = Place::Session(first.id.clone());
+        waiting(s, key, store.home(&first.id), Some(format!("#{}", s.name(&first.id))), words, place)
+    });
+    let mut rows: Vec<El> = requests.chain(used_up).collect();
+    let note = match store.waits {
+        Waits::Unsure => Some("Something else may wait, but the server didn't say."),
+        Waits::Unknown => Some("Looking for what waits for you."),
+        Waits::Known => rows.is_empty().then_some("Nothing."),
+    };
+    rows.extend(note.map(|words| bits::note(look, words)));
+    vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
+}
+
+fn waiting<H: ProjectsHost>(
+    s: &H,
+    key: String,
+    home: Option<&str>,
+    name: Option<String>,
+    words: String,
+    place: Place,
+) -> El {
+    let look = s.look();
+    let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
+    let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    bits::pressable(look, key, format!("{words} {from}"))
+        .w_full()
+        .gap(space::M)
+        .padding(space::M)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(look::project(look, project, size::PROJECT))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(rune::text(words).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
+                .child(bits::note(look, from).truncate()),
+        )
+        .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+}
+
+// The projects
+
+fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
+    let look = s.look();
+    let order = s.store().projects.order();
+    if order.is_empty() {
+        let lost = s.store().offline.is_some();
+        return if lost { Vec::new() } else { vec![bits::note(look, "Loading the projects.")] };
+    }
+    let sums = sums(s);
+    let cards = order.iter().map(|home| project(s, home, sums.get(home).copied().unwrap_or_default()));
+    vec![el().w_full().auto_fill_columns(CARD).gap(space::S).children(cards)]
+}
+
+fn project<H: ProjectsHost>(s: &H, home: &str, sum: Sum) -> El {
+    let look = s.look();
+    let name = s.store().projects.name(home).to_owned();
+    let color = if sum.waits > 0 { look.waits } else { look.muted };
+    let folder = home.to_owned();
+    let head = bits::pressable(look, format!("open-{home}"), format!("Open {name}, {}", sum.words()))
+        .help(home.to_owned())
+        .w_full()
+        .gap(space::S)
+        .padding(space::S)
+        .child(look::project(look, &name, size::PROJECT))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(rune::text(name).font(text::NAME).color(look.text).truncate())
+                .child(rune::text(sum.words()).font(text::SMALL).color(color).truncate()),
+        )
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
+    let named = going_on(s, home);
+    let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No conversations yet")));
+    let rows = named.into_iter().take(NAMED).map(|(id, state)| {
+        let (mark, said) = words(s, id);
+        let aside = match s.store().session(id).filter(|_| state == Doing::Idle) {
+            Some(info) => bits::note(look, bits::ago(s.now(), info.active())).nowrap(),
+            None => look::mark(look, mark, said),
+        };
+        let (name, session) = (s.name(id), id.to_owned());
+        bits::pressable(look, format!("on-card-{id}"), format!("{name}, {said}"))
+            .w_full()
+            .h(26.0)
+            .gap(space::S)
+            .px(space::S)
+            .child(rune::text("#").font(text::SMALL).color(look.muted))
+            .child(rune::text(name).font(text::SMALL).color(look.text).truncate().grow(1.0).min_w(0.0))
+            .child(aside)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+    });
+    let card = card(look).key(format!("card-{home}")).role("group").min_w(0.0).padding(space::XS);
+    card.child(head).children(none).children(rows)
+}
+
+// What the tracker knows
+
+fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
+    let project = record.content.project().and_then(|id| s.store().records.get(id));
+    match project.map(|record| &record.content) {
+        Some(Content::Project(project)) => &project.name,
+        _ => "A project",
+    }
+}
+
+/// The tasks that need the user, those that run, and what comes next.
+fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let place = |state: TaskState| match state {
+        TaskState::NeedsUser => Some((0, "waits for you", look.waits)),
+        TaskState::Working => Some((1, "works", look.link)),
+        TaskState::Next => Some((2, "next", look.muted)),
+        TaskState::Done | TaskState::Failed => None,
+    };
+    let mut found: Vec<_> = Vec::new();
+    for record in s.store().records.iter() {
+        if let Content::Task(task) = &record.content
+            && let Some((order, words, color)) = place(task.state)
+        {
+            found.push((order, task.position, record, &**task, words, color));
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let left = found.len().saturating_sub(TASKS);
+    let rows = found.into_iter().take(TASKS).map(|(_, _, record, task, words, color): (_, _, _, _, _, Color)| {
+        let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
+            .w_full()
+            .h(size::ROW)
+            .gap(space::S)
+            .px(space::S)
+            .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
+            .child(look::badge(look, project_of(s, record)))
+            .child(spacer())
+            .child(rune::text(words).font(text::SMALL).color(color).nowrap());
+        match task.session.clone().filter(|id| s.store().session(id).is_some()) {
+            Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
+            None => row,
+        }
+    });
+    let more = (left > 0).then(|| bits::group(look, format!("and {left} more")));
+    Some(card(look).padding(space::XS).children(rows).children(more))
+}
+
+/// The newest report of each project.
+fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let mut newest: Vec<&Record> = Vec::new();
+    // They come in the order they were made.
+    for record in s.store().records.iter().filter(|record| matches!(record.content, Content::Report(_))) {
+        newest.retain(|known| known.content.project() != record.content.project());
+        newest.insert(0, record);
+    }
+    if newest.is_empty() {
+        return None;
+    }
+    let cards = newest.into_iter().filter_map(|record| {
+        let Content::Report(report) = &record.content else { return None };
+        let part = |name: &str, words: &str, color: Color| {
+            (!words.is_empty()).then(|| {
+                let name = rune::text(name.to_owned()).font(text::SMALL).color(color).w(84.0).shrink_by(0.0);
+                let words = bits::body(look, words).wrap().grow(1.0).min_w(0.0);
+                row().w_full().gap(space::S).items_baseline().child(name).child(words)
+            })
+        };
+        let head = row()
+            .items_center()
+            .gap(space::S)
+            .child(look::badge(look, project_of(s, record)))
+            .child(bits::note(look, bits::ago(s.now(), record.made.at)));
+        let parts = [
+            part("Now", &report.now, look.muted),
+            part("Waits for you", &report.waits, look.waits),
+            part("Next", &report.next, look.muted),
+        ];
+        let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);
+        Some(card.child(head).children(parts.into_iter().flatten()))
+    });
+    Some(col().w_full().gap(space::XS).children(cards))
+}
+
+/// The first words of the message, when the window has it.
+fn quote<H: ProjectsHost>(s: &H, on: &MessageRef) -> Option<String> {
+    let messages = &s.store().talk(&on.session)?.messages;
+    let text = match messages.iter().find(|message| message.id() == on.message)? {
+        Message::User(message) => message.text.clone(),
+        Message::Reply(reply) => reply.text(),
+        Message::Notice(_) | Message::Compaction(_) => return None,
+    };
+    let text = match s.store().records.edited(&on.session, &on.message) {
+        Some(newer) => newer?.to_owned(),
+        None => text,
+    };
+    Some(text.split_whitespace().take(30).collect::<Vec<_>>().join(" "))
+}
+
+/// A row that leads to a message, with a button at its end.
+fn marked<H: ProjectsHost>(s: &H, id: &str, on: &MessageRef, note: &str, aside: Option<El>, button: El) -> El {
+    let look = s.look();
+    let quote = quote(s, on);
+    let title = if note.is_empty() { quote.clone().unwrap_or_else(|| "A message".into()) } else { note.to_owned() };
+    let from = format!("#{}", s.name(&on.session));
+    let below =
+        if note.is_empty() { from } else { [Some(from), quote].into_iter().flatten().collect::<Vec<_>>().join("  ") };
+    let on = on.clone();
+    let words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(bits::body(look, title.clone()).truncate())
+        .child(bits::note(look, below).truncate());
+    bits::pressable(look, format!("marked-{id}"), title)
+        .w_full()
+        .gap(space::M)
+        .px(space::S)
+        .py(space::XS)
+        .child(words)
+        .children(aside)
+        .child(button)
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Message(on.clone()), tx))
+}
+
+fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let mut rows = Vec::new();
+    for record in s.store().records.iter() {
+        let Content::Bookmark(mark) = &record.content else { continue };
+        let id = record.id.clone();
+        let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE).on_press(
+            move |s: &mut H, _: &mut Tx| {
+                s.save(Change::Remove { id: id.clone() });
+            },
+        );
+        rows.insert(0, marked(s, &record.id, &mark.on, &mark.note, None, remove));
+    }
+    (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
+}
+
+/// Those that aren't done, the next one first.
+fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let mut found: Vec<(&Record, &Reminder)> = Vec::new();
+    for record in s.store().records.iter() {
+        match &record.content {
+            Content::Reminder(reminder) if !reminder.done => found.push((record, reminder)),
+            _ => {}
+        }
+    }
+    found.sort_by_key(|(_, reminder)| reminder.at);
+    let rows = found.iter().map(|(record, reminder)| {
+        let done = Change::Save {
+            id: record.id.clone(),
+            content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
+            revision: record.revision,
+        };
+        let done = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY).on_press(
+            move |s: &mut H, _: &mut Tx| {
+                s.save(done.clone());
+            },
+        );
+        let due = reminder.at <= s.now();
+        let words = bits::when(s.now(), reminder.at);
+        let at = rune::text(words).font(text::SMALL).color(if due { look.waits } else { look.muted }).nowrap();
+        marked(s, &record.id, &reminder.on, &reminder.note, Some(at), done)
+    });
+    let rows: Vec<El> = rows.collect();
+    (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
+}

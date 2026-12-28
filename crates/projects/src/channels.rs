@@ -1,0 +1,307 @@
+//! The channels of the open project: the conversation with its Coordinator on top, one for each Worker's thread below, and
+//! what was put away. At the bottom is the user, with the limit that is closest to running out.
+
+use host::Place;
+use look::{Mark, corner, motion, size, space, text};
+use rune::{El, ScrollSpec, Side, Tx, col, el, row};
+use types::{Session, State as Doing, ThreadsNote};
+
+use crate::doing::{fresh, is_away, rests, runs_tool, state, words, working};
+use crate::kept::Settled;
+use crate::menu::{self, Of};
+use crate::{ProjectsHost, bits, home_open, keep, usage};
+
+/// The agent whose conversation stands on top.
+const COORDINATOR: &str = "coordinator";
+const WORKERS: &str = "workers";
+const OTHERS: &str = "others";
+const AWAY: &str = "away";
+
+/// The channels of a project, by their sessions.
+#[derive(Debug, Default, PartialEq)]
+pub struct Channels {
+    pub main: Option<String>,
+    pub workers: Vec<String>,
+    /// The other conversations. The threads of one follow it.
+    pub others: Vec<String>,
+    /// Finished ones that are out of sight.
+    pub away: Vec<String>,
+}
+
+pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
+    let store = s.store();
+    let mut found = Channels::default();
+    let mut conversations = store.conversations(home);
+    // The latest that was started, not the latest that was used: the list must not jump around.
+    conversations.sort_by_key(|info| {
+        (info.agent.as_deref() != Some(COORDINATOR), std::cmp::Reverse(info.created), info.id.clone())
+    });
+    let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
+        let list = if is_away(s, info) { &mut found.away } else { into(&mut found) };
+        list.push(info.id.clone());
+    };
+    let main = conversations.first().map(|info| info.id.clone());
+    for info in &conversations {
+        if main.as_ref() == Some(&info.id) {
+            store.threads(&info.id).into_iter().for_each(|thread| sort(thread, |found| &mut found.workers));
+        } else {
+            sort(info, |found| &mut found.others);
+            store.threads(&info.id).into_iter().for_each(|thread| sort(thread, |found| &mut found.others));
+        }
+    }
+    found.main = main;
+    // One that nothing was sent from yet is there while it is open or holds something.
+    let mut unheard: Vec<String> = s.written_in(home).into_iter().map(str::to_owned).collect();
+    if let Place::Session(open) = s.place()
+        && store.session(&open).is_none()
+        && !unheard.contains(&open)
+    {
+        unheard.push(open);
+    }
+    match found.main {
+        None if !unheard.is_empty() => {
+            found.main = Some(unheard.remove(0));
+            found.others.splice(0..0, unheard);
+        }
+        _ => {
+            found.others.splice(0..0, unheard);
+        }
+    }
+    found
+}
+
+/// Puts `session` out of sight, or brings it back.
+pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
+    let Some(at) = s.store().session(session).map(Session::active) else { return };
+    let root = s.store().root(session).to_owned();
+    keep(s, |kept| {
+        kept.settled.insert(session.to_owned(), Settled { away, at });
+        // Whoever puts it away has seen how it ended.
+        kept.read.insert(session.to_owned(), at);
+    });
+    // Whoever puts away what is open wants to see something else.
+    if away && root != session && s.place() == Place::Session(session.to_owned()) {
+        s.go(Place::Session(root), tx);
+    }
+}
+
+/// The channels in the order they stand on screen, for the keyboard.
+pub fn in_order<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
+    let found = channels(s, home);
+    let mut all: Vec<String> = found.main.into_iter().collect();
+    for (name, list) in [(WORKERS, found.workers), (OTHERS, found.others), (AWAY, found.away)] {
+        if is_open(s, name) {
+            all.extend(list);
+        }
+    }
+    all
+}
+
+/// Whether the section is unfolded. What was put away starts folded, the others don't.
+fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
+    (name == AWAY) == s.projects().kept().turned.contains(name)
+}
+
+pub fn view<H: ProjectsHost>(s: &H) -> El {
+    let look = s.look();
+    let column = col()
+        .key("channels")
+        .role("navigation")
+        .label("Channels")
+        .w(size::CHANNELS)
+        .h_full()
+        .shrink_by(0.0)
+        .fill(look.side);
+    let Some(home) = home_open(s) else { return column };
+    let name = s.store().projects.name(&home).to_owned();
+    let heading = bits::pressable(look, "project-menu", format!("{name}: menu"))
+        .radius(0.0)
+        .h(size::HEADING)
+        .w_full()
+        .shrink_by(0.0)
+        .px(space::L)
+        .gap(space::XS)
+        .child(rune::text(name).font(text::HEADING).color(look.text).truncate())
+        .child(bits::glyph(look, &bits::DOWN, 14.0))
+        .children(
+            s.settings()
+                .muted
+                .contains(&home)
+                .then(|| row().grow(1.0).justify_end().child(bits::glyph(look, &bits::SILENT, 14.0)).help("Muted")),
+        );
+    let heading = menu::button::<H>(heading, Of::Project(home.clone()), "project-menu");
+    let found = channels(s, &home);
+    let main = found.main.as_deref();
+    let mut rows: Vec<El> = main.iter().map(|id| channel(s, id, main, false)).collect();
+    let note = main.and_then(|root| s.store().threads_note(root)).map(|note| match note {
+        ThreadsNote::Late => "The threads didn't load. Asking again.",
+        ThreadsNote::Loading => "Loading the threads",
+    });
+    rows.extend(section(s, WORKERS, "Workers", main, &found.workers));
+    rows.extend(note.map(|words| bits::group(look, words)));
+    rows.extend(section(s, OTHERS, "Other conversations", main, &found.others));
+    rows.extend(section(s, AWAY, "Put away", main, &found.away));
+    let list = col()
+        .key("channel-list")
+        .focus_group()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(space::S)
+        .scroll(ScrollSpec::default())
+        .motion(motion::ASIDE)
+        .children(rows);
+    column.child(heading).child(look::line_across(look)).child(list).child(user(s, &home))
+}
+
+/// A heading that folds what is below it, and the rows. Nothing at all when there are none.
+fn section<H: ProjectsHost>(
+    s: &H,
+    name: &'static str,
+    words: &str,
+    main: Option<&str>,
+    sessions: &[String],
+) -> Vec<El> {
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let look = s.look();
+    let open = is_open(s, name);
+    let words = if name == AWAY { format!("{words} — {}", sessions.len()) } else { words.to_owned() };
+    // What is folded still says that something in it is new, and the open channel stays in sight.
+    let news = !open && sessions.iter().any(|id| fresh(s, id));
+    let heading = bits::pressable(look, format!("section-{name}"), words.clone())
+        .expanded(open)
+        .h(size::ROW)
+        .mt(space::S)
+        .px(space::S)
+        .gap(space::XS)
+        .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
+        .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            keep(s, |kept| {
+                if !kept.turned.remove(name) {
+                    kept.turned.insert(name.to_owned());
+                }
+            });
+        });
+    let here = s.place();
+    let shown = sessions.iter().filter(|id| open || here == Place::Session((*id).clone()));
+    let rows = shown.map(|id| channel(s, id, main, name == AWAY).transition(motion::arrive()));
+    std::iter::once(heading).chain(rows).collect()
+}
+
+/// `main` is the conversation on top.
+fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> El {
+    let look = s.look();
+    let (name, doing) = (s.name(id), state(s, id));
+    let here = s.place() == Place::Session(id.to_owned());
+    // The reply is on screen already.
+    let (mark, words) = if here && doing == Doing::NewReply { (Mark::Quiet, "") } else { words(s, id) };
+    let news = !here && fresh(s, id);
+    let color = if here || news { look.text } else { look.muted };
+    let root = s.store().family.parent(id).is_none();
+    // A thread of another conversation than the one on top stands below that.
+    let inner = !root && main != Some(s.store().root(id));
+    let says = [name.as_str(), words].join(", ");
+    let key = format!("channel-{id}");
+    let row = bits::pressable(look, key.clone(), says.trim_end_matches(", "))
+        .a11y_selected(here)
+        .hover_group()
+        .w_full()
+        .h(size::ROW)
+        .shrink_by(0.0)
+        .gap(space::S)
+        .pl(if inner { space::XL } else { space::S })
+        .pr(space::S)
+        .children(news.then(|| {
+            let dot = el().w(3.0).h(space::S).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text);
+            dot.absolute(-space::S, (size::ROW - space::S) / 2.0)
+        }))
+        .child(sign(s, id, doing, color))
+        .child(rune::text(name).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0));
+    let ends = look::mark(look, mark, words);
+    let ends = match doing {
+        Doing::Waits => ends.key(format!("waits-{id}")).sequence(motion::waits()),
+        _ => ends,
+    };
+    // A finished thread has a button in the word's place while the pointer is on its row.
+    let row = if rests(s, id) && s.store().session(id).is_some() && (away || !root) {
+        let (says, glyph) = if away { ("Bring back", &bits::BRING_BACK) } else { ("Put away", &bits::PUT_AWAY) };
+        let session = id.to_owned();
+        let button = bits::aside(look, &format!("put-{id}"), says, glyph)
+            .focus_group_item(false)
+            .on_press(move |s: &mut H, tx: &mut Tx| put(s, &session, !away, tx));
+        let button = row_end(button);
+        row.child(el().h_full().items_center().child(ends.group_opacity(1.0, 0.0)).child(button).min_w(22.0))
+    } else {
+        row.child(ends)
+    };
+    let row = if here { row.fill(look.selected) } else { row };
+    let session = id.to_owned();
+    menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom)
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+}
+
+fn row_end(button: El) -> El {
+    row().pin(None, Some(0.0), Some(0.0), Some(0.0)).items_center().child(button)
+}
+
+/// What stands before a channel's name. It moves while the agent works: dots while a tool runs, a breath while it thinks.
+fn sign<H: ProjectsHost>(s: &H, id: &str, doing: Doing, color: rune::Color) -> El {
+    let look = s.look();
+    let place = row().size(14.0, 20.0).shrink_by(0.0).center().gap(2.0);
+    if doing == Doing::Works && runs_tool(s, id) {
+        let dots = (0..3).map(|at| el().size(3.0, 3.0).radius(1.5).fill(look.link).looping(motion::runs(at)));
+        return place.children(dots);
+    }
+    let hash = rune::text("#").font(text::BODY);
+    if doing == Doing::Works {
+        place.child(hash.color(look.link).looping(motion::THINKS))
+    } else {
+        place.child(hash.color(color))
+    }
+}
+
+/// The user: how many agents work, the sounds, the settings, and the limit that is closest to running out.
+fn user<H: ProjectsHost>(s: &H, home: &str) -> El {
+    let look = s.look();
+    let working = working(s, home);
+    let words = match working {
+        0 => "No agent works".to_owned(),
+        1 => "1 agent works".to_owned(),
+        n => format!("{n} agents work"),
+    };
+    let who = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(rune::text("You").font(text::NAME).color(look.text))
+        .child(bits::note(look, words).truncate());
+    let on = s.settings().sounds;
+    let (says, glyph) = if on { ("Turn the sounds off", &bits::SOUND) } else { ("Turn the sounds on", &bits::SILENT) };
+    let sounds = look::icon_button(look, "sounds", says, glyph).on_press(|s: &mut H, _: &mut Tx| {
+        let mut settings = s.settings().clone();
+        settings.sounds = !settings.sounds;
+        s.change_settings(settings);
+    });
+    let settings = look::icon_button(look, "to-settings", "Settings", &bits::SETTINGS)
+        .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Settings, tx));
+    let you = row()
+        .w_full()
+        .items_center()
+        .gap(space::S)
+        .child(look::picture(look, "You", size::PICTURE))
+        .child(who)
+        .child(sounds)
+        .child(settings);
+    let panel = col()
+        .key("user")
+        .w_full()
+        .padding(space::S)
+        .gap(space::S)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .child(you)
+        .children(usage::closest(s));
+    row().w_full().shrink_by(0.0).padding(space::S).child(panel)
+}

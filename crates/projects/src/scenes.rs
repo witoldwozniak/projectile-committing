@@ -1,10 +1,13 @@
 use super::*;
+use crate::kept::{Dragged, Settled, Target};
+use crate::sample;
 use host::Stage;
-use look::Look;
-use rune::Cx;
+use look::{Look, text};
+use rune::{Cx, col};
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use types::{Notifications, Settings};
 
-type Window = Stage<State>;
+pub(crate) type Window = Stage<State>;
 
 impl ProjectsHost for Window {
     fn projects(&self) -> &State {
@@ -13,65 +16,188 @@ impl ProjectsHost for Window {
     fn projects_mut(&mut self) -> &mut State {
         &mut self.part
     }
+    fn focused(&self) -> bool {
+        true
+    }
+    fn written_in(&self, home: &str) -> Vec<&str> {
+        let ours = |draft: &&types::Draft| {
+            draft.words.is_some()
+                && self.store.session(&draft.session).is_none()
+                && self.store.projects.around(&draft.directory) == home
+        };
+        self.drafts.iter().filter(ours).map(|draft| &*draft.session).collect()
+    }
+    fn folder(&self, session: &str) -> Option<&str> {
+        self.drafts.iter().find(|draft| draft.session == session).map(|draft| &*draft.directory)
+    }
+    fn write_here(&mut self, tx: &mut Tx) {
+        tx.focus("text-box", true);
+    }
 }
 
 pub fn scenes() -> Vec<Scene> {
+    const WINDOW: (f32, f32) = (1600.0, 900.0);
     vec![
-        Scene::new("projects/window", "The strip, the channels and the columns", (1600.0, 900.0), project, draw),
-        Scene::new("projects/home", "The start screen with every place filled", (1200.0, 900.0), start, draw),
+        Scene::new(
+            "projects/window",
+            "The strip with a folder open, the channels, chat and display",
+            WINDOW,
+            project,
+            draw,
+        ),
+        Scene::new(
+            "projects/swapped",
+            "A folder closed, what was put away, the display in the center",
+            WINDOW,
+            swapped,
+            draw,
+        ),
+        Scene::new("projects/dragging", "A project is dragged between two others", (420.0, 520.0), dragging, draw),
+        Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new(
+            "projects/night",
+            "The timeline after a night with 200 events in three projects",
+            (1300.0, 2600.0),
+            night,
+            draw,
+        ),
+        Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
+        Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
+        Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
+        Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
+        Scene::new("projects/notes", "Notes in the window, and a menu", (1300.0, 700.0), notes, draw),
     ]
 }
 
-fn project(look: Look) -> Window {
+/// The window on the Coordinator of the first project, with two of the others in a folder.
+pub(crate) fn project(look: Look) -> Window {
     let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
-    let mut stage = Stage::new(State::default(), look, &recordings::lighthouse(), place);
+    let mut stage = Stage::new(State::default(), look, &sample::told(), place);
     stage.store.arrange(&[]);
+    let known = stage.store.projects.order().to_vec();
+    let kept = Kept { since: stage.now - bits::HOUR, looked: stage.now - 6 * bits::HOUR, ..Kept::default() };
+    stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
+    poll(&mut stage, &mut Tx::default());
+    let harbor = Dragged::Project(sample::folder("Harbor"));
+    keep(&mut stage, |kept| {
+        kept.put(&known, &harbor, &Target::With(sample::folder("Garden")), 1);
+        kept.folder(1, |folder| folder.name = "Outside".into());
+    });
     stage
 }
 
-fn start(look: Look) -> Window {
-    let mut stage = Stage { place: Place::Home, ..project(look) };
-    stage.hear(Update::Asked(recordings::approval()));
+fn swapped(look: Look) -> Window {
+    let mut stage = project(look);
+    let at = stage.store.session("ses_player_guide").unwrap().active();
+    keep(&mut stage, |kept| {
+        kept.folder(1, |folder| folder.open = false);
+        kept.settled.insert("ses_player_guide".into(), Settled { away: true, at });
+        kept.turned.insert("away".into());
+        kept.swapped = true;
+    });
     stage
 }
 
-fn draw(s: &Window, _: &mut Cx<Window>) -> El {
-    let empty = |words: &str| {
-        let words = rune::text(words.to_owned()).font(text::BODY).color(s.look.muted);
-        col().w_full().center().padding(space::L).child(words)
-    };
-    let columns = Columns { chat: empty("The chat"), display: empty("The display") };
-    let places = Places {
-        overview: Some(empty("The overview of all projects")),
-        tasks: Some(empty("The tasks that run")),
-        timeline: Some(empty("What all agents did")),
-        reports: Some(empty("The last report of each project")),
-        bookmarks: Some(empty("Bookmarks")),
-        reminders: Some(empty("Reminders")),
-    };
-    window(s, columns, places)
+fn dragging(look: Look) -> Window {
+    let mut stage = project(look);
+    let what = Dragged::Project(sample::folder("Museum"));
+    stage.part.drag = Some(strip::Drag { what, over: Some(Target::Within(1, 1)) });
+    stage
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use host::Done;
+pub(crate) fn start(look: Look) -> Window {
+    let mut stage = project(look);
+    stage.hear_tracker(tracker::Update::All(sample::night()));
+    stage.place = Place::Home;
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
 
-    #[test]
-    fn a_channel_opens_its_conversation() {
-        let mut drawn = host::draw(project(Look::dark()), (1600.0, 900.0), draw);
-        let root = drawn.state.store.threads(LIGHTHOUSE_COORDINATOR)[0].id.clone();
-        host::click(&mut drawn, &format!("channel-{root}"));
-        assert_eq!(drawn.state.done, [Done::Went(Place::Session(root))]);
-    }
+fn night(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.part.timeline.show_all();
+    stage
+}
 
-    #[test]
-    fn every_place_on_the_start_screen_is_drawn_and_an_empty_one_is_not() {
-        let mut drawn = host::draw(start(Look::dark()), (1200.0, 900.0), draw);
-        let words = host::words(&mut drawn);
-        for title in ["Waits for you", "Overview", "Tasks", "Reports", "Bookmarks", "Reminders"] {
-            assert!(words.contains(title), "{title} is missing from:\n{words}");
+pub(crate) fn usage(look: Look) -> Window {
+    let mut stage = project(look);
+    recordings::usage().into_iter().for_each(|told| match told.update {
+        update @ Update::Limits(_) => stage.hear(update),
+        Update::Usage { spent, .. } => {
+            turn_to(&mut stage, Place::Usage);
+            for ticket in stage.part.usage.waiting() {
+                hear(&mut stage, &Update::Usage { ticket, spent: spent.clone() }, &mut Tx::default());
+            }
         }
-        assert!(Places::default().filled().is_empty());
+        _ => {}
+    });
+    stage.place = Place::Usage;
+    stage
+}
+
+fn settings(look: Look) -> Window {
+    let mut stage = project(look);
+    recordings::usage().into_iter().for_each(|told| {
+        if let update @ Update::Versions(_) = told.update {
+            stage.hear(update);
+        }
+    });
+    stage.settings.muted.insert(sample::folder("Orchard"));
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    stage
+}
+
+fn palette(look: Look) -> Window {
+    let mut stage = project(look);
+    finder::open(&mut stage, Mode::Commands, &mut Tx::default());
+    stage
+}
+
+fn search(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    finder::open(&mut stage, Mode::Search, &mut Tx::default());
+    stage.part.finder.as_mut().unwrap().write("room");
+    stage
+}
+
+fn notes(look: Look) -> Window {
+    let mut stage = project(look);
+    stage.settings = Settings { notifications: Notifications::Everything, ..Settings::default() };
+    let tx = &mut Tx::default();
+    hear(&mut stage, &Update::AllSessions, tx);
+    poll(&mut stage, tx);
+    for update in [
+        Update::Works { session: "ses_land".into(), works: false },
+        Update::Asked(types::Request {
+            id: "per_garden".into(),
+            session: Some("ses_garden".into()),
+            ..recordings::approval()
+        }),
+    ] {
+        stage.hear(update.clone());
+        hear(&mut stage, &update, tx);
     }
+    poll(&mut stage, tx);
+    let garden = menu::Of::Project(sample::folder("Garden"));
+    menu::open(&mut stage, garden, "project-/work/garden".into(), rune::Side::Right, tx);
+    stage
+}
+
+pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
+    let look = &s.look;
+    let empty = |words: &str| {
+        let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
+        col().w_full().h_full().fill(look.chat).center().child(words)
+    };
+    let beside = match s.place() {
+        Place::Session(session) => {
+            let text_box = bits::pressable(look, "text-box", "The text box").w_full().h(44.0);
+            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(text_box);
+            columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
+        }
+        _ => view_page(s, Places::default()),
+    };
+    row().w_full().h_full().fill(look.chat).child(side(s)).child(beside.grow(1.0).min_w(0.0).h_full())
 }

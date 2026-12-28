@@ -1,0 +1,271 @@
+//! Recorded data for the scenes and tests: five projects with their channels, and a night in which three of them worked.
+//! The conversation with the Coordinator is the one in [`recordings::lighthouse`].
+
+use types::agents::Place as Folder;
+use types::recordings::{self, LIGHTHOUSE_COORDINATOR, Told};
+use types::tracker::{
+    self, Author, Bookmark, Content, Event, Happened, LeadsTo, MessageRef, ProjectState, Record, Reminder, Report,
+    Task, TaskState, sample,
+};
+use types::{ModelChoice, Outcome, Project, Session, Time, Update};
+
+use crate::bits::{HOUR, MINUTE};
+
+pub const PROJECTS: [&str; 5] = ["Lighthouse", "Garden", "Harbor", "Orchard", "Museum"];
+/// How many events the night has.
+pub const EVENTS: usize = 200;
+
+pub fn folder(project: &str) -> String {
+    format!("/work/{}", project.to_lowercase())
+}
+
+/// The time at which the recording ends. Everything here is told from there.
+fn now() -> Time {
+    recordings::lighthouse().last().expect("the recording has updates").at
+}
+
+/// A thread of `parent` that ended `ago` before now.
+pub fn thread(id: &str, parent: &str, title: &str, ago: Time, outcome: Option<Outcome>) -> Session {
+    let ended = now() - ago;
+    Session {
+        id: id.into(),
+        parent: Some(parent.into()),
+        title: title.into(),
+        directory: folder(PROJECTS[0]),
+        created: ended - 20 * MINUTE,
+        idle: outcome.map(|_| ended),
+        outcome,
+        ..Session::default()
+    }
+}
+
+fn session(session: Session) -> Update {
+    Update::Session(Box::new(session))
+}
+
+fn works(id: &str) -> Update {
+    Update::Works { session: id.into(), works: true }
+}
+
+/// What the harness told: the projects, a Coordinator with four Workers and twelve finished ones, and a conversation in
+/// each of the others.
+pub fn told() -> Vec<Told> {
+    let mut told = recordings::lighthouse();
+    let ids: Vec<String> = told
+        .iter()
+        .filter_map(|told| match &told.update {
+            Update::Projects(projects) => projects.first().map(|project| project.id.clone()),
+            _ => None,
+        })
+        .collect();
+    let lighthouse = ids.last().expect("the recording has its project").clone();
+    let project = |name: &str| Project {
+        id: if name == PROJECTS[0] { lighthouse.clone() } else { format!("prj_{}", name.to_lowercase()) },
+        name: name.into(),
+        directory: folder(name),
+        ..Project::default()
+    };
+    let mut all = vec![Update::Projects(PROJECTS.iter().map(|name| project(name)).collect())];
+    let done = Some(Outcome::Succeeded);
+    let root = LIGHTHOUSE_COORDINATOR;
+    all.push(session(thread("ses_land", root, "land", 0, None)));
+    all.push(session(thread("ses_night_sky", root, "night-sky", 0, None)));
+    all.push(session(thread("ses_player_guide", root, "player-guide", 5 * MINUTE, done)));
+    all.push(session(thread("ses_stairs", root, "stairs", 40 * MINUTE, Some(Outcome::Failed))));
+    all.extend(["ses_land", "ses_night_sky"].map(works));
+    for (at, name) in
+        ["door", "waves", "gulls", "lamp-oil", "fog", "rocks", "boat", "keeper", "map", "radio", "storm", "bell"]
+            .into_iter()
+            .enumerate()
+    {
+        all.push(session(thread(&format!("ses_old_{name}"), root, name, (26 + at as Time) * HOUR, done)));
+    }
+    for (at, name) in PROJECTS.iter().enumerate().skip(1) {
+        let idle = now() - at as Time * 3 * HOUR;
+        all.push(session(Session {
+            id: format!("ses_{}", name.to_lowercase()),
+            project: Some(project(name).id),
+            title: "coordinator".into(),
+            directory: folder(name),
+            created: idle - HOUR,
+            idle: Some(idle),
+            // The user has seen what the last two said.
+            viewed: (at > 2).then_some(idle),
+            outcome: done,
+            ..Session::default()
+        }));
+    }
+    all.push(Update::AllSessions);
+    all.push(Update::Asked(types::Request { session: Some("ses_first_room".into()), ..recordings::approval() }));
+    let at = now();
+    told.extend(all.into_iter().map(|update| Told { at, update }));
+    told
+}
+
+const GOALS: [&str; 12] = [
+    "Write the player guide for the first room",
+    "Draw the map of the coast",
+    "Make the lamp turn at night",
+    "Test the stairs with a full bag",
+    "Move the weather into its own file",
+    "Load the garden twice as fast",
+    "Let the gulls land on the roof",
+    "Fix the door that opens outward",
+    "Name the plants in both languages",
+    "Show the tides beside the clock",
+    "Keep the harbor open in fog",
+    "Count the boats only once",
+];
+
+/// What the tracker knows after a night: 200 events in three projects, tasks, reports, a bookmark and reminders.
+pub fn night() -> Vec<Record> {
+    let now = now();
+    let mut records = Vec::new();
+    let project = |name: &str| format!("project_{}", name.to_lowercase());
+    for name in &PROJECTS[..3] {
+        let content = tracker::Project { name: (*name).into(), directory: folder(name), state: ProjectState::Active };
+        records.push(sample(
+            &project(name),
+            Author::Program("tracker".into()),
+            now - 90 * HOUR,
+            Content::Project(content),
+        ));
+    }
+    let mut events = 0;
+    let mut add = |records: &mut Vec<Record>, event: Event| {
+        events += 1;
+        let id = format!("event_{events:03}");
+        records.push(sample(&id, event.who.clone(), event.at, Content::Event(event)));
+        events
+    };
+    // Eleven hours of work, a task every few minutes, until the events are as many as they should be.
+    let mut at = 0;
+    'night: loop {
+        let of = project(PROJECTS[at % 3]);
+        let (id, goal) = (format!("task_{at:02}"), GOALS[at % GOALS.len()]);
+        let start = now - 11 * HOUR + at as Time * 11 * MINUTE;
+        let (worker, boss) =
+            (["ses_player_guide", "ses_garden", "ses_harbor"][at % 3], Author::Agent(LIGHTHOUSE_COORDINATOR.into()));
+        let who = Author::Agent(worker.into());
+        let pull = LeadsTo::PullRequest(format!("https://example.org/pull/{}", 100 + at));
+        let mut steps: Vec<(Time, Author, Happened, &str, Option<&str>, Option<LeadsTo>)> =
+            vec![(0, boss.clone(), Happened::Started, "Given to a Worker.", None, None)];
+        let state = match at % 9 {
+            4 => {
+                let why = "The same test failed three times.";
+                steps.push((7, who, Happened::Failed, "The check didn't pass.", Some(why), None));
+                TaskState::Failed
+            }
+            7 => {
+                steps.push((3, who.clone(), Happened::Asked, "May it push to the shared branch?", None, None));
+                steps.push((5, Author::User, Happened::Answered, "Allowed once.", None, None));
+                steps.push((8, who, Happened::Finished, "The check passes.", None, None));
+                TaskState::Done
+            }
+            _ => {
+                let why = "The other way needs a new package.";
+                steps.push((4, who.clone(), Happened::Decided, "Keeps the format as it is.", Some(why), None));
+                steps.push((6, who, Happened::Finished, "The check passes.", None, None));
+                steps.push((9, boss, Happened::Merged, "Merged after a review.", None, Some(pull)));
+                TaskState::Done
+            }
+        };
+        let task = Task {
+            project: of.clone(),
+            issue: None,
+            goal: goal.into(),
+            agent: Some("builder".into()),
+            model: Some(ModelChoice::default()),
+            permissions: None,
+            place: Folder::Folder(folder(PROJECTS[at % 3])),
+            check: "The tests pass.".into(),
+            state,
+            session: Some(worker.into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: at as f64,
+        };
+        records.push(sample(
+            &id,
+            Author::Agent(LIGHTHOUSE_COORDINATOR.into()),
+            start,
+            Content::Task(Box::new(task.clone())),
+        ));
+        for (after, who, what, text, why, leads_to) in steps {
+            let event = Event {
+                project: of.clone(),
+                task: Some(id.clone()),
+                who,
+                what,
+                text: text.into(),
+                why: why.map(str::to_owned),
+                leads_to,
+                at: start + after * MINUTE,
+            };
+            if add(&mut records, event) == EVENTS {
+                break 'night;
+            }
+        }
+        if at % 6 == 5 {
+            let on = MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message: "msg_1".into() };
+            let event = Event {
+                project: project(PROJECTS[0]),
+                task: None,
+                who: Author::Agent("ses_garden".into()),
+                what: Happened::Wrote,
+                text: "Told #coordinator that the map format has changed.".into(),
+                why: None,
+                leads_to: Some(LeadsTo::Message(on)),
+                at: start + 2 * MINUTE,
+            };
+            if add(&mut records, event) == EVENTS {
+                break;
+            }
+        }
+        at += 1;
+    }
+    for (at, (goal, state)) in [
+        ("Choose the lamp for the first room", TaskState::NeedsUser),
+        ("Paint the sky behind the tower", TaskState::Working),
+        ("Record the sound of the bell", TaskState::Next),
+        ("Write the second room", TaskState::Next),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let of = records.iter().find_map(|record| match &record.content {
+            Content::Task(task) => Some((**task).clone()),
+            _ => None,
+        });
+        let task = Task { goal: goal.into(), state, position: at as f64, ..of.expect("the night had tasks") };
+        records.push(sample(&format!("task_next_{at}"), Author::User, now, Content::Task(Box::new(task))));
+    }
+    for (at, name) in PROJECTS[..2].iter().enumerate() {
+        let report = Report {
+            project: project(name),
+            now: "Two Workers draw the land and the night sky.".into(),
+            waits: if at == 0 { "Which lamp stands in the first room?".into() } else { String::new() },
+            next: "The second room, once the first one is merged.".into(),
+        };
+        let by = Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+        records.push(sample(
+            &format!("report_{at}"),
+            by,
+            now - (12 + 30 * at as Time) * MINUTE,
+            Content::Report(report),
+        ));
+    }
+    let on = first_message();
+    let mark = Bookmark { on: on.clone(), note: String::new() };
+    records.push(sample("bookmark_1", Author::User, now - HOUR, Content::Bookmark(mark)));
+    let reminder = Reminder { on, at: now + 3 * HOUR, note: "Look at the guide once more".into(), done: false };
+    records.push(sample("reminder_1", Author::User, now - HOUR, Content::Reminder(reminder)));
+    records
+}
+
+/// The first message that the user wrote in the recording.
+pub fn first_message() -> MessageRef {
+    let store = recordings::store(&recordings::lighthouse());
+    let message = store.talk(LIGHTHOUSE_COORDINATOR).and_then(|talk| talk.messages.first()).expect("it has messages");
+    MessageRef { session: LIGHTHOUSE_COORDINATOR.into(), message: message.id().to_owned() }
+}

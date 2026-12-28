@@ -1,0 +1,140 @@
+//! The chat and the display beside each other. Either can be in the center, and both glide to their new places.
+
+use host::Place;
+use look::{motion, size, space, text};
+use rune::{Cursor, El, Key, Phase, Tx, col, el, row, spacer};
+
+use crate::finder::{self, Mode};
+use crate::{ProjectsHost, bits, keep};
+
+/// A window with less room than this shows the chat or the display, not both.
+pub const BOTH: f32 = 760.0;
+/// The least that each of them gets.
+const LEAST: f32 = 340.0;
+/// What the column in the center gets until the user moves the line.
+const CENTER: f32 = 0.55;
+/// How far an arrow key moves the line.
+const STEP: f32 = 0.02;
+
+/// Both columns, in the user's order. `room` is the width that they share, at least [`BOTH`].
+pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
+    let look = s.look();
+    let kept = s.projects().kept();
+    let center = (share(s, room) * room).round();
+    let place = |content: El, key: &str, in_center: bool| {
+        let column = col().key(key.to_owned()).h_full().min_w(0.0).fill(look.chat);
+        let column = if in_center { column.w(center).shrink_by(0.0) } else { column.grow(1.0).flex_basis(0.0) };
+        column.child(content.w_full().grow(1.0).min_h(0.0)).motion(motion::GLIDE)
+    };
+    let chat = place(chat, "chat-column", !kept.swapped);
+    let display = place(display, "display-column", kept.swapped);
+    let (first, second) = if kept.swapped { (display, chat) } else { (chat, display) };
+    let grip = el()
+        .key("divider")
+        .role("separator")
+        .label("Resize the chat and the display")
+        .focusable(true)
+        .focus_ring(2.0, 0.0, look.accent)
+        .pin(Some(-3.0), Some(0.0), None, Some(0.0))
+        .w(7.0)
+        .cursor(Cursor::ResizeColumn)
+        .on_drag(move |s: &mut H, drag, tx: &mut Tx| {
+            match drag.phase {
+                Phase::Down if drag.clicks == 2 => {
+                    keep(s, |kept| kept.share = None);
+                    s.projects_mut().share = None;
+                    return;
+                }
+                Phase::Down => drag.data = share(s, room),
+                Phase::Move => s.projects_mut().share = Some(fits(drag.data + drag.dx / room, room)),
+                Phase::Up => {
+                    if let Some(share) = s.projects_mut().share.take() {
+                        keep(s, |kept| kept.share = Some(share));
+                    }
+                }
+            }
+            tx.instant();
+        })
+        .on_key(move |s: &mut H, ev, tx: &mut Tx| {
+            let by = match ev.key {
+                Key::Left => -STEP,
+                Key::Right => STEP,
+                _ => return false,
+            };
+            let share = fits(share(s, room) + by, room);
+            keep(s, |kept| kept.share = Some(share));
+            tx.instant();
+            true
+        });
+    let line = look::line_down(look).child(grip);
+    row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second)
+}
+
+fn fits(share: f32, room: f32) -> f32 {
+    let least = (LEAST / room).min(0.5);
+    share.clamp(least, 1.0 - least)
+}
+
+/// How much of `room` the column in the center gets.
+fn share<H: ProjectsHost>(s: &H, room: f32) -> f32 {
+    fits(s.projects().share.or(s.projects().kept().share).unwrap_or(CENTER), room)
+}
+
+pub fn swap<H: ProjectsHost>(s: &mut H) {
+    keep(s, |kept| kept.swapped = !kept.swapped);
+}
+
+/// The heading of the chat of `session`. `to_display` is there while the window is too narrow for both columns, and shows
+/// the display in the chat's place.
+pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H)>) -> El {
+    let alone = to_display.is_some();
+    let look = s.look();
+    let root = s.store().root(session).to_owned();
+    // A thread says whose it is, and that leads there.
+    let from = (root != session).then(|| {
+        let name = s.name(&root);
+        let words = bits::note(look, format!("from #{name}")).truncate();
+        bits::pressable(look, "to-conversation", format!("Open {name}"))
+            .h(24.0)
+            .px(space::XS)
+            .min_w(0.0)
+            .child(words)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
+    });
+    let to_display = to_display.map(|show| {
+        look::icon_button(look, "show-display", "Show the display", &bits::DISPLAY)
+            .on_press(move |s: &mut H, _: &mut Tx| show(s))
+    });
+    let swap = (!alone).then(|| {
+        look::icon_button(look, "swap", "Swap the chat and the display (Ctrl+\\)", &bits::SWAP)
+            .on_press(|s: &mut H, _: &mut Tx| swap(s))
+    });
+    let search = bits::pressable(look, "search", "Search (Ctrl+F)")
+        .h(26.0)
+        .w(if alone { 26.0 } else { 130.0 })
+        .shrink_by(0.0)
+        .px(6.0)
+        .gap(space::S)
+        .fill(look.side)
+        .border(size::LINE, look.line)
+        .child(bits::glyph(look, &bits::SEARCH, 14.0))
+        .children((!alone).then(|| bits::note(look, "Search")))
+        .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
+    let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();
+    let bar = row()
+        .key("heading")
+        .w_full()
+        .h(size::HEADING)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::S)
+        .px(space::L)
+        .child(rune::text("#").font(text::HEADING).color(look.muted))
+        .child(name)
+        .children(from)
+        .child(spacer())
+        .children(to_display)
+        .children(swap)
+        .child(search);
+    col().w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
+}

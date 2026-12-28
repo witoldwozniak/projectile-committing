@@ -1,0 +1,206 @@
+//! Small menus that come out of a button or an icon.
+
+use host::Place;
+use look::{corner, motion, size, space, text};
+use rune::{Align, El, HasPopup, ScrollSpec, Side, TextEdit, Tx, col};
+
+use crate::doing::is_away;
+use crate::kept::{Dragged, Spot, Target};
+use crate::{ProjectsHost, bits, channels, keep, settings, strip};
+
+/// What a menu is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Of {
+    /// By its folder on the computer.
+    Project(String),
+    /// A folder of the strip.
+    Folder(u64),
+    /// A conversation or a thread.
+    Channel(String),
+    /// What new threads start with, in the project in this folder or in all.
+    Model(Option<String>),
+}
+
+pub struct Menu {
+    of: Of,
+    /// The key of what it came out of.
+    from: String,
+    side: Side,
+    /// The name of a folder, while it is changed.
+    name: TextEdit,
+}
+
+/// Opens the menu of `of` with the other mouse button, or with the menu key.
+pub fn opens<H: ProjectsHost>(on: El, of: Of, from: String, side: Side) -> El {
+    on.on_secondary_press(move |s: &mut H, _, tx: &mut Tx| open(s, of.clone(), from.clone(), side, tx))
+}
+
+pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mut Tx) {
+    let name = match &of {
+        Of::Folder(id) => folder_name(s, *id),
+        _ => String::new(),
+    };
+    s.projects_mut().menu = Some(Menu { of, from, side, name: TextEdit::new(&name) });
+}
+
+fn folder_name<H: ProjectsHost>(s: &H, id: u64) -> String {
+    let named = s.projects().kept().strip.iter().find_map(|spot| match spot {
+        Spot::Folder(folder) if folder.id == id => Some(folder.name.clone()),
+        _ => None,
+    });
+    named.unwrap_or_default()
+}
+
+/// The button that opens the menu of `of` below itself.
+pub fn button<H: ProjectsHost>(button: El, of: Of, key: &str) -> El {
+    let from = key.to_owned();
+    button.has_popup(HasPopup::Menu).on_press(move |s: &mut H, tx: &mut Tx| {
+        open(s, of.clone(), from.clone(), Side::Bottom, tx);
+    })
+}
+
+pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let menu = s.projects().menu.as_ref()?;
+    let mut rows: Vec<El> = Vec::new();
+    let mut item = |key: &str, words: &str, act: Box<dyn Fn(&mut H, &mut Tx)>| {
+        let row = bits::pressable(look, format!("menu-{key}"), words)
+            .role("menuitem")
+            .w_full()
+            .h(size::ROW)
+            .px(space::S)
+            .hover(look.selected)
+            .child(bits::body(look, words).nowrap())
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                s.projects_mut().menu = None;
+                act(s, tx);
+            });
+        rows.push(row);
+    };
+    match &menu.of {
+        Of::Project(home) => {
+            let folder = home.clone();
+            item("new", "New conversation", Box::new(move |s, tx| s.go(Place::New(folder.clone()), tx)));
+            let muted = s.settings().muted.contains(home);
+            let folder = home.clone();
+            let words = if muted { "Speak up again" } else { "Mute" };
+            item("mute", words, Box::new(move |s, _| mute(s, &folder, !muted)));
+            let spots = s.projects().kept().shown(s.store().projects.order());
+            let place = |spot: &Spot| match spot {
+                Spot::Project(project) => project == home,
+                Spot::Folder(folder) => folder.projects.contains(home),
+            };
+            let what = Dragged::Project(home.clone());
+            if let Some(at) = spots.iter().position(place) {
+                if matches!(spots[at], Spot::Folder(_)) {
+                    let what = what.clone();
+                    let out = Target::Between(at + 1);
+                    item("take-out", "Take out of the folder", Box::new(move |s, _| strip::land(s, &what, &out)));
+                } else {
+                    moves(&mut item, &what, at, spots.len());
+                    if at > 0 {
+                        let onto = match &spots[at - 1] {
+                            Spot::Project(above) => Target::With(above.clone()),
+                            Spot::Folder(folder) => Target::Within(folder.id, folder.projects.len()),
+                        };
+                        let what = what.clone();
+                        let words = "Put into a folder with the one above";
+                        item("group", words, Box::new(move |s, _| strip::land(s, &what, &onto)));
+                    }
+                }
+            }
+        }
+        Of::Folder(id) => {
+            let id = *id;
+            let spots = s.projects().kept().shown(s.store().projects.order());
+            let at = spots.iter().position(|spot| matches!(spot, Spot::Folder(folder) if folder.id == id));
+            if let Some(at) = at {
+                moves(&mut item, &Dragged::Folder(id), at, spots.len());
+            }
+            item("apart", "Take the folder apart", Box::new(move |s, _| keep(s, |kept| kept.ungroup(id))));
+        }
+        Of::Channel(session) => {
+            if let Some(info) = s.store().session(session) {
+                let (id, away) = (session.clone(), is_away(s, info));
+                let words = if away { "Bring back" } else { "Put away" };
+                item("put", words, Box::new(move |s, tx| channels::put(s, &id, !away, tx)));
+            }
+        }
+        Of::Model(home) => {
+            for (at, (words, choice)) in settings::offers(s, home.as_ref()).into_iter().enumerate() {
+                let home = home.clone();
+                let act = move |s: &mut H, _: &mut Tx| settings::pick(s, home.clone(), choice.clone());
+                item(&format!("model-{at}"), &words, Box::new(act));
+            }
+        }
+    }
+    let name = matches!(menu.of, Of::Folder(_)).then(|| {
+        rune::text_input(&menu.name, text::BODY)
+            .key("folder-name")
+            .label("The folder's name")
+            .placeholder("Name", look.muted)
+            .color(look.text)
+            .caret(look.text, look.accent)
+            .w_full()
+            .h(size::ROW)
+            .align_y(Align::Center)
+            .px(space::S)
+            .mb(space::XS)
+            .radius(corner::ROW)
+            .fill(look.sunken)
+            .on_edit(|s: &mut H| &mut s.projects_mut().menu.as_mut().expect("the name is in the menu").name)
+            .on_submit(|s: &mut H, _: &mut Tx| close(s))
+    });
+    let view = col()
+        .key("menu")
+        .role("menu")
+        .label("Menu")
+        .focus_group()
+        .min_w(200.0)
+        .max_h(420.0)
+        .scroll(ScrollSpec::default())
+        .padding(space::XS)
+        .radius(corner::MENU)
+        .fill(look.raised)
+        .border(size::LINE, look.line)
+        .anchored(menu.from.clone(), menu.side, Align::Start, space::XS)
+        .transition(motion::arrive())
+        .focus_return(menu.from.clone())
+        .modal(true, close::<H>)
+        .children(name)
+        .children(rows);
+    Some(view)
+}
+
+type Item<'a, H> = dyn FnMut(&str, &str, Box<dyn Fn(&mut H, &mut Tx)>) + 'a;
+
+fn moves<H: ProjectsHost>(item: &mut Item<H>, what: &Dragged, at: usize, count: usize) {
+    if at > 0 {
+        let (what, to) = (what.clone(), Target::Between(at - 1));
+        item("up", "Move up", Box::new(move |s, _| strip::land(s, &what, &to)));
+    }
+    if at + 1 < count {
+        let (what, to) = (what.clone(), Target::Between(at + 2));
+        item("down", "Move down", Box::new(move |s, _| strip::land(s, &what, &to)));
+    }
+}
+
+/// Closes it. A folder that was given a name keeps it.
+fn close<H: ProjectsHost>(s: &mut H) {
+    let Some(Menu { of: Of::Folder(id), name, .. }) = s.projects_mut().menu.take() else { return };
+    let name = name.text.trim().to_owned();
+    if name != folder_name(s, id) {
+        keep(s, |kept| kept.folder(id, |folder| folder.name = name));
+    }
+}
+
+/// A muted project makes no notes and no sounds, and its icon only says that it waits.
+pub fn mute<H: ProjectsHost>(s: &mut H, home: &str, muted: bool) {
+    let mut settings = s.settings().clone();
+    if muted {
+        settings.muted.insert(home.to_owned());
+    } else {
+        settings.muted.remove(home);
+    }
+    s.change_settings(settings);
+}

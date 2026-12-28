@@ -29,7 +29,6 @@ opencode-kernel.workspace = true
 opencode-kit.workspace = true
 opencode-pickers.workspace = true
 opencode-ui.workspace = true
-project-icon.workspace = true
 session-view.workspace = true
 
 [dev-dependencies]

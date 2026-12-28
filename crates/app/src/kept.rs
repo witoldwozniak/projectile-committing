@@ -1,5 +1,6 @@
 //! What the window keeps for the next time, in two files of its folder: the settings, and what the parts keep for
-//! themselves. Two windows at once each write all of it, and the last one counts.
+//! themselves. Two windows can be open at once: each writes only what it changed into what the other wrote, so for each
+//! setting the last change counts.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -14,10 +15,13 @@ use types::Settings;
 const SETTINGS: &str = "settings.json";
 /// What each part keeps, by the part's name.
 const PARTS: &str = "window.json";
+/// Whoever holds it may read a file and write it again. It is empty.
+const LOCK: &str = ".lock";
 
 pub struct Kept {
     folder: PathBuf,
     settings: Settings,
+    /// What this window's parts read or kept last. The file can hold what another window kept since.
     parts: Map<String, Value>,
 }
 
@@ -42,10 +46,12 @@ impl Kept {
         &self.settings
     }
 
-    /// Takes the settings over, also when they can't be written: then they hold until the window closes.
+    /// Takes the settings over, also when they can't be written: then they hold until the window closes. What another
+    /// window changed since comes along.
     pub fn change_settings(&mut self, settings: Settings) -> Result<(), String> {
-        self.settings = settings;
-        write(&self.folder, SETTINGS, &self.settings)
+        let before = std::mem::replace(&mut self.settings, settings);
+        self.settings = change(&self.folder, SETTINGS, &before, &self.settings)?;
+        Ok(())
     }
 
     pub fn part(&self, part: &str) -> Option<&Value> {
@@ -53,8 +59,77 @@ impl Kept {
     }
 
     pub fn keep(&mut self, part: &str, what: Value) -> Result<(), String> {
+        let before = self.parts.clone();
         self.parts.insert(part.to_owned(), what);
-        write(&self.folder, PARTS, &self.parts)
+        change(&self.folder, PARTS, &before, &self.parts).map(|_| ())
+    }
+}
+
+/// Makes the change from `before` to `after` in the file `name`, and returns what it holds then.
+fn change<T: Serialize + DeserializeOwned>(folder: &Path, name: &str, before: &T, after: &T) -> Result<T, String> {
+    let file = folder.join(name);
+    let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
+    // It is let go of when it is closed, at the end of this function.
+    let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
+    let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
+    let value = |what: &T| serde_json::to_value(what).expect("all keys are text");
+    let (before, after) = (value(before), value(after));
+    let merged = match read::<Value>(&file)? {
+        Some(theirs) => merge(&before, &after, theirs),
+        None => after,
+    };
+    let what = serde_json::from_value(merged.clone());
+    let what = what.map_err(|problem| format!("{} has a mistake in it: {problem}", file.display()))?;
+    write(folder, name, &merged)?;
+    Ok(what)
+}
+
+/// `theirs` with the change from `before` to `after` made to it. An object changes key by key, and a list of names loses
+/// and gets single ones. Everything else is replaced.
+fn merge(before: &Value, after: &Value, theirs: Value) -> Value {
+    if before == after {
+        return theirs;
+    }
+    if *before == theirs {
+        return after.clone();
+    }
+    // Whoever knew of nothing took nothing out.
+    let nothing = Value::Object(Map::new());
+    let before = if before.is_null() && after.is_object() { &nothing } else { before };
+    match (before, after, theirs) {
+        (Value::Object(before), Value::Object(after), Value::Object(mut theirs)) => {
+            for key in before.keys().filter(|key| !after.contains_key(*key)) {
+                theirs.remove(key);
+            }
+            for (key, after) in after {
+                let old = before.get(key).unwrap_or(&Value::Null);
+                if old == after {
+                    continue;
+                }
+                let merged = match theirs.remove(key) {
+                    Some(theirs) => merge(old, after, theirs),
+                    None => after.clone(),
+                };
+                theirs.insert(key.clone(), merged);
+            }
+            Value::Object(theirs)
+        }
+        (Value::Array(before), Value::Array(after), Value::Array(mut theirs))
+            if before.iter().chain(after).all(Value::is_string) =>
+        {
+            theirs.retain(|one| after.contains(one) || !before.contains(one));
+            theirs.extend(after.iter().filter(|one| !before.contains(one)).cloned());
+            // Both may have added the same.
+            let mut seen = Vec::new();
+            theirs.retain(|one| {
+                !seen.contains(one) && {
+                    seen.push(one.clone());
+                    true
+                }
+            });
+            Value::Array(theirs)
+        }
+        _ => after.clone(),
     }
 }
 
@@ -109,7 +184,52 @@ pub mod tests {
         assert_eq!(next.part("text-box"), Some(&json!("a draft")));
         let mut files: Vec<_> = fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name()).collect();
         files.sort();
-        assert_eq!(files, [SETTINGS, PARTS], "nothing half written stays behind");
+        assert_eq!(files, [LOCK, SETTINGS, PARTS], "nothing half written stays behind");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn two_windows_keep_what_the_other_changed() {
+        let folder = nowhere();
+        let mut one = Kept::read(folder.clone()).unwrap();
+        let mut two = Kept::read(folder.clone()).unwrap();
+        let mut change = |window: &mut Kept, change: fn(&mut Settings)| {
+            let mut settings = window.settings().clone();
+            change(&mut settings);
+            window.change_settings(settings).unwrap();
+        };
+        change(&mut one, |settings| settings.sounds = false);
+        change(&mut two, |settings| settings.less_motion = true);
+        assert!(!two.settings().sounds, "it learns of the other's change");
+        change(&mut one, |settings| _ = settings.muted.insert("/a".into()));
+        change(&mut two, |settings| _ = settings.muted.insert("/b".into()));
+        change(&mut one, |settings| _ = settings.muted.remove("/a"));
+        // For the same setting the last change counts.
+        change(&mut one, |settings| settings.colors = types::Colors::Lighter);
+        change(&mut two, |settings| settings.sounds = true);
+        one.keep("projects", json!({ "swapped": true, "strip": ["a"] })).unwrap();
+        two.keep("text-box", json!("a draft")).unwrap();
+        two.keep("projects", json!({ "looked": 5 })).unwrap();
+        // What the first one never heard of isn't gone when it keeps something else.
+        one.keep("projects", json!({ "swapped": false, "strip": ["a"] })).unwrap();
+        let next = Kept::read(folder.clone()).unwrap();
+        let muted = ["/b".to_owned()].into();
+        let colors = types::Colors::Lighter;
+        assert_eq!(next.settings(), &Settings { less_motion: true, muted, colors, ..Settings::default() });
+        assert_eq!(next.part("projects"), Some(&json!({ "swapped": false, "strip": ["a"], "looked": 5 })));
+        assert_eq!(next.part("text-box"), Some(&json!("a draft")));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_setting_that_this_version_does_not_know_stays() {
+        let folder = nowhere();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(SETTINGS), r#"{ "sounds": true, "from_later": 7 }"#).unwrap();
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        kept.change_settings(Settings { sounds: false, ..Settings::default() }).unwrap();
+        let file: Value = serde_json::from_str(&fs::read_to_string(folder.join(SETTINGS)).unwrap()).unwrap();
+        assert_eq!((&file["sounds"], &file["from_later"]), (&json!(false), &json!(7)));
         fs::remove_dir_all(folder).unwrap();
     }
 

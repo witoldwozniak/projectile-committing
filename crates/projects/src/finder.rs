@@ -1,0 +1,425 @@
+//! The command palette (Ctrl+K) and the search (Ctrl+F): one field over the window, and what fits the words below it. The
+//! same field asks for the folder of a new project.
+
+use host::{Beside, Insert, Place};
+use look::{corner, motion, size, space, text};
+use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row};
+use types::agents::Since;
+use types::tracker::{Content, MessageRef};
+use types::{Command, Item, Message, ShortcutFrom};
+
+use crate::bits::{self, matches};
+use crate::doing::{is_away, rests};
+use crate::{ProjectsHost, channels, columns, home_open, menu, timeline};
+
+/// The most that is listed of one kind.
+const MOST: usize = 40;
+/// How much of a message a result shows.
+const WORDS: usize = 90;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Commands first, then places.
+    Commands,
+    /// What was said and what happened first.
+    Search,
+    /// Asks for the folder of a project.
+    Folder,
+}
+
+pub struct Finder {
+    mode: Mode,
+    query: TextEdit,
+    /// The row that Enter takes.
+    at: usize,
+    /// Why the folder can't be opened.
+    problem: Option<&'static str>,
+}
+
+impl Finder {
+    pub fn write(&mut self, words: &str) {
+        self.query = TextEdit::new(words);
+    }
+}
+
+/// What a row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Go(Place),
+    Send(Command),
+    Swap,
+    Put(String, bool),
+    Mute(String, bool),
+    Show(Item),
+    /// Starts a terminal in the session, and shows it.
+    Terminal(String),
+    /// Puts the command into the text box of the session, where it is finished.
+    Write(String, String),
+}
+
+pub struct Found {
+    group: &'static str,
+    pub title: String,
+    note: String,
+    pub act: Act,
+}
+
+pub fn open<H: ProjectsHost>(s: &mut H, mode: Mode, _: &mut Tx) {
+    s.projects_mut().menu = None;
+    s.projects_mut().finder = Some(Finder { mode, query: TextEdit::new(""), at: 0, problem: None });
+}
+
+/// Everything that fits the words in the field.
+pub fn found<H: ProjectsHost>(s: &H, mode: Mode, query: &str) -> Vec<Found> {
+    let mut all = match mode {
+        Mode::Folder => return Vec::new(),
+        Mode::Commands => [commands(s), places(s), said(s, query), happened(s, query)],
+        Mode::Search => [said(s, query), happened(s, query), places(s), commands(s)],
+    };
+    for list in &mut all {
+        list.retain(|found| matches(query, &format!("{} {}", found.title, found.note)));
+        // What begins with the words comes first.
+        let query = query.trim().to_lowercase();
+        list.sort_by_key(|found| !found.title.trim_start_matches('/').to_lowercase().starts_with(&query));
+        list.truncate(MOST);
+    }
+    all.into_iter().flatten().collect()
+}
+
+fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
+    let mut all = Vec::new();
+    let mut add = |title: &str, note: &str, act: Act| {
+        all.push(Found { group: "Commands", title: title.to_owned(), note: note.to_owned(), act });
+    };
+    if let Place::Session(here) = s.place() {
+        add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
+        if s.store().works(&here) {
+            add("Stop the agent", "/stop", Act::Send(Command::Stop { session: here.clone() }));
+        }
+        if let Some(info) = s.store().session(&here) {
+            add("Make room in this conversation", "/compact", Act::Send(Command::Compact { session: here.clone() }));
+            add("Copy this conversation", "/fork", Act::Send(Command::Fork { session: here.clone(), before: None }));
+            if info.parent.is_some() && rests(s, &here) {
+                let away = is_away(s, info);
+                let words = if away { "Bring this thread back" } else { "Put this thread away" };
+                add(words, "", Act::Put(here.clone(), !away));
+            }
+        }
+        add("Open the changes", "/open changes", Act::Show(Item::Changes { since: Since::LastCommit }));
+        add("Open the files", "/open files", Act::Show(Item::Folder { path: String::new() }));
+        add("Open a terminal", "/open terminal", Act::Terminal(here.clone()));
+        // A thread gets its work from its Coordinator and has no text box.
+        if s.store().family.parent(&here).is_none() {
+            for (name, words) in [
+                ("/task", "Give a task to a Worker"),
+                ("/remind", "Set a reminder"),
+                ("/model", "Pick the model"),
+                ("/effort", "Pick how hard it thinks"),
+                ("/rewind", "Go back to an earlier message"),
+            ] {
+                add(name, words, Act::Write(here.clone(), format!("{name} ")));
+            }
+            let directory = s.store().session(&here).map(|info| info.directory.clone());
+            let directory = directory.or_else(|| s.draft(&here).map(|draft| draft.directory)).unwrap_or_default();
+            if let Some(Ok(catalog)) = s.store().catalog(&directory) {
+                for shortcut in &catalog.shortcuts {
+                    let from = match shortcut.from {
+                        ShortcutFrom::Project => "from the project",
+                        ShortcutFrom::User => "yours",
+                        ShortcutFrom::Harness => "from the harness",
+                    };
+                    let note = format!("{} ({from})", shortcut.description);
+                    let words = format!("/{} ", shortcut.name);
+                    add(words.trim_end(), &note, Act::Write(here.clone(), words.clone()));
+                }
+            }
+        }
+    }
+    if let Some(home) = home_open(s) {
+        let muted = s.settings().muted.contains(&home);
+        add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
+        add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
+    }
+    add("Home", "What waits for you", Act::Go(Place::Home));
+    add("Usage", "/usage", Act::Go(Place::Usage));
+    add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    all
+}
+
+fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
+    let store = s.store();
+    let mut all = Vec::new();
+    for home in store.projects.order() {
+        let name = store.projects.name(home).to_owned();
+        let conversations = store.conversations(home);
+        let threads = conversations.iter().flat_map(|root| store.threads(&root.id)).map(|info| &*info.id);
+        let roots = conversations.iter().map(|info| &*info.id).chain(s.written_in(home));
+        for id in roots.chain(threads) {
+            let (title, act) = (format!("#{}", s.name(id)), Act::Go(Place::Session(id.to_owned())));
+            all.push(Found { group: "Channels", title, note: name.clone(), act });
+        }
+        all.push(Found {
+            group: "Projects",
+            title: name,
+            note: String::new(),
+            act: Act::Go(Place::Project(home.clone())),
+        });
+    }
+    all.sort_by_key(|found| found.group);
+    all
+}
+
+/// Messages. The harness has no search, so only those that the window has.
+fn said<H: ProjectsHost>(s: &H, query: &str) -> Vec<Found> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let store = s.store();
+    let mut all = Vec::new();
+    for info in store.sessions() {
+        let messages = store.talk(&info.id).map(|talk| talk.messages.as_slice()).unwrap_or_default();
+        for message in messages {
+            let (written, at) = match message {
+                Message::User(message) => (message.text.clone(), message.created.unwrap_or_default()),
+                Message::Reply(reply) => (reply.text(), reply.created),
+                Message::Notice(_) | Message::Compaction(_) => continue,
+            };
+            let text = match store.records.edited(&info.id, message.id()) {
+                Some(None) => continue,
+                Some(Some(newer)) => newer.to_owned(),
+                None => written,
+            };
+            if !matches(query, &text) {
+                continue;
+            }
+            let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
+            let note = format!("#{} {}", s.name(&info.id), bits::when(s.now(), at));
+            all.push((
+                at,
+                Found { group: "Messages", title: around(&text, query), note, act: Act::Go(Place::Message(on)) },
+            ));
+        }
+    }
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.into_iter().map(|(_, found)| found).collect()
+}
+
+/// The part of `text` where the first of the words stands, in one line.
+fn around(text: &str, query: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let word = query.split_whitespace().next().unwrap_or_default().to_lowercase();
+    let letters: Vec<char> = line.chars().collect();
+    if letters.len() <= WORDS {
+        return line;
+    }
+    // Counted in letters, because lowercase can be longer in bytes.
+    let lower: Vec<String> = letters.iter().map(|c| c.to_lowercase().collect()).collect();
+    let starts = |at: &usize| lower[*at..].concat().starts_with(&word);
+    let hit = (0..letters.len()).find(starts).unwrap_or(0);
+    let from = hit.saturating_sub(WORDS / 3).min(letters.len() - WORDS);
+    let cut: String = letters[from..from + WORDS].iter().collect();
+    // Not in the middle of a word.
+    let cut = if from > 0 { cut.split_once(' ').map_or(cut.as_str(), |(_, rest)| rest) } else { &cut };
+    let (before, after) = (if from > 0 { "…" } else { "" }, if from + WORDS < letters.len() { "…" } else { "" });
+    format!("{before}{}{after}", cut.trim())
+}
+
+/// What the tracker knows: events, tasks, reports and bookmarks.
+fn happened<H: ProjectsHost>(s: &H, query: &str) -> Vec<Found> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut all = Vec::new();
+    for record in s.store().records.iter() {
+        let (at, title, place) = match &record.content {
+            Content::Event(event) => (event.at, event.text.clone(), timeline::place_of(s, event)),
+            Content::Task(task) => (record.changed.at, task.goal.clone(), task.session.clone().map(Place::Session)),
+            Content::Report(report) => (record.made.at, format!("{} {}", report.now, report.next), Some(Place::Home)),
+            Content::Bookmark(mark) => (record.made.at, mark.note.clone(), Some(Place::Message(mark.on.clone()))),
+            _ => continue,
+        };
+        if let Some(place) = place.filter(|_| matches(query, &title)) {
+            let what = format!("{}, {}", record.content.kind(), bits::when(s.now(), at));
+            let title = around(&title, query);
+            all.push((at, Found { group: "What happened", title, note: what, act: Act::Go(place) }));
+        }
+    }
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.into_iter().map(|(_, found)| found).collect()
+}
+
+pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
+    s.projects_mut().finder = None;
+    match act {
+        Act::Go(place) => s.go(place, tx),
+        Act::Send(command) => {
+            s.send(command);
+        }
+        Act::Swap => columns::swap(s),
+        Act::Put(session, away) => channels::put(s, &session, away, tx),
+        Act::Mute(home, muted) => menu::mute(s, &home, muted),
+        Act::Show(item) => s.show(item, Beside::Tab, tx),
+        Act::Terminal(session) => {
+            let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
+            let name = format!("Terminal {}", taken + 1);
+            s.send(Command::StartTerminal { session, name: name.clone() });
+            s.show(Item::Terminal { name }, Beside::Tab, tx);
+        }
+        Act::Write(session, words) => {
+            s.insert(&session, Insert::Text(words), tx);
+            s.write_here(tx);
+        }
+    }
+}
+
+fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
+    let Some(finder) = &s.projects().finder else { return };
+    let (mode, query) = (finder.mode, finder.query.text.trim().to_owned());
+    if mode == Mode::Folder {
+        // The folder is on the harness's computer, so only its form can be checked here.
+        let whole = query.starts_with('/') || query.as_bytes().get(1) == Some(&b':');
+        if whole {
+            let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
+            run(s, Act::Go(Place::New(folder.to_owned())), tx);
+        } else if let Some(finder) = &mut s.projects_mut().finder {
+            finder.problem = Some("Write the whole path, such as /home/me/project.");
+        }
+        return;
+    }
+    let at = finder.at;
+    let mut found = found(s, mode, &query);
+    if at < found.len() {
+        run(s, found.swap_remove(at).act, tx);
+    }
+}
+
+fn keys<H: ProjectsHost>(s: &mut H, key: &Key, tx: &mut Tx) -> bool {
+    let Some(finder) = &s.projects().finder else { return false };
+    let (mode, query, at) = (finder.mode, finder.query.text.clone(), finder.at);
+    let last = found(s, mode, &query).len().saturating_sub(1);
+    let at = match key {
+        Key::Up => at.checked_sub(1).unwrap_or(last),
+        Key::Down if at >= last => 0,
+        Key::Down => at + 1,
+        _ => return false,
+    };
+    if let Some(finder) = &mut s.projects_mut().finder {
+        finder.at = at;
+    }
+    tx.scroll_into_view(format!("found-{at}"));
+    true
+}
+
+pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let finder = s.projects().finder.as_ref()?;
+    let query = &finder.query.text;
+    let placeholder = match finder.mode {
+        Mode::Commands => "Type a command, a channel or a project",
+        Mode::Search => "Search messages, channels and what happened",
+        Mode::Folder => "The folder of the project, such as /home/me/project",
+    };
+    let field = rune::text_input(&finder.query, text::BODY)
+        .key("finder-field")
+        .label(placeholder)
+        .placeholder(placeholder, look.muted)
+        .color(look.text)
+        .caret(look.text, look.accent)
+        .autofocus()
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit(|s: &mut H| {
+            let finder = s.projects_mut().finder.as_mut().expect("the field is in the finder");
+            (finder.at, finder.problem) = (0, None);
+            &mut finder.query
+        })
+        .on_input_key(|s: &mut H, ev, tx: &mut Tx| keys(s, &ev.key, tx))
+        .on_submit(|s: &mut H, tx: &mut Tx| enter(s, tx));
+    let bar = row()
+        .w_full()
+        .h(46.0)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::M)
+        .px(space::L)
+        .child(bits::glyph(look, if finder.mode == Mode::Folder { &bits::FOLDER } else { &bits::SEARCH }, 16.0))
+        .child(field);
+    let found = found(s, finder.mode, query);
+    let mut rows: Vec<El> = Vec::new();
+    let mut group = "";
+    for (at, found) in found.iter().enumerate() {
+        if group != found.group {
+            group = found.group;
+            rows.push(bits::group(look, group));
+        }
+        let here = at == finder.at;
+        let title = rune::text(found.title.clone()).font(text::BODY).color(look.text).truncate();
+        let row = bits::pressable(look, format!("found-{at}"), format!("{}, {}", found.title, found.note))
+            .role("option")
+            .a11y_selected(here)
+            .w_full()
+            .h(size::ROW)
+            .shrink_by(0.0)
+            .px(space::S)
+            .gap(space::M)
+            .child(title.grow(1.0).min_w(0.0))
+            .child(bits::note(look, found.note.clone()).nowrap());
+        let row = if here { row.fill(look.selected) } else { row };
+        let act = found.act.clone();
+        rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));
+    }
+    let hint = match (finder.mode, finder.problem) {
+        (_, Some(problem)) => Some(problem),
+        (Mode::Folder, None) => Some("Enter starts a conversation there."),
+        (Mode::Search, None) if query.trim().is_empty() => {
+            Some("Messages are searched in the conversations that you opened since the window started.")
+        }
+        (_, None) if found.is_empty() => Some("Nothing fits."),
+        _ => None,
+    };
+    let hint = hint.map(|words| {
+        let words = bits::note(look, words).wrap();
+        let words = if finder.problem.is_some() { words.color(look.failed).role("alert") } else { words };
+        row().w_full().px(space::S).py(space::S).child(words)
+    });
+    let list = col()
+        .key("finder-list")
+        .role("listbox")
+        .label("What was found")
+        .w_full()
+        .max_h(420.0)
+        .padding(space::S)
+        .scroll(ScrollSpec::default())
+        .children(hint)
+        .children(rows);
+    let panel = col()
+        .key("finder")
+        .role("dialog")
+        .label(placeholder)
+        .w(620.0)
+        .max_w_frac(0.92)
+        .radius(corner::MENU)
+        .fill(look.raised)
+        .border(size::LINE, look.line)
+        .transition(motion::arrive())
+        .modal(true, |s: &mut H| s.projects_mut().finder = None)
+        .child(bar)
+        .child(look::line_across(look))
+        .child(list);
+    let behind = col().key("finder-behind").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    Some(behind.fill(Color::BLACK.alpha(0.5)).items_center().pt(90.0).child(panel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_message_is_cut_around_the_word() {
+        let long = format!("{} İstanbul LAMP {}", "ż".repeat(200), "and more ".repeat(30));
+        let cut = around(&long, "lamp");
+        assert!(cut.contains("LAMP") && cut.starts_with('…') && cut.ends_with('…'), "{cut}");
+        assert!(cut.chars().count() <= WORDS + 2);
+        assert_eq!(around("a\nshort  one", "one"), "a short one");
+    }
+}
