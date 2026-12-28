@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,8 @@ pub struct Draft {
     /// when the person stops the agent.
     taken: BTreeMap<String, Written>,
     unsent: Vec<Unsent>,
+    /// The ids of the messages that came back. The harness can say so again.
+    back: BTreeSet<String>,
     /// The number of the next one of those.
     next: u64,
     /// Whether the harness had this conversation when it was last heard of. Its list comes later than the drafts.
@@ -175,6 +177,7 @@ impl Draft {
             outbox: BTreeMap::new(),
             taken: BTreeMap::new(),
             unsent: Vec::new(),
+            back: BTreeSet::new(),
             next: 0,
             begun: false,
             queue: Vec::new(),
@@ -521,10 +524,12 @@ impl Draft {
 
     /// The harness has the messages `ids`, so those of them that may not have arrived did.
     pub(crate) fn arrived(&mut self, ids: &[&str]) {
-        let before = self.unsent.len();
-        self.unsent.retain(|unsent| unsent.maybe.as_deref().is_none_or(|id| !ids.contains(&id)));
-        if self.unsent.len() != before {
+        self.back.retain(|id| !ids.contains(&id.as_str()));
+        let here = |unsent: &mut Unsent| unsent.maybe.as_deref().is_some_and(|id| ids.contains(&id));
+        for unsent in self.unsent.extract_if(.., here) {
             (self.rows, self.touched) = (Rows::Moved, true);
+            // It can still come back, like any other that the agent hasn't read.
+            self.taken.insert(unsent.maybe.expect("just looked at"), unsent.written);
         }
     }
 
@@ -540,11 +545,24 @@ impl Draft {
 
     /// Message `id` didn't get to the harness.
     pub(crate) fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
+        let words = why.words();
+        let unsure = matches!(why, Refusal::Unsure(_));
+        if let Some(unsent) = self.unsent.iter_mut().find(|unsent| unsent.maybe.as_deref() == Some(id)) {
+            // Now it is known.
+            if !unsure {
+                (unsent.why, unsent.maybe) = (format!("{NOT_SENT}{words}"), None);
+                (self.rows, self.touched) = (Rows::Moved, true);
+                self.back.insert(id.to_owned());
+            }
+            return;
+        }
+        if !self.back.insert(id.to_owned()) {
+            return;
+        }
         // One that this window didn't send has only its text.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
         let back = self.outbox.remove(id).or(taken).unwrap_or_else(|| Written::plain(text));
-        let words = why.words();
-        if matches!(why, Refusal::Unsure(_)) {
+        if unsure {
             // It may run with what went out with it.
             self.list(back, format!("The server didn't confirm it ({words}). {LOOK}"), Some(id.to_owned()));
         } else {
@@ -810,6 +828,36 @@ mod tests {
         assert_eq!(texts(&draft), ["one"]);
         draft.arrived(&["one"]);
         assert_eq!((&*draft.edit.text, draft.listed().len()), ("two", 0));
+    }
+
+    /// The harness can say more than once that it doesn't have it, and can find it later all the same.
+    #[test]
+    fn a_message_is_never_listed_twice() {
+        let unsure = Refusal::Unsure("no answer".into());
+        for (first, second) in [(refused(), refused()), (unsure.clone(), unsure.clone()), (unsure, refused())] {
+            let mut draft = draft();
+            draft.attach(picture());
+            say(&mut draft, "one");
+            write(&mut draft, "mine");
+            draft.give_back("one", "one", &first);
+            draft.give_back("one", "one", &second);
+            assert_eq!((texts(&draft), &*draft.edit.text), (vec!["one".to_owned()], "mine"));
+            // The last word counts.
+            let definite = !matches!(second, Refusal::Unsure(_));
+            assert_eq!(draft.listed()[0].maybe.is_none(), definite);
+            if definite {
+                // Nor when it isn't in the list any more.
+                draft.take_unsent(draft.listed()[0].id).unwrap();
+                draft.give_back("one", "one", &second);
+                assert_eq!(texts(&draft), [""; 0]);
+            } else {
+                // It arrived after all, and then the person stopped the agent before it read it.
+                draft.arrived(&["one"]);
+                assert_eq!(texts(&draft), [""; 0]);
+                draft.give_back("one", "one", &refused());
+                assert_eq!((texts(&draft), draft.listed()[0].written.files.len()), (vec!["one".to_owned()], 1));
+            }
+        }
     }
 
     #[test]
