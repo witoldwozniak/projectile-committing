@@ -9,7 +9,7 @@ use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, ShortcutFrom};
 
 use crate::bits::{self, matches};
-use crate::doing::{is_away, rests};
+use crate::doing::{is_away, rests, whole_words, words};
 use crate::{ProjectsHost, channels, columns, home_open, menu, timeline};
 
 /// The most that is listed of one kind.
@@ -152,12 +152,15 @@ fn places<H: ProjectsHost>(s: &H) -> Vec<Found> {
     for home in store.projects.order() {
         let name = store.projects.name(home).to_owned();
         let conversations = store.conversations(home);
+        let place = |id: &str, doing: &str| {
+            let (title, act) = (format!("#{}", s.name(id)), Act::Go(Place::Session(id.to_owned())));
+            let note = if doing.is_empty() { name.clone() } else { format!("{name}, {doing}") };
+            Found { group: "Channels", title, note, act }
+        };
         let threads = conversations.iter().flat_map(|root| store.threads(&root.id)).map(|info| &*info.id);
         let roots = conversations.iter().map(|info| &*info.id).chain(s.written_in(home));
-        for id in roots.chain(threads) {
-            let (title, act) = (format!("#{}", s.name(id)), Act::Go(Place::Session(id.to_owned())));
-            all.push(Found { group: "Channels", title, note: name.clone(), act });
-        }
+        all.extend(roots.map(|id| place(id, whole_words(s, id))));
+        all.extend(threads.map(|id| place(id, words(s, id).1)));
         all.push(Found {
             group: "Projects",
             title: name,

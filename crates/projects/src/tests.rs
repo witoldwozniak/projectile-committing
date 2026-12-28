@@ -2,7 +2,7 @@
 
 use host::{Done, click, words};
 use look::Look;
-use rune::{KeyEvent, Mods, Runtime};
+use rune::{AppSpec, Env, KeyEvent, Mods, Runtime};
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 use types::{Command, Notifications, Settings};
 
@@ -14,7 +14,20 @@ use crate::scenes::{Window, draw, project, start, usage};
 const SIZE: (f32, f32) = (1600.0, 900.0);
 
 fn drawn(stage: Window) -> Runtime<Window> {
-    host::draw(stage, SIZE, draw)
+    drawn_in(stage, SIZE)
+}
+
+/// The keys that nothing with the focus takes come to [`key`], as in the window.
+fn drawn_in(stage: Window, size: (f32, f32)) -> Runtime<Window> {
+    let spec = AppSpec {
+        fonts: look::FONTS,
+        families: look::FAMILIES,
+        on_key: Some(key),
+        ..AppSpec::new("test", size, || unreachable!("the state is made below"), draw)
+    };
+    let mut drawn = spec.with_state(stage).headless_runtime(size, Env::new(true, 1.0));
+    drawn.frame(0.0);
+    drawn
 }
 
 /// Draws until nothing moves any more.
@@ -23,16 +36,12 @@ fn settle(drawn: &mut Runtime<Window>) {
 }
 
 fn press(drawn: &mut Runtime<Window>, key: Key, mods: Mods) {
-    let ev = KeyEvent { key, mods };
-    if !drawn.key(ev.clone()) {
-        // As the window does with a key that nobody took.
-        drawn.update(|s, tx| key_of(s, &ev, tx));
-    }
+    drawn.key(KeyEvent { key, mods });
     drawn.frame(1.0 / 60.0);
 }
 
-fn key_of(s: &mut Window, ev: &KeyEvent, tx: &mut Tx) {
-    super::key(s, ev, tx);
+fn write(drawn: &mut Runtime<Window>, words: &str) {
+    press(drawn, Key::Text(words.into()), Mods::NONE);
 }
 
 fn ctrl(drawn: &mut Runtime<Window>, letter: char) {
@@ -174,19 +183,23 @@ fn the_line_between_chat_and_display_can_be_moved() {
 #[test]
 fn f6_goes_from_area_to_area_and_arrows_move_within() {
     let mut drawn = drawn(project(Look::dark()));
-    let at = |drawn: &Runtime<Window>| drawn.focused().unwrap_or_default().to_owned();
+    let at = |drawn: &mut Runtime<Window>| {
+        let mut at = String::new();
+        drawn.update(|_, tx| at = tx.focused().unwrap_or_default().to_owned());
+        at
+    };
     let f6 = |drawn: &mut Runtime<Window>, shift| press(drawn, Key::Function(6), Mods { shift, ..Mods::NONE });
     f6(&mut drawn, false);
-    assert!(at(&drawn).ends_with("project-/work/lighthouse"), "{}", at(&drawn));
+    assert!(at(&mut drawn).ends_with("project-/work/lighthouse"), "{}", at(&mut drawn));
     press(&mut drawn, Key::Down, Mods::NONE);
-    assert!(at(&drawn).ends_with("folder-1"), "{}", at(&drawn));
+    assert!(at(&mut drawn).ends_with("folder-1"), "{}", at(&mut drawn));
     f6(&mut drawn, false);
-    assert!(at(&drawn).ends_with(&format!("channel-{LIGHTHOUSE_COORDINATOR}")), "{}", at(&drawn));
+    assert!(at(&mut drawn).ends_with(&format!("channel-{LIGHTHOUSE_COORDINATOR}")), "{}", at(&mut drawn));
     f6(&mut drawn, false);
-    assert!(at(&drawn).ends_with("text-box"), "{}", at(&drawn));
+    assert!(at(&mut drawn).ends_with("text-box"), "{}", at(&mut drawn));
     f6(&mut drawn, true);
     f6(&mut drawn, true);
-    assert!(at(&drawn).ends_with("project-/work/lighthouse"), "{}", at(&drawn));
+    assert!(at(&mut drawn).ends_with("project-/work/lighthouse"), "{}", at(&mut drawn));
     press(&mut drawn, Key::Down, Mods { alt: true, ..Mods::NONE });
     let next = channels::channels(&drawn.state, &folder("Lighthouse")).workers[0].clone();
     assert_eq!(drawn.state.done, [Done::Went(Place::Session(next))]);
@@ -196,13 +209,11 @@ fn f6_goes_from_area_to_area_and_arrows_move_within() {
 fn the_palette_runs_what_is_picked_with_the_keyboard() {
     let mut drawn = drawn(project(Look::dark()));
     ctrl(&mut drawn, 'k');
-    drawn.text("swap");
-    drawn.frame(0.1);
+    write(&mut drawn, "swap");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(drawn.state.part.kept.swapped && drawn.state.part.finder.is_none());
     ctrl(&mut drawn, 'k');
-    drawn.text("garden");
-    drawn.frame(0.1);
+    write(&mut drawn, "garden");
     // The first is its channel, and the project comes after it.
     press(&mut drawn, Key::Down, Mods::NONE);
     press(&mut drawn, Key::Enter, Mods::NONE);
@@ -241,8 +252,7 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(found(&stage, "nothing says this").is_empty());
     let mut drawn = drawn(stage);
     ctrl(&mut drawn, 'f');
-    drawn.text("write a guide for the first");
-    drawn.frame(0.1);
+    write(&mut drawn, "write a guide for the first");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::Message(sample::first_message()))]);
     // A message that was deleted isn't found, and a corrected one by its new words.
@@ -254,7 +264,8 @@ fn the_search_finds_messages_channels_and_what_happened() {
     let mut stage = drawn.state;
     stage.hear_tracker(edit(Some("Paint the boat")));
     assert_eq!(found(&stage, "paint the boat").len(), 1);
-    assert!(found(&stage, "write a guide for the first").is_empty());
+    let before = "Write a guide for the first room.".to_owned();
+    assert!(!found(&stage, "write a guide").contains(&before));
     stage.hear_tracker(edit(None));
     assert!(found(&stage, "paint the boat").is_empty());
 }
@@ -263,8 +274,7 @@ fn the_search_finds_messages_channels_and_what_happened() {
 fn a_folder_becomes_a_project_by_its_whole_path() {
     let mut drawn = drawn(project(Look::dark()));
     click(&mut drawn, "add-project");
-    drawn.text("notes");
-    drawn.frame(0.1);
+    write(&mut drawn, "notes");
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("Write the whole path"));
     let mut drawn = self::drawn(drawn.state);
@@ -317,7 +327,7 @@ fn project_again(s: &Window) -> Window {
 
 #[test]
 fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
-    let mut drawn = host::draw(start(Look::dark()), (1300.0, 3000.0), draw);
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
     let count = |drawn: &mut Runtime<Window>| {
         let said = words(drawn);
         said.lines().filter(|line| line.ends_with("steps") || line.starts_with("Told #coordinator")).count()
@@ -345,14 +355,14 @@ fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
 
 #[test]
 fn home_leads_to_what_waits_and_marks_a_reminder_done() {
-    let mut drawn = host::draw(start(Look::dark()), (1300.0, 3000.0), draw);
+    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
     click(&mut drawn, "waits-per_waits");
     assert_eq!(drawn.state.done.pop(), Some(Done::Went(Place::Request("per_waits".into()))));
     let mut stage = start(Look::dark());
     // Without the night the page is short enough for one screen.
     let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
     stage.hear_tracker(tracker::Update::All(few.collect()));
-    let mut drawn = host::draw(stage, (1300.0, 3000.0), draw);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     let said = words(&mut drawn);
     for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
         assert!(said.contains(title), "{title} is missing from:\n{said}");
@@ -368,10 +378,21 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
     let mut stage = project(Look::dark());
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
-    let mut drawn = host::draw(stage, (1300.0, 2400.0), draw);
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
     let keys = [
-        "colors-1", "less-motion", "enter-1", "web-links-1", "file-links-1", "notifications-2", "notes", "all-sounds",
-        "stay-awake", "go-on", "updates", "rest", "mute-/work/garden",
+        "colors-1",
+        "less-motion",
+        "enter-1",
+        "web-links-1",
+        "file-links-1",
+        "notifications-2",
+        "notes",
+        "all-sounds",
+        "stay-awake",
+        "go-on",
+        "updates",
+        "rest",
+        "mute-/work/garden",
     ];
     for key in keys {
         let before = drawn.state.settings.clone();
@@ -393,7 +414,7 @@ fn a_model_is_picked_for_one_project() {
     stage.hear(Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(catalog) });
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
-    let mut drawn = host::draw(stage, (1300.0, 2400.0), draw);
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
     click(&mut drawn, "model-/work/garden");
     settle(&mut drawn);
     click(&mut drawn, "menu-model-1");
@@ -407,8 +428,7 @@ fn a_banked_reset_is_entered_on_the_usage_page() {
     let mut drawn = drawn(usage(Look::dark()));
     click(&mut drawn, "add-reset-claude");
     settle(&mut drawn);
-    drawn.text("2001-01-31");
-    drawn.frame(0.1);
+    write(&mut drawn, "2001-01-31");
     click(&mut drawn, "save-reset");
     assert!(words(&mut drawn).contains("Write the last day as"), "it is over already");
     drawn.state.part.usage.write_date("2030-01-31");
@@ -457,7 +477,11 @@ fn tell(s: &mut Window, update: Update) -> Vec<String> {
 }
 
 fn asks(session: &str) -> Update {
-    Update::Asked(types::Request { id: format!("per_{session}"), session: Some(session.into()), ..recordings::approval() })
+    Update::Asked(types::Request {
+        id: format!("per_{session}"),
+        session: Some(session.into()),
+        ..recordings::approval()
+    })
 }
 
 #[test]
@@ -485,6 +509,7 @@ fn a_reminder_and_a_reset_that_expires_are_said_once() {
     let mut stage = start(Look::dark());
     stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
     let tx = &mut Tx::default();
+    hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), tx);
     poll(&mut stage, tx);
     let titles = |s: &Window| s.part.notes.iter().map(|note| note.title.clone()).collect::<Vec<_>>();
     assert!(titles(&stage).is_empty());
@@ -493,7 +518,8 @@ fn a_reminder_and_a_reset_that_expires_are_said_once() {
     assert_eq!(titles(&stage), ["Reminder"]);
     stage.part.notes.clear();
     let until = stage.now + 3 * bits::DAY;
-    let plan = types::Plan { name: "Plan".into(), resets: Some(vec![types::BankedReset { until }]), ..Default::default() };
+    let plan =
+        types::Plan { name: "Plan".into(), resets: Some(vec![types::BankedReset { until }]), ..Default::default() };
     assert_eq!(tell(&mut stage, Update::Limits(vec![plan])), ["Plan"], "a week before");
     stage.part.notes.clear();
     stage.now = until - bits::HOUR;

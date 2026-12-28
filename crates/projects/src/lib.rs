@@ -90,6 +90,12 @@ pub trait ProjectsHost: Host {
     /// The folder that a session works in which was opened here, also one that the harness hasn't heard of.
     fn folder(&self, session: &str) -> Option<&str>;
 
+    /// What `session` itself is up to.
+    fn state(&self, session: &str) -> types::State;
+
+    /// What the conversation `root` and its threads are up to together.
+    fn whole_state(&self, root: &str) -> types::State;
+
     /// Gives the keyboard to the text box of the open session, or to what waits in its place.
     fn write_here(&mut self, tx: &mut Tx);
 }

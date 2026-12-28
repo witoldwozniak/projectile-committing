@@ -30,6 +30,12 @@ impl ProjectsHost for Window {
     fn folder(&self, session: &str) -> Option<&str> {
         self.drafts.iter().find(|draft| draft.session == session).map(|draft| &*draft.directory)
     }
+    fn state(&self, session: &str) -> types::State {
+        self.store.state(session, self.draft(session).as_ref())
+    }
+    fn whole_state(&self, root: &str) -> types::State {
+        self.store.whole_state(root, self.draft(root).as_ref())
+    }
     fn write_here(&mut self, tx: &mut Tx) {
         tx.focus("text-box", true);
     }

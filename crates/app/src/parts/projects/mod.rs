@@ -7,7 +7,7 @@ use opencode_ui::style::HEADER_H;
 use projects::{Places, ProjectsHost};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
-use types::{Update, tracker};
+use types::{State, Update, tracker};
 
 use host::Host as _;
 
@@ -50,6 +50,12 @@ impl ProjectsHost for App {
     }
     fn folder(&self, session: &str) -> Option<&str> {
         self.directory_of(session)
+    }
+    fn state(&self, session: &str) -> State {
+        App::state(self, session)
+    }
+    fn whole_state(&self, root: &str) -> State {
+        App::whole_state(self, root)
     }
     fn write_here(&mut self, tx: &mut Tx) {
         self.projects.canvas_first = false;

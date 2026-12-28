@@ -35,7 +35,7 @@ pub fn going_on<'a, H: ProjectsHost>(s: &'a H, home: &str) -> Vec<(&'a str, Doin
 }
 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
-    s.store().state(session, s.draft(session).as_ref())
+    s.state(session)
 }
 
 /// What a project shows from outside.
@@ -149,7 +149,15 @@ pub fn rests<H: ProjectsHost>(s: &H, session: &str) -> bool {
 
 /// The word at the end of a channel's row.
 pub fn words<H: ProjectsHost>(s: &H, session: &str) -> (Mark, &'static str) {
-    let state = state(s, session);
+    say(s, session, state(s, session))
+}
+
+/// The same for a conversation together with its threads.
+pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
+    say(s, root, s.whole_state(root)).1
+}
+
+fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let thread = s.store().session(session).filter(|info| info.parent.is_some());
     match (state, thread.and_then(|info| info.outcome)) {
         (Doing::Waits, _) => (Mark::Waits, "waits for you"),
