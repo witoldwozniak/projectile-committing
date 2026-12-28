@@ -52,7 +52,7 @@ link to one elsewhere. A PDF keeps only links to the web and mail, so that it do
 
 [Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs`
 calls its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`, and one of them compares its answers with
-those of the real Baku in `src/builds/recorded.json`. Two more tests need the real one, and `src/builds/tests.rs` says
+those of the real Baku in `src/builds/recorded.json`. Three more tests need the real one, and `src/builds/tests.rs` says
 how to run them. `PROJECTILE_BAKU` names another program than `ba`. Each build that is shown has a session of its own in
 Baku, apart from those of the agents, so what an agent hasn't saved isn't shown.
 

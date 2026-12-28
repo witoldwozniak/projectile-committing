@@ -702,3 +702,51 @@ fn a_session_that_the_real_baku_ended_is_opened_again() {
     gone.remove = true;
     assert_eq!(names(&build.answer(&Ask::Change { change: gone, stamp }).unwrap()), ["Cube"]);
 }
+
+/// With the real Baku, as above. Another way of turning would switch off what holds the first one, without a word.
+#[test]
+#[ignore = "needs Baku, which isn't part of this repository"]
+fn a_turn_that_the_real_baku_animates_is_held() {
+    let folder = Folder::new().unwrap();
+    let program = PathBuf::from(std::env::var_os("PROJECTILE_BAKU").expect("PROJECTILE_BAKU names Baku"));
+    let mut build = Build::new(&program, &folder.0.join("a.blend"));
+    build.home = Some(folder.0.join("cache"));
+    let make = "const cube = (name, mode) => { bpy.ops.mesh.primitive_cube_add(); C.object.name = name;
+C.object.rotation_mode = mode; return C.object; };
+cube('Keys', 'QUATERNION').keyframe_insert('rotation_quaternion');
+cube('Driver', 'QUATERNION').driver_add('rotation_quaternion', 1).driver.expression = '0.5';
+cube('Axis', 'AXIS_ANGLE').keyframe_insert('rotation_axis_angle');
+cube('Order', 'ZYX').keyframe_insert('rotation_euler');
+for (const mode of ['QUATERNION', 'AXIS_ANGLE', 'ZYX', 'XYZ']) cube('Free ' + mode, mode); null;";
+    build.run("session.reset", &[]).unwrap();
+    build.run("script.run", &["--code", make]).unwrap();
+    build.run("session.save", &["--path", &build.path.to_string_lossy(), "--copy", "true"]).unwrap();
+    let mut now = build.answer(&Ask::Open).unwrap();
+    for one in now["objects"].as_array().unwrap().clone() {
+        let name = one["name"].as_str().unwrap();
+        let (mut mine, stamp) = change(name, &now["stamp"]);
+        mine.rotation = Some([None, None, Some(0.5)]);
+        match build.answer(&Ask::Change { change: mine, stamp }) {
+            Ok(after) => {
+                assert!(name.starts_with("Free"), "{name}");
+                now = after;
+            }
+            Err(why) => assert!(why == HELD && !name.starts_with("Free"), "{name}: {why}"),
+        }
+    }
+}
+
+#[test]
+fn a_cache_that_is_emptied_meanwhile_is_made_anew() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let open = build.answer(&Ask::Open).unwrap();
+    build.answer(&moved("Cube", &open, 1.0)).unwrap();
+    fs::remove_dir_all(bench.folder.0.join("cache")).unwrap();
+    let now = build.answer(&Ask::Open).unwrap();
+    assert_eq!(now["undo"], false, "it went with the cache");
+    let after = build.answer(&moved("Cube", &now, 2.0)).unwrap();
+    let undone = build.answer(&Ask::Undo { stamp: after["stamp"].as_str().unwrap().to_owned() }).unwrap();
+    assert_eq!((&undone["undo"], &undone["objects"][0]["location"][0]), (&json!(false), &json!(1.0)));
+}

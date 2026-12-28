@@ -51,6 +51,10 @@ impl Versions {
         Ok(Versions { folder, _lock: lock })
     }
 
+    pub fn is_there(&self) -> bool {
+        self.folder.join("lock").exists()
+    }
+
     /// Whether a copy of `size` fits, and after it a new file of about that size.
     pub fn has_room(&self, size: u64) -> Result<bool, String> {
         #[cfg(unix)]

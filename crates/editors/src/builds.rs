@@ -156,6 +156,14 @@ else {
     if (change.location) object.location = put('location');
     if (change.scale) object.scale = put('scale');
     if (change.rotation) {
+      if (object.rotation_mode !== 'XYZ') {
+        // What turns the object now would stop counting without a word. So its own turn is tried first.
+        const own = { QUATERNION: 'rotation_quaternion', AXIS_ANGLE: 'rotation_axis_angle' }[object.rotation_mode] ?? 'rotation_euler';
+        const other = [...object[own]].map((one) => one + 0.25);
+        object[own] = other;
+        C.scene.frame_set(C.scene.frame_current);
+        if (![...object[own]].every((one, axis) => near(other[axis], one, 1e-4))) throw new Error(HELD);
+      }
       object.rotation_mode = 'XYZ';
       object.rotation_euler = put('rotation');
     }
@@ -418,7 +426,7 @@ impl Build {
 
     /// What the page gets about the file with the stamp `stamp`, whose objects are known.
     fn shown(&self, stamp: &str) -> Value {
-        let undo = self.versions.last().is_some_and(|version| version.led_to == stamp);
+        let undo = self.versions.last().is_some_and(|version| version.led_to == stamp && version.file.path.exists());
         json!({ "objects": self.known, "stamp": stamp, "undo": undo })
     }
 
@@ -472,7 +480,9 @@ impl Build {
     fn version(&mut self, now: &str) -> Result<Version, String> {
         let odd = |why: String| format!("The build as it is now couldn't be kept, so nothing was changed: {why}");
         let size = std::fs::metadata(&self.path).map_err(|error| odd(error.to_string()))?.len();
-        if self.store.is_none() {
+        // Somebody can empty the cache meanwhile, and then the versions are gone too.
+        if self.store.as_ref().is_none_or(|store| !store.is_there()) {
+            self.versions.clear();
             let home = self.home.as_ref().ok_or_else(|| odd("there is no home folder.".to_owned()))?;
             self.store = Some(Versions::new(home).map_err(odd)?);
         }
