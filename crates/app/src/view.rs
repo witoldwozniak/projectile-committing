@@ -10,7 +10,7 @@ use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
-use crate::parts::{conversation, display, projects, text_box};
+use crate::parts::{conversation, display, pointing, projects, text_box};
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -28,6 +28,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
         }
     };
+    let (overlays, popup) = (session_view::overlays(s, p, cx), popup::view(s, p));
+    let (width, height) = cx.window_size();
+    let covered = !overlays.is_empty() || !popup.is_empty() || ::projects::covers(s);
+    s.display.drawn.set((Some([width, height]), covered));
     row()
         .key("window")
         .w_full()
@@ -35,9 +39,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg_deep)
         .child(projects::taskbar(s, p))
         .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
-        .children(session_view::overlays(s, p, cx))
+        .children(overlays)
         .children(display::layer(s))
-        .children(popup::view(s, p))
+        .children(popup)
 }
 
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
@@ -48,6 +52,7 @@ fn chat(s: &App, p: &Pal, alone: bool) -> El {
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
         .children(troubles(s, p, s.chat_trouble()))
+        .children(pointing::view(s))
         .child(foot)
 }
 

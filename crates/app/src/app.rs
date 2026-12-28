@@ -16,7 +16,7 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, projects, text_box as text_box_part};
+use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -52,6 +52,7 @@ pub struct App {
     pub approvals: approvals::Part,
     pub projects: projects::Part,
     pub display: display::Part,
+    pub pointing: pointing::Part,
     pub clock: f64,
     pub page: Page,
     /// The session that's on screen, or was last. It always has a draft.
@@ -109,6 +110,7 @@ impl App {
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
             display: display::Part::default(),
+            pointing: pointing::Part::default(),
             clock: 0.0,
             page,
             open: id.clone(),
@@ -222,6 +224,7 @@ impl App {
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx);
+        changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
     }
@@ -466,6 +469,7 @@ impl App {
     /// received moves into a new conversation.
     fn deleted(&mut self, session: &str) {
         display::forget(self, session);
+        pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);

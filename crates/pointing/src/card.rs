@@ -38,7 +38,10 @@ pub fn view<H: PointingHost>(s: &H, session: &str) -> Option<El> {
     let notes = [
         offer.deleted.then(|| "The conversation it was made in was deleted. It can go into this one.".to_owned()),
         (to != session).then(|| format!("It was made in # {}.", s.name(&to))),
-        offer.pointed.sent.then(|| "Hex has sent it to an agent already. Adding it here sends it once more.".to_owned()),
+        offer
+            .pointed
+            .sent
+            .then(|| "Hex has sent it to an agent already. Adding it here sends it once more.".to_owned()),
     ];
     let notes = notes.into_iter().flatten().map(|note| say(note, look.waits));
     let body = (to == session).then(|| body(s, look, offer, session));
@@ -108,18 +111,9 @@ fn body<H: PointingHost>(s: &H, look: &Look, offer: &Offer, session: &str) -> El
         None => "Nothing was said.".to_owned(),
     });
     let goes = rune::text(message(s, offer, session)).font(text::BODY).color(look.text).wrap().w_full();
-    let goes = col()
-        .key("capture-words")
-        .w_full()
-        .max_h(MOST)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .child(goes);
-    col()
-        .w_full()
-        .gap(space::S)
-        .children(silent.map(|silent| say(silent, look.muted)))
-        .child(goes)
-        .children(pictures)
+    let goes =
+        col().key("capture-words").w_full().max_h(MOST).scroll(rune::ScrollSpec { stick_bottom: false }).child(goes);
+    col().w_full().gap(space::S).children(silent.map(|silent| say(silent, look.muted))).child(goes).children(pictures)
 }
 
 fn say(words: String, color: rune::Color) -> El {

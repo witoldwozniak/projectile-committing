@@ -1,0 +1,186 @@
+//! Writes down what is on screen, where and when, for marks that somebody makes on a picture of the window
+//! (`crates/pointing`). It stays in memory.
+//!
+//! Before a frame, the state says what will be drawn next, and the rectangles are those of what was drawn last. So this
+//! keeps what the last frame showed, and writes it down with its rectangles before the next one, with the time of the
+//! last. Nothing is drawn in between, so that is right also after minutes without a frame. Rune tells where things are one
+//! frame later, so a rectangle can be late by one frame. Whoever looks for a mark leaves more room than that.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pointing::{Record, Row, Shown, View, What};
+use rune::El;
+use types::{Item, Profile, Time};
+
+use crate::kind::Kind;
+use crate::{DisplayHost, State, files, seen};
+
+/// What was on screen in the last ten minutes, for the part "Pointing at the display".
+pub fn record(state: &State) -> &Record {
+    &state.kept.record
+}
+
+/// What this file keeps.
+#[derive(Default)]
+pub struct Kept {
+    record: Record,
+    /// Where things stand in the window: the display, and what is in a tab or in the dialog.
+    rects: HashMap<String, [f32; 4]>,
+    last: Option<Last>,
+}
+
+/// What the last frame showed.
+struct Last {
+    /// By the clock of the window. The state is looked at several times for one frame, and the last time counts.
+    clock: f64,
+    at: Time,
+    directory: String,
+    things: Vec<Thing>,
+}
+
+struct Thing {
+    /// Its rectangle in [`Kept::rects`].
+    key: String,
+    what: What,
+    /// A file whose text or picture has a rectangle of its own.
+    file: Option<files::Id>,
+}
+
+/// Has the place of `el` in the window kept under `key`.
+pub fn placed<H: DisplayHost>(el: El, key: String) -> El {
+    // Without a key of its own it would take over from another tab, and then nobody says where it is.
+    watched::<H>(rune::col().key(format!("place-{key}")).w_full().h_full().child(el), key)
+}
+
+/// The same for an element that nobody else measures.
+pub fn watched<H: DisplayHost>(el: El, key: String) -> El {
+    el.on_layout_tx(move |s: &mut H, rect, tx| {
+        s.display_mut().kept.rects.insert(key.clone(), rect);
+        // Nothing is drawn with it.
+        tx.live_only();
+    })
+}
+
+/// The key for [`placed`] of what is in `tab`, or in the dialog, and of the text in it.
+pub fn key(session: &str, tab: Option<&str>) -> String {
+    format!("{session}/{}", tab.unwrap_or("over"))
+}
+
+/// The key for the text or the picture of a file, without the lines of buttons above it.
+pub fn inner_key(view: &str) -> String {
+    format!("inner/{view}")
+}
+
+/// Runs before each frame, before anything changes what is on screen.
+pub fn note<H: DisplayHost>(s: &mut H) {
+    let clock = s.clock();
+    if s.display().kept.last.as_ref().is_some_and(|last| last.clock != clock) {
+        let last = s.display_mut().kept.last.take().expect("there is one");
+        let shown = shown(s, last);
+        s.display_mut().kept.record.note(shown);
+    }
+}
+
+/// Runs before each frame, after everything that changes what is on screen.
+pub fn keep<H: DisplayHost>(s: &mut H) {
+    let seen = seen(s);
+    // The dialog lies over all of the display.
+    let over = seen.iter().any(|seen| seen.tab.is_none());
+    let things = seen.iter().filter(|seen| seen.tab.is_none() == over);
+    let directory = seen.last().map(|seen| seen.directory.clone()).unwrap_or_default();
+    let things: Vec<Thing> = things.filter_map(|seen| thing(s, seen)).collect();
+    let (clock, at) = (s.clock(), s.now());
+    s.display_mut().kept.last = Some(Last { clock, at, directory, things });
+}
+
+fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
+    let mut file = None;
+    let mut key = key(&seen.session, seen.tab.as_deref());
+    let what = match &seen.item {
+        Item::File { path, .. } => {
+            let id = (seen.directory.clone(), path.clone());
+            let path = path.clone();
+            let inner = inner_key(&files::key(seen.tab.as_deref(), &path));
+            match s.display().files.on_screen(&id)? {
+                files::OnScreen::Text(text) => {
+                    (key, file) = (inner, Some(id));
+                    What::Lines { path, text, rows: Vec::new() }
+                }
+                files::OnScreen::View(Kind::Page) => What::OwnPage { path },
+                files::OnScreen::View(Kind::Picture) => {
+                    (key, file) = (inner, Some(id));
+                    What::Picture { path }
+                }
+                files::OnScreen::View(_) => What::File { path },
+            }
+        }
+        Item::Folder { .. } => What::Folder,
+        Item::Changes { .. } => What::Changes,
+        // The address of the user's own page is known here, and goes no further.
+        Item::Web { profile: Profile::User, .. } => What::Page { address: None },
+        Item::Web { address, profile: Profile::Agents } => What::Page { address: Some(address.clone()) },
+        Item::Terminal { name } => What::Terminal { name: name.clone() },
+        Item::Chat { .. } => What::Chat,
+    };
+    Some(Thing { key, what, file })
+}
+
+/// The last frame, with where everything stood in it.
+fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
+    let state = s.display();
+    let view = |thing: Thing| {
+        let Thing { key, mut what, file } = thing;
+        let mut rect = *state.kept.rects.get(&key)?;
+        match (&mut what, file) {
+            (What::Lines { rows, .. }, Some(id)) => *rows = state.files.rows(&id, rect)?,
+            (What::Picture { .. }, Some(id)) => rect = state.files.picture_in(&id, rect)?,
+            _ => {}
+        }
+        Some(View { rect, what })
+    };
+    // Something without a rectangle wasn't drawn yet, so nothing is known of what is beside it either.
+    let views: Option<Vec<View>> = last.things.into_iter().map(view).collect();
+    let views = if s.covered() { Vec::new() } else { views.unwrap_or_default() };
+    Shown { at: last.at, window: s.window().unwrap_or_default(), directory: last.directory, views }
+}
+
+/// The rows of a text that are to be seen in `rect`.
+pub fn rows(layout: &rune_kit::CodeLayoutHandle, rect: [f32; 4]) -> Option<Vec<Row>> {
+    let ([_, top, _, _], text) = (layout.text_rect()?, layout.snapshot()?);
+    let [_, from, _, height] = rect;
+    let until = from + height;
+    let mut rows = Vec::new();
+    let mut y = (from - top).max(0.0);
+    while let Some(row) = text.visual_row_at_y(y) {
+        let (first, last) = (top + row.y, top + row.y + row.height);
+        // The last one is also given for whatever is below it.
+        if first >= until || last <= from || row.height <= 0.0 {
+            break;
+        }
+        rows.push(Row {
+            top: first.max(from),
+            bottom: last.min(until),
+            line: u32::try_from(row.source_line).ok()? + 1,
+        });
+        y = row.y + row.height + 0.1;
+        if text.visual_row_at_y(y).is_none_or(|next| next.visual_row <= row.visual_row) {
+            break;
+        }
+    }
+    Some(rows)
+}
+
+/// The same text again as long as it doesn't change, so that remembering it costs little.
+#[derive(Default)]
+pub struct Same(std::cell::RefCell<Option<Arc<str>>>);
+
+impl Same {
+    pub fn of(&self, text: &str) -> Arc<str> {
+        let mut last = self.0.borrow_mut();
+        match &*last {
+            Some(same) if **same == *text => same.clone(),
+            _ => last.insert(text.into()).clone(),
+        }
+    }
+}

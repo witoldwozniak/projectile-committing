@@ -2,9 +2,9 @@
 //! sent, so nothing goes to an agent that isn't in it or in the pictures.
 
 use crate::place::{Place, Placed, Why};
-use crate::shown::Record;
 use crate::plain;
 use crate::pointed::{Pointed, Shape, Surface};
+use crate::shown::Record;
 
 /// Signs of a line of code that are quoted, and of a path.
 const MOST_QUOTED: usize = 120;

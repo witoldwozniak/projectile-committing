@@ -19,7 +19,7 @@ use types::{Attachment, Command, Item, Refusal, Time};
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
 use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
-use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
+use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, shown as record, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
 pub type Id = (String, String);
@@ -93,9 +93,40 @@ struct Words {
     table: TableState,
     /// The lines with characters that nobody sees.
     hidden: Vec<u32>,
+    /// The text for the record of what was on screen.
+    same: record::Same,
+}
+
+/// What a file is on screen as.
+pub enum OnScreen {
+    /// Its text, line by line.
+    Text(Arc<str>),
+    View(Kind),
 }
 
 impl Files {
+    /// `None` while it isn't here or can't be shown.
+    pub fn on_screen(&self, id: &Id) -> Option<OnScreen> {
+        let known = self.known.get(id).filter(|known| known.problem.is_none())?;
+        let content = known.content.as_ref()?;
+        if let Some(kind) = self.formatted(id) {
+            return Some(OnScreen::View(kind));
+        }
+        let words = content.text.as_ref()?;
+        Some(OnScreen::Text(words.same.of(&words.edit.text)))
+    }
+
+    /// The lines of `id` that are to be seen in `rect`. `None`: that isn't known yet.
+    pub fn rows(&self, id: &Id, rect: [f32; 4]) -> Option<Vec<pointing::Row>> {
+        record::rows(&self.known.get(id)?.layout, rect)
+    }
+
+    /// Where the picture `id` is in `rect`.
+    pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
+        let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
+        Some(fitted(size, rect))
+    }
+
     /// `another`: a part of its own draws this file.
     pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, another: bool, waker: Waker) {
         let known = self.known.entry(id.clone()).or_default();
@@ -290,7 +321,14 @@ fn missing(path: &str) -> String {
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::default(), shared, rows: Vec::new(), table, hidden: Vec::new() }
+        Words {
+            edit: TextEdit::default(),
+            shared,
+            rows: Vec::new(),
+            table,
+            hidden: Vec::new(),
+            same: record::Same::default(),
+        }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
@@ -428,7 +466,7 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
 }
 
 /// The key of the view of a file. The same one can be in a tab and in the dialog.
-fn key(tab: Option<&str>, path: &str) -> String {
+pub fn key(tab: Option<&str>, path: &str) -> String {
     format!("file-{}-{path}", tab.unwrap_or("over"))
 }
 
@@ -449,7 +487,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 version: content.version,
                 from: &content.from,
             }),
-            (Some(Kind::Picture), _) => picture(look, content),
+            (Some(Kind::Picture), _) => picture::<H>(look, &key, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, id),
@@ -554,7 +592,7 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
 }
 
-fn picture(look: &Look, content: &Content) -> El {
+fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
     let Some(picture) = &content.picture else { return col() };
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
@@ -563,7 +601,15 @@ fn picture(look: &Look, content: &Content) -> El {
     // No larger than it is.
     let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
     let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
-    col().w_full().h_full().center().padding(space::L).child(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit))
+    let shown = record::watched::<H>(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit), record::inner_key(key));
+    col().w_full().h_full().center().padding(space::L).child(shown)
+}
+
+/// Where a picture of this size is in `rect`: as large as it can be, and in the middle.
+fn fitted([width, height]: [f32; 2], [left, top, across, down]: [f32; 4]) -> [f32; 4] {
+    let by = if width > 0.0 && height > 0.0 { (across / width).min(down / height) } else { 0.0 };
+    let (width, height) = (width * by, height * by);
+    [left + (across - width) / 2.0, top + (down - height) / 2.0, width, height]
 }
 
 fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
@@ -649,5 +695,8 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
             }
             true
         });
-    editor.build(&look.kit()).w_full().h_full()
+    // The editor has no height of its own to scroll in. `File::layout` looks for this key.
+    let scrolled =
+        col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
+    record::placed::<H>(scrolled.child(editor.build(&look.kit()).w_full()), record::inner_key(key))
 }

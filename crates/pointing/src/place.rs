@@ -91,7 +91,9 @@ impl Why {
             Why::WholeScreen => {
                 "This is a picture of the whole screen, and nobody knows where on it this app's window was."
             }
-            Why::PartOfScreen => "This is a picture of a part of the screen, and nobody knows where this app's window was.",
+            Why::PartOfScreen => {
+                "This is a picture of a part of the screen, and nobody knows where this app's window was."
+            }
             Why::Phone => "This is a picture of a phone.",
             Why::Unnamed => {
                 "Hex recorded a window and doesn't say which one, or where in it the marks are. They can also be in the \
@@ -205,7 +207,8 @@ fn lines(rows: &[Row], shape: Shape, area: [f32; 4], y: f32) -> Option<(u32, u32
     let at = |y: f32| rows.iter().find(|row| y >= row.top && y < row.bottom);
     if shape == Shape::Line {
         // It stands below the words it is for.
-        let row = at(y).or_else(|| rows.last().filter(|row| y - row.bottom < row.bottom - row.top && y >= row.bottom))?;
+        let row =
+            at(y).or_else(|| rows.last().filter(|row| y - row.bottom < row.bottom - row.top && y >= row.bottom))?;
         let height = row.bottom - row.top;
         let row = at(y - height * 0.4)?;
         return Some((row.line, row.line));

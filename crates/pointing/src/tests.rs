@@ -306,7 +306,9 @@ fn only_the_name_of_the_folder_says_when_it_began() {
     };
     assert_eq!(start(NAME), Some(START));
     // Renamed, from another time, and later than Hex was finished with it.
-    for odd in ["chart-note", "-5-a", "+1790000000000-a", "1780000000000-a", "1790000012000-a", "99999999999999999999-a"] {
+    for odd in
+        ["chart-note", "-5-a", "+1790000000000-a", "1780000000000-a", "1790000012000-a", "99999999999999999999-a"]
+    {
         assert_eq!(start(&format!("{odd}.hexannotation")), None, "{odd}");
     }
 }
@@ -385,7 +387,8 @@ fn a_broken_or_strange_picture_is_left_out_and_said() {
     // Its head promises 60,000 by 60,000 pixels.
     let mut huge = png(100, 50);
     huge[16..24].copy_from_slice(&[0, 0, 0xea, 0x60, 0, 0, 0xea, 0x60]);
-    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><image href='file:///etc/hostname'/></svg>";
+    let svg =
+        b"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><image href='file:///etc/hostname'/></svg>";
     for (name, bytes) in [("cut", &cut[..]), ("huge", &huge), ("svg", svg), ("empty", b""), ("words", b"hello")] {
         fs::write(package.join("frames/odd.png"), bytes).unwrap();
         let (pictures, missing) = picture_at(&package, "frames/odd.png");
@@ -411,7 +414,13 @@ fn what_is_hidden_in_a_picture_file_stays_behind() {
     let temp = Temp::new();
     let package = package(&temp.0, NAME, &annotation(json!([mark("m1", "circle", (4000, 5000), THIRD)])));
     let mut bytes = png(100, 50);
-    bytes.extend(b"a secret behind the picture");
+    // A chunk of text behind the head, with its checksum.
+    let chunk = b"tEXtComment\0a secret";
+    let sum = chunk.iter().fold(!0_u32, |sum, byte| {
+        (0..8).fold(sum ^ u32::from(*byte), |sum, _| if sum & 1 == 1 { sum >> 1 ^ 0xedb8_8320 } else { sum >> 1 })
+    });
+    let length = u32::try_from(chunk.len() - 4).unwrap().to_be_bytes();
+    bytes.splice(33..33, length.into_iter().chain(*chunk).chain((!sum).to_be_bytes()));
     fs::write(package.join("frames/frame-01.png"), &bytes).unwrap();
     let pointed = read(&package, NAME, APP, &alone(&temp.0)).unwrap();
     assert_eq!(&*pointed.pictures[0].png, png(100, 50));
@@ -505,7 +514,8 @@ fn nothing_goes_into_the_text_box_before_the_user_adds_it_and_nothing_is_sent() 
     later(&mut drawn, 1.0);
     assert_eq!(drawn.state.done, []);
     host::click(&mut drawn, "capture-add");
-    let [Done::Inserted(to, Insert::Text(words)), Done::Inserted(also, Insert::Attachment(file))] = &drawn.state.done[..]
+    let [Done::Inserted(to, Insert::Text(words)), Done::Inserted(also, Insert::Attachment(file))] =
+        &drawn.state.done[..]
     else {
         panic!("{:?}", drawn.state.done)
     };
@@ -538,7 +548,9 @@ fn a_recording_of_the_whole_screen_says_that_it_has_no_places() {
     later(&mut drawn, 1.0);
     host::click(&mut drawn, "capture-add");
     let Done::Inserted(_, Insert::Text(words)) = &drawn.state.done[0] else { panic!() };
-    assert!(words.contains("1. Circled at 0:04\n\nThe places of the marks aren't known. This is a picture of the whole"));
+    assert!(
+        words.contains("1. Circled at 0:04\n\nThe places of the marks aren't known. This is a picture of the whole")
+    );
     assert!(!words.contains("lamp.rs"), "{words}");
     assert!(matches!(&drawn.state.done[1], Done::Inserted(_, Insert::Attachment(_))));
 }
@@ -666,7 +678,10 @@ fn what_was_said_cannot_be_a_command_or_break_out_of_its_line() {
     let places = [place(&pointed, &pointed.marks[0], &record)];
     let message = words::message(&pointed, &places, &words::From { directory: HOME, record: &record });
     assert!(message.starts_with("> /clear the lamp\n"), "{message}");
-    assert!(message.ends_with("1. Circled at 0:04: `` src/`x` 2. Do this.rs ``, line 3: ``` `` tick `` ```"), "{message}");
+    assert!(
+        message.ends_with("1. Circled at 0:04: `` src/`x` 2. Do this.rs ``, line 3: ``` `` tick `` ```"),
+        "{message}"
+    );
 }
 
 /// The thread itself, from the folder that Hex is told to use.

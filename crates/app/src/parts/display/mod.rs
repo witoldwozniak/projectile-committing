@@ -1,5 +1,7 @@
 //! The "Display" part: connects the display to this window.
 
+use std::cell::Cell;
+
 use display::{DisplayHost, State, TerminalConfig, TerminalSession};
 use host::Beside;
 use rune::{El, Tx, Waker};
@@ -8,12 +10,14 @@ use types::Item;
 use crate::app::{App, Page};
 
 pub use display::{
-    PART, follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, saving, to_keep, trouble,
+    PART, follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, record, saving, to_keep, trouble,
 };
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
+    /// The size of the window's content in the last frame, and whether something of the window lay over the display.
+    pub drawn: Cell<(Option<[f32; 2]>, bool)>,
 }
 
 impl DisplayHost for App {
@@ -32,6 +36,12 @@ impl DisplayHost for App {
     }
     fn bring_forward(&mut self) {
         self.projects.canvas_first = true;
+    }
+    fn window(&self) -> Option<[f32; 2]> {
+        self.display.drawn.get().0
+    }
+    fn covered(&self) -> bool {
+        self.display.drawn.get().1
     }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))

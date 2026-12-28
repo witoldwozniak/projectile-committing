@@ -45,15 +45,25 @@ pub enum What {
         rows: Vec<Row>,
     },
     /// A file in a view that has no lines, such as formatted Markdown or a table.
-    File { path: String },
+    File {
+        path: String,
+    },
     /// A picture. The rectangle is that of the picture itself.
-    Picture { path: String },
+    Picture {
+        path: String,
+    },
     /// A web page, by the address that its tab was opened with. `None` for a page with the user's own sign-ins, or with an
     /// address that nobody may know: it never comes here.
-    Page { address: Option<String> },
+    Page {
+        address: Option<String>,
+    },
     /// A web page of the project, by the file that its tab was opened with.
-    OwnPage { path: String },
-    Terminal { name: String },
+    OwnPage {
+        path: String,
+    },
+    Terminal {
+        name: String,
+    },
     Folder,
     Changes,
     Chat,

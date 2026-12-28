@@ -83,14 +83,7 @@ pub fn watch(app: &'static str, tell: Sender<Told>, wanted: Weak<()>, wake: Wake
 }
 
 /// The same with Hex's files in `support`, and the lock of the windows in `lock`.
-pub fn watch_in(
-    app: &'static str,
-    support: PathBuf,
-    lock: PathBuf,
-    tell: Sender<Told>,
-    wanted: Weak<()>,
-    wake: Waker,
-) {
+pub fn watch_in(app: &'static str, support: PathBuf, lock: PathBuf, tell: Sender<Told>, wanted: Weak<()>, wake: Waker) {
     let work = move || {
         let mut folder = Folder::new(app);
         let mut windows = Windows::at(&lock);
@@ -220,7 +213,8 @@ pub fn read(package: &Path, name: &str, app: &str, windows: &Windows) -> Result<
                 Some(pictures.len() - 1)
             }
             Ok(_) => {
-                said.missing.push("A picture is missing, because together they are too large for a message.".to_owned());
+                said.missing
+                    .push("A picture is missing, because together they are too large for a message.".to_owned());
                 None
             }
             Err(why) => {
@@ -238,7 +232,8 @@ pub fn read(package: &Path, name: &str, app: &str, windows: &Windows) -> Result<
         (surface, _) => surface,
     };
     if pictures.is_empty() && said.words.is_empty() {
-        let why = said.missing.first().map_or("nothing was said and there is no picture", |why| why.trim_end_matches('.'));
+        let why =
+            said.missing.first().map_or("nothing was said and there is no picture", |why| why.trim_end_matches('.'));
         return Err(why.to_owned());
     }
     Ok(Pointed {

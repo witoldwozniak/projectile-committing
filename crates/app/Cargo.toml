@@ -14,6 +14,7 @@ display.workspace = true
 host.workspace = true
 look.workspace = true
 opencode.workspace = true
+pointing.workspace = true
 projects.workspace = true
 text-box.workspace = true
 tracker.workspace = true

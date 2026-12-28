@@ -4,6 +4,7 @@ use pointing::{PointingHost, Record, State};
 use rune::{El, Tx, Waker};
 
 use crate::app::{App, NAME, Page};
+use crate::parts::display;
 
 pub use pointing::forget;
 

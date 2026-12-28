@@ -5,5 +5,6 @@
 pub mod approvals;
 pub mod conversation;
 pub mod display;
+pub mod pointing;
 pub mod projects;
 pub mod text_box;

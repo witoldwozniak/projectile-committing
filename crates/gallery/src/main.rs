@@ -30,6 +30,7 @@ fn scenes() -> Vec<Scene> {
         approvals::scenes(),
         projects::scenes(),
         display::scenes(),
+        pointing::scenes(),
         editors::scenes(),
         tools::scenes(),
         duel::scenes(),
