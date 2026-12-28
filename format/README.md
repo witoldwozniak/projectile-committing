@@ -113,6 +113,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
 - Every change gets the next number, counted over the whole tracker. That number is the record's `revision`.
+- `changed_from` is the revision that the last change was made from: 0 for a new record, and the number of the removal for one
+  that was made again. A reader that knows the record at that revision has missed no change of it. With another number, it has
+  missed at least one, and `changed.by` says only who made the last one. A tracker from before this field leaves it out.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
@@ -279,7 +282,11 @@ that the user is told of, because the next change would overwrite it.
 
 Beside it, `setups.json` holds what agents have to work with: `setups.json`. A project's part has only the lines that
 differ, and they win over the general ones. What it does without is in `without_variables` and `without_commands`. A secret is always a reference and never a value, and a reader refuses
-anything else. `crates/types/src/setup.rs` explains the fields.
+anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
+`pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
+
+`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
+file, and the user is asked what counts.
 
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
 

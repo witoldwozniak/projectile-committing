@@ -1,5 +1,5 @@
-//! Carries what the display asks to its plugin in OpenCode (`team/config/canvas`), and the answers back, without looking
-//! inside either.
+//! Carries what the window asks to its plugins in OpenCode, and the answers back, without looking inside either: that of
+//! the display (`team/config/canvas`), and that of tools and project setups (`team/config/setups`).
 
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, channel};
@@ -19,6 +19,8 @@ use types::agents::DisplayRefusal;
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
 pub const RPC: &str = "command-center.canvas";
+/// The same of the plugin for tools and project setups.
+pub const SETUPS: &str = "projectile-committing.setups";
 /// The event that brings what changed.
 pub const CHANGED: &str = "rpc.command-center.canvas.changed";
 /// How long the server gets to load the plugins of a folder, and how often it's asked meanwhile.
@@ -27,7 +29,8 @@ pub const AGAIN: Duration = Duration::from_millis(200);
 
 pub struct Question {
     pub ticket: Ticket,
-    pub session: String,
+    /// Comes back with the answer: the session of a canvas, or the folder of a setup.
+    pub about: String,
     pub directory: String,
     pub method: String,
     pub input: Value,
@@ -35,19 +38,19 @@ pub struct Question {
 
 pub struct Answer {
     pub ticket: Ticket,
-    pub session: String,
+    pub about: String,
     pub answer: Result<Value, DisplayRefusal>,
 }
 
-/// Asks the plugin one question after the other, so changes are made in the order the person made them.
-pub fn connect(server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<Answer>) {
+/// Asks the plugin `rpc` one question after the other, so changes are made in the order the person made them.
+pub fn connect(rpc: &'static str, server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<Answer>) {
     let (answers, inbox) = channel();
-    let questions = async_queue("display", move |question: Question| {
+    let questions = async_queue(rpc, move |question: Question| {
         let (server, answers, waker) = (server.clone(), answers.clone(), waker.clone());
         async move {
-            let answer = put(&server, &question).await.map_err(|error| refusal(&error));
+            let answer = put(rpc, &server, &question).await.map_err(|error| refusal(&error));
             // Nobody listens any more once the window is closed.
-            if answers.send(Answer { ticket: question.ticket, session: question.session, answer }).is_err() {
+            if answers.send(Answer { ticket: question.ticket, about: question.about, answer }).is_err() {
                 return ControlFlow::Break(());
             }
             waker();
@@ -57,8 +60,8 @@ pub fn connect(server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<
     (questions, inbox)
 }
 
-async fn put(server: &Server, question: &Question) -> Result<Value, WireError> {
-    let path = format!("/api/rpc/{RPC}/{}{}", question.method, location_query(Some(&question.directory)));
+async fn put(rpc: &str, server: &Server, question: &Question) -> Result<Value, WireError> {
+    let path = format!("/api/rpc/{rpc}/{}{}", question.method, location_query(Some(&question.directory)));
     let started = Instant::now();
     let mut answer = loop {
         match server.write("POST", &path, Some(json!({ "input": question.input }))).await {
@@ -136,10 +139,13 @@ mod tests {
                 write!(socket, "{head}content-length: {}\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        let (questions, inbox) = connect(server, std::sync::Arc::new(|| {}));
+        let (questions, inbox) = connect(RPC, server, std::sync::Arc::new(|| {}));
         let (session, directory) = ("ses_root".to_owned(), "/work".to_owned());
         let input = json!({"session": session, "file": "a.md"});
-        questions.send(Question { ticket: Ticket(7), session, directory, method: "show".into(), input }).ok().unwrap();
+        questions
+            .send(Question { ticket: Ticket(7), about: session, directory, method: "show".into(), input })
+            .ok()
+            .unwrap();
         let answer = inbox.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!((answer.ticket, answer.answer), (Ticket(7), Ok(json!({"revision": 1}))));
         answering.join().unwrap();

@@ -5,6 +5,7 @@
 // How rules match is copied from OpenCode (packages/core/src/util/wildcard.ts and packages/core/src/permission/policy.ts at
 // e78283a2, MIT, see THIRD_PARTY_NOTICES.md). A test compares it with the server itself.
 
+import { replaced } from "./api.ts"
 import { KNOWN, keepsToItself, withoutValues } from "./judge.ts"
 import { FED, HOLE, type Word } from "./read.ts"
 import { Budget, programOf, TooLong, walk } from "./walk.ts"
@@ -40,6 +41,8 @@ export function deniedInside(rules: readonly Rule[], command: string): { effect:
 	// A rule for everything is about the outer command, which OpenCode judges itself.
 	const denials = rules.filter((rule) => rule.effect === "deny" && match("shell", rule.action) && !EVERYTHING.test(rule.resource))
 	const begins = denials.map(({ resource }) => resource.split(" ")[0]!)
+	// `gh api` can push.
+	if (begins.includes("git")) begins.push("gh")
 	let possible = false
 	try {
 		for (const step of walk(command, { itself: keepsToItself, whole: command, budget })) {
@@ -53,9 +56,14 @@ export function deniedInside(rules: readonly Rule[], command: string): { effect:
 					if (!program || (at > 0 && !begins.some((begin) => !/^[*?]/.test(begin) && match(program, begin)))) continue
 					budget.spend(step.words.length)
 					const spoken = [program, ...bare(program, step.words.slice(at + 1))]
-					const text = spoken.map((one) => one.replaceAll(HOLE, "$").replaceAll(FED, "$")).join(" ")
-					const rule = last(rules, "shell", text)
-					if (rule?.effect === "deny" && !EVERYTHING.test(rule.resource)) return { effect: "deny", why: `The settings or the agent's own rules deny \`${text.slice(0, 200)}\`, also inside another command, and nothing else can allow it.` }
+					const plain = (text: string) => text.replaceAll(HOLE, "$").replaceAll(FED, "$")
+					// `gh api` counts like what it replaces, and that can also be a command of Git.
+					const calls = program === "gh" && spoken[1] === "api" ? replaced(step.words.slice(step.words.findIndex(({ text }, index) => index > at && text === "api") + 1)) : []
+					if (!calls) possible ||= denials.some(({ resource }) => /^(gh|git) /.test(resource))
+					for (const text of [spoken.join(" "), ...(calls ?? [])].map(plain)) {
+						const rule = last(rules, "shell", text)
+						if (rule?.effect === "deny" && !EVERYTHING.test(rule.resource)) return { effect: "deny", why: `The settings or the agent's own rules deny \`${text.slice(0, 200)}\`, also inside another command or as a call of \`gh api\`, and nothing else can allow it.` }
+					}
 					const hole = spoken.findIndex((one) => one.startsWith(HOLE))
 					const open = step.more ? `${spoken.join(" ")} ${HOLE}` : hole > 0 && hole < 3 ? spoken.join(" ") : undefined
 					if (open !== undefined) possible ||= denials.some(({ resource }) => !/^[*?]/.test(resource) && couldMatch(resource, open.slice(0, 500)))
@@ -106,7 +114,7 @@ export function couldMatch(pattern: string, text: string): boolean {
 /** A pattern that fits everything. */
 const EVERYTHING = /^\*+(?: \*)?$/
 
-const last = (rules: readonly Rule[], action: string, resource: string) => {
+export const last = (rules: readonly Rule[], action: string, resource: string) => {
 	const ignoreCase = ignoresCase(action, resource)
 	return rules.findLast((rule) => match(action, rule.action) && match(resource, rule.resource, ignoreCase))
 }

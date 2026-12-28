@@ -21,6 +21,7 @@ const LISTED = 60
 
 export function brief({ setup, reaches, tools, envrc, commands }: About): string {
 	const parts: string[] = []
+	const itself = "- `opencode`: you may not use this program, except for `--version` and `--help`. It would act as the user."
 	const lines = tools.flatMap(({ name, installed }) => {
 		const reach = reaches.get(name)!
 		const about = KNOWN.find((tool) => tool.name === name)
@@ -30,11 +31,11 @@ export function brief({ setup, reaches, tools, envrc, commands }: About): string
 		const state = [installed.signed_in === false && "signed out, so tell the user before you begin work that needs it", installed.old && "too old for some of what is described here"].filter(Boolean)
 		return [`- \`${name}\`: ${HOW[reach]}${reach === "look_only" ? `: ${looksOf(name)}` : ""}.${reach === "freely" && about?.always_says ? ` ${about.always_says} still needs the user's approval.` : ""}${state.length > 0 ? ` It is ${state.join(", and ")}.` : ""}`]
 	})
-	if (lines.length > 0) parts.push(`Command-line tools, and how far you may go with each. A command that needs the user's approval waits for it.\n${lines.join("\n")}`)
+	parts.push(`Command-line tools, and how far you may go with each. A command that needs the user's approval waits for it.\n${[...lines, itself].join("\n")}`)
 	const secrets = Object.keys(setup.secrets)
 	const variables = [...new Set([...Object.keys(setup.variables), ...(envrc.state === "loaded" ? Object.keys(envrc.variables).filter((name) => !name.startsWith("DIRENV_") && name !== "PATH") : [])])].filter((name) => !secrets.includes(name))
 	if (variables.length > 0) parts.push(`Your commands have these variables: ${variables.map((name) => `\`${name}\``).join(", ")}.`)
-	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message.`)
+	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message. An automation gets none of them: the variables aren't set there, because its output can't be kept clean of them.`)
 	if (envrc.state === "blocked") parts.push(`The user hasn't allowed ${envrc.file}, so its variables are missing. Only the user decides that: don't run \`direnv allow\`, tell them if you need it.`)
 	if (envrc.state === "missing") parts.push(`${envrc.file} isn't loaded, because \`direnv\` isn't installed.`)
 	if (commands.length > 0) {
