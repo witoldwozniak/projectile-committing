@@ -74,6 +74,22 @@ All springs, times and distances are values in one place, like the colors, and e
 - Workers of one project write to each other directly. The Coordinator is told of it afterwards and doesn't have to approve it. A Worker's result goes to its Coordinator.
 - Agents of other projects may post on a project's main channel when they need to.
 
+### What agents have to work with
+
+Everything runs on the user's computer, so agents could use whatever is installed there. The setup says what they get. There is one for all projects, and each project can change any line of it. A project's page shows which lines are its own, and each can go back to the general one.
+
+- **Command-line tools,** such as `just`, `direnv`, `chezmoi`, `gh`, `cf`, `pass-cli`, `proton-drive` and `protonvpn`. The app knows common ones, and any other can be added. For each it shows whether it is installed, its version and whether it is signed in. When a sign-in is missing, a button opens a terminal with the right command, and a task that needs the tool says so before it starts.
+- **How far agents may go with each:** freely, look only and ask for the rest, always ask, or not at all. What counts as looking is a list that comes with each known tool. A tool that the app doesn't know starts with "always ask". So does whatever changes the whole computer, such as a VPN connection or the user's dotfiles.
+- **Variables:** those from the project's `.envrc`, once the user has allowed that file in `direnv`, and others that are set here.
+- **Secrets** are references, such as `pass://vault/item/field`. The app reads them when a thread starts and never stores or shows their values. For Proton Pass, agents get a token of their own that opens only the vaults the user picked, never the user's own sign-in.
+- **The project's own commands:** recipes from its `justfile` and any others that are set here stand in the slash commands and the command palette, for the user and for agents.
+- **New worktrees:** what to run when one is made, such as installing packages, and what to run before one is removed.
+- **MCP servers and skills** can be switched on and off for a project.
+- **Agents are told** at the start of a thread which tools there are, how far they may go and how this project does things, so they don't have to guess.
+- The setup is kept with the app's data and not in the project. So nothing private gets into a repository, and an agent can't give itself more rights by editing a file. A button writes the harmless lines into the project for others to use.
+
+These limits stop accidents. They are not a wall: they look at the command's text, and an agent with full access can get around them. An agent can also read every secret that its thread was given.
+
 ### Provider, model and effort
 
 - All three are picked beside the text box, and each task can have its own. The provider is who the model is reached through, so the same model can run on a subscription or on an API key.
@@ -197,6 +213,15 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 
 **Staying awake.** On Linux `systemd-inhibit --what=sleep` holds the computer awake for as long as the program under it runs. T3 Code's `apps/server/src/background/KeepAwake.ts` does it for Linux, macOS and Windows.
 
+### Tools and project setups
+
+- OpenCode's plugins have a hook that runs before each command and can change its variables: `shell`, `create.before`, with `command`, `cwd` and `env` (`packages/plugin/src/promise/shell.ts`). This is where a project's variables and secrets go in.
+- Its permission rules match a command's text, such as `cf deploy *` (`team/config/opencode.json` has examples). The four levels of "How far agents may go" become such rules.
+- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself.
+- `pass-cli run --env-file` fills in `pass://` references and hides them in the output ([documentation](https://protonpass.github.io/pass-cli/commands/contents/run/)). Tokens for agents exist as `pass-cli agent`. How they are used has to be read from its `--help`, because no official page was found.
+- Command names: Proton Drive's is `proton-drive`, Proton VPN's is `protonvpn`. The VPN is one connection for the whole computer, the agents' own included.
+- T3 Code's `docs/user/project-settings.md`, `t3-json.md`, `tools.md` and `secrets.md` describe how a project's settings follow the general ones, scripts for new worktrees, and a private card on which an agent asks for a secret.
+
 ### Speech
 
 - **Hearing:** Hex turns a finished recording into text over its local interface (`transcribe` in OpenCode's `hex-client` crate), so the app can record by itself and leave the models to Hex.
@@ -264,6 +289,10 @@ flowchart LR
   p --> i
   v --> h["Pointing at the display"]
   t --> h
+  e --> u["Tools and project setups"]
+  t --> u
+  n --> u
+  u --> j
   t --> x["Voice"]
   c --> x
   e --> x
@@ -281,7 +310,7 @@ flowchart LR
   o --> i
 ```
 
-First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Delivery to agents when Tracker and the adapter are, and Tasks after that. Then the Overview assistant, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
+First Foundation alone, then seven parts at once. Editors and PDFs start when Display is merged, Pointing at the display when Display and Text box are, Voice when Text box, Conversation and the adapter are, Tools and project setups when the adapter, Text box and Projects are, Delivery to agents when Tracker and the adapter are, and Tasks after those two. Then the Overview assistant, and last one agent that puts it together. Editors can be split among several builders, one for each editor.
 
 ### The parts
 
@@ -413,7 +442,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Scope: the user and the coordinator can create and start tasks. The builder and the reviewer become ready-made tasks that can be changed. Owns `team/`, except the canvas plugin. A report has four parts: what happens now, what waits for the user, what is next, and the time.
 - Pointers: `team/config/agents/`, `team/config/pull-requests/`, `team/start.ts`; T3 Code's `docs/user/subagents.md`.
 - Carries out: how work is given to agents.
-- Order: after Delivery to agents.
+- Order: after Delivery to agents, and Tools and project setups.
 - Open questions: none.
 
 **Pointing at the display**
@@ -424,6 +453,16 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 - Pointers: Hex's `docs/hex-annotation.md` and `skills/hex/SKILL.md`, "Read a screen capture".
 - Carries out: how Hex and Bloodshot fit in.
 - Order: after Text box and Display.
+- Open questions: none.
+
+**Tools and project setups**
+
+- Problem: agents get whatever the server's surroundings happen to hold, the same for every project, and learn only by failing that a tool is missing or signed out.
+- Check: with stand-ins for the tools, on a real OpenCode server with the stand-in model: a project's line wins over the general one and can be put back; a tool that is missing, old or signed out is shown as such; each of the four levels allows, asks for and refuses what it should, for each known tool; a variable from an allowed `.envrc` reaches a command and one from a file that isn't allowed doesn't; two projects at once don't see each other's variables; a secret reaches the command and is in no log, no message, no stored file and no picture; an agent can't change the setup; a `just` recipe runs from the slash commands; a new worktree runs its commands before the agent starts and shows when they fail. Scenes for the general page, a project's page and a missing sign-in.
+- Scope: the pages, the lists for known tools, the plugin for OpenCode that puts the variables in, and the text that agents get. It installs no tools and signs in to nothing by itself.
+- Pointers: "Tools and project setups" under "Facts for builders"; `team/config/opencode.json`; `src/projects.rs`.
+- Carries out: what agents have to work with.
+- Order: after OpenCode adapter, Text box, and Projects, channels and home. Before Tasks and messages between agents, which starts each task with its project's setup.
 - Open questions: none.
 
 **Voice**
