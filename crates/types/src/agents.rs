@@ -188,7 +188,7 @@ pub enum Command {
         to: String,
         /// Whether the files go back too.
         files: bool,
-        /// Whether files that the person changed by hand may be overwritten. Otherwise nothing is done when there are any
+        /// Whether files that the person changed by hand, or may have, can be overwritten. Otherwise nothing is done when there are any
         /// ([`Refusal::Overwrites`]).
         overwrite: bool,
     },
@@ -339,11 +339,16 @@ pub enum Refusal {
     Failed(String),
     /// It was changed by somebody else since, so nothing was done.
     Changed(String),
-    /// It would overwrite these files, which the person changed by hand, so nothing was done. The command can be given
-    /// again with `overwrite`, once the person knows.
+    /// It would overwrite files that may hold something of the person's, so nothing was done. The command can be given
+    /// again with `overwrite`, once the person knows. The paths begin at the root of the repository.
     Overwrites {
         why: String,
+        /// Those that the person changed by hand.
         files: Vec<String>,
+        /// Those where nobody can tell who changed them: they changed while the agent worked, and no tool that edits files
+        /// named them. The agent may have done it with a command, or the person in the meantime.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unclear: Vec<String>,
     },
     /// The connection broke before an answer came: it may have been done.
     Unsure(String),
@@ -445,6 +450,9 @@ pub enum Update {
         session: String,
         message: String,
         text: String,
+        /// With their content, when the server still had it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Attachment>,
         why: Refusal,
     },
 

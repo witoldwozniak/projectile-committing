@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Step;
+use crate::{Step, command};
 
 /// Something that an agent waits on a person for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,12 +46,30 @@ pub struct Approval {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation: Option<Automation>,
     /// The whole call that asks. `resources` can leave out what a command does around them, such as the folder it goes to.
-    /// `None`: the harness didn't tell, and the window has to say that something may be missing.
+    /// `None`: the harness didn't tell, and the window has to say that something may be missing. An agent that writes
+    /// scripts which use tools (Code Mode) has the whole script here, not the single call in it. It's what the agent
+    /// wrote: something of the person's, such as a hook, can have changed it since, and [`Self::fits`] tells.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<Box<Step>>,
-    /// The full path of the folder that a command runs in, when that is known.
+    /// The full path of the folder that a command runs in, when that is known. A hook that changes only the folder can't
+    /// be noticed: then this is the one that the agent wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+impl Approval {
+    /// Whether everything in `resources` stands in the command that is shown, where a command can begin and to its end. It
+    /// is also true when there is no command to compare with, and false when in doubt.
+    pub fn fits(&self) -> bool {
+        let runs = self.automation.as_ref().and_then(|automation| match &automation.runs {
+            Some(Runs::Command(command)) => Some(command.as_str()),
+            _ => None,
+        });
+        // Another action, such as the use of a folder outside, names something else than the command.
+        let own = |step: &&Step| self.automation.is_some() || step.tool == self.action;
+        let step = self.step.as_deref().filter(own).and_then(|step| step.input["command"].as_str());
+        runs.or(step).is_none_or(|command| self.resources.iter().all(|resource| command::has(command, resource)))
+    }
 }
 
 /// Something that runs later, once or again and again.

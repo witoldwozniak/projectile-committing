@@ -91,7 +91,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::Sent { session, message } => {
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.sent(message));
         }
-        Update::NotSent { session, message, text, why } => {
+        Update::NotSent { session, message, text, files: _, why } => {
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);
             draft.into_iter().for_each(|draft| draft.give_back(message, text, why));

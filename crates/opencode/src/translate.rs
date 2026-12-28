@@ -136,17 +136,22 @@ pub fn project(project: &theirs::Project) -> Option<Project> {
 pub fn request(pending: &Pending, rest: &Rest) -> Request {
     let session = Some(pending.session()).filter(|session| *session != GLOBAL).map(str::to_owned);
     let ask = match pending {
-        Pending::Permission { action, resources, message, input, can_save, .. } => Ask::Approval(Approval {
-            action: action.clone(),
-            resources: resources.clone(),
-            message: message.clone(),
-            input: input.as_deref().map_or_else(Vec::new, inputs),
-            can_always: *can_save,
-            always: rest.always.clone(),
-            automation: rest.automation.clone(),
-            step: rest.step.clone(),
-            folder: rest.folder.clone(),
-        }),
+        Pending::Permission { action, resources, message, input, can_save, .. } => {
+            let approval = Approval {
+                action: action.clone(),
+                resources: resources.clone(),
+                message: message.clone(),
+                input: input.as_deref().map_or_else(Vec::new, inputs),
+                can_always: *can_save,
+                always: rest.always.clone(),
+                automation: rest.automation.clone(),
+                step: rest.step.clone(),
+                folder: rest.folder.clone(),
+            };
+            // A hook changed the command, and maybe the folder with it.
+            let folder = approval.folder.clone().filter(|_| approval.fits());
+            Ask::Approval(Approval { folder, ..approval })
+        }
         Pending::Form { title, fields, .. } => {
             Ask::Questions(Questions { title: title.clone(), questions: fields.iter().map(question).collect() })
         }

@@ -99,6 +99,18 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
     Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
 }
 
+/// The same for a session whose settings can't be read whole: `agents` are the rules that are known now, and what the
+/// session denies already stays as well.
+pub fn replaced_beside(info: &Value, mode: PermissionMode, agents: &[Value]) -> Vec<Value> {
+    let mut all = replaced(info, mode, agents);
+    let denied = denied_in(info).into_iter().filter(|rule| rule["effect"] == "deny");
+    let more: Vec<Value> = denied.filter(|rule| !all.contains(rule)).collect();
+    // The browser stays last.
+    let end = all.iter().position(|rule| is_browser(rule) && rule["effect"] != "deny").unwrap_or(all.len());
+    all.splice(end..end, more);
+    all
+}
+
 /// What the session `info` denies apart from the mode's own rules: the denials that were known when they were written.
 pub fn denied_in(info: &Value) -> Vec<Value> {
     let rules = info["permissions"].as_array().into_iter().flatten().filter(|rule| !is_browser(rule));
@@ -220,6 +232,27 @@ mod tests {
         assert_eq!(info["permissions"], once);
         assert_eq!(decide(once.as_array().unwrap(), BROWSER, "x"), "allow", "it stays lent");
         assert_eq!(denied_in(&info), [rule("shell", "rm *", "deny")]);
+    }
+
+    #[test]
+    fn the_rules_stay_as_many_while_the_settings_can_not_be_read() {
+        let agents = [rule("*", "*", "allow"), rule("shell", ALL, "deny"), rule("shell", "ls", "allow")];
+        let more = [&agents[..], &[rule("edit", "locked", "deny")]].concat();
+        for (mode, _) in MODES {
+            let mut info = json!({"permissions": [rule(BROWSER, ALL, "allow")]});
+            info["metadata"] = keep(&info, mode);
+            info["permissions"] = replaced(&info, mode, &more).into();
+            let before = info["permissions"].clone();
+            for _ in 0..5 {
+                // The server no longer says that the file is locked.
+                info["permissions"] = replaced_beside(&info, mode, &agents).into();
+                let rules = info["permissions"].as_array().unwrap();
+                assert_eq!(rules.len(), before.as_array().unwrap().len(), "{mode:?}");
+                assert_eq!(decide(rules, "edit", "locked"), "deny");
+                assert_eq!(decide(rules, "shell", "ls"), decide(before.as_array().unwrap(), "shell", "ls"));
+                assert_eq!(decide(rules, BROWSER, "x"), "allow");
+            }
+        }
     }
 
     #[test]

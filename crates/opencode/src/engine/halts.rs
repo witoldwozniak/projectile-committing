@@ -137,7 +137,7 @@ impl Opencode {
             if self.sessions.is_news(&id, asked) { self.take_info(info) } else { self.tell_session(&id) }
         }
         self.look(List::Conversations);
-        self.guard_all();
+        self.guard_all(None);
     }
 
     /// `list` arrived.

@@ -410,8 +410,9 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     let refused = |live: &mut Live, command: Command| {
         let ticket = live.send(command);
         match live.answer(ticket) {
-            Update::Refused { why: Refusal::Overwrites { files, why }, .. } => {
-                assert!(files.iter().all(|file| why.contains(file)), "{why}");
+            Update::Refused { why: Refusal::Overwrites { files, unclear, why }, .. } => {
+                assert!(files.iter().chain(&unclear).all(|file| why.contains(file)), "{why}");
+                assert!(unclear.is_empty(), "{why}");
                 files
             }
             other => panic!("{other:?}"),
@@ -448,6 +449,46 @@ fn going_back_does_not_overwrite_what_the_person_changed() {
     live.carry_out(back(true, true));
     live.until("the step back", rewound);
     assert_eq!(read(&file), None);
+}
+
+/// Changes that are gone from view by now: between two turns, and while the agent worked.
+#[test]
+fn going_back_says_what_was_changed_in_the_meantime() {
+    let tool = |name: &str, input: Value| json!({"tools": [{"name": name, "input": input}]});
+    let edit = |path: &str, old: &str, new: &str| json!({"path": path, "oldString": old, "newString": new});
+    let command = "ln -s mine.md link; printf 'a\\r\\n' > crlf.txt; touch ready; sleep 2";
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "One", "turns": [
+            tool("write", json!({"path": "mine.md", "content": "one\ntwo\n"})),
+            tool("write", json!({"path": "left.md", "content": "one\n"})),
+            tool("write", json!({"path": "crlf.md", "content": "one\r\n"})),
+            {"text": "Done one."},
+        ]},
+        {"said": "Two", "turns": [
+            tool("read", json!({"path": "mine.md"})), tool("edit", edit("mine.md", "two", "three")),
+            tool("shell", json!({"command": command, "description": "Wait"})), {"text": "Done two."},
+        ]},
+    ]});
+    let files = [(".gitattributes", "*.txt text eol=lf\ncrlf.md text eol=lf\n"), ("own.md", "own\n")];
+    let mut live = Live::start(&rules, "project", &files);
+    let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "One", When::Now);
+    until_said(&mut live, &session, "Done one.");
+    std::fs::write(live.project.join("mine.md"), "one\nby hand\ntwo\n").unwrap();
+    std::fs::write(live.project.join("left.md"), "by hand\n").unwrap();
+    live.say(&session, "Two", When::Now);
+    live.until("the command", |live| live.project.join("ready").exists());
+    std::fs::write(live.project.join("own.md"), "own, and more\n").unwrap();
+    until_said(&mut live, &session, "Done two.");
+
+    let ticket = live.send(Command::Rewind { session: session.clone(), to, files: true, overwrite: false });
+    let answer = live.answer(ticket);
+    let Update::Refused { why: Refusal::Overwrites { files, unclear, .. }, .. } = &answer else { panic!("{answer:?}") };
+    assert_eq!(files[..], ["left.md", "mine.md"], "{answer:?}");
+    assert_eq!(unclear[..], ["crlf.txt", "link", "own.md", "ready"], "{answer:?}");
+    assert_eq!(std::fs::read_to_string(live.project.join("own.md")).unwrap(), "own, and more\n");
 }
 
 #[test]

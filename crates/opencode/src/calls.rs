@@ -19,7 +19,7 @@ use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Update, Waiting};
-use types::{Answer, Context, Ticket, Time, UsageOf};
+use types::{Answer, Attachment, Context, Ticket, Time, UsageOf, UserMessage};
 
 use crate::approvals::{self, Rest};
 use crate::computer::Computer;
@@ -79,15 +79,17 @@ pub(crate) enum What {
     Failure {
         session: String,
     },
-    /// What OpenCode's client leaves out of the approvals `ids`.
-    Approvals {
+    /// What OpenCode's client leaves out of the approval `id`.
+    Approval {
         session: String,
-        ids: Vec<String>,
+        id: String,
     },
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
+    /// `created` is what the server said when it began just now.
     Guard {
         session: String,
         since: Instant,
+        created: Option<Value>,
     },
     /// Whether the server has the plugin that holds what is forbidden also while no window is open.
     Holds {
@@ -146,10 +148,10 @@ pub(crate) enum What {
         label: Option<String>,
         wake: bool,
     },
-    /// `on_way` are messages that the server may not have yet, by id and text. They are taken back.
+    /// `on_way` are messages that the server may not have yet. They are taken back.
     Stop {
         session: String,
-        on_way: Vec<(String, String)>,
+        on_way: Vec<UserMessage>,
     },
     GoOn(Box<GoOn>),
     /// Keeps `note` in the session, or takes it off. `stop` ends what runs first.
@@ -225,8 +227,7 @@ pub(crate) enum Heard {
     /// The message was on its way when the person stopped the agent, and was taken back.
     TakenBack {
         session: String,
-        id: String,
-        text: String,
+        message: UserMessage,
     },
     /// The answer to `request` arrived, or didn't.
     Answered {
@@ -275,10 +276,9 @@ pub(crate) enum Heard {
         asked: u64,
         sessions: Result<Vec<Value>, WireError>,
     },
-    /// By the id of the approval.
-    Approvals {
-        session: String,
-        rests: HashMap<String, Rest>,
+    Approval {
+        id: String,
+        rest: Rest,
     },
     Failure {
         session: String,
@@ -333,7 +333,7 @@ pub(crate) fn connect(server: Server, computer: Option<Arc<dyn Computer>>, waker
     let calls = move |call: Call| {
         if let What::Stop { on_way, .. } = &call.what {
             // At once, so that one that waits its turn isn't sent at all.
-            on_way.iter().for_each(|(message, _)| shared.stop(message));
+            on_way.iter().for_each(|message| shared.stop(&message.id));
         }
         let shared = shared.clone();
         let (server, computer, sender, waker) = (server.clone(), computer.clone(), sender.clone(), waker.clone());
@@ -426,8 +426,15 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
-        What::Guard { session, since } => {
-            let looked = guard(server, shared, &session, None, None, since).await;
+        What::Guard { session, since, created } => {
+            let begun = match created {
+                Some(created) => guard::at_once(server, shared, &session, &created).await,
+                None => Ok(()),
+            };
+            let looked = match begun {
+                Ok(()) => guard(server, shared, &session, None, None, since).await,
+                Err(error) => Err(error.into()),
+            };
             let mut heard = Vec::new();
             let mut problem = None;
             match looked {
@@ -439,9 +446,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             heard.push(Heard::Guarded { session, problem });
             heard
         }
-        What::Approvals { session, ids } => {
-            let rests = approvals::read(server, &session, ids).await;
-            vec![Heard::Approvals { session, rests }]
+        What::Approval { session, id } => {
+            let rest = approvals::read(server, &session, &id).await;
+            vec![Heard::Approval { id, rest }]
         }
         What::Holds { directory } => {
             let holds = guard::holds(server, &directory).await;
@@ -780,7 +787,7 @@ async fn rewind(server: &Server, session: &str, to: &str, files: bool, overwrite
 }
 
 /// Ends what runs, and takes back the messages `on_way`.
-async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: Vec<(String, String)>) -> Vec<Heard> {
+async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: Vec<UserMessage>) -> Vec<Heard> {
     let stopped = server.interrupt(&session).await;
     if on_way.is_empty() {
         return done(ticket, stopped);
@@ -797,9 +804,9 @@ async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: 
     };
     let mut heard = Vec::new();
     // One that isn't there was never sent, or the agent has read it: then it stands in the conversation.
-    for (id, text) in on_way.into_iter().filter(|(id, _)| waiting.iter().any(|row| row["id"] == **id)) {
-        match server.cancel_inbox(&session, &id).await {
-            Ok(()) => heard.push(Heard::TakenBack { session: session.clone(), id, text }),
+    for message in on_way.into_iter().filter(|message| waiting.iter().any(|row| row["id"] == *message.id)) {
+        match server.cancel_inbox(&session, &message.id).await {
+            Ok(()) => heard.push(Heard::TakenBack { session: session.clone(), message }),
             Err(error) => return heard.into_iter().chain(done::<()>(ticket, Err(error))).collect(),
         }
     }
@@ -822,7 +829,11 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
     let GoOn { session, stop, id, model, waiting, note } = go_on;
     // Another window was faster. Its run must not be touched.
-    let told = server.get(&at(session, &format!("/message/{id}"))).await.is_ok();
+    let told = match server.get(&at(session, &format!("/message/{id}"))).await {
+        Ok(_) => true,
+        Err(error) if error.status() == Some(404) => false,
+        Err(error) => return Err(error.into()),
+    };
     if told || inbox(server, session).await?.iter().any(|row| row["id"] == **id) {
         return Ok(());
     }
@@ -875,16 +886,27 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
     for row in &out {
         let body = Some(prompt_again(row, runs));
         if let Err(error) = put_back(server, &session, body).await {
-            // It's nowhere now, so its text goes back to the person.
-            let (id, text) =
-                (row["id"].as_str().unwrap_or_default(), row["payload"]["text"].as_str().unwrap_or_default());
-            let (message, text, why) = (id.to_owned(), text.to_owned(), refusal(&error));
-            heard.push(Heard::Update(Update::NotSent { session: session.clone(), message, text, why }));
+            // It's nowhere now, so it goes back to the person.
+            let UserMessage { id, text, files, .. } = lost(row);
+            let (session, why) = (session.clone(), refusal(&error));
+            heard.push(Heard::Update(Update::NotSent { session, message: id, text, files, why }));
             failed = Some(error);
         }
     }
     heard.extend(done(ticket, failed.map_or(Ok(()), Err)));
     heard
+}
+
+/// The message `row` of the inbox, with the content of its files.
+fn lost(row: &Value) -> UserMessage {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let files = row["payload"]["files"].as_array().into_iter().flatten().map(|file| Attachment {
+        name: text(&file["name"]),
+        mime: text(&file["mime"]),
+        data: file["data"].as_str().map(str::to_owned),
+    });
+    let files = files.collect();
+    UserMessage { id: text(&row["id"]), created: None, text: text(&row["payload"]["text"]), files }
 }
 
 /// Adds a message that was taken out. The server adds none twice, so it's tried again when the connection broke.
@@ -1047,6 +1069,62 @@ mod tests {
         }
     }
 
+    /// A folder where the agent `careful` may not edit, and a session `s` in it that says what it was created with.
+    fn careful(words: &str) -> Option<(u16, Value)> {
+        let deny = json!([{"action": "edit", "resource": "*", "effect": "deny"}]);
+        let agents = json!([{"id": "build", "permissions": []}, {"id": "careful", "permissions": deny}]);
+        let plugins = json!([{"id": "opencode.config.agent", "state": {"status": "active"}}]);
+        let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+        let answer = match path {
+            "/api/plugin" => json!({"data": plugins}),
+            "/api/agent" => json!({"data": agents}),
+            "/api/config" => json!([]),
+            "/api/fs/list" => json!({"data": []}),
+            _ => json!({"data": thread()}),
+        };
+        Some((200, answer))
+    }
+
+    /// It has the mode and the rules of its parent, but not its parent's agent.
+    fn thread() -> Value {
+        let rules = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
+        json!({"id": "s", "parentID": "p", "agent": "careful", "location": {"directory": "/work"},
+            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess)})
+    }
+
+    #[test]
+    fn a_thread_gets_what_is_known_about_its_agent_before_anything_is_asked() {
+        let (server, asked) = played(|_, words| careful(words));
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let mut look = |created: Option<Value>| {
+            asked.lock().unwrap().clear();
+            let what = What::Guard { session: "s".into(), since: Instant::now(), created };
+            calls(Call { ticket: None, what });
+            let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
+            while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            asked.lock().unwrap().clone()
+        };
+        look(None);
+        let asked = look(Some(thread()));
+        assert_eq!(asked[0], "PATCH /api/session/s", "{asked:?}");
+        assert!(asked.len() > 3, "it is checked afterwards: {asked:?}");
+    }
+
+    #[test]
+    fn a_thread_that_the_window_starts_has_its_rules_before_its_first_message() {
+        let (server, asked) = played(|_, words| careful(words));
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+        let (place, parent) = (Place::Folder("/work".into()), Some("p".into()));
+        let new = New { session: "s".into(), place, parent, permissions: None, prompt };
+        calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        let asked = asked.lock().unwrap();
+        let at = |words: &str| asked.iter().position(|asked| asked == words);
+        let (rules, message) = (at("PATCH /api/session/s"), at("POST /api/session/s/prompt m"));
+        assert!(rules.is_some() && rules < message, "{asked:?}");
+    }
+
     #[test]
     fn a_message_survives_a_connection_that_breaks_while_it_is_out() {
         // The second message is taken out, and the server's word for it gets lost. Then nothing gets through for a while.
@@ -1065,15 +1143,18 @@ mod tests {
 
     #[test]
     fn a_message_that_does_not_get_back_in_goes_back_to_the_person() {
-        let (server, _) = played(|_, words| match words {
-            "GET /api/session/s/inbox" => Some((200, json!({"data": [row("a"), row("b")]}))),
+        let mut first = row("a");
+        first["payload"]["files"] = json!([{"data": "aGk=", "mime": "text/plain", "name": "a.txt"}]);
+        let (server, _) = played(move |_, words| match words {
+            "GET /api/session/s/inbox" => Some((200, json!({"data": [first, row("b")]}))),
             "POST /api/session/s/prompt a" => Some((400, json!({"message": "No."}))),
             _ => Some((200, json!({"data": {}}))),
         });
         let told = reorder(server);
-        let back =
-            |update: &Update| matches!(update, Update::NotSent { message, text, .. } if message == "a" && text == "a");
-        assert!(back(&told[0]) && matches!(told[1], Update::Refused { .. }), "{told:?}");
+        let Update::NotSent { message, text, files, .. } = &told[0] else { panic!("{told:?}") };
+        let file = Attachment { name: "a.txt".into(), mime: "text/plain".into(), data: Some("aGk=".into()) };
+        assert_eq!((message.as_str(), text.as_str(), &files[..]), ("a", "a", &[file][..]));
+        assert!(matches!(told[1], Update::Refused { .. }), "{told:?}");
     }
 
     #[test]

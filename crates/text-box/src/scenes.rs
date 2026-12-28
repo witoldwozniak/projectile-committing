@@ -56,7 +56,7 @@ mod tests {
         let mut stage = written(Look::dark());
         let text = stage.part.draft_mut(SESSION).unwrap().post("msg_1".into()).unwrap();
         let why = types::Refusal::Failed("no connection".into());
-        let back = Update::NotSent { session: SESSION.into(), message: "msg_1".into(), text, why };
+        let back = Update::NotSent { session: SESSION.into(), message: "msg_1".into(), text, files: Vec::new(), why };
         hear(&mut stage, &back, &mut Tx::default());
         let mut drawn = host::draw(stage, (760.0, 80.0), draw);
         assert!(host::words(&mut drawn).contains("Is the lamp lit at dusk?"));

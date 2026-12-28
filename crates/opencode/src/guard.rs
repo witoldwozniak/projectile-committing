@@ -1,7 +1,7 @@
 //! Keeps what the settings and an agent deny in force for every session with a permission mode. OpenCode puts a session's
 //! rules behind both and lets the last one win, so they have to be repeated there, and kept up to date.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -117,6 +117,21 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// What the agents of `directory` may do, when nothing about it is in doubt.
+    fn learn(&self, directory: &str, agents: &Value) {
+        let mut known = hold(&self.known);
+        known.retain(|(folder, _), _| folder != directory);
+        let rows = agents.as_array().into_iter().flatten();
+        let names = rows.filter_map(|row| row["id"].as_str()).map(Some).chain([None]);
+        for agent in names {
+            if let Ok(rules) = permissions::of_agent(agents, agent) {
+                known.insert((directory.to_owned(), agent.map(str::to_owned)), rules);
+            }
+        }
+    }
+}
+
 /// What the window has to say about a folder's settings.
 pub struct Looked {
     pub directory: String,
@@ -156,9 +171,13 @@ async fn facts(server: &Server, shared: &Shared, directory: &str, since: Instant
                 continue;
             }
         };
-        let unreadable = unreadable(server, directory, &settings).await;
+        let (mut unreadable, closed) = unreadable(server, directory, &settings).await;
         if !unreadable.is_empty() && again < SAVING {
             continue;
+        }
+        unreadable.extend(closed);
+        if unreadable.is_empty() {
+            shared.learn(directory, &agents);
         }
         let facts = Facts { agents, unreadable, read };
         hold(&shared.facts).insert(directory.to_owned(), facts.clone());
@@ -170,6 +189,11 @@ async fn facts(server: &Server, shared: &Shared, directory: &str, since: Instant
 /// Whether the server says that there is no such folder.
 pub fn is_folder_gone(error: &WireError) -> bool {
     matches!(&error.kind, WireKind::Status { tag: Some(tag), .. } if tag == "LocationNotFoundError")
+}
+
+/// Whether the server says that there is no such file or folder. Anything else that goes wrong leaves that open.
+pub fn is_no_file(error: &WireError) -> bool {
+    matches!(&error.kind, WireKind::Status { status: 404, tag: Some(tag), .. } if tag == "FileNotFoundError")
 }
 
 /// Whether the server's agents have everything that its settings say. The error says what is missing.
@@ -214,9 +238,9 @@ fn is(a: &Value, b: &Value) -> bool {
     ["action", "resource", "effect"].iter().all(|key| a[key] == b[key])
 }
 
-/// The files with settings that lie where the server looks for them, and that it didn't take. It leaves out what it can't
-/// read without a word.
-async fn unreadable(server: &Server, directory: &str, settings: &Value) -> Vec<String> {
+/// The files with settings that lie where the server looks for them, and that it didn't take: it leaves out what it can't
+/// read without a word. And the folders that couldn't be looked into, where there may be more.
+async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<String>, Vec<String>) {
     let entries = || settings.as_array().into_iter().flatten();
     let paths = |kind: &'static str| {
         entries().filter(move |entry| entry["type"] == kind).filter_map(|entry| entry["path"].as_str())
@@ -227,19 +251,24 @@ async fn unreadable(server: &Server, directory: &str, settings: &Value) -> Vec<S
     let above = std::iter::successors(Some(directory.trim_end_matches(slash)), |path| {
         path.rsplit_once(slash).map(|(above, _)| above).filter(|above| !above.is_empty())
     });
-    let folders: HashSet<&str> = above.chain(paths("directory")).filter(|path| !path.is_empty()).collect();
+    let folders: BTreeSet<&str> = above.chain(paths("directory")).filter(|path| !path.is_empty()).collect();
     let query = location_query(Some(directory));
-    let mut found = Vec::new();
+    let (mut files, mut closed) = (Vec::new(), Vec::new());
     for folder in folders {
-        // One that nobody may look into has nothing for the server either.
-        let listed = server.get(&format!("/api/fs/list{query}&path={}", encode(folder))).await.unwrap_or_default();
+        let listed = match server.get(&format!("/api/fs/list{query}&path={}", encode(folder))).await {
+            Ok(listed) => listed,
+            Err(error) if is_no_file(&error) => continue,
+            Err(_) => {
+                closed.push(format!("the folder {folder}"));
+                continue;
+            }
+        };
         let rows = listed["data"].as_array().into_iter().flatten().filter(|row| row["type"] == "file");
         let names: HashSet<&str> = rows.filter_map(|row| row["path"].as_str()?.rsplit(['/', '\\']).next()).collect();
-        let files = NAMES.iter().filter(|name| names.contains(**name)).map(|name| format!("{folder}{slash}{name}"));
-        found.extend(files.filter(|file| !read.contains(file.as_str())));
+        let there = NAMES.iter().filter(|name| names.contains(**name)).map(|name| format!("{folder}{slash}{name}"));
+        files.extend(there.filter(|file| !read.contains(file.as_str())));
     }
-    found.sort_unstable();
-    found
+    (files, closed)
 }
 
 /// The rules for a new session with `mode` in `directory`.
@@ -254,7 +283,6 @@ pub async fn for_new(
     let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
     let place = (directory.to_owned(), agent.map(str::to_owned));
     if facts.unreadable.is_empty() {
-        hold(&shared.known).insert(place, now.clone());
         let full = mode == PermissionMode::FullAccess;
         let looked = Looked { directory: directory.to_owned(), unreadable: Vec::new(), full };
         return Ok((permissions::rules(mode, &now), looked));
@@ -288,15 +316,13 @@ pub async fn guard(
     let facts = facts(server, shared, directory, since).await?;
     let now = permissions::of_agent(&facts.agents, agent).map_err(Stopped::Rules)?;
     let rules = if facts.unreadable.is_empty() {
-        hold(&shared.known).insert((directory.to_owned(), agent.map(str::to_owned)), now.clone());
         permissions::replaced(&info, mode, &now)
     } else {
         // The denials that are in the session already are the last that were known.
         if mode == PermissionMode::FullAccess && before != Some(mode) {
             return Err(Stopped::Unreadable(facts.unreadable));
         }
-        let known: Vec<Value> = now.into_iter().chain(permissions::denied_in(&info)).collect();
-        permissions::replaced(&info, mode, &known)
+        permissions::replaced_beside(&info, mode, &now)
     };
     let (rules, metadata) = (Value::from(rules), permissions::keep(&info, mode));
     if rules != info["permissions"] || metadata != info["metadata"] {
@@ -304,6 +330,20 @@ pub async fn guard(
     }
     let full = mode == PermissionMode::FullAccess;
     Ok(Some(Looked { directory: directory.to_owned(), unreadable: facts.unreadable, full }))
+}
+
+/// Gives a session that began this moment what was known last about its agent, before anything is asked: the agent may be
+/// at work already. `created` is what the server said about it.
+pub async fn at_once(server: &Server, shared: &Shared, session: &str, created: &Value) -> Result<(), WireError> {
+    let Some(mode) = permissions::mode(created) else { return Ok(()) };
+    let directory = created["location"]["directory"].as_str().unwrap_or_default();
+    let place = (directory.to_owned(), created["agent"].as_str().map(str::to_owned));
+    let Some(known) = hold(&shared.known).get(&place).cloned() else { return Ok(()) };
+    let rules = Value::from(permissions::replaced_beside(created, mode, &known));
+    if rules != created["permissions"] {
+        server.write("PATCH", &format!("/api/session/{session}"), Some(json!({"permissions": rules}))).await?;
+    }
+    Ok(())
 }
 
 /// Whether the plugin for tools and project setups (`team/config/setups`) runs in `directory`. It holds what is forbidden

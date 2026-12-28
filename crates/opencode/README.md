@@ -8,6 +8,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `engine.rs` | Commands, what arrives, what has to be asked again, and what is news |
 | `translate.rs` | OpenCode's types in ours |
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
+| `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
@@ -45,37 +46,52 @@ What to know about the rest:
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
   multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are dropped
   and can be read again.
-- **An approval** is told only when it is known whole (`approvals.rs`). OpenCode's client hands on a command without its
-  folder and what stands around it, and a file without its change, so the adapter reads the call that asks, what "always"
-  would allow, and what would run by itself. When that can't be read within a second or so, the approval comes without
-  `step`, and the window has to say so.
+- **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong, so
+  the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show only
+  when that part ends, because the server doesn't have them before. When a text repeats itself, a piece can show twice
+  until that part of the reply ends.
+- **An approval** is told when it is known whole, and after two seconds at the latest (`approvals.rs`). OpenCode's client
+  hands on a command without its folder and what stands around it, and a file without its change, so the adapter reads
+  the call that asks, what "always" would allow, and what would run by itself. Without the call the approval has no
+  `step`, and the window has to say so. When the call arrives later, the approval is told again (`Asked`).
+- **What an approval shows can differ from what will run:** `step` is what the agent wrote, and the person's hooks
+  (`tool.execute.before`, `shell.create.before`) can change the command after that. `Approval::fits` compares both, and
+  then `folder` is left out. A hook that changes only the folder can't be noticed.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and add
-  them again under their old ids. If one doesn't get back in, it comes back as `NotSent`.
+  them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes back as
+  `NotSent` with its files.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes back
-  as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped. OpenCode's own app goes on with messages for the running turn. `GoOn`
+  as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is
+  stopped. OpenCode's own app goes on with messages for the running turn. `GoOn`
   then sends the first message that waits, or, when none does, tells the agent to go on.
 - **Going back** stops the run first. The hidden messages stay in `Talk::messages`, and `Session::rewound_to` says where
   they begin. The next message removes them. With files, the server puts back whole files and doesn't look at them first,
-  so the adapter compares what they hold with what the agent left there, by the hash of the contents in the server's
-  diffs. A file for which the server names none, such as one that a thread or a program changed after the last message,
-  counts as one to ask about.
+  so the adapter looks for what is the person's (`going_back.rs`). A file was changed by hand (`files`) when a turn doesn't
+  find it as the turn before left it, or when it isn't as the last turn left it, by the hashes in the server's diffs. It is
+  `unclear` when it changed while the agent worked and no tool that edits files named it: the agent may have done it with
+  a command, or the person in the meantime.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass. "Accept
   edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are none of
   the three show as `None`.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so the
   adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when the agent
-  changes, and for every session that isn't archived when the settings change and with each connection. It waits until
-  the server has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
-- **Threads can do more than their agent may.** A thread that an agent starts gets a copy of the rules of who started it,
-  and they win over those of its own agent. **With no window open, and without the plugin for tools and project setups on
-  the server, an agent that may only read can write for its whole run.** With a window open, the adapter adds what the
-  thread's agent may not do a moment after the thread began. The plugin does it before the thread begins. While a session
-  has full access on a server without the plugin, `Trouble` says so.
+  changes, when the settings change, and with each connection. A session that nobody used for a week gets them when it's
+  used again, because the server loads the folder of every session that is looked at. The adapter waits until the server
+  has put its settings into its agents: before that, OpenCode names agents without what is denied to them.
+- **The mode** stands in the session's metadata under `projectile-committing-mode`. A session without it isn't touched, and
+  shows no mode.
+- **What holds without the plugin for tools and project setups:** everything above, while a window is open. **What doesn't:**
+  a thread that an agent starts gets a copy of the rules of who started it, and they win over those of its own agent. The
+  adapter adds what the thread's agent may not do as soon as it hears of the thread, but the agent may be faster: **a
+  first call can slip through, and with no window open an agent that may only read can write for its whole run.** While
+  no window is open, nothing brings the rules of any session up to date either. The plugin closes all of that. While a
+  session has full access on a server without the plugin, `Trouble` says so.
 - **A file of the settings that can't be read** is left out by OpenCode without a word, with everything it denies. The
-  adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read. Then the
-  session keeps the denials it has, `Trouble` names the file, and nothing new gets full access. It doesn't notice it for
-  a file that is a link, an agent's Markdown file, or a file that the server was given by `OPENCODE_CONFIG`.
+  adapter notices an `opencode.json` or `opencode.jsonc` that is there but not among what the server read, and a folder
+  that the server doesn't let it look into. Then a session keeps the denials it has, `Trouble` names the file or folder,
+  and nothing new gets full access. It notices nothing when the file is a link, an agent's Markdown file, or one that the
+  server was given by `OPENCODE_CONFIG`.
 - **Files with a message:** one without `data` is a file of the project, by its path. The agent gets it, but OpenCode's
   client doesn't list it with the message afterwards.
 - **Shortcuts:** the server doesn't say where a command is from. One that lies in the project's `.opencode/commands` is the
@@ -85,9 +101,9 @@ What to know about the rest:
   file changes, and with each new connection.
 - **`Write`** reads the file and compares it first, because OpenCode's call takes no version. A change in the moment between
   the two is lost. OpenCode's client has no call for it either: the bytes go through its upload, to a path that leads to
-  the file. Before it makes a
-  new file, the adapter has the server run a command that looks for links on the path, because OpenCode says of a link
-  that leads out of the project only that there is no file.
+  the file. Before it makes a new file, it has the server run a command that looks for links on the path, because
+  OpenCode says of a link that leads out of the project only that there is no file. A connection that may not run commands
+  (`/api/shell`) can't make new files, only change those that are there.
 
 - **`StartTerminal` with a command** runs it in `sh`, then the person's shell, so the terminal stays.
 
@@ -109,7 +125,8 @@ What to know about the rest:
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have
   cost comes from the public list of prices at models.dev, which OpenCode reads too. Without it the cost is unknown.
 - Claude's limits come from `claude` (the request `get_usage`) and ChatGPT's from `codex app-server`
-  (`account/rateLimits/read`). Both programs use their own sign-in, and no model is called. This works only when the
+  (`account/rateLimits/read`). Both programs use their own sign-in, and no model is called. `claude` is asked without the person's settings, hooks and
+  MCP servers, which it would start otherwise. Hooks that an organization set for the computer may still run. This works only when the
   window and the server run on this computer. OpenCode's own plans come from the server.
 - Banked resets without a date of expiry are left out, because `BankedReset` has to have one.
 - `src/usage/*.jsonl` hold the answers for the tests. Their shapes are those that both programs describe, with made-up

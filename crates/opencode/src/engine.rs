@@ -9,7 +9,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::async_task::block_on_fast;
 use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
-use opencode_kit::client::{self, Incoming, Request as Read, Server, Write};
+use opencode_kit::client::{self, Incoming, Request as Read, Server};
 use opencode_kit::model::{self as theirs, Delivery, Pending, SessionInfo, StepError, parse_form, parse_permission};
 use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::WireError;
@@ -56,10 +56,9 @@ pub(crate) fn now() -> Time {
     since.expect("the clock is before 1970").as_millis() as Time
 }
 
-/// The queues of OpenCode's client: reads and writes go out, everything else comes back through `inbox`.
+/// The queues of OpenCode's client: reads go out, everything else comes back through `inbox`.
 pub(crate) struct Link {
     pub reads: AsyncQueue<Read>,
-    pub writes: AsyncQueue<Write>,
     pub inbox: Receiver<Incoming>,
     /// What is asked of the display's plugin, and its answers.
     pub display: AsyncQueue<Question>,
@@ -91,6 +90,8 @@ struct Told {
     waits: Waits,
     works: HashSet<String>,
     requests: Vec<String>,
+    /// What was said about each approval beside what OpenCode's client knows.
+    rests: HashMap<String, Rest>,
     threads: HashMap<String, ThreadsNote>,
     /// The messages of the open sessions.
     talks: HashMap<String, Vec<Message>>,
@@ -106,15 +107,23 @@ struct Told {
 struct Guards {
     waiting: VecDeque<String>,
     flying: HashSet<String>,
-    /// What was read of the settings before this doesn't count.
-    since: Option<Instant>,
+    /// What was read of the settings before this doesn't count: since the connection was made, and since they changed, by
+    /// folder.
+    connected: Option<Instant>,
+    since: HashMap<String, Instant>,
 }
 
 /// Said while a session has full access on a server without the plugin that holds what is forbidden.
 const OPEN: &str = "With full access, a thread's agent that may only read can also write, because this OpenCode server \
                     doesn't have the plugin for tools and project setups.";
 
-/// How many are looked at at once.
+/// A session that nobody used for so long (a week) gets its new rules when it's used again.
+const USED: Time = 7 * 24 * 60 * 60 * 1000;
+
+/// How long an approval waits for the call that asks. The person must hear of it.
+const WHOLE: Duration = Duration::from_secs(2);
+
+/// How many of those that rest are looked at at once.
 const GUARDS: usize = 4;
 
 /// An OpenCode server, as [`Agents`].
@@ -162,7 +171,7 @@ pub struct Opencode {
     holds_asked: HashSet<String>,
     /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
     rests: HashMap<String, Rest>,
-    rests_asked: HashSet<String>,
+    pub(crate) rests_asked: HashMap<String, Instant>,
     /// The terminals of each session, as they were last told.
     terminals: HashMap<String, Vec<String>>,
     /// Sessions, each with its directory, whose requests couldn't be read.
@@ -199,10 +208,11 @@ fn place(request: &Pending) -> (String, String) {
 
 impl Agents for Opencode {
     fn connect(&mut self, waker: Waker) {
-        let (reads, writes, inbox) = client::connect(self.server.clone(), waker.clone());
+        // What this adapter changes goes out through its own calls, which say who asked.
+        let (reads, _, inbox) = client::connect(self.server.clone(), waker.clone());
         let (display, display_inbox) = display::connect(self.server.clone(), waker.clone());
         let (calls, calls_inbox) = calls::connect(self.server.clone(), self.computer.clone(), waker.clone());
-        self.attach(Link { reads, writes, inbox, display, display_inbox, calls, calls_inbox, waker });
+        self.attach(Link { reads, inbox, display, display_inbox, calls, calls_inbox, waker });
     }
 
     fn send(&mut self, command: Command) -> Ticket {
@@ -280,7 +290,7 @@ impl Opencode {
             open: HashSet::new(),
             holds_asked: HashSet::new(),
             rests: HashMap::new(),
-            rests_asked: HashSet::new(),
+            rests_asked: HashMap::new(),
             terminals: HashMap::new(),
             unread: HashSet::new(),
             asking: HashSet::new(),
@@ -337,10 +347,6 @@ impl Opencode {
 
     pub(crate) fn read(&self, request: Read) {
         self.link().reads.send(request).expect("the client stopped");
-    }
-
-    pub(crate) fn write(&self, write: Write) {
-        self.link().writes.send(write).expect("the client stopped");
     }
 
     fn call(&mut self, ticket: Option<Ticket>, what: What) {
@@ -549,8 +555,9 @@ impl Opencode {
                 // The server changes them at once, in the middle of the work before this message.
                 let why = "OpenCode can't keep another model, agent or permission for a message that waits. Send it now, \
                            or when the agent is done.";
-                let (message, text, why) = (prompt.id, prompt.text, Refusal::NotSupported(why.into()));
-                return self.news.push(Update::NotSent { session, message, text, why });
+                let (message, text, files) = (prompt.id, prompt.text, prompt.files);
+                let why = Refusal::NotSupported(why.into());
+                return self.news.push(Update::NotSent { session, message, text, files, why });
             }
         }
         let (id, text, files) = (prompt.id.clone(), prompt.text.clone(), prompt.files.clone());
@@ -559,17 +566,18 @@ impl Opencode {
             Ok(prompt) => prompt,
             Err(why) => {
                 let (message, why) = (id, Refusal::Failed(why));
-                return self.news.push(Update::NotSent { session, message, text, why });
+                return self.news.push(Update::NotSent { session, message, text, files, why });
             }
         };
         let first = starts.filter(|_| info.is_none());
         let talk = self.talks.get_mut(&session).expect("found above");
         // The server will have it because of this.
         talk.unsure = false;
+        let message = UserMessage { id, created: None, text, files };
         let waits = if command && theirs.command.is_some() {
-            talk.post_shortcut(id, text, &mut self.runs)
+            talk.post_shortcut(message, &mut self.runs)
         } else {
-            talk.post(UserMessage { id, created: None, text, files }, when, &mut self.runs)
+            talk.post(message, when, &mut self.runs)
         };
         self.touch(&session);
         let what = match first.filter(|_| !waits) {
@@ -915,35 +923,69 @@ impl Opencode {
         }
     }
 
-    /// Every session with a permission mode gets what the settings say now. One that rests can be woken by others: a
-    /// thread's report, a program, another window.
-    fn guard_all(&mut self) {
-        self.guards.since = Some(Instant::now());
+    /// The sessions with a permission mode get what the settings say now, those in `directory` or everywhere. One that
+    /// rests can be woken by others: a thread's report, a program, another window. One that nobody used for a week gets it
+    /// when it's used again, because the server has to load its folder for that.
+    fn guard_all(&mut self, directory: Option<&str>) {
+        match directory {
+            Some(directory) => _ = self.guards.since.insert(directory.to_owned(), Instant::now()),
+            None => {
+                self.guards.since.clear();
+                self.guards.connected = Some(Instant::now());
+            }
+        }
         let has_mode = |id: &str| self.halts.details.get(id).is_some_and(|details| details.permissions.is_some());
+        let used = |info: &SessionInfo| {
+            let last = info.updated.max(info.busy.get().unwrap_or(0)).max(info.idle.get().unwrap_or(0));
+            last > now() - USED || self.talks.contains_key(&*info.id)
+        };
+        let here = |info: &SessionInfo| directory.is_none_or(|directory| *info.directory == *directory);
         let rest = self.sessions.iter().filter(|info| has_mode(&info.id) && !info.is_archived());
-        // Those that work come first, also when nothing is known about them yet.
-        let all: Vec<String> =
-            self.runs.iter().map(str::to_owned).chain(rest.map(|info| info.id.to_string())).collect();
-        self.guard(all);
-    }
-
-    /// Looks at the rules of `sessions`, a few at a time: there can be hundreds.
-    fn guard(&mut self, sessions: impl IntoIterator<Item = String>) {
-        for session in sessions {
+        let mut rest: Vec<&SessionInfo> = rest.filter(|info| used(info) && here(info)).collect();
+        // What is read about a folder does for all sessions in it.
+        rest.sort_by(|a, b| a.directory.cmp(&b.directory));
+        let rest: Vec<String> = rest.into_iter().map(|info| info.id.to_string()).collect();
+        // Also when nothing is known about them yet.
+        let work = self.runs.iter().filter(|id| self.sessions.get(id).is_none_or(here));
+        let work: Vec<String> = work.map(str::to_owned).collect();
+        work.into_iter().for_each(|session| self.guard_now(session, None));
+        for session in rest {
             if !self.guards.waiting.contains(&session) {
                 self.guards.waiting.push_back(session);
             }
         }
+        self.guard_more();
+    }
+
+    /// Looks at the rules of `session` before all that rest. `created` is what the server said when it began just now.
+    fn guard_now(&mut self, session: String, created: Option<Value>) {
+        if self.guards.flying.contains(&session) {
+            // Once more when that is over: it may have read what was before.
+            self.guards.waiting.retain(|waiting| *waiting != session);
+            self.guards.waiting.push_front(session);
+        } else {
+            self.look_at_rules(session, created);
+        }
+    }
+
+    /// Looks at the rules of those that wait for it, a few at a time: there can be hundreds.
+    fn guard_more(&mut self) {
         // A lost connection looks at all of them again when it's back.
         while !self.offline
             && self.guards.flying.len() < GUARDS
             && let Some(at) = self.guards.waiting.iter().position(|session| !self.guards.flying.contains(session))
         {
             let session = self.guards.waiting.remove(at).expect("just found");
-            self.guards.flying.insert(session.clone());
-            let since = self.guards.since.unwrap_or_else(Instant::now);
-            self.call(None, What::Guard { session, since });
+            self.look_at_rules(session, None);
         }
+    }
+
+    fn look_at_rules(&mut self, session: String, created: Option<Value>) {
+        let directory = self.sessions.get(&session).map(|info| info.directory.to_string());
+        let changed = directory.and_then(|directory| self.guards.since.get(&directory).copied());
+        let since = changed.max(self.guards.connected).unwrap_or_else(Instant::now);
+        self.guards.flying.insert(session.clone());
+        self.call(None, What::Guard { session, since, created });
     }
 
     /// Asks whether the server holds in `directory` what is forbidden, unless it was asked already.
@@ -955,9 +997,10 @@ impl Opencode {
 
     /// The message `id` goes back to the person.
     fn not_sent(&mut self, session: &str, id: String, why: Refusal) {
-        if let Some(text) = self.talks.get_mut(session).and_then(|talk| talk.give_back(&id)) {
+        let message = self.talks.get_mut(session).and_then(|talk| talk.give_back(&id));
+        if let Some(UserMessage { text, files, .. }) = message {
             self.touch(session);
-            self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, why });
+            self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, files, why });
         }
     }
 
@@ -972,13 +1015,13 @@ impl Opencode {
                 self.news.push(update);
             }
             Heard::Incoming(message) => self.take(message),
-            Heard::TakenBack { session, id, text } => {
+            Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.forget(&id);
                     self.touch(&session);
                 }
                 let why = Refusal::Failed(guard::STOPPED.into());
-                self.news.push(Update::NotSent { session, message: id, text, why });
+                self.news.push(Update::NotSent { session, message: id, text, files, why });
             }
             Heard::Answered { request, taken: true } => self.answered(&request),
             Heard::Answered { request, taken: false } => {
@@ -1012,7 +1055,7 @@ impl Opencode {
                     let title = title.filter(|title| !title.is_empty()).unwrap_or_else(|| "A conversation".into());
                     self.news.push(Update::Problem(problem.why_not_new(&title, self.runs.on(&session))));
                 }
-                self.guard([]);
+                self.guard_more();
             }
             Heard::NotSent { session, id, why } => self.not_sent(&session, id, why),
             Heard::Page { session, asked, messages, cursor } => {
@@ -1048,9 +1091,12 @@ impl Opencode {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
                 self.news.push(Update::Problem(why));
             }
-            Heard::Approvals { session, rests } => {
-                self.rests_asked.remove(&session);
-                self.rests.extend(rests);
+            Heard::Approval { id, rest } => {
+                self.rests_asked.remove(&id);
+                // Nothing came: what the event said still counts.
+                if rest != Rest::default() || !self.rests.contains_key(&id) {
+                    self.rests.insert(id, rest);
+                }
             }
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
@@ -1213,7 +1259,15 @@ impl Opencode {
         match ty {
             "permission.asked" => {
                 let id = data["id"].as_str().unwrap_or_default().to_owned();
-                self.rests.extend(approvals::at_once(data).map(|rest| (id, rest)));
+                let whole = approvals::at_once(data);
+                let again = self.rests_asked.contains_key(&id) || self.rests.contains_key(&id);
+                if whole.is_none() && !again && self.link.is_some() {
+                    let session = data["sessionID"].as_str().unwrap_or_default().to_owned();
+                    self.ask_for_rest(session, id.clone());
+                }
+                if !again {
+                    self.rests.insert(id, whole.unwrap_or_else(|| approvals::said(data)));
+                }
                 self.asked(parse_permission(data));
             }
             "form.created" => self.asked(parse_form(data)),
@@ -1228,7 +1282,7 @@ impl Opencode {
             | "command.updated"
             | "skill.updated" => {
                 if matches!(ty, "agent.updated" | "config.updated") && self.link.is_some() {
-                    self.guard_all();
+                    self.guard_all(data["eventLocation"]["directory"].as_str());
                 }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
@@ -1299,7 +1353,8 @@ impl Opencode {
         }
         // The rules of an agent aren't those of another, and a thread gets the rules of who started it.
         if ty == "session.agent.selected" || (ty == "session.created" && data["parentID"].is_string()) {
-            self.guard([session.to_owned()]);
+            let created = (ty == "session.created").then(|| data.clone());
+            self.guard_now(session.to_owned(), created);
         }
         self.halts_event(session, ty, data);
         if matches!(ty, "session.step.ended" | "session.compaction.ended" | "session.revert.committed") {
@@ -1403,10 +1458,17 @@ impl Opencode {
         let answered = self.told.requests.iter().filter(|id| !requests.contains(id)).cloned();
         self.news.extend(answered.map(Update::Answered));
         let new = self.requests.iter().filter(|request| requests.iter().any(|id| id == request.id()));
-        let new = new.filter(|request| !self.told.requests.iter().any(|id| id == request.id()));
-        let rest = |request: &Pending| self.rests.get(request.id()).cloned().unwrap_or_default();
-        self.news.extend(new.map(|request| Update::Asked(translate::request(request, &rest(request)))));
+        for request in new {
+            // What is known of it now. It's told again when more is known.
+            let rest = self.rests.get(request.id()).cloned().unwrap_or_default();
+            if self.told.rests.get(request.id()) != Some(&rest) {
+                self.news.push(Update::Asked(translate::request(request, &rest)));
+                self.told.rests.insert(request.id().to_owned(), rest);
+            }
+        }
         self.rests.retain(|id, _| self.requests.waits(id));
+        self.rests_asked.retain(|id, _| self.requests.waits(id));
+        self.told.rests.retain(|id, _| self.requests.waits(id));
         self.told.requests = requests;
 
         let late = self.threads_late.iter().map(|root| (root.clone(), ThreadsNote::Late));
@@ -1453,20 +1515,41 @@ impl Opencode {
     }
 
     /// Whether `request` is an approval that isn't known whole yet.
+    /// Whether an approval waits to be told until the call that asks is read.
     fn lacks_rest(&self, request: &Pending) -> bool {
-        matches!(request, Pending::Permission { .. }) && !self.rests.contains_key(request.id())
+        let asked = || self.rests_asked.get(request.id());
+        matches!(request, Pending::Permission { .. })
+            && if self.rests.contains_key(request.id()) {
+                // What the event said isn't all, as long as the call is on its way.
+                asked().is_some_and(|asked| asked.elapsed() < WHOLE)
+            } else {
+                asked().is_none_or(|asked| asked.elapsed() < WHOLE)
+            }
     }
 
     fn ask_for_rests(&mut self) {
-        let mut lack: HashMap<String, Vec<String>> = HashMap::new();
-        for request in self.requests.iter().filter(|request| self.lacks_rest(request)) {
-            lack.entry(request.session().to_owned()).or_default().push(request.id().to_owned());
-        }
-        for (session, ids) in lack {
-            if self.link.is_some() && self.rests_asked.insert(session.clone()) {
-                self.call(None, What::Approvals { session, ids });
+        let is_new = |request: &&Pending| {
+            let id = request.id();
+            matches!(request, Pending::Permission { .. })
+                && !self.rests_asked.contains_key(id)
+                && !self.rests.contains_key(id)
+        };
+        let new = self.requests.iter().filter(is_new);
+        let new: Vec<_> = new.map(|request| (request.session().to_owned(), request.id().to_owned())).collect();
+        for (session, id) in new {
+            if self.link.is_some() {
+                self.ask_for_rest(session, id);
             }
         }
+    }
+
+    /// Asks for what the approval `id` is about. When its time is up, it is told with what is known by then.
+    fn ask_for_rest(&mut self, session: String, id: String) {
+        self.rests_asked.insert(id.clone(), Instant::now());
+        self.call(None, What::Approval { session, id });
+        let waker = self.link().waker.clone();
+        let rung = Box::pin(async move { waker() });
+        spawn_boxed_after("whole-approval", WHOLE, rung).expect("no timer thread");
     }
 
     fn tell_messages(&mut self, session: String, touched: &Touched) {

@@ -1,7 +1,6 @@
 //! What an approval is really about. OpenCode's client hands on only a part of it: a command without the folder it runs in
 //! and what stands around it, a file without its change. The rest is read here, before the window hears of the approval.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::async_task::sleep_async;
@@ -14,8 +13,10 @@ use crate::files;
 use crate::translate;
 
 /// How often, and how far apart, the server is asked for a call that it doesn't have yet.
-const TRIES: usize = 4;
+const TRIES: usize = 30;
+const SOON: usize = 4;
 const TRY_AGAIN: Duration = Duration::from_millis(250);
+const TRY_LATER: Duration = Duration::from_secs(2);
 
 /// What OpenCode's client leaves out.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,7 +39,8 @@ pub fn at_once(approval: &Value) -> Option<Rest> {
     source(approval).is_none().then(|| said(approval))
 }
 
-fn said(approval: &Value) -> Rest {
+/// The same for any approval, without the call that it may name.
+pub fn said(approval: &Value) -> Rest {
     let always = approval["save"].as_array().into_iter().flatten().filter_map(Value::as_str);
     Rest {
         always: always.map(str::to_owned).collect(),
@@ -66,27 +68,23 @@ fn when(trigger: &Value) -> Option<String> {
     Some(text("tz").map_or(words.clone(), |zone| format!("{words} ({zone})")))
 }
 
-/// The rest of the approvals `ids` of `session`. One that couldn't be read has nothing in it.
-pub async fn read(server: &Server, session: &str, ids: Vec<String>) -> HashMap<String, Rest> {
-    let mut found: HashMap<String, Rest> = HashMap::new();
+/// The rest of the approval `id` of `session`. It has no call in it when the server doesn't give that.
+pub async fn read(server: &Server, session: &str, id: &str) -> Rest {
+    let mut found = Rest::default();
     for again in 0..TRIES {
         if again > 0 {
-            sleep_async(TRY_AGAIN).await;
+            sleep_async(if again < SOON { TRY_AGAIN } else { TRY_LATER }).await;
         }
-        let listed = server.get(&format!("/api/session/{session}/permission")).await.unwrap_or_default();
-        let rows = listed["data"].as_array().cloned().unwrap_or_default();
-        for row in rows {
-            let Some(id) = row["id"].as_str().filter(|id| ids.iter().any(|asked| asked == id)) else { continue };
-            if found.get(id).is_none_or(|rest| rest.step.is_none()) {
-                found.insert(id.to_owned(), whole(server, session, &row).await);
-            }
-        }
-        let is_whole = |id: &String| found.get(id).is_some_and(|rest| rest.step.is_some());
-        if ids.iter().all(is_whole) {
+        let Ok(listed) = server.get(&format!("/api/session/{session}/permission")).await else { continue };
+        let row = listed["data"].as_array().into_iter().flatten().find(|row| row["id"] == *id);
+        // Somebody answered it.
+        let Some(row) = row else { break };
+        found = whole(server, session, row).await;
+        if found.step.is_some() || source(row).is_none() {
             break;
         }
     }
-    ids.into_iter().map(|id| (id.clone(), found.remove(&id).unwrap_or_default())).collect()
+    found
 }
 
 async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {

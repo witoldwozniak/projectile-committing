@@ -63,10 +63,12 @@ mod here {
             input: &str,
             wanted: &dyn Fn(&str) -> bool,
         ) -> Result<Option<String>, String> {
+            // Away from any project, whose settings could make it do more than answer. Nobody else puts files there.
+            let alone = file("alone")?;
+            std::fs::create_dir_all(&alone).map_err(|e| format!("{}: {e}", alone.display()))?;
             let started = Command::new(program)
                 .args(args)
-                // Away from any project, whose settings could make it do more than answer.
-                .current_dir(std::env::temp_dir())
+                .current_dir(alone)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

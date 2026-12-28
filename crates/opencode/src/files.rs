@@ -13,6 +13,7 @@ use types::agents::{Entry, Refusal, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
+use crate::guard::is_no_file;
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -200,7 +201,7 @@ pub(crate) async fn content(server: &Server, directory: &str, path: &str) -> Res
     let parts: Vec<String> = path.split('/').map(encode).collect();
     match server.get_bytes(&format!("/api/fs/read/{}{}", parts.join("/"), location_query(Some(directory)))).await {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.status() == Some(404) => Ok(None),
+        Err(error) if is_no_file(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }

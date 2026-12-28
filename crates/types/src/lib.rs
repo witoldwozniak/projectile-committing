@@ -6,6 +6,7 @@
 
 pub mod agents;
 mod catalog;
+mod command;
 mod family;
 mod item;
 mod message;

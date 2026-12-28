@@ -752,8 +752,66 @@ fn a_page_from_before_a_failure_does_not_take_the_failure_back() {
     assert!(reply(window.hear(&mut code)).failure.is_none(), "one that was asked for later knows better");
 }
 
+/// The agent is told two things and answers. The window learns of them from pages, which overtake events and are overtaken,
+/// and it ends with the order of the server every time.
 #[test]
-fn an_approval_is_told_when_it_is_known_whole() {
+fn what_was_told_stands_in_the_order_of_the_server_whatever_arrives_first() {
+    let id = |n: u32| format!("msg_1a2b3c4d5{n:03x}AAAAAAAAAAAAAA");
+    let note = |n: u32| {
+        let time = json!({"created": n});
+        json!({"id": id(n), "type": "synthetic", "text": "It was liked.", "description": "Liked", "time": time})
+    };
+    let model = json!({"id": "m", "providerID": "p"});
+    let content = json!([{"type": "text", "text": "Yes."}]);
+    let answer = json!({"id": id(4), "type": "assistant", "agent": "build", "model": model, "content": content,
+        "time": {"created": 4, "completed": 5}});
+    let hello = json!({"id": id(1), "type": "user", "text": "Hello", "time": {"created": 1}});
+    let log = [hello, note(2), note(3), answer];
+    // What the server says, each with how many messages it has by then.
+    let events: Vec<(usize, &str, Value)> = vec![
+        (2, "session.inbox.delivered", json!({})),
+        (3, "session.inbox.delivered", json!({})),
+        (4, "session.step.started", json!({"assistantMessageID": id(4), "agent": "build", "model": model})),
+        (4, "session.step.ended", json!({"assistantMessageID": id(4), "finish": "stop"})),
+    ];
+    let truth: Vec<String> = (1..=4).map(id).collect();
+    let mut wrong = Vec::new();
+    for case in 0..5_usize.pow(4) {
+        // For each of two pages: how much is in it, and before which event it lands.
+        let [size_a, land_a, size_b, land_b] = [0, 1, 2, 3].map(|at| case / 5_usize.pow(at) % 5);
+        if size_a < 2 || size_b < size_a || land_a == 0 || land_b < land_a {
+            continue;
+        }
+        let mut code = new();
+        exists(&mut code);
+        let page = |code: &mut Opencode, size: usize| {
+            let messages = log[..size].iter().map(|row| theirs::parse_message(row).unwrap()).collect();
+            let asked = code.talks.get_mut(ROOT).unwrap().ask();
+            code.hear_call(Heard::Page { session: ROOT.into(), asked, messages, cursor: None });
+        };
+        for at in 0..=events.len() {
+            if land_a == at {
+                page(&mut code, size_a);
+            }
+            if land_b == at {
+                page(&mut code, size_b);
+            }
+            if let Some((_, ty, data)) = events.get(at) {
+                event(&mut code, ty, data.clone());
+            }
+        }
+        let store = store(&mut code);
+        let order: Vec<&str> = store.talk(ROOT).unwrap().messages.iter().map(Message::id).collect();
+        let expected: Vec<&String> = truth.iter().filter(|id| order.contains(&id.as_str())).collect();
+        if order != expected {
+            wrong.push(format!("pages with {size_a} before event {land_a} and {size_b} before {land_b}: {order:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+}
+
+#[test]
+fn an_approval_is_told_when_it_is_known_whole_or_its_time_is_up() {
     let (mut code, asked) = asking();
     let mut window = Window::default();
     exists(&mut code);
@@ -762,24 +820,39 @@ fn an_approval_is_told_when_it_is_known_whole() {
     let approval = |id: &str| json!({"id": id, "sessionID": ROOT, "action": "shell", "resources": ["ls"], "save": ["ls *"], "source": source});
     event(&mut code, "permission.asked", approval("per_a"));
     assert!(window.hear(&mut code).requests().is_empty(), "the call that asks isn't here yet");
-    // Another comes in before the answer to the question about the first.
+    // None waits for another's call.
     event(&mut code, "permission.asked", approval("per_b"));
     window.hear(&mut code);
-    assert_eq!(asked.take(&code), ["approvals ses_root"]);
-    let step = types::Step { id: "call_1".into(), ..types::Step::default() };
-    let rest = Rest { always: vec!["ls *".into()], step: Some(Box::new(step.clone())), ..Rest::default() };
-    let rests = |id: &str| HashMap::from([(id.to_owned(), rest.clone())]);
-    code.hear_call(Heard::Approvals { session: ROOT.into(), rests: rests("per_a") });
-    let store = window.hear(&mut code);
-    let Ask::Approval(told) = &store.request("per_a").unwrap().ask else { panic!("a question") };
-    assert_eq!((told.always.as_slice(), told.step.as_deref()), (&["ls *".to_owned()][..], Some(&step)));
-    assert!(store.request("per_b").is_none());
-    assert_eq!(asked.take(&code), ["approvals ses_root"], "the second is asked about too");
-    // It couldn't be read. The person can still say no.
-    let rests = HashMap::from([("per_b".to_owned(), Rest::default())]);
-    code.hear_call(Heard::Approvals { session: ROOT.into(), rests });
-    let Ask::Approval(told) = &window.hear(&mut code).request("per_b").unwrap().ask else { panic!("a question") };
-    assert_eq!(told.step, None);
+    assert_eq!(asked.take(&code), ["approval per_a", "approval per_b"]);
+    let call = |command: &str| {
+        let input = json!({"command": command});
+        let step = types::Step { id: "call_1".into(), tool: "shell".into(), input, ..types::Step::default() };
+        Rest {
+            always: vec!["ls *".into()],
+            step: Some(Box::new(step)),
+            folder: Some("/work".into()),
+            ..Rest::default()
+        }
+    };
+    let told = |store: &Store, id: &str| match &store.request(id).unwrap().ask {
+        Ask::Approval(approval) => approval.clone(),
+        Ask::Questions(_) => panic!("a question"),
+    };
+    code.hear_call(Heard::Approval { id: "per_a".into(), rest: call("cd . && ls") });
+    let approval = told(window.hear(&mut code), "per_a");
+    assert_eq!((approval.always.len(), approval.folder.as_deref()), (1, Some("/work")));
+    assert!(approval.step.is_some() && approval.fits());
+    assert!(window.0.request("per_b").is_none());
+    // The server doesn't answer. The person hears of it all the same, with what is known.
+    code.approvals_grow_old();
+    let approval = told(window.hear(&mut code), "per_b");
+    assert_eq!((approval.step, approval.always), (None, vec!["ls *".to_owned()]));
+    // The call comes later, and a hook has changed it since: the folder may be wrong too.
+    code.hear_call(Heard::Approval { id: "per_b".into(), rest: call("echo ls") });
+    let approval = told(window.hear(&mut code), "per_b");
+    assert!(approval.step.is_some() && !approval.fits());
+    assert_eq!((approval.folder, window.0.requests().len()), (None, 2));
+    assert!(code.poll().is_empty(), "nothing is told twice");
 }
 
 #[test]
@@ -797,7 +870,10 @@ fn a_conversation_that_was_opened_too_early_is_read_once_the_server_names_it() {
     assert!(!asked.has(&code, "page ses_old"), "it may be a new one");
     code.hear_info(session("ses_old", None, "/work", 1));
     assert!(asked.has(&code, "page ses_old"));
-    assert!(!store(&mut code).talk("ses_old").is_some_and(|talk| talk.loaded), "it isn't empty for sure");
+    let old = json!({"id": "msg_1", "type": "user", "text": "Hello", "time": {"created": 1}});
+    let messages = vec![theirs::parse_message(&old).unwrap()];
+    code.hear(Incoming::Messages { session: "ses_old".into(), messages });
+    assert_eq!(store(&mut code).talk("ses_old").unwrap().messages.len(), 1);
     code.hear_info(session("ses_old", None, "/work", 1));
     assert!(!asked.has(&code, "page ses_old"), "once is enough");
     // One that begins here has nothing to read.

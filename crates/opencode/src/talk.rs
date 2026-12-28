@@ -46,7 +46,7 @@ pub struct Talk {
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
     expected: Option<u64>,
     /// Messages on their way to the server, by id, to give back when one doesn't get there.
-    outbox: HashMap<String, String>,
+    outbox: HashMap<String, UserMessage>,
     /// Replies whose text may have a hole, because the connection dropped while they were being written.
     gapped: HashSet<String>,
     /// Their texts and their thoughts, which count their parts apart.
@@ -122,7 +122,6 @@ impl Talk {
     /// The server has it after all, so its messages are still to be read.
     pub fn found(&mut self) {
         self.unsure = false;
-        self.loaded = false;
         self.listen(true);
     }
 
@@ -155,7 +154,9 @@ impl Talk {
                 follow.push((reply.id.clone(), part, pieces));
             }
         }
+        let page: HashSet<String> = messages.iter().map(|message| message.id().to_owned()).collect();
         self.talk.merge_caught(messages, &mut self.gapped);
+        self.sort(&page);
         for (reply, part, pieces) in follow {
             pieces.iter().for_each(|piece| self.add(&reply, part, piece, crate::engine::now()));
         }
@@ -195,6 +196,22 @@ impl Talk {
                     *text = heard.into();
                 }
             });
+        }
+    }
+
+    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, so it stands
+    /// behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    fn sort(&mut self, page: &HashSet<String>) {
+        let in_page = |message: &Message| page.contains(message.id());
+        let all = &self.talk.messages;
+        let Some(first) = all.iter().position(in_page) else { return };
+        let newer = |message: &Message| matches!(message, Message::Assistant(_)) && !in_page(message);
+        let Some(at) = all[first..].iter().position(newer).map(|at| first + at) else { return };
+        if all[at..].iter().any(in_page) {
+            let mut messages = self.talk.messages.clone();
+            let (known, new): (Vec<_>, Vec<_>) = messages.split_off(at).into_iter().partition(in_page);
+            messages.extend(known.into_iter().chain(new));
+            self.talk = Transcript::new(self.id.clone(), messages);
         }
     }
 
@@ -337,7 +354,7 @@ impl Talk {
     pub fn post(&mut self, message: UserMessage, when: When, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
         let (id, text) = (message.id.clone(), message.text.clone());
-        self.outbox.insert(id.clone(), text.clone());
+        self.outbox.insert(id.clone(), message.clone());
         if self.busy(runs) {
             self.posted.push(Posted { waiting: Waiting { message, when }, taken: None });
         } else {
@@ -351,9 +368,9 @@ impl Talk {
     }
 
     /// A shortcut goes to the server. What it says to the agent is only known when the agent reads it.
-    pub fn post_shortcut(&mut self, id: String, text: String, runs: &mut Runs) -> bool {
+    pub fn post_shortcut(&mut self, message: UserMessage, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
-        self.outbox.insert(id, text);
+        self.outbox.insert(message.id.clone(), message);
         self.expect(runs);
         waits
     }
@@ -379,9 +396,9 @@ impl Talk {
         sent
     }
 
-    /// The messages that the server didn't say it has, by id and text.
-    pub fn on_way(&self) -> Vec<(String, String)> {
-        self.outbox.iter().map(|(id, text)| (id.clone(), text.clone())).collect()
+    /// The messages that the server didn't say it has.
+    pub fn on_way(&self) -> Vec<UserMessage> {
+        self.outbox.values().cloned().collect()
     }
 
     /// Message `id` was taken back, whether or not the server had said that it has it.
@@ -391,16 +408,16 @@ impl Talk {
         self.waiting.retain(|waiting| waiting.message.id != id);
     }
 
-    /// Message `id` didn't get to the server. Returns its text.
-    pub fn give_back(&mut self, id: &str) -> Option<String> {
-        let text = self.outbox.remove(id)?;
+    /// Message `id` didn't get to the server. Returns it.
+    pub fn give_back(&mut self, id: &str) -> Option<UserMessage> {
+        let message = self.outbox.remove(id)?;
         if self.outbox.is_empty() {
             self.expected = None;
         }
         self.posted.retain(|posted| posted.waiting.message.id != id);
         self.direct.remove(id);
         self.talk.messages.retain(|m| m.id() != id);
-        Some(text)
+        Some(message)
     }
 }
 
@@ -430,7 +447,7 @@ mod tests {
         let mut both = talk();
         let (one, two) = (say(&mut both, "one"), say(&mut both, "two"));
         let (mut talk, runs) = both;
-        assert_eq!(talk.give_back(&one).as_deref(), Some("one"));
+        assert_eq!(talk.give_back(&one).unwrap().text, "one");
         assert!(talk.busy(&runs), "the second message may still start a run");
         talk.give_back(&two);
         assert!(!talk.busy(&runs));
