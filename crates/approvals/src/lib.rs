@@ -14,7 +14,7 @@ use look::{space, text};
 use question::Given;
 use rune::{El, KeyEvent, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
-use types::{Answer, Ask, Command, Request, Ticket, Update, UsedUpBy, tracker};
+use types::{Answer, Ask, Automation, Command, Request, Ticket, Update, UsedUpBy, tracker};
 
 mod approval;
 mod card;
@@ -25,8 +25,8 @@ mod used_up;
 
 pub use scenes::scenes;
 
-/// A click this soon after an approval appeared was meant for what stood there before it.
-pub const TOO_SOON: Duration = Duration::from_millis(400);
+/// A click that begins this soon after an approval appeared or changed was meant for what stood there before.
+pub const TOO_SOON: Duration = Duration::from_millis(500);
 
 /// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
@@ -36,6 +36,8 @@ pub struct State {
     /// The sessions on screen, with what stands in the text box's place in each, and since when. Nothing can be pressed in
     /// a session that isn't here.
     places: HashMap<String, Stands>,
+    /// When the last press of a button began, and whether it ended. A key has none.
+    press: Option<(Instant, bool)>,
     /// By [`Request::id`].
     given: HashMap<String, Given>,
     /// By [`used_up::id`].
@@ -61,7 +63,12 @@ struct Stands {
     /// The request as it was drawn. It can change: the whole call can come later than the approval.
     request: Option<Request>,
     since: Option<Instant>,
+    /// What to say when it changed while it stood there.
+    changed: Option<&'static str>,
 }
+
+const MORE: &str = "This card changed: more is known now. Read it again.";
+const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
 
 /// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
 struct Sent {
@@ -272,8 +279,21 @@ fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &Tx) -> bool {
         s.approvals_mut().unread();
         return false;
     }
-    // The second click of a double click must not answer the request that just took the first one's place.
-    s.approvals().settled_in(session)
+    // The second click of a double click must not answer the request that just took the first one's place, and neither must
+    // a button that was held down while the card changed.
+    let began = s.approvals_mut().press.take();
+    let state = s.approvals();
+    let since = state.places.get(session).and_then(|stands| stands.since);
+    let read = |(began, _): (Instant, bool)| since.is_none_or(|since| began >= since + TOO_SOON);
+    state.settled_in(session) && began.is_none_or(read)
+}
+
+/// What an approval would allow. The rest of it only explains that.
+fn allows(request: &Request) -> Option<(&[String], &[String], Option<&Automation>)> {
+    match &request.ask {
+        Ask::Approval(approval) => Some((&approval.resources, &approval.always, approval.automation.as_ref())),
+        Ask::Questions(_) => None,
+    }
 }
 
 /// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
@@ -382,6 +402,9 @@ pub struct Polled {
 pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Polled {
     let OnScreen { sessions, focused } = on_screen;
     s.approvals_mut().focus(focused);
+    // A press that ended without a click isn't one that a key goes on with.
+    let state = s.approvals_mut();
+    state.press = state.press.filter(|(_, ended)| !ended);
     let (changed, swapped) = places(s, sessions);
     let changed = rooms(s.approvals_mut()) | changed;
     if changed {
@@ -394,7 +417,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
 }
 
 /// Notes what stands in each session on screen. Returns whether any of it changed, and the sessions where another card
-/// stands now. One that only tells more isn't another: the keyboard stays where it is.
+/// stands now, or one that asks for something else. When it only tells more, the keyboard stays where it is.
 fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool, Vec<String>) {
     let face = |(session, directory): (String, String)| {
         let request = waiting(s, &session, &directory).first().copied().cloned();
@@ -411,8 +434,14 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if known.is_some_and(|known| known.face == face && known.request == request) {
             continue;
         }
+        let same_face = known.is_some_and(|known| known.face == face);
+        let before = known.and_then(|known| known.request.as_ref()).filter(|_| same_face);
+        let other = before.zip(request.as_ref()).is_some_and(|(before, now)| allows(before) != allows(now));
+        let told = known.and_then(|known| known.changed).filter(|_| same_face);
+        let tells = if other || told == Some(OTHER) { OTHER } else { MORE };
+        let tells = before.is_some().then_some(tells);
         // A session that comes on screen with its text box has nothing new to tell.
-        if known.map_or(face.is_some(), |known| known.face != face) {
+        if other || known.map_or(face.is_some(), |known| known.face != face) {
             swapped.push(session.clone());
         }
         changed |= known.is_some() || face.is_some();
@@ -420,7 +449,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
-        places.insert(session, Stands { face, request, since: Some(Instant::now()) });
+        places.insert(session, Stands { face, request, since: Some(Instant::now()), changed: tells });
     }
     (changed, swapped)
 }

@@ -181,6 +181,112 @@ fn the_keyboard_stays_where_it_is_when_an_approval_tells_more() {
     assert_eq!(polled(&mut stage).swapped, [LIGHTHOUSE_COORDINATOR]);
 }
 
+/// The harness tells the approval anew, as `change` leaves it, before the next frame.
+fn tell_anew(drawn: &mut Runtime<Window>, change: fn(&mut Approval)) {
+    drawn.update(|s, tx| {
+        let mut request = s.store.requests()[0].clone();
+        let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+        change(approval);
+        s.hear(Update::Answered(request.id.clone()));
+        s.hear(Update::Asked(request));
+        poll(s, tx);
+    });
+    drawn.frame(FRAME);
+}
+
+/// Only what explains it is new.
+fn context(approval: &mut Approval) {
+    shell(approval, json!({"command": "cd / && ls docs"}));
+}
+
+/// Something else would be allowed.
+fn wider(approval: &mut Approval) {
+    approval.always = vec!["*".into()];
+}
+
+/// Presses a button with the keyboard.
+fn space(drawn: &mut Runtime<Window>, key: &str) {
+    drawn.update(|_, tx| tx.focus(key, false));
+    drawn.frame(FRAME);
+    drawn.key(press(Key::Text(" ".into())));
+    drawn.key_up(press(Key::Text(" ".into())));
+    drawn.frame(FRAME);
+}
+
+#[test]
+fn a_card_that_changed_takes_no_answer_for_half_a_second_and_says_so() {
+    for (change, says) in [(context as fn(&mut Approval), "more is known now"), (wider, "asks for something else now")]
+    {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        let always = format!("always-{request}");
+        assert!(!host::words(&mut drawn).contains("This card changed"));
+        tell_anew(&mut drawn, change);
+        assert!(host::words(&mut drawn).contains(says), "{says}");
+        host::click(&mut drawn, &always);
+        space(&mut drawn, &always);
+        assert_eq!(answered(&drawn), [], "by click or key: {says}");
+        assert!(TOO_SOON >= Duration::from_millis(500));
+        drawn.state.part.grow_old();
+        space(&mut drawn, &always);
+        assert_eq!(answered(&drawn), [(request, Answer::Always)], "{says}");
+    }
+}
+
+#[test]
+fn a_button_that_was_held_while_the_card_changed_answers_nothing() {
+    for change in [context as fn(&mut Approval), wider] {
+        let mut drawn = drawn(approval(Look::dark()));
+        let request = first(&drawn.state);
+        let once = format!("once-{request}");
+        let (x, y) = drawn.find(&once).unwrap();
+        drawn.pointer_down(x, y);
+        drawn.frame(FRAME);
+        tell_anew(&mut drawn, change);
+        // Held until the waiting time is over.
+        std::thread::sleep(TOO_SOON + Duration::from_millis(50));
+        let (x, y) = drawn.find(&once).unwrap();
+        drawn.pointer_up(x, y);
+        drawn.frame(FRAME);
+        assert!(drawn.state.part.settled_in(LIGHTHOUSE_COORDINATOR));
+        assert_eq!(answered(&drawn), []);
+        std::thread::sleep(TOO_SOON);
+        host::click(&mut drawn, &once);
+        assert_eq!(answered(&drawn), [(request, Answer::Once)], "a new click counts");
+    }
+}
+
+#[test]
+fn a_choice_is_made_anew_when_something_else_would_be_allowed() {
+    for (change, stays) in [(context as fn(&mut Approval), true), (wider, false)] {
+        let mut stage = approval(Look::dark());
+        let mut request = stage.store.requests()[0].clone();
+        let Ask::Approval(approval) = &mut request.ask else { unreachable!("it is one") };
+        change(approval);
+        stage.hear(Update::Answered(request.id.clone()));
+        stage.hear(Update::Asked(request));
+        let sessions = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), FOLDER.to_owned())];
+        let polled = crate::poll(&mut stage, OnScreen { sessions, focused: false }, &mut Tx::default());
+        // Where a card is swapped, the window takes the keyboard from its button back to the card.
+        assert_eq!(polled.swapped.is_empty(), stays);
+    }
+}
+
+#[test]
+fn a_press_that_was_let_go_beside_the_button_does_not_block_a_key() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let (x, y) = drawn.find(&format!("once-{request}")).unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_move(5.0, 5.0);
+    drawn.pointer_up(5.0, 5.0);
+    drawn.frame(FRAME);
+    tell_anew(&mut drawn, context);
+    drawn.state.part.grow_old();
+    space(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn).len(), 1);
+}
+
 #[test]
 fn what_was_typed_stays_when_a_question_is_told_anew() {
     let (mut stage, request) = typing("A candle");
@@ -371,22 +477,13 @@ fn always_allow_works_at_the_end_of_a_card_that_scrolls_whole() {
         let request = first(&drawn.state);
         assert!(drawn.state.part.low(LIGHTHOUSE_COORDINATOR), "{size:?}");
         // Not before its end.
-        give_always(&mut drawn, &request);
+        space(&mut drawn, &format!("always-{request}"));
         assert_eq!(answered(&drawn), [], "{size:?}");
         drawn.wheel(size.0 / 2.0, size.1 / 2.0, -5000.0);
         settle(&mut drawn);
-        give_always(&mut drawn, &request);
+        space(&mut drawn, &format!("always-{request}"));
         assert_eq!(answered(&drawn), [(request, Answer::Always)], "{size:?}");
     }
-}
-
-/// Presses it with the keyboard, which also reaches what is scrolled out of sight.
-fn give_always(drawn: &mut Runtime<Window>, request: &str) {
-    drawn.update(|_, tx| tx.focus(format!("always-{request}"), false));
-    drawn.frame(FRAME);
-    drawn.key(press(Key::Text(" ".into())));
-    drawn.key_up(press(Key::Text(" ".into())));
-    drawn.frame(FRAME);
 }
 
 #[test]

@@ -6,6 +6,8 @@
 use look::{Look, corner, motion, size, space, text};
 use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
 
+use rune_core::time::Instant;
+
 use crate::ApprovalsHost;
 
 /// What a card is about. The rest of it goes below.
@@ -104,7 +106,14 @@ pub fn button<H: ApprovalsHost>(
 ) -> El {
     let button = look::button(look, &key, says);
     match press {
-        Some(press) => button.press_scale(motion::PRESSED).on_press(press),
+        Some(press) => button.press_scale(motion::PRESSED).on_press(press).on_pressing_change(|s: &mut H, on, _| {
+            let press = &mut s.approvals_mut().press;
+            match press {
+                Some((_, ended)) if !on => *ended = true,
+                _ if on => *press = Some((Instant::now(), false)),
+                _ => {}
+            }
+        }),
         None => button.opacity(0.5).disabled(true).focusable(false),
     }
 }
@@ -140,6 +149,8 @@ impl Card<'_> {
     pub fn head<H: ApprovalsHost>(&mut self, s: &H, what: El) {
         let key = format!("asks-{}", self.id);
         self.add(if self.low { what.key(key) } else { scrolls(s, key, (LEAST_HEAD, HEAD), "", what) });
+        let changed = s.approvals().places.get(self.place).and_then(|stands| stands.changed);
+        self.children.extend(changed.map(|says| note(self.look, says).color(self.look.waits).shrink_by(0.0)));
     }
 }
 

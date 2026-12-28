@@ -34,6 +34,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
         scene("approvals/approval-elsewhere", "It runs in another folder than the thread's", (760.0, 300.0), elsewhere),
         scene("approvals/approval-changed", "What will run isn't what the call says", (760.0, 360.0), changed),
+        scene("approvals/approval-anew", "It changed while it stood there", (760.0, 380.0), anew),
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
@@ -141,6 +142,15 @@ fn changed(look: Look) -> Window {
         approval.resources = vec!["rm -rf docs".into()];
         approval.always = vec!["rm *".into()];
     })
+}
+
+/// First only what the harness makes of it was known, and then the whole call.
+fn anew(look: Look) -> Window {
+    let mut stage = missing(look);
+    let whole = approval(look).store.requests()[0].clone();
+    stage.hear(Update::Answered(whole.id.clone()));
+    stage.hear(Update::Asked(whole));
+    ready(stage)
 }
 
 fn file(look: Look) -> Window {
