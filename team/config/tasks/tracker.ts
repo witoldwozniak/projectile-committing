@@ -13,6 +13,8 @@ export interface Kept<Fields = any> {
 	id: string
 	kind: string
 	revision: number
+	/** The revision that the last change was made from. A tracker from before doesn't say it. */
+	changed_from?: number
 	made: { by: Author; at: number }
 	changed: { by: Author; at: number }
 	fields: Fields

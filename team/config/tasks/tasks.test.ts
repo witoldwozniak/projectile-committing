@@ -23,7 +23,9 @@ const LAMP = { provider: "second", id: "standin", effort: "high" }
 
 test("a task starts a session with exactly what it names, shows how it goes, and ends", async () => {
 	const { id: project, folder } = await world.project("rooms")
-	const coordinator = await world.session(folder, "coordinator", { metadata: { "projectile-committing-mode": "accept_edits" } })
+	// With the rules of its mode, as the window makes it. Delivery adds missing ones whenever it connects, also in the middle.
+	const mode = { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", await world.rulesOf(folder, "coordinator")) }
+	const coordinator = await world.session(folder, "coordinator", mode)
 	world.work("Light the first room", { tools: [{ name: "task_end", input: { state: "done", summary: "The first room is lit.", check: "I looked, and it is." } }], wait: 1500 })
 	const said = await world.use(coordinator, "task_start", { goal: "Light the first room", models: [LAMP], permissions: "ask_first", where: "worktree", check: "It is lit", why: "It was dark" })
 	const id = idIn(said)
@@ -306,8 +308,8 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	const agents = await mcp("save", { kind: "task", id: "task_users2", revision: theirs.revision, fields: made }, coordinator)
 	// At once, so that nobody sees the agent's change in between.
 	await world.save("task_users2", { ...made, state: "working" }, agents.revision)
-	await until("it to be refused", async () => (await state("task_users2")) === "failed")
-	expect((await world.events("task_users2")).at(-1)).toMatchObject({ what: "failed", why: expect.stringContaining("no permission mode") })
+	await until("it to be shown", async () => (await state("task_users2")) === "needs_user")
+	expect((await world.events("task_users2")).at(-1)).toMatchObject({ what: "asked", why: expect.stringMatching(/gives .*"full_access".*your own word, it gave .*no permission mode of its own/) })
 }, LIMIT)
 
 test("what an agent wrote into a task gives no rights and no role when the user starts it", async () => {
@@ -317,7 +319,7 @@ test("what an agent wrote into a task gives no rights and no role when the user 
 	const start = async (id: string, fields: object, by: string) => {
 		const { revision } = await mcp("save", { kind: "task", id, revision: 0, fields }, by)
 		await world.save(id, { ...fields, state: "working" }, revision)
-		await until(`${id} to be refused`, async () => (await state(id)) === "failed")
+		await until(`${id} to be shown`, async () => (await state(id)) === "needs_user")
 		return (await world.events(id)).at(-1).why
 	}
 	const builder = await world.session(folder, "builder")
@@ -326,6 +328,29 @@ test("what an agent wrote into a task gives no rights and no role when the user 
 	const coordinator = await world.session(folder)
 	expect(await start("task_orphan3", made({ agent: "general" }), coordinator)).toContain('may not give a task to "general"')
 	expect(await start("task_orphan4", made({ place: { folder: (await world.project("others")).folder } }), coordinator)).toContain("isn't in this project")
+	// They read what it gives. An agent that changes it then doesn't get through with their next start.
+	const again = async (id: string, more: object = {}) => {
+		const { revision, fields } = await world.task(id)
+		return world.save(id, { ...fields, ...more, state: "working" }, revision)
+	}
+	expect((await world.events("task_orphan2")).at(-1).why).toContain('This task gives the role "general"')
+	const { revision, fields } = await world.task("task_orphan1")
+	await mcp("save", { kind: "task", id: "task_orphan1", revision, fields: { ...fields, agent: "general" } }, builder)
+	await again("task_orphan1")
+	await until("it to be shown again", async () => (await world.events("task_orphan1")).filter(({ what }) => what === "asked").length === 2)
+	expect((await world.events("task_orphan1")).at(-1).why).toContain('the role "general", the permission mode "full_access"')
+	await until("it to wait", async () => (await state("task_orphan1")) === "needs_user")
+	await Bun.sleep(500)
+	world.work("Do more", done("Done."))
+	await again("task_orphan1")
+	await until("it to be done", async () => (await state("task_orphan1")) === "done")
+	expect(await world.info(await sessionOf("task_orphan1"))).toMatchObject({ agent: "general", metadata: { "projectile-committing-mode": "full_access" } })
+	// What they change on top of their own word is theirs.
+	const own = await world.save("task_orphan6", made({ goal: "Changed by them" }))
+	await Bun.sleep(3000)
+	world.work("Changed by them", done("Done."))
+	await world.save("task_orphan6", { ...own.fields, permissions: "full_access", state: "working" }, own.revision)
+	await until("it to be done", async () => (await state("task_orphan6")) === "done")
 	// The user's own word holds.
 	world.work("Their own", done("Done."))
 	await world.save("task_orphan5", made({ goal: "Their own", agent: "general", permissions: "full_access", state: "working" }))

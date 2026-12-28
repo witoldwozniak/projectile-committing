@@ -23,7 +23,7 @@ export const TALK_BETWEEN_TWO = 20
 
 /** The tracker as far as this plugin and Delivery's stand-in use it (format/README.md). It keeps to what agents may do. */
 class Tracker {
-	records = new Map<string, Kept & { from: number }>()
+	records = new Map<string, Kept & { changed_from: number }>()
 	revision = 0
 	/** Answers nothing, as while it is started again. */
 	away = false
@@ -48,7 +48,7 @@ class Tracker {
 		const kind = id.split("_")[0]!
 		const there = this.records.get(id)
 		const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
-		if (there && there.from === revision && same(there.changed.by, by) && same(there.fields, fields)) return { record: there }
+		if (there && there.changed_from === revision && same(there.changed.by, by) && same(there.fields, fields)) return { record: there }
 		if (typeof by === "object" && "agent" in by) {
 			if (kind === "project" || kind === "edit") return { refused: "Only the user can do that." }
 			if (there && !["issue", "task"].includes(kind) && !same(there.made.by, by)) return { refused: "You didn't make this record." }
@@ -57,7 +57,7 @@ class Tracker {
 		if ((there?.revision ?? 0) !== revision) return { conflict: there ?? null, why: `${id} was changed since.` }
 		if (fields.project && !this.records.has(fields.project)) return { refused: `There is no project ${fields.project}.` }
 		const mark = { by, at: Date.now() }
-		const record = { id, revision: ++this.revision, made: there?.made ?? mark, changed: mark, kind, fields, from: revision }
+		const record = { id, revision: ++this.revision, made: there?.made ?? mark, changed: mark, kind, fields, changed_from: revision }
 		this.records.set(id, record)
 		return { record }
 	}

@@ -31,7 +31,8 @@ task of the session that made the commits.
 There is no call for the window. It changes the task's record, and the plugin looks every two seconds:
 
 - **Start a task:** save it with the state `working` and no `session`, and leave everything else as it is. The session's id is there a moment later. When it
-  can't be started, the state becomes `failed`, and an event says why.
+  can't be started, the state becomes `failed`, and an event says why. It becomes `needs_user`, still without a `session`, when the
+  user has to look at what it gives first: the event `asked` says it, and saving it as `working` once more starts it.
 - **Add a task without starting it:** save it as `next`. The Coordinator is told of it once.
 - **Stop a task:** save it as `failed` (or `done`). The Worker is stopped, and nothing an agent says afterwards changes that.
 - **"Update now":** run the command `update-now`, without text, in any conversation of the project
@@ -65,12 +66,14 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 
 - A task gets the permission mode of its Coordinator's conversation, or a stricter one. In a conversation without a mode, the
   settings hold, and the only mode that can be named is "ask first", because the others may allow more than the settings do.
-- A task keeps the mode, the role and the folder that the user gave it as long as it says what it said when they made it.
-  The tracker names only who changed a record last, so after any other change, also one by the user, nobody can tell whose word
-  it is. The same goes for one that is started before the plugin has seen it, so within about two seconds.
-- Such a task, and one that an agent wrote, is held to what the project's Coordinator may give. To give it more, the user makes a
-  new one.
+- A task keeps the mode, the role and the folder that the user gave it: when they made it, and when they changed it on top of
+  their own word (`changed_from` in the tracker). A change that the plugin didn't see in between may be an agent's.
+- Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
+  `needs_user`, and an event says what it gives and what it gave before. When the user starts it again as it is, that is their
+  word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+- A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
+- In "ask first" and "accept edits" the Coordinator's own tools ask the user too, so each start of a task waits for them.
 - What the Worker's role may not do is denied in every mode, so a reviewer only reads, whoever starts it.
 - A Worker works in its project's folder or in a worktree of it, unless the user named another one.
 - Only the Coordinator starts tasks, and no more than 30 within an hour.

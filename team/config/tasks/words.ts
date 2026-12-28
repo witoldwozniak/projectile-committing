@@ -16,6 +16,12 @@ export function line(text: string, most = 120): string {
 	return all.length > most ? `${all.slice(0, most).join("").trimEnd()}…` : one
 }
 
+/** What a task gives its Worker, for the user to look at before they start it. */
+export function gives({ permissions, agent, place }: Task): string {
+	const where = "folder" in place ? `in ${place.folder}` : `in a new worktree of ${place.new_worktree.of}`
+	return line(`the role "${agent ?? "builder"}", ${permissions ? `the permission mode "${permissions}"` : "no permission mode of its own"}, ${where}`, 400)
+}
+
 const FROM = "From: the program that runs tasks, not the user"
 const QUIET = 'If there is nothing to do or say, answer with exactly "(quiet)", which nobody is shown.'
 

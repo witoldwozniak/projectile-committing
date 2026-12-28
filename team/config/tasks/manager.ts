@@ -17,7 +17,7 @@ import { granted, type Mode, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
 import { Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { added, brief, happened, held, line, nudge, prepared, report, result, settled, undoing } from "./words.ts"
+import { added, brief, happened, gives, held, line, nudge, prepared, report, result, settled, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -32,6 +32,12 @@ const USED_UP_WORDS = /usage limit|usage_limit_reached|subscription limit reache
 
 type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked"
 type LeadsTo = { session: string } | { commit: string } | { pull_request: string }
+
+/** What a task said at one revision (`saying`). */
+interface Seen {
+	revision: number
+	says: string
+}
 
 /** What this plugin itself knows about a session that it made for a task. The tracker's record can be changed by any agent. */
 interface Worker {
@@ -109,6 +115,9 @@ export interface Started {
 	session: string
 	directory: string
 }
+
+/** What the task gives may be an agent's word, and is more than the Coordinator may give. The user can still want it. */
+class NotTheirs extends Refused {}
 
 /** What went wrong and was written down as the end of the task. */
 class NotStarted extends Error {}
@@ -226,11 +235,20 @@ export class Manager {
 		let mode: Mode | undefined
 		// The user's word is what the task said when they made it. The tracker only names who changed a record last, so what it
 		// says differently now may be by an agent, also when the user saved it since.
-		const theirs = record !== undefined && isUser(record.changed.by) && (unchanged(record) || (await this.#storage.get(`theirs:${record.id}`)) === saying(record.fields))
+		const theirs = record !== undefined && (await this.#isTheirs(record))
+		const byAgent = record !== undefined && !starter && !theirs
+		/** Held to what the Coordinator may give, because an agent may have written it. */
+		const hold = async <T>(work: Promise<T>): Promise<T> => {
+			try {
+				return await work
+			} catch (problem) {
+				throw byAgent && problem instanceof Refused ? new NotTheirs(problem.message) : problem
+			}
+		}
 		if (theirs && (record.fields.permissions && !wish.permissions || !parent)) mode = asked
-		else mode = await this.mode(parent?.id, asked)
+		else mode = await hold(this.mode(parent?.id, asked))
 		// `task_start` asks OpenCode for whoever calls it. Here an agent wrote what the user started.
-		if (!starter && !theirs && !(await this.#mayStart(home, parent, role))) throw new Refused(`An agent wrote this task or may have changed it, and the project's Coordinator may not give a task to "${role}". Only the user can, with a task that they make themselves.`)
+		if (byAgent && !(await this.#mayStart(home, parent, role))) throw new NotTheirs(`An agent wrote this task or may have changed it, and the project's Coordinator may not give a task to "${role}".`)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -239,7 +257,7 @@ export class Manager {
 			for (const model of chosen) if (model && model !== inherited) mustExist(model, known)
 		}
 
-		const place = await this.#place(wish, projectID, chosen.length, theirs)
+		const place = await hold(this.#place(wish, projectID, chosen.length, theirs))
 		if (starter) await this.#countStarts(starter, chosen.length)
 		const tasks = await this.tracker.tasks()
 		const last = Math.max(0, ...tasks.filter(({ fields }) => fields.project === project.id).map(({ fields }) => fields.position))
@@ -274,6 +292,18 @@ export class Manager {
 				at: Date.now(),
 			}
 		})
+	}
+
+	/** Whether what a task says is the user's word. It is when they made it, when it says the same since, when they changed it on
+	 * top of their own word, and when they started it after they were shown what it gives. A change that nobody saw in between
+	 * may be an agent's. */
+	async #isTheirs(record: Kept<Task>): Promise<boolean> {
+		if (!isUser(record.changed.by)) return false
+		if (unchanged(record)) return true
+		const [known, shown] = (await Promise.all(["theirs", "shown"].map((key) => this.#storage.get(`${key}:${record.id}`)))) as unknown as (Seen | undefined)[]
+		const says = saying(record.fields)
+		const on = (seen: Seen | undefined) => seen !== undefined && record.changed_from !== undefined && record.changed_from === seen.revision
+		return known?.says === says || on(known) || (on(shown) && shown!.says === says)
 	}
 
 	/** Whether the settings let the Coordinator have a task done by `role`. */
@@ -891,7 +921,10 @@ export class Manager {
 	async #look(record: Kept<Task>) {
 		const { state, session, project } = record.fields
 		if (!isUser(record.changed.by)) return
-		if (unchanged(record) && !session && !(await this.#storage.get(`theirs:${record.id}`))) await this.#storage.set(`theirs:${record.id}`, saying(record.fields))
+		if (!session && (await this.#isTheirs(record))) {
+			const seen: Seen = { revision: record.revision, says: saying(record.fields) }
+			if (((await this.#storage.get(`theirs:${record.id}`)) as unknown as Seen | undefined)?.revision !== seen.revision) await this.#storage.set(`theirs:${record.id}`, seen as any)
+		}
 		if (this.#locks.has(`task:${record.id}`)) return
 		const home = async () => (await this.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory
 		if (state === "working" && !session) {
@@ -903,7 +936,7 @@ export class Manager {
 				.then(([started]) => {
 					if (started?.status === "rejected") throw started.reason
 				})
-				.catch((problem) => (problem instanceof Unreachable || problem instanceof NotStarted ? this.#say(problem) : this.#cant(record, folder, words(problem))))
+				.catch((problem) => (problem instanceof Unreachable || problem instanceof NotStarted ? this.#say(problem) : problem instanceof NotTheirs && record.changed_from !== undefined ? this.#shows(record, folder, words(problem)) : this.#cant(record, folder, words(problem))))
 				.catch((problem) => this.#say(problem))
 				.finally(() => this.#starting.delete(record.id))
 		} else if (state === "next" && !session && isUser(record.made.by)) {
@@ -921,6 +954,25 @@ export class Manager {
 			if (worker && works(worker)) await this.harness.stop(session)
 			await this.#storage.set(key, record.revision)
 		}
+	}
+
+	/** The user started a task that gives more than an agent may give, and an agent may have written that. They read what it
+	 * gives, and starting it once more is their word. */
+	async #shows(record: Kept<Task>, home: string, why: string) {
+		const as = (await this.harness.coordinator(home))?.id ?? "tasks"
+		const { id, fields } = record
+		const known = (await this.#storage.get(`theirs:${id}`)) as unknown as Seen | undefined
+		const before = known && ` When it was last known to be your own word, it gave ${gives(JSON.parse(known.says) as Task)}.`
+		await this.#one(`task:${id}`, async () => {
+			const ask = `This task gives ${gives(fields)}, and an agent wrote that or may have changed it.${before ?? ""} Start it again if you want it like that. ${why}`
+			await this.#do(id, [
+				{ change: { as, task: id, set: { state: "needs_user" } } },
+				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start it like that? ${line(fields.goal)}`, why: line(ask, 1500) }, id, record.revision),
+			])
+			const now = await this.tracker.task(id)
+			// Only what they were shown counts, so what an agent changes from here on is shown again.
+			if (now && saying(now.fields) === saying(fields)) await this.#storage.set(`shown:${id}`, { revision: now.revision, says: saying(fields) } satisfies Seen as any)
+		})
 	}
 
 	/** A task that the user started can't be. */
@@ -1006,7 +1058,7 @@ const works = ({ time }: Session) => time.busy !== undefined && (time.idle === u
 const unchanged = ({ made, changed }: Kept<Task>) => isUser(made.by) && isUser(changed.by) && made.at === changed.at
 
 /** All that a task says, apart from how far it is and where it stands in the list. */
-const saying = ({ state: _, position: __, ...fields }: Task) => JSON.stringify(sorted(fields))
+const saying = ({ state: _, position: __, ...fields }: Task) => JSON.stringify(Object.fromEntries(sorted(fields)))
 
 const endedByUser = (record: Kept<Task>) => isUser(record.changed.by) && ["done", "failed"].includes(record.fields.state)
 
