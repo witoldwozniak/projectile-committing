@@ -111,6 +111,20 @@ fn what_plus_opens_goes_to_its_own_side() {
     assert_eq!(words(&mut both).matches("New terminal").count(), 0);
 }
 
+/// OpenCode's terminals hold back all input until they were told a size.
+#[test]
+fn a_terminal_is_told_its_size_when_it_opens() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    stage.part.terminals = Default::default();
+    stage.part.rooms.insert("terminal-pty_1".into(), [1100.0, 700.0]);
+    poll(&mut stage, &mut Tx::default());
+    let start = std::time::Instant::now();
+    while term::columns(&stage, "pty_1") <= 100 {
+        assert!(start.elapsed().as_secs() < 10, "it has {} columns", term::columns(&stage, "pty_1"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_tab_answers_while_another_still_comes() {
     for less in [false, true] {

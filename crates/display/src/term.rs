@@ -55,7 +55,7 @@ fn fits([width, height]: [f32; 2]) -> (u16, u16) {
 }
 
 /// The colors of the app, and Ghostty's for the rest.
-fn config(look: &Look, (cols, rows): (u16, u16)) -> TerminalConfig {
+fn config(look: &Look) -> TerminalConfig {
     let rgb = Rgb::from_rune;
     let mut theme =
         TerminalTheme { fg: rgb(look.text), bg: rgb(look.chat), cursor: rgb(look.text), ..TerminalTheme::default() };
@@ -64,12 +64,11 @@ fn config(look: &Look, (cols, rows): (u16, u16)) -> TerminalConfig {
     }
     let (w, h) = cell();
     TerminalConfig {
-        cols,
-        rows,
         cell_w_px: w.round() as u32,
         cell_h_px: h.round() as u32,
         scrollback_lines: BACK,
         theme,
+        ..TerminalConfig::default()
     }
 }
 
@@ -77,6 +76,12 @@ fn config(look: &Look, (cols, rows): (u16, u16)) -> TerminalConfig {
 fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, bool)> {
     let found = s.store().talk(session)?.terminals.iter().find(|one| one.name == name)?;
     Some((found.id.clone(), found.runs))
+}
+
+/// How many columns the terminal `id` has.
+#[cfg(test)]
+pub fn columns<H: DisplayHost>(s: &H, id: &str) -> u16 {
+    s.display().terminals.open[id].session.snapshot().cols
 }
 
 /// Attaches to the terminals on screen and tells their programs how large they are. Returns whether a screen changed.
@@ -91,9 +96,10 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
         let Some(room) = s.display().rooms.get(&key(&id)).copied() else { continue };
         let fits = fits(room);
         if !s.display().terminals.open.contains_key(&id) {
-            match s.terminal(&id, config(s.look(), fits)) {
+            match s.terminal(&id, config(s.look())) {
                 Ok(session) => {
-                    let open = Open { session, size: Cell::new(fits), drawn: 0 };
+                    // It hears its size below. Until then it holds back what is typed.
+                    let open = Open { session, size: Cell::new((0, 0)), drawn: 0 };
                     s.display_mut().terminals.open.insert(id.clone(), open);
                 }
                 Err(why) => {
@@ -156,7 +162,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         .child(end);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
-    let (typed, dragged, wheeled, pasted, pressed) = (at(&id), at(&id), at(&id), at(&id), at(&id));
+    let (typed, dragged, wheeled, pasted) = (at(&id), at(&id), at(&id), at(&id));
     let area = el()
         .w_full()
         .grow(1.0)
@@ -175,9 +181,6 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         })
         .on_drag(move |s: &mut H, drag: &mut Drag, _: &mut Tx| {
             with(s, &dragged, |open| select(open, drag));
-        })
-        .on_double_press(move |s: &mut H, _: &mut Tx| {
-            with(s, &pressed, |open| open.session.interact());
         })
         .on_wheel(move |s: &mut H, wheel: WheelEvent, _: &mut Tx| {
             let lines = -(wheel.dy / cell().1).round() as isize;
@@ -202,17 +205,19 @@ fn point(x: f32, y: f32, screen: &TerminalSnapshot) -> GridPoint {
 
 fn select(open: &Open, drag: &Drag) {
     let screen = open.session.snapshot();
-    match drag.phase {
-        Phase::Down => {
-            open.session.interact();
-            open.session.select(SelectionOp::Clear);
-        }
-        _ => open.session.select(SelectionOp::Range {
-            start: point(drag.start_x, drag.start_y, &screen),
-            end: point(drag.x, drag.y, &screen),
-            rectangular: false,
-        }),
+    let (start, end) = (point(drag.start_x, drag.start_y, &screen), point(drag.x, drag.y, &screen));
+    let what = match (drag.phase, drag.clicks) {
+        (Phase::Down, 2) => SelectionOp::Word(start),
+        (Phase::Down, 3..) => SelectionOp::Line(start),
+        (Phase::Down, _) => SelectionOp::Clear,
+        // A click that stays where it is selects nothing.
+        _ if start == end => return,
+        _ => SelectionOp::Range { start, end, rectangular: false },
+    };
+    if drag.phase == Phase::Down {
+        open.session.interact();
     }
+    open.session.select(what);
 }
 
 /// Sends a key to the program. Ctrl+Shift+C and Ctrl+Shift+V copy and paste, and F6 leaves the terminal, so that the
