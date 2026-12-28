@@ -271,7 +271,8 @@ impl Viewer {
             }
             Say::Places { id, page, first, places } => {
                 page_there(page)?;
-                let heard = self.search.placed(id, page, first, places.into_iter().map(rects).collect());
+                (first < search::MOST).then_some(())?;
+                let heard = self.search.placed(&self.process, id, page, first, places.into_iter().map(rects).collect());
                 self.go_to_match(heard);
             }
             Say::Searched { id, without } => self.search.searched(id, without),
@@ -1082,6 +1083,8 @@ mod tests {
         assert!(found(1, usize::MAX).is_none());
         assert!(found(1, 0).is_none());
         assert!(found(2, 5).is_some());
+        let far = Say::Places { id: 1, page: 0, first: usize::MAX, places: vec![Vec::new()] };
+        assert!(viewer.take(far, Vec::new()).is_none());
         assert_eq!(viewer.matches(), (Some(0), 12));
     }
 
@@ -1110,5 +1113,41 @@ mod tests {
         assert_eq!(viewer.start_again(End::Slow, &[]), Ok(()));
         viewer.hear().ok();
         assert_eq!(viewer.start_again(End::Slow, &[]), Err(End::Failed));
+    }
+
+    /// On a page with very many matches only those around one of them are here.
+    #[test]
+    fn a_match_is_marked_also_when_the_places_of_others_come_first() {
+        let mut viewer = viewer();
+        let places = |first: usize| {
+            let places = vec![vec![[1.0, 1.0, 9.0, 9.0]]; 1000];
+            (Say::Places { id: 1, page: 0, first, places }, Vec::new())
+        };
+        viewer.search("a");
+        viewer.take(Say::Found { id: 1, page: 0, count: 5000 }, Vec::new()).unwrap();
+        // The user goes back to the last one before the places around the first are here.
+        viewer.step_match(false);
+        assert_eq!(viewer.matches(), (Some(4999), 5000));
+        let asked = viewer.process.asked.get();
+        let (say, bytes) = places(0);
+        viewer.take(say, bytes).unwrap();
+        assert!(!viewer.is_marked() && viewer.search.looks_up(), "it still looks for the marked one");
+        // Neither do more steps in the meantime ask twice.
+        viewer.step_match(false);
+        viewer.step_match(true);
+        assert_eq!(viewer.process.asked.get(), asked + 1, "and asks for it");
+        let (say, bytes) = places(4500);
+        viewer.take(say, bytes).unwrap();
+        assert!(viewer.is_marked() && !viewer.search.looks_up());
+
+        // One that never says where the marked match is isn't asked forever.
+        viewer.step_match(true);
+        let asked = viewer.process.asked.get();
+        for _ in 0..5 {
+            let (say, bytes) = places(2000);
+            viewer.take(say, bytes).unwrap();
+        }
+        assert_eq!(viewer.process.asked.get(), asked);
+        assert!(!viewer.search.looks_up());
     }
 }
