@@ -90,7 +90,7 @@ layer Meanwhile: http.Exchange needs { http.Exchange, Store, std.sys.Clock.TestC
 test "every example is answered as the format says" {
     let names = [
         "health", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
-        "not-allowed", "create", "changes", "remove", "conflict-removed", "change", "conflict", "tool-list", "tool-nobody",
+        "not-allowed", "create", "changes", "remove", "conflict-removed", "change", "conflict", "tool-list", "tool-list-more", "tool-nobody",
         "tool-rule", "tool-save", "tool-remove", "create-again",
     ]
     let (samples, examples, files) = provide { std.sys.Host } {

@@ -6,13 +6,20 @@ priv const SESSION_META: str = "ai.opencode/sessionID"
 
 priv const HANDSHAKE: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tracker","version":"0"}}}"#
 
-priv const LIST_SCHEMA: str = """
+/// The most records that an agent gets at once. More would fill its context.
+priv const MOST: u64 = 100
+
+priv fn list_schema() -> str {
+    """
     {"type":"object","properties":{
     "kind":{"type":"string","description":"Only records of this kind"},
     "project":{"type":"string","description":"Only the issues, tasks, events, duels and reports of the project with this id"},
     "session":{"type":"string","description":"Only what is on messages of this session"},
-    "message":{"type":"string","description":"With session: only what is on this message"}}}
+    "message":{"type":"string","description":"With session: only what is on this message"},
+    "limit":{"type":"integer","minimum":1,"maximum":$MOST,"description":"At most so many records, $MOST if you don't say"},
+    "skip":{"type":"integer","minimum":0,"description":"How many records to leave out at the start, to get the next ones"}}}
     """
+}
 
 priv const SAVE_SCHEMA: str = """
     {"type":"object","required":["kind","fields"],"properties":{
@@ -29,16 +36,16 @@ priv const REMOVE_SCHEMA: str = """
 priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
     [
         mcp.Tool.new(
-            "tracker_list",
-            "Lists what the work tracker keeps: projects, issues, tasks, events, duels, reports, and what is on messages. Without arguments it lists everything, so narrow it down.",
-            mcp.Schema.parse(LIST_SCHEMA)?,
+            "list",
+            "Lists what the work tracker keeps: projects, issues, tasks, events, duels, reports, and what is on messages. Narrow it down to what you need. You get at most $MOST records at once. If there are more, the answer has their total and what to skip for the next ones.",
+            mcp.Schema.parse(list_schema())?,
         ),
         mcp.Tool.new(
-            "tracker_save",
+            "save",
             "Makes a record in the work tracker, or changes one. To change one, name its id and the revision that you read, and send all of its fields. If somebody changed it since, nothing is saved and you get it as it is now. A field with ? can be left out. The fields project, issue, task, attempts and winner hold the ids of records. You can suggest a rule, and only the user can switch it on. The kinds and their fields:\n${explained()}",
             mcp.Schema.parse(SAVE_SCHEMA)?,
         ),
-        mcp.Tool.new("tracker_remove", "Removes a record from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),
+        mcp.Tool.new("remove", "Removes a record from the work tracker.", mcp.Schema.parse(REMOVE_SCHEMA)?),
     ]
 }
 
@@ -58,7 +65,7 @@ pub fn answer_tools(body: [u8]) -> Option<str>
             let result = match caller(body) {
                 .Some(agent) => call_tool(call, agent)
                 .None => mcp.Tool.Result.error(
-                    if call.name == "tracker_save" { "This call doesn't say which agent makes it, so nothing was saved." }
+                    if call.name == "save" { "This call doesn't say which agent makes it, so nothing was saved." }
                     else { "This call doesn't say which agent makes it, so nothing was done." },
                 )
             }
@@ -93,9 +100,9 @@ priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { 
     try {
         let arguments = std.json.Value.parse(call.arguments_raw)?
         let text = match call.name {
-            "tracker_list" => list_tool(arguments)?
-            "tracker_save" => save_tool(arguments, agent)?
-            "tracker_remove" => {
+            "list" => list_tool(arguments)?
+            "save" => save_tool(arguments, agent)?
+            "remove" => {
                 let .Some(id) = text_in(arguments, "id") else { fail Problem.Invalid { message: "Name the id of the record." } }
                 remove(id, agent)?
                 "$id is removed."
@@ -115,16 +122,37 @@ priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { 
 
 priv fn list_tool(arguments: std.json.Value) -> str needs { Store } fails { Problem } {
     let question = Question {}
+    let (limit, skip): (u64, u64) = (MOST, 0)
     if arguments is .Object { keys, .. } {
         for i in 0..keys.len() {
             let name = keys.get(i)
             let .Some(value) = arguments.get_view(name) else { continue }
             if value.is_null() { continue }
+            if name == "limit" || name == "skip" {
+                let .Some(number) = value.as_u64() else { fail Problem.Invalid { message: "\"$name\" has to be a whole number." } }
+                if name == "skip" { skip = number } else { limit = number }
+                continue
+            }
             let .Some(text) = value.as_str() else { fail Problem.Invalid { message: "\"$name\" has to be a text." } }
             question.set(name, text)?
         }
     }
-    list(question)?.as_json()
+    if limit == 0 || limit > MOST { fail Problem.Invalid { message: "\"limit\" is a number from 1 to $MOST." } }
+    let all = list(question)?
+    let total = all.records.len()
+    if skip == 0 && total <= limit { return all.as_json() }
+    let start = std.num.min(skip, total)
+    let end = start + std.num.min(limit, total - start)
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"revision\":${all.revision},\"total\":$total,")
+    if end < total { out.push_str("\"next\":{\"skip\":$end},") }
+    out.push_str("\"records\":[")
+    for i in start..end {
+        if i > start { out.push_byte(',') }
+        push_record(all.records[i], mut out)
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
 }
 
 priv fn save_tool(arguments: std.json.Value, agent: Author) -> str

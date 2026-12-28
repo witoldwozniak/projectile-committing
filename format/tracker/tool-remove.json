@@ -13,7 +13,7 @@
       "id": 3,
       "method": "tools/call",
       "params": {
-        "name": "tracker_remove",
+        "name": "remove",
         "arguments": {
           "id": "report_2"
         },

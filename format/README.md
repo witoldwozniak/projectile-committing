@@ -152,12 +152,16 @@ OpenCode reaches the tracker as an MCP server at `/mcp` ("streamable HTTP", with
 
 | Tool | Arguments | Example |
 |---|---|---|
-| `tracker_list` | Those of `GET /v1/records` | `tracker/tool-list.json` |
-| `tracker_save` | `kind`, `fields`, and `id` with `revision` to change one | `tracker/tool-save.json` |
-| `tracker_remove` | `id` | `tracker/tool-remove.json` |
+| `list` | Those of `GET /v1/records`, `limit` and `skip` | `tracker/tool-list.json`, `tracker/tool-list-more.json` |
+| `save` | `kind`, `fields`, and `id` with `revision` to change one | `tracker/tool-save.json` |
+| `remove` | `id` | `tracker/tool-remove.json` |
 
 An agent can suggest a rule, and change or remove one that is still suggested. The tracker refuses it a rule in any other
 state (`tracker/tool-rule.json`), so nothing becomes a rule without the user.
+
+The names are short, because a harness puts the server's name in front: `tracker_list` in OpenCode, with a server named
+`tracker`. `list` gives at most 100 records at once. When it leaves any out, `total` says how many there are, and
+`next` which `skip` gives the next ones. If `revision` is another one then, the list has changed in between.
 
 They answer with the same JSON as the HTTP calls, as text. A refusal comes as a text with `isError`.
 

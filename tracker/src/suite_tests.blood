@@ -110,7 +110,7 @@ fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asse
         let kind = text_at(sample, "kind")
         // An agent can only suggest a rule.
         let fields = if kind == "rule" { with(at(sample, "fields"), "state", .Str { value: "suggested" }) } else { at(sample, "fields") }
-        let made = caller.tool("tracker_save", "{\"kind\":\"$kind\",\"fields\":${fields.encode()}}")
+        let made = caller.tool("save", "{\"kind\":\"$kind\",\"fields\":${fields.encode()}}")
         assert !made.refused
         let record = json_of(made.text)
         let id = text_at(record, "id")
@@ -119,11 +119,11 @@ fn every_kind(samples: Vec<std.json.Value>) needs { http.Exchange, std.test.Asse
         assert at(record, "fields") == fields
 
         let other = changed(kind, fields)
-        let after = caller.tool("tracker_save", "{\"id\":\"$id\",\"revision\":${number_at(record, "revision")},\"kind\":\"$kind\",\"fields\":${other.encode()}}")
+        let after = caller.tool("save", "{\"id\":\"$id\",\"revision\":${number_at(record, "revision")},\"kind\":\"$kind\",\"fields\":${other.encode()}}")
         assert at(json_of(after.text), "fields") == other
-        assert ids(json_of(caller.tool("tracker_list", "{\"kind\":\"$kind\"}").text)).contains(id)
-        assert caller.tool("tracker_remove", "{\"id\":\"$id\"}").text == "$id is removed."
-        assert !ids(json_of(caller.tool("tracker_list", "{\"kind\":\"$kind\"}").text)).contains(id)
+        assert ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
+        assert caller.tool("remove", "{\"id\":\"$id\"}").text == "$id is removed."
+        assert !ids(json_of(caller.tool("list", "{\"kind\":\"$kind\"}").text)).contains(id)
         assert caller.window(.Get, "/v1/records/$id").status == 404
     }
 
@@ -152,10 +152,10 @@ fn order() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict 
     let all = "/v1/records?kind=issue&project=project_1"
     assert ids(caller.window(.Get, all).body) == "issue_a issue_b issue_d issue_c"
     let c = number_at(caller.window(.Get, "/v1/records/issue_c").body, "revision")
-    let moved = caller.tool("tracker_save", "{\"id\":\"issue_c\",\"revision\":$c,\"kind\":\"issue\",\"fields\":${issue("1.5")}}")
+    let moved = caller.tool("save", "{\"id\":\"issue_c\",\"revision\":$c,\"kind\":\"issue\",\"fields\":${issue("1.5")}}")
     assert !moved.refused
     assert ids(caller.window(.Get, all).body) == "issue_a issue_c issue_b issue_d"
-    assert ids(json_of(caller.tool("tracker_list", "{\"kind\":\"issue\"}").text)) == "issue_a issue_c issue_b issue_d"
+    assert ids(json_of(caller.tool("list", "{\"kind\":\"issue\"}").text)) == "issue_a issue_c issue_b issue_d"
     assert ids(caller.window(.Get, "/v1/records?kind=issue&project=project_2").body) == ""
 }
 
@@ -177,7 +177,7 @@ fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfl
     assert late.status == 409
     assert at(late.body, "record") == by_delivery.body
     assert caller.window(.Get, "/v1/records/issue_1").body == by_delivery.body
-    let told = caller.tool("tracker_save", "{\"id\":\"issue_1\",\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
+    let told = caller.tool("save", "{\"id\":\"issue_1\",\"revision\":2,\"kind\":\"issue\",\"fields\":${issue("1", "Late")}}")
     assert told.refused && told.text.contains("\"title\":\"Mine\"")
 
     assert caller.window(.Delete, "/v1/records/issue_1").status == 204
@@ -189,13 +189,13 @@ fn conflicts() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfl
 /// An agent suggests rules, and only the user accepts them.
 fn rules() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
     let caller = Caller.new()?
-    assert caller.tool("tracker_save", "{\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
-    let id = text_at(json_of(caller.tool("tracker_save", "{\"kind\":\"rule\",\"fields\":${rule("suggested")}}").text), "id")
-    assert caller.tool("tracker_save", "{\"id\":\"$id\",\"revision\":1,\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
+    assert caller.tool("save", "{\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
+    let id = text_at(json_of(caller.tool("save", "{\"kind\":\"rule\",\"fields\":${rule("suggested")}}").text), "id")
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":1,\"kind\":\"rule\",\"fields\":${rule("on")}}").refused
     let accepted = caller.window(.Put, "/v1/records/$id", "{\"revision\":1,\"kind\":\"rule\",\"fields\":${rule("on")}}")
     assert accepted.status == 200
-    assert caller.tool("tracker_save", "{\"id\":\"$id\",\"revision\":2,\"kind\":\"rule\",\"fields\":${rule("suggested")}}").refused
-    assert caller.tool("tracker_remove", "{\"id\":\"$id\"}").refused
+    assert caller.tool("save", "{\"id\":\"$id\",\"revision\":2,\"kind\":\"rule\",\"fields\":${rule("suggested")}}").refused
+    assert caller.tool("remove", "{\"id\":\"$id\"}").refused
     assert caller.window(.Get, "/v1/records/$id").body == accepted.body
 }
 
@@ -266,7 +266,31 @@ fn greeting() needs { http.Exchange, std.test.Asserts } fails { http.RouteConfli
     for params in ["{}", newer] {
         let ask = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":$params}"
         let tools = at(at(caller.ask(.Post, "/mcp", "agents-token", ask).body, "result"), "tools")
-        assert [text_at(tools.at(i) ?? .Null, "name") for i in 0..tools.len()] == ["tracker_list", "tracker_save", "tracker_remove"]
+        assert [text_at(tools.at(i) ?? .Null, "name") for i in 0..tools.len()] == ["list", "save", "remove"]
+    }
+}
+
+/// An agent gets a page at a time, and all pages together are the whole list.
+fn pages() needs { http.Exchange, std.test.Asserts } fails { http.RouteConflict } {
+    let caller = Caller.new()?
+    assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+    for i in 1..=205 {
+        assert caller.window(.Put, "/v1/records/issue_$i", "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("$i")}}").status == 200
+    }
+    let all: Vec<str> = []
+    let skip: u64 = 0
+    for size in [100u64, 100, 5] {
+        let page = json_of(caller.tool("list", "{\"kind\":\"issue\",\"skip\":$skip}").text)
+        assert at(page, "records").len() == size && number_at(page, "total") == 205
+        all.push(ids(page))
+        skip += size
+        assert number_at(at(page, "next"), "skip") == (if skip == 205 { 0 } else { skip })
+    }
+    assert std.text.join(all, " ") == ids(caller.window(.Get, "/v1/records?kind=issue").body)
+    let beyond = json_of(caller.tool("list", "{\"skip\":1000}").text)
+    assert at(beyond, "records").len() == 0 && at(beyond, "next").is_null()
+    for wrong in ["{\"limit\":0}", "{\"limit\":101}", "{\"skip\":-1}", "{\"limit\":\"all\"}"] {
+        assert caller.tool("list", wrong).refused
     }
 }
 
@@ -278,11 +302,12 @@ fn everything(samples: Vec<std.json.Value>, part: u64) needs { http.Exchange, st
         3 => rules()?
         4 => refusals()?
         5 => sign_in()?
+        6 => pages()?
         _ => greeting()?
     }
 }
 
-const PARTS: u64 = 7
+const PARTS: u64 = 8
 
 test "the tracker with the SQLite store" {
     let samples = provide { std.sys.Host } { samples()? }

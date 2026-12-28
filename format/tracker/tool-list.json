@@ -13,7 +13,7 @@
       "id": 3,
       "method": "tools/call",
       "params": {
-        "name": "tracker_list",
+        "name": "list",
         "arguments": {
           "kind": "issue",
           "project": "project_1"
