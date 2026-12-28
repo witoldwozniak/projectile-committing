@@ -151,9 +151,10 @@ that is sent late undoes nothing newer.
 
 Of a removed record the tracker keeps the id and the number of the removal, for `/v1/changes` and for good:
 
-- `PUT` answers 409 with `null` as the record, also with revision 0 (`tracker/conflict-used.json`): the id was used. Whoever
-  wants to make the record again names the number of its removal as the revision, and shows with it that they know of the
-  removal (`tracker/create-again.json`).
+- `PUT` answers 409 with `null` as the record and the number of the removal as `removed`
+  (`tracker/conflict-removed.json`), also with revision 0 (`tracker/conflict-used.json`): the id was used. Whoever wants to
+  make the record again names that number as the revision, and shows with it that they know of the removal
+  (`tracker/create-again.json`). `/v1/changes` says the number too. An older tracker leaves `removed` out.
 - `DELETE` answers 204, because it is gone. For an id that never was, the answer is 404.
 
 Both can be sent again when the answer got lost. A `PUT` that repeats the last one (the same fields, by the same author,
@@ -168,7 +169,7 @@ What goes wrong is said with a status, and a body with the name of the problem f
 | 401 | `signed_out` | No token, or a wrong one (`tracker/signed-out.json`) |
 | 403 | `not_allowed` | The token isn't for this (`tracker/not-allowed.json`), or the call comes from a web page or for another host |
 | 404 | `unknown` | No such record or address (`tracker/unknown.json`) |
-| 409 | `conflict` | It has changed since. `record` has it as it is, or `null` |
+| 409 | `conflict` | It has changed since. `record` has it as it is, or `null` when there is none, with `removed` when it was removed |
 | 500 | `failed` | The tracker couldn't, and nothing is saved |
 | 500 | `unsure` | It may be saved, but the disk didn't confirm it, such as when it is full. From then on every change gets this answer, until the disk has confirmed all that is there. Sending the same change again is safe |
 
@@ -179,7 +180,9 @@ What isn't HTTP at all, or has a head of more than 8 KiB, gets a status and no s
 `history` in `GET /v1/health` and in a list names the row of changes that the numbers count. It stays the same when the
 tracker is started again, and becomes another one when an older file took the place of the records, such as a backup. The
 same numbers are used a second time then. So a reader that keeps a number while it is away keeps `history` too, and lists
-everything again when it is another one.
+everything again when it is another one. The number of a removal doesn't count then either. A record that isn't in the
+older file, and wasn't removed there, is new again: `PUT` answers 409 with `null` and without `removed` when it names another
+revision than 0.
 
 ### Changes as they happen
 

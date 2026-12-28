@@ -1,10 +1,12 @@
+use std::time::Duration;
+
+use ::approvals::TOO_SOON;
 use opencode::testing::{
     Asked, GLOBAL, Incoming, SessionInfo, SessionOutcome, WireError, WireKind, approval, parse_project, parse_session,
     refused, session,
 };
 use rune::TextEdit;
 use serde_json::json;
-use session_view::dock::DockHost;
 
 use types::ModelChoice;
 use types::agents::When;
@@ -82,15 +84,24 @@ fn arrive(app: &mut App, sessions: Vec<SessionInfo>) {
 
 // Requests
 
+/// The click on "Allow once" for `request`.
+fn answer(app: &mut App, request: &str) {
+    let here = app.here().to_owned();
+    ::approvals::give(app, &here, request, types::Answer::Once, &mut Tx::default());
+}
+
 #[test]
 fn a_click_right_after_an_approval_appeared_is_ignored() {
     let mut app = app();
     event(&mut app, "permission.asked", approval(ROOT));
     app.poll(0.0, &mut Tx::default());
-    app.dock_reply_permission("per_ses_root", "once");
+    answer(&mut app, "per_ses_root");
+    assert!(!app.store.answering("per_ses_root"), "it isn't on the display yet");
+    app.approvals.state.shown_for(TOO_SOON - Duration::from_millis(1));
+    answer(&mut app, "per_ses_root");
     assert!(!app.store.answering("per_ses_root"));
-    app.approvals.state.grow_old();
-    app.dock_reply_permission("per_ses_root", "once");
+    app.approvals.state.shown_for(TOO_SOON);
+    answer(&mut app, "per_ses_root");
     assert!(app.store.answering("per_ses_root"));
 }
 
@@ -100,7 +111,7 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
     knows(&mut app, session("ses_other", None, "/work", 1));
     event(&mut app, "permission.asked", approval("ses_other"));
     app.open("ses_other", &mut Tx::default());
-    app.dock_reply_permission("per_ses_other", "once");
+    answer(&mut app, "per_ses_other");
     assert!(!app.store.answering("per_ses_other"));
 }
 
@@ -122,7 +133,7 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !app.dock_pending(session).is_empty();
+    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
     assert_eq!(app.state("ses_thread"), State::Waits);
@@ -816,7 +827,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(app.dock_pending(app.here()).len(), 1);
+    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]
@@ -1124,6 +1135,38 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
     }
 }
 
+/// The team starts without the tracker, so the window has to say what doesn't work then.
+#[test]
+fn a_tracker_that_is_not_there_is_said_until_it_is() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let polls = |app: &mut App, now: f64, news: Option<Update>| {
+        told.borrow_mut().news.extend(news);
+        app.poll(now, &mut Tx::default())
+    };
+    let gone = || Some(Update::Offline("Nobody answers.".into()));
+    // After a crash it is back in a moment.
+    polls(&mut app, 10.0, gone());
+    polls(&mut app, 12.0, None);
+    assert!(app.chat_trouble().is_empty());
+    polls(&mut app, 12.5, Some(Update::All(Vec::new())));
+    polls(&mut app, 20.0, gone());
+    polls(&mut app, 22.9, None);
+    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+
+    assert!(polls(&mut app, 23.0, None), "it is drawn");
+    let said = app.chat_trouble();
+    assert_eq!(said.len(), 1, "{said:?}");
+    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+        assert!(said[0].contains(words), "{said:?}");
+    }
+    assert!(!polls(&mut app, 24.0, None), "and not again and again");
+    polls(&mut app, 25.0, Some(Update::All(Vec::new())));
+    assert!(app.chat_trouble().is_empty());
+}
+
 /// The window on the page of the project in `/work`, and the folder with its files.
 fn on_setup() -> (App, Asked, std::path::PathBuf) {
     let (mut app, asked) = asking();
@@ -1393,6 +1436,78 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     fourth.keep(::display::PART, more).unwrap();
     third.keep(::display::PART, json!({"unsaved": [], "pages": both["pages"]})).unwrap();
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
+}
+
+// Pointing at the display
+
+/// A capture with a picture and no marks, made in the open conversation.
+fn capture() -> ::pointing::Pointed {
+    let png = rune::encode_png_rgba8(1, 1, &[1, 2, 3, 255]).unwrap();
+    let pixels = rune::Pixels::from_rgba(1, 1, vec![1, 2, 3, 255]);
+    let picture = ::pointing::Picture { name: "capture-1.png".into(), png: png.into(), pixels, size: [1, 1] };
+    ::pointing::Pointed {
+        id: "one".into(),
+        said: "This is too dark.".into(),
+        silent: None,
+        start: Some(now_ms()),
+        length: 0,
+        surface: ::pointing::Surface::Elsewhere(::pointing::Why::WholeScreen),
+        marks: Vec::new(),
+        pictures: vec![picture],
+        missing: Vec::new(),
+        sent: false,
+    }
+}
+
+fn draw(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    crate::view::view(s, cx)
+}
+
+#[test]
+fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
+    let (mut app, asked) = asking();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    ::pointing::take_in(&mut app, capture());
+    app.poll(1.0, &mut Tx::default());
+    app.clock = 2.0;
+    assert!(app.writing().is_empty());
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    host::click(&mut drawn, "capture-add");
+    let app = &drawn.state;
+    assert!(app.writing().edit.text.starts_with("This is too dark."), "{}", app.writing().edit.text);
+    assert_eq!(app.writing().files.len(), 1);
+    assert!(!app.writing().sending(), "only the user sends");
+}
+
+#[test]
+fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
+    let mut app = app();
+    exists(&mut app);
+    app.poll(0.0, &mut Tx::default());
+    ::pointing::take_in(&mut app, capture());
+    delete(&mut app, ROOT);
+    app.poll(1.0, &mut Tx::default());
+    app.poll(2.0, &mut Tx::default());
+    assert_ne!(app.here(), ROOT);
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(host::words(&mut drawn).contains("The conversation it was made in was deleted."));
+    host::click(&mut drawn, "capture-add");
+    assert!(drawn.state.writing().edit.text.starts_with("This is too dark."));
+}
+
+#[test]
+fn what_lies_over_the_window_keeps_marks_from_a_place() {
+    let app = app();
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
+    drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.display.hidden.get());
+    // A window with room for one column shows the chat.
+    let narrow = host::draw(self::app(), (700.0, 800.0), draw);
+    assert!(narrow.state.display.hidden.get());
 }
 
 #[test]

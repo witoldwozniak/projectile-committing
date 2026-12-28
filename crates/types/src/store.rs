@@ -212,6 +212,7 @@ impl Store {
             | Update::Listed { .. }
             | Update::File { .. }
             | Update::Written { .. }
+            | Update::AskedChange { .. }
             | Update::Changes { .. }
             | Update::Usage { .. }
             | Update::FileChanged { .. }
