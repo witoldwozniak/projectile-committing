@@ -6,7 +6,7 @@ use delivery::windows::{self, Said, Told};
 use types::tracker::{Address, Author, Content, Post, Reaction};
 use types::{Command, Message, Notifications, Session, Settings, Update, UserMessage};
 
-use crate::world::{Did, World, asks, on, record, said, session};
+use crate::world::{Did, HOME, World, asks, on, record, said, session};
 
 const HOUR: i64 = 3_600_000;
 const KEY: &str = "talk between ses_a ses_b";
@@ -20,6 +20,10 @@ fn post(world: &mut World, revision: u64, from: &str, to: &str) {
 /// Plays the harness: every letter arrives, and every conversation that is opened has `messages`. Returns how many letters
 /// started an agent.
 fn settle(world: &mut World, messages: &[Message]) -> (usize, Vec<Did>) {
+    settle_with(world, |_| messages.to_vec())
+}
+
+fn settle_with(world: &mut World, messages: impl Fn(&str) -> Vec<Message>) -> (usize, Vec<Did>) {
     let (mut started, mut all) = (0, Vec::new());
     loop {
         let did = world.done();
@@ -32,7 +36,7 @@ fn settle(world: &mut World, messages: &[Message]) -> (usize, Vec<Did>) {
                     started += usize::from(*wake);
                     world.agents(vec![Update::Done(*ticket)]);
                 }
-                Did::Sent(_, Command::Open { session, .. }) => world.messages(session, messages.to_vec()),
+                Did::Sent(_, Command::Open { session, .. }) => world.messages(session, messages(session)),
                 _ => {}
             }
         }
@@ -161,18 +165,67 @@ fn one_agent_can_not_start_any_number_of_others() {
 }
 
 #[test]
-fn the_question_is_in_every_window_also_when_notifications_are_off() {
-    let mut world = two();
-    world.set(Settings { notifications: Notifications::Off, ..Settings::default() });
-    let (_, did) = write(&mut world, 1..31, &[]);
-    assert_eq!(asked(&did), 0);
-    world.window(1, true, &[]);
-    let did = world.done();
-    let note = did.iter().find_map(|did| if let Did::Told(1, Told::Note(note)) = did { Some(note) } else { None });
-    let note = note.expect("the question");
-    assert_eq!(
-        note.text,
-        "\"Title of ses_a\" and \"Title of ses_b\" started each other 20 times within an hour, without anything from you."
-    );
-    assert!(did.contains(&Did::Told(1, Told::Problems(vec![note.text.clone()]))));
+fn the_question_with_its_buttons_is_in_every_window_whatever_the_settings_are() {
+    let off = Settings { notifications: Notifications::Off, ..Settings::default() };
+    let muted = Settings { muted: [HOME.to_owned()].into(), ..Settings::default() };
+    let no_notes = Settings { notes_in_window: false, ..Settings::default() };
+    let asks = |did: &[Did], who: u64| -> Vec<String> {
+        let notes = did.iter().filter_map(|did| match did {
+            Did::Told(to, Told::Note(note)) if *to == who && note.key == KEY => Some(note),
+            _ => None,
+        });
+        notes.flat_map(|note| note.choices.iter().map(|choice| choice.id.clone())).collect()
+    };
+    for settings in [off, muted, no_notes, Settings::default()] {
+        let mut world = two();
+        world.set(settings);
+        // One in front, one behind it, and one that opens when the agents wait already.
+        world.window(1, true, &[]);
+        world.window(2, false, &[]);
+        let (started, did) = write(&mut world, 1..31, &[]);
+        world.window(3, false, &[]);
+        let later = world.done();
+        assert_eq!(started, 20);
+        for (did, who) in [(&did, 1), (&did, 2), (&later, 3)] {
+            assert_eq!(asks(did, who), ["go_on", "stop"], "window {who}, once");
+        }
+        let text = "\"Title of ses_a\" and \"Title of ses_b\" started each other 20 times within an hour, without anything \
+                    from you.";
+        assert!(did.contains(&Did::Told(1, Told::Problems(vec![text.into()]))));
+        // An answer in one of them takes it from all.
+        world.hear(Heard::Windows(windows::News::Said(2, Said::Chose { key: KEY.into(), choice: "go_on".into() })));
+        let (started, did) = settle(&mut world, &[]);
+        assert_eq!(started, 10);
+        assert!((1..=3).all(|who| did.contains(&Did::Told(who, Told::NoteGone(KEY.into())))));
+    }
+}
+
+/// An agent can write to a thread that it started, and that looks as if the user had written there.
+#[test]
+fn what_is_written_to_a_thread_does_not_count_as_the_user() {
+    let mut world = World::new(Settings::default());
+    let thread = Session { parent: Some("ses_a".into()), ..session("ses_b") };
+    world.agents(vec![Update::Session(Box::new(thread))]);
+    world.done();
+    let mut started = 0;
+    for round in 0..6 {
+        let prompt = UserMessage { id: format!("msg_{round}"), created: Some(world.now), ..Default::default() };
+        world.pass(1000);
+        // Its parent's own conversation has nothing from the user.
+        for revision in round * 19 + 1..=(round + 1) * 19 {
+            let (from, to) = if revision % 2 == 0 { ("ses_a", "ses_b") } else { ("ses_b", "ses_a") };
+            post(&mut world, revision, from, to);
+            started += settle_with(&mut world, |session| match session {
+                "ses_b" => vec![Message::User(prompt.clone())],
+                _ => vec![],
+            })
+            .0;
+            world.pass(1000);
+        }
+    }
+    assert_eq!(started, 20);
+    // An answer there is the user's.
+    world.agents(vec![Update::Asked(asks("per_1", Some("ses_b")))]);
+    world.agents(vec![Update::Answered("per_1".into())]);
+    assert!(settle(&mut world, &[]).0 > 0);
 }
