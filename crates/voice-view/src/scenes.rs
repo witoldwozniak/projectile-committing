@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use host::{Host, Place, Scene, Stage};
 use look::Look;
-use rune::{Cx, El, Tx, col, spacer};
+use rune::{Cx, El, Tx, col, row, spacer};
 use types::recordings;
 use voice_wire::{Ask, Choices, Files, Heard, License, Measured, State as Now, Tell, Voice};
 
-use crate::{State, VoiceHost, hear_voice, settings, switch, view};
+use crate::{State, VoiceHost, hear_voice, settings, sign, switch, view};
 
 /// The part, and what it asked of the program.
 #[derive(Default)]
@@ -37,7 +37,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/key", "It speaks, and a key is held to interrupt", bar, key_interrupts, draw),
         Scene::new("voice/unsure", "Nobody knows whether the screen is locked", bar, unsure, draw),
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
-        Scene::new("voice/check", "The beginning of what the user said may be missing", bar, check, draw),
+        Scene::new("voice/check", "The beginning of what the user said may be missing", (760.0, 130.0), check, draw),
+        Scene::new("voice/sign", "The microphone is on, seen from elsewhere", (400.0, 60.0), on, |s, _| row_of_sign(s)),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
         Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
         Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
@@ -119,7 +120,7 @@ fn on(look: Look) -> Window {
     let mut s = window(look);
     tell(&mut s, setup(true));
     let session = session(&s);
-    switch(&mut s, &session);
+    switch(&mut s, &session, &mut Tx::default());
     tell(&mut s, Tell::State { state: Now::Listening });
     s
 }
@@ -169,7 +170,7 @@ fn unsure(look: Look) -> Window {
     let mut s = window(look);
     tell(&mut s, setup(false));
     let session = session(&s);
-    switch(&mut s, &session);
+    switch(&mut s, &session, &mut Tx::default());
     tell(&mut s, setup(true));
     tell(&mut s, Tell::Unsure);
     s
@@ -186,7 +187,7 @@ fn first(look: Look) -> Window {
     let mut s = window(look);
     tell(&mut s, setup(false));
     let session = session(&s);
-    switch(&mut s, &session);
+    switch(&mut s, &session, &mut Tx::default());
     s.part.state.agreeing = Some(voice_wire::LISTENING.into());
     s
 }
@@ -201,6 +202,10 @@ fn set(look: Look) -> Window {
 
 fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     col().w_full().h_full().fill(s.look.chat).child(spacer()).children(view(s, &session(s)))
+}
+
+fn row_of_sign(s: &Window) -> El {
+    row().w_full().h_full().items_center().padding(look::space::S).fill(s.look.chat).children(sign(s))
 }
 
 fn page(s: &Window, _: &mut Cx<Window>) -> El {
@@ -345,7 +350,7 @@ mod tests {
         let mut s = window(Look::dark());
         tell(&mut s, setup(false));
         let id = session(&s);
-        switch(&mut s, &id);
+        switch(&mut s, &id, &mut Tx::default());
         let mut drawn = drawn(s);
         assert_eq!(drawn.state.part.asked, [], "the microphone stays closed until it can listen");
         click(&mut drawn, "voice-get-listening");
@@ -460,15 +465,15 @@ mod tests {
         let mut s = on(Look::dark());
         let (first, before) = (session(&s), listening(&s));
         let turn = |to: &str, text: &str| Tell::Turn { to: to.into(), text: text.into(), heard: None, check: false };
-        switch(&mut s, "ses_first_room");
+        switch(&mut s, "ses_first_room", &mut Tx::default());
         tell(&mut s, turn(&before, "For the first."));
         assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*first, "For the first.")]));
         assert!(matches!(s.done.last(), Some(Done::Said(_))), "it isn't silent");
         // Back in the first one, it is still not what is listened for now.
-        switch(&mut s, &first.clone());
+        switch(&mut s, &first.clone(), &mut Tx::default());
         tell(&mut s, turn(&before, "Late."));
         let now = listening(&s);
-        switch(&mut s, &first.clone());
+        switch(&mut s, &first.clone(), &mut Tx::default());
         tell(&mut s, turn(&now, "After it was switched off."));
         assert_eq!(sent(&s), []);
         assert_eq!(kept(&s).len(), 3);
@@ -495,7 +500,7 @@ mod tests {
             let mut s = window(look);
             s.drafts = vec![Draft { session: new.into(), directory: "/work".into(), words: None, unsent: false }];
             tell(&mut s, setup(true));
-            switch(&mut s, new);
+            switch(&mut s, new, &mut Tx::default());
             for text in ["First.", "Second.", "Third."] {
                 let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None, check: false };
                 tell(&mut s, turn);
@@ -534,7 +539,7 @@ mod tests {
         s.drafts = vec![draft("ses_a"), draft("ses_b")];
         tell(&mut s, setup(true));
         for (new, words) in [("ses_a", ["A one.", "A two."]), ("ses_b", ["B one.", "B two."])] {
-            switch(&mut s, new);
+            switch(&mut s, new, &mut Tx::default());
             for text in words {
                 let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None, check: false };
                 tell(&mut s, turn);
@@ -558,26 +563,125 @@ mod tests {
         assert_eq!(told, [("ses_a", voice_wire::READ_AGAIN)]);
     }
 
-    #[test]
-    fn words_whose_beginning_may_be_missing_are_not_sent() {
+    /// The user said something that has to be looked at.
+    fn doubtful(text: &str) -> Window {
         let mut s = on(Look::dark());
-        let id = session(&s);
         let heard = Some(Heard { answer: "a".into(), text: "All of".into() });
-        let turn = |to: String, check| Tell::Turn { to, text: "Only show me.".into(), heard: heard.clone(), check };
-        let to = listening(&s);
-        tell(&mut s, turn(to.clone(), true));
-        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*id, "Only show me.")]));
+        let turn = Tell::Turn { to: listening(&s), text: text.into(), heard, check: true };
+        tell(&mut s, turn);
+        asked(&mut s);
+        s
+    }
+
+    #[test]
+    fn words_that_may_be_incomplete_are_sent_only_as_they_are_shown() {
+        let long = format!("Do not {} delete it.", "ever ".repeat(300));
+        let s = doubtful(&long);
+        let id = session(&s);
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![]));
         let told = |done: &Done| matches!(done, Done::Sent(Command::Tell { text, .. }) if text.contains("All of"));
         assert!(s.done.iter().any(told), "the agent knows how much was heard");
-        let shown = words(&mut drawn(s));
-        assert!(shown.contains("check this before you send it"), "{shown}");
-        // What comes after it is as sure as ever.
+        let mut drawn = drawn(s);
+        assert!(words(&mut drawn).contains(long.trim()), "all of it can be read");
+        click(&mut drawn, &format!("voice-send-{id}"));
+        assert_eq!((sent(&drawn.state), kept(&drawn.state)), (vec![(&*id, &*long)], vec![]));
+        assert_eq!(drawn.state.part.asked, [Ask::Settled], "it isn't asked aloud any more");
+        assert!(drawn.find(&format!("voice-send-{id}")).is_none());
+        // A "yes" that was said at the same moment sends nothing twice.
+        tell(&mut drawn.state, Tell::Checked { send: true });
+        assert_eq!(sent(&drawn.state).len(), 1);
+    }
+
+    #[test]
+    fn words_can_be_changed_in_the_text_box() {
+        let s = doubtful("Delete it.");
+        let id = session(&s);
+        let mut drawn = drawn(s);
+        click(&mut drawn, &format!("voice-change-{id}"));
+        assert_eq!((sent(&drawn.state), kept(&drawn.state)), (vec![], vec![(&*id, "Delete it.")]));
+        assert!(view(&drawn.state, &id).is_none(), "the text box is back");
+        assert_eq!(drawn.state.part.asked, [Ask::Stop]);
+    }
+
+    #[test]
+    fn words_that_wait_are_never_lost() {
+        let id = session(&window(Look::dark()));
+        let next = |s: &Window, check| Tell::Turn { to: listening(s), text: "Next.".into(), heard: None, check };
+        let ends: [(&str, fn(&mut Window)); 5] = [
+            ("a no", |s| tell(s, Tell::Checked { send: false })),
+            ("the lock", |s| tell(s, Tell::Locked)),
+            ("another thread", |s| switch(s, "ses_first_room", &mut Tx::default())),
+            ("the same thread", |s| {
+                let id = session(s);
+                switch(s, &id, &mut Tx::default());
+            }),
+            ("a new window", |s| {
+                // All that is left of the old one is what it kept.
+                let mut new = window(Look::dark());
+                new.kept = std::mem::take(&mut s.kept);
+                *s = new;
+                poll(s);
+            }),
+        ];
+        for (what, end) in ends {
+            let mut s = doubtful("Delete it.");
+            end(&mut s);
+            assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*id, "Delete it.")]), "{what}");
+            poll(&mut s);
+            assert_eq!(kept(&s).len(), 1, "{what}: only once");
+        }
+        // What they say next goes its own way.
+        let mut s = doubtful("Delete it.");
+        let turn = next(&s, false);
+        tell(&mut s, turn);
+        assert_eq!((sent(&s), kept(&s)), (vec![(&*id, "Next.")], vec![(&*id, "Delete it.")]));
+        let mut s = doubtful("Delete it.");
+        let turn = next(&s, true);
+        tell(&mut s, turn);
+        tell(&mut s, Tell::Checked { send: true });
+        assert_eq!((sent(&s), kept(&s)), (vec![(&*id, "Next.")], vec![(&*id, "Delete it.")]));
+    }
+
+    #[test]
+    fn every_place_says_that_the_microphone_is_on() {
+        for (scene, now, is_on) in [
+            (on as fn(Look) -> Window, Now::Listening, true),
+            (on, Now::Thinking, true),
+            (on, Now::OnlySpeaking, true),
+            (on, Now::Paused, false),
+            (on, Now::Off, false),
+            (holding, Now::Listening, false),
+            (holding, Now::Speaking, false),
+            (holding, Now::Hearing, true),
+        ] {
+            let mut s = scene(Look::dark());
+            tell(&mut s, Tell::State { state: now });
+            assert_eq!(crate::sign(&s).is_some(), is_on, "{now:?}");
+        }
+        // After a very long turn it is closed, also while the answer is read out.
         let mut s = on(Look::dark());
-        tell(&mut s, turn(to.clone(), true));
-        tell(&mut s, Tell::State { state: Now::Hearing });
-        tell(&mut s, turn(to, false));
-        assert_eq!(sent(&s).len(), 1);
-        assert!(!words(&mut drawn(s)).contains("check this"));
+        tell(&mut s, Tell::TooLong);
+        tell(&mut s, Tell::State { state: Now::OnlySpeaking });
+        assert!(crate::sign(&s).is_none());
+        // It leads to the thread, and closes the microphone.
+        let s = on(Look::dark());
+        let id = session(&s);
+        let mut drawn = host::draw(s, (400.0, 60.0), |s, _| row_of_sign(s));
+        click(&mut drawn, "voice-sign");
+        assert!(matches!(drawn.state.done.last(), Some(Done::Went(Place::Session(there))) if *there == id));
+        click(&mut drawn, "voice-sign-off");
+        assert_eq!(drawn.state.part.asked.last(), Some(&Ask::Stop));
+        assert!(crate::sign(&drawn.state).is_none());
+    }
+
+    #[test]
+    fn a_download_can_be_cancelled_and_does_not_seem_to_go_on() {
+        let mut drawn = host::draw(set(Look::dark()), (760.0, 1000.0), page);
+        click(&mut drawn, "voice-cancel-zonos");
+        assert_eq!(drawn.state.part.asked, [Ask::Cancel { what: "zonos".into() }]);
+        drawn.update(|s, _| tell(s, Tell::InstallEnded { what: "zonos".into() }));
+        drawn.frame(FRAME);
+        assert!(drawn.find("voice-get-zonos").is_some() && !words(&mut drawn).contains("Downloading"));
     }
 
     #[test]

@@ -297,6 +297,9 @@ fn speaks(tell: &Tell) -> bool {
     matches!(tell, Tell::State { state: State::Speaking | State::OnlySpeaking })
 }
 
+/// What the stand-in understands. The tests that change it are the only ones that look at it.
+static STANDS_IN: Mutex<&str> = Mutex::new("understood");
+
 /// The real one, or one that has always understood the same.
 fn hex(folder: &std::path::Path) -> PathBuf {
     if let Some(file) = std::env::var_os("VOICE_HEX") {
@@ -329,7 +332,7 @@ fn hex(folder: &std::path::Path) -> PathBuf {
             let body = if head.starts_with("get") {
                 r#"[{"id":"x","installed":true,"verified":true,"languages":["en","pl"],"supportsLanguageDetection":true}]"#
             } else {
-                r#"{"transcript":"understood"}"#
+                &*format!(r#"{{"transcript":"{}"}}"#, STANDS_IN.lock().unwrap())
             };
             let length = body.len();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
@@ -709,6 +712,25 @@ fn who_talks_right_after_the_voice_began_is_heard_from_the_first_word() {
         let (_, text, _) = talking.turn(20.0);
         has(&text, &[first]);
         assert!(matches!(talking.told.last(), Some((_, Tell::Turn { check: true, .. }))), "it isn't sent by itself");
+    }
+}
+
+#[test]
+fn a_yes_by_voice_sends_what_was_read_back() {
+    let [words, yes] = ["Please run only the first test.", "Yes, send it."].map(|text| person(text, "en"));
+    let mut talking = talking(r#"{"choices":{"language":"en"}}"#);
+    talking.answer("a", ANSWER);
+    talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::OnlySpeaking });
+    talking.room.say(&words);
+    talking.until("words to check", 20.0, |tell| matches!(tell, Tell::Turn { check: true, .. }));
+    talking.until("it has asked", 30.0, |tell| *tell == Tell::State { state: State::Listening });
+    *STANDS_IN.lock().unwrap() = "Yes, send it.";
+    talking.room.say(&yes);
+    let (_, tell) = talking.until("the answer", 20.0, |tell| matches!(tell, Tell::Checked { .. } | Tell::Turn { .. }));
+    *STANDS_IN.lock().unwrap() = "understood";
+    assert_eq!(tell, Tell::Checked { send: true });
+    if let Some(hex) = understands() {
+        println!("played: {:?}", hex.write(&slower(&talking.room.played()), Some("en")).unwrap());
     }
 }
 
