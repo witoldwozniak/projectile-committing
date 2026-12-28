@@ -116,8 +116,8 @@ plugin's folder in the server's `opencode.json`:
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
 - A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
   comes back.
-- "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
-  beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
+- "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
+  rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
 - An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried

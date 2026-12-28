@@ -1,53 +1,191 @@
-//! What an agent waits for, in the place of the text box. This crate belongs to the "Approvals and questions" part of
-//! docs/plan.md. The window still shows OpenCode's approvals and questions (`crates/app/src/parts/approvals.rs`), guarded
-//! by the [`State`] here, and the view here is the shape that ours get.
+//! What an agent waits for, in the place of the text box: approvals, questions, and the question about a used-up limit. This
+//! crate belongs to the "Approvals and questions" part of docs/plan.md.
+//!
+//! A wrong click costs the most here. So what is allowed, where and for how long always stands in the card, nothing in it
+//! is cut without a line that says so, and a click counts only when the card has been there for [`TOO_SOON`].
+//!
+//! Whoever shows it calls [`poll`] before each frame and draws [`view`]. There is nothing else to remember.
 
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use host::{Host, Scene};
-use look::{corner, size, space, text};
-use rune::{El, KeyEvent, Tx, col, el, row};
-use types::{Answer, Ask, Command, Request, Update, tracker};
+use host::{Host, Insert, Place, Scene};
+use look::{space, text};
+use question::Given;
+use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
+use rune_core::time::Instant;
+use types::{Answer, Ask, Automation, Command, Fits, Request, Ticket, Update, UsedUpBy, tracker};
 
+mod approval;
+mod card;
+mod question;
 mod scenes;
+mod time;
+mod used_up;
 
 pub use scenes::scenes;
 
-/// A click this soon after an approval appeared was meant for what stood there before it.
-pub const TOO_SOON: Duration = Duration::from_millis(400);
+/// A click that begins this soon after an approval appeared on the display, or changed there, was meant for what stood there
+/// before.
+pub const TOO_SOON: Duration = Duration::from_millis(500);
 
-/// What stands in the text box's place, and since when.
+/// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
 pub struct State {
-    shown: Option<String>,
+    /// Since when the window has the focus.
+    front: Option<Instant>,
+    /// The sessions on screen, with what stands in the text box's place in each, and since when. Nothing can be pressed in
+    /// a session that isn't here.
+    places: HashMap<String, Stands>,
+    /// When the last press of a button began, and whether it ended. A key has none.
+    press: Option<(Instant, bool)>,
+    /// By [`Request::id`].
+    given: HashMap<String, Given>,
+    /// By [`used_up::id`].
+    plans: HashMap<String, used_up::Plan>,
+    /// Sessions that were told how to go on, until the harness answered.
+    going: HashMap<Ticket, String>,
+    /// The long texts that don't fit, by their key, and whether the end of each is on screen.
+    ends: HashMap<String, bool>,
+    /// The room for what waits, by the session it stands in.
+    rooms: HashMap<String, Room>,
+    /// Answers on their way, until the harness took or refused them.
+    sent: HashMap<Ticket, Sent>,
+    /// Requests whose answer was refused. The harness needn't say that they wait again.
+    refused: HashSet<String>,
+    /// Folders whose models were asked for.
+    asked: HashSet<String>,
+    /// Counts what changed under the pointer. See [`Stands::turn`].
+    turn: u64,
+    /// The turn whose frame [`poll`] waits for.
+    awaited: Option<u64>,
+    /// Where the clock stands, in a test that moves it.
+    time: Option<Instant>,
+}
+
+/// What stands in the text box's place in a session on screen.
+struct Stands {
+    /// From [`face`]. `None`: the text box.
+    face: Option<String>,
+    /// The request as it was drawn. It can change: the whole call can come later than the approval.
+    request: Option<Request>,
+    /// [`types::Approval::fits`], found out once, because a card is drawn often.
+    fits: Fits,
+    /// The [`State::turn`] in which it became what it is.
+    turn: u64,
+    /// When the display first showed it like that. `None`: nobody has seen it yet. Finding out takes a frame, and more on
+    /// a slow computer, which must not shorten the time for reading.
     since: Option<Instant>,
+    /// What to say when it changed while it stood there.
+    changed: Option<&'static str>,
+}
+
+const MORE: &str = "This card changed: more is known now. Read it again.";
+const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
+
+/// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
+struct Sent {
+    request: String,
+    typed: Option<Typed>,
+}
+
+/// What somebody wrote as an answer, and the session where it was asked.
+#[derive(Clone)]
+struct Typed {
+    session: Option<String>,
+    words: String,
+}
+
+/// Where things were laid out, to find out whether the buttons are on screen. Usually what is above them scrolls when the
+/// window gets low. When not even a line of it fits any more, the whole card scrolls, from the command down to the buttons:
+/// so nobody gets to a button before the command.
+#[derive(Default)]
+struct Room {
+    /// The top and the height of the foot of the chat.
+    foot: Option<(f32, f32)>,
+    /// Where the buttons end.
+    buttons: Option<f32>,
+    /// The height that was too little, while the whole card scrolls.
+    low: Option<f32>,
 }
 
 impl State {
-    /// `request` stands there now, or `None`: the text box does. Returns whether that is new.
-    pub fn shows(&mut self, request: Option<String>) -> bool {
-        let new = request != self.shown;
-        if new {
-            self.shown = request;
-            self.since = Some(Instant::now());
+    /// Whether what will run is in the call that `session` shows. Not when nobody looked.
+    fn fits(&self, session: &str) -> Fits {
+        self.places.get(session).map_or(Fits::Unsure, |stands| stands.fits)
+    }
+
+    fn low(&self, session: &str) -> bool {
+        self.rooms.get(session).is_some_and(|room| room.low.is_some())
+    }
+
+    /// Whether the end of what the buttons cover was scrolled to, in the card about `request` in `session`.
+    fn covers_read(&self, session: &str, request: &str) -> bool {
+        // When the whole card scrolls, its own end counts: the buttons come after what they cover.
+        let key = if self.low(session) { format!("all-in-{session}") } else { format!("covers-{request}") };
+        self.ends.get(&key) != Some(&false)
+    }
+
+    fn room(&mut self, session: &str) -> &mut Room {
+        self.rooms.entry(session.to_owned()).or_default()
+    }
+
+    /// Whether what stands in `session` has been there long enough to be read before it was clicked. Never when
+    /// [`poll`] wasn't told that `session` is on screen.
+    pub fn settled_in(&self, session: &str) -> bool {
+        self.places.get(session).and_then(|stands| stands.since).is_some_and(|since| self.old(since))
+    }
+
+    fn now(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
+    fn old(&self, since: Instant) -> bool {
+        self.now() >= since + TOO_SOON
+    }
+
+    /// Nobody has read what stands there, as far as is known.
+    fn unread(&mut self) {
+        self.turn += 1;
+        self.places.values_mut().for_each(|stands| (stands.turn, stands.since) = (self.turn, None));
+    }
+
+    /// The display shows what stands there since `turn`.
+    fn shown(&mut self, turn: u64) {
+        let now = self.now();
+        let seen = self.places.values_mut().filter(|stands| stands.turn <= turn && stands.since.is_none());
+        seen.for_each(|stands| stands.since = Some(now));
+    }
+
+    /// The window has the focus now, or lost it. What stands there may have changed since the person last looked.
+    fn focus(&mut self, focused: bool) {
+        if focused != self.front.is_some() {
+            self.front = focused.then(|| self.now());
+            self.unread();
         }
-        new
     }
 
-    /// Something else is under the pointer now, so a click on its way isn't meant for it.
-    pub fn moved(&mut self, request: Option<String>) {
-        self.shown = request;
-        self.since = Some(Instant::now());
+    /// For tests: the clock stands still from now on, and what stands there has been on the display for `time`.
+    pub fn shown_for(&mut self, time: Duration) {
+        let now = self.now();
+        let since = Some(now.checked_sub(time).expect("the clock is older than that"));
+        self.time = Some(now);
+        self.front = self.front.and(since);
+        self.places.values_mut().for_each(|stands| stands.since = since);
     }
 
-    /// Whether what stands there has been there long enough to be read before it was clicked.
-    pub fn settled(&self) -> bool {
-        self.since.is_none_or(|since| since.elapsed() >= TOO_SOON)
+    /// For tests: moves the clock that [`Self::shown_for`] stopped.
+    #[cfg(test)]
+    fn pass(&mut self, time: Duration) {
+        self.time = Some(self.time.expect("the clock was stopped") + time);
     }
 
-    /// For tests: what stands there has been there for long.
-    pub fn grow_old(&mut self) {
-        self.since = Instant::now().checked_sub(TOO_SOON);
+    fn choice(&mut self, request: &str, question: &str) -> Option<&mut question::Choice> {
+        self.given.get_mut(request)?.choice_mut(question)
+    }
+
+    fn goes_on(&self, session: &str) -> bool {
+        self.going.values().any(|going| going == session)
     }
 }
 
@@ -63,54 +201,393 @@ pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -
     store.requests().iter().filter(|request| store.shows(session, directory, request)).collect()
 }
 
-/// The request that stands in the text box's place in `session`. `None`: nothing waits there, so the text box is drawn.
-/// It can be drawn for a thread on the display and in the chat at once, so every key in it has to name the request.
-pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
-    let look = s.look();
-    let request = waiting(s, session, directory).first().copied()?;
-    let words = rune::text(request.words()).font(text::BODY).color(look.text).wrap_anywhere();
-    let answer = |key: &str, says: &str, answer: Answer| {
-        let id = request.id.clone();
-        look::button(look, &format!("{key}-{id}"), says)
-            .on_press(move |s: &mut H, _: &mut Tx| give(s, id.clone(), answer.clone()))
-    };
-    let answers = match &request.ask {
-        Ask::Approval(_) => {
-            vec![answer("reject", "Reject", Answer::Reject), answer("once", "Allow once", Answer::Once)]
-        }
-        Ask::Questions(_) => vec![answer("dismiss", "Dismiss", Answer::Dismiss)],
-    };
-    let card = col()
-        .key(format!("request-{}", request.id))
-        .role("alert")
-        .w_full()
-        .gap(space::M)
-        .padding(space::L)
-        .radius(corner::ROW)
-        .border(size::LINE, look.waits)
-        .fill(look.raised)
-        .child(words)
-        .child(row().w_full().justify_end().gap(space::S).children(answers));
-    Some(el().w_full().padding(space::S).fill(look.chat).child(card))
+/// The limits that stopped `session` or a thread that it started.
+fn used_up<'a, H: ApprovalsHost>(s: &'a H, session: &str) -> Vec<UsedUpBy<'a>> {
+    let store = s.store();
+    let mut found = store.used_up();
+    found.retain(|by| by.sessions.iter().any(|stopped| store.family.descends(&stopped.id, session)));
+    found
 }
 
-/// Answers `request`, unless the click came too soon to be meant for it.
-pub fn give<H: ApprovalsHost>(s: &mut H, request: String, answer: Answer) {
-    // The second click of a double click must not answer the request that just took the first one's place.
-    if s.approvals().settled() && !s.store().answering(&request) {
-        s.send(Command::Answer { request, answer });
+/// Names what stands in the text box's place in `session`. `None`: the text box does. When the name changes, something else
+/// is under the pointer.
+pub fn face<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
+    let first = waiting(s, session, directory).first().map(|request| request.id.clone());
+    first.or_else(|| used_up(s, session).first().map(named))
+}
+
+/// Names a limit with the threads that it stopped: one that joins changes what the button does.
+fn named(by: &UsedUpBy) -> String {
+    let sessions = by.sessions.iter().map(|session| &*session.id);
+    [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
+}
+
+/// The key of the card that stands there, to give it the keyboard.
+pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
+    let first = waiting(s, session, directory).first().map(|request| request.id.clone());
+    let id = first.or_else(|| used_up(s, session).first().map(|by| used_up::id(by.used_up)))?;
+    Some(card::key(&id))
+}
+
+/// What stands in the text box's place in `session`. `None`: nothing waits there, so the text box is drawn. It can be drawn
+/// for a thread on the display and in the chat at once.
+pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
+    let look = s.look();
+    let requests = waiting(s, session, directory);
+    let limits = used_up(s, session);
+    let card = match (requests.first(), limits.first()) {
+        (Some(request), _) => match &request.ask {
+            Ask::Approval(approval) => approval::view(s, session, request, approval),
+            Ask::Questions(questions) => question::view(s, session, request, questions),
+        },
+        (None, Some(by)) => used_up::view(s, session, by),
+        (None, None) => return None,
+    };
+    let after = requests.get(1).map(|next| {
+        let who = next.session.as_deref().map_or_else(|| "a tool".to_owned(), |asker| s.name(asker));
+        format!("Next, {who}: {}", next.words())
+    });
+    let after = after.or_else(|| limits.get(usize::from(requests.is_empty())).map(|_| "Next: a used-up limit".into()));
+    let more = requests.len() + limits.len() - 1;
+    let line = after.map(|next| {
+        let count = rune::text(format!("{more} more")).font(text::SMALL).color(look.waits).nowrap().shrink_by(0.0);
+        let next = rune::text(card::plain(&next).replace('\n', " ")).font(text::SMALL).color(look.muted);
+        let next = next.truncate().shrink().min_w(0.0);
+        row().w_full().shrink_by(0.0).gap(space::S).px(space::M).child(count).child(next)
+    });
+    // One card is higher than the next. The buttons must not glide from the one place to the other under the pointer.
+    let foot = col().key(format!("waits-in-{session}")).instant_changes().w_full().min_h(0.0).shrink().fill(look.chat);
+    let place = session.to_owned();
+    let foot = foot.on_layout(move |s: &mut H, [_, y, _, h]| s.approvals_mut().room(&place).foot = Some((y, h)));
+    if !s.approvals().low(session) {
+        return Some(foot.gap(space::XS).padding(space::S).children(line).child(card));
+    }
+    let key = format!("all-in-{session}");
+    let end = s.approvals().ends.get(&key).is_none_or(|end| *end);
+    let all = col().w_full().shrink_by(0.0).gap(space::XS).padding(space::S).children(line).child(card);
+    let area = col().key(key.clone()).w_full().min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = area.on_at_bottom(card::at_bottom::<H>(key)).child(all);
+    let more = card::more(look, end, if end { "The end" } else { "More below, the buttons are at the end" }, "");
+    Some(foot.child(area).child(row().w_full().shrink_by(0.0).px(space::M).child(more)))
+}
+
+/// Who asks, and for what kind of thing.
+fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, what: Option<El>) -> El {
+    let look = s.look();
+    let name = request.session.as_deref().map_or_else(|| "A tool".to_owned(), |asker| s.name(asker));
+    // A thread's request also stands in the conversation that started it.
+    let thread = request.session.as_deref().is_some_and(|asker| asker != session);
+    let color = look.tint(&name).name;
+    let name = card::plain(&name);
+    let name = card::title(look, if thread { format!("# {name}") } else { name }).color(color);
+    row()
+        .w_full()
+        .shrink_by(0.0)
+        .items_center()
+        .flex_wrap()
+        .gap(space::S)
+        .child(card::waits(look, &request.id))
+        .child(name.shrink())
+        .child(card::words(look, verb).shrink_by(0.0))
+        .children(what)
+}
+
+/// Whether an answer to `request` is on its way, also before the harness has said so.
+fn on_its_way<H: ApprovalsHost>(s: &H, request: &str) -> bool {
+    let state = s.approvals();
+    let sent = state.sent.values().any(|sent| sent.request == request);
+    sent || (s.store().answering(request) && !state.refused.contains(request))
+}
+
+/// Whether the buttons about `request` in `session` can be used.
+fn usable<H: ApprovalsHost>(s: &H, session: &str, request: &str) -> bool {
+    s.approvals().places.contains_key(session) && !on_its_way(s, request)
+}
+
+/// Whether a click in what waits in `session` was meant for it.
+fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    // It only brought the window to the front, and nobody could read the card before. Linux and browsers can't tell: there
+    // the first click since then is "unknown", however long ago that was, so the time decides.
+    let only_front = match tx.press_activation() {
+        Some(PressActivation::Activating) => true,
+        Some(PressActivation::Unknown) => s.approvals().front.is_none_or(|since| !s.approvals().old(since)),
+        Some(PressActivation::Ordinary) | None => false,
+    };
+    if only_front {
+        s.approvals_mut().unread();
+        await_frame(s, tx);
+        return false;
+    }
+    // The second click of a double click must not answer the request that just took the first one's place, and neither must
+    // a button that was held down while the card changed.
+    let began = s.approvals_mut().press.take();
+    let state = s.approvals();
+    let Some(since) = state.places.get(session).and_then(|stands| stands.since) else {
+        // The frame that shows it may have got lost, so another is asked for.
+        s.approvals_mut().awaited = None;
+        await_frame(s, tx);
+        return false;
+    };
+    state.old(since) && began.is_none_or(|(began, _)| began >= since + TOO_SOON)
+}
+
+/// Asks to be told when the display shows what is new. Returns whether it had to.
+fn await_frame<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let state = s.approvals_mut();
+    let turn = state.turn;
+    if state.awaited == Some(turn) || state.places.values().all(|stands| stands.since.is_some()) {
+        return false;
+    }
+    state.awaited = Some(turn);
+    tx.after_presented(move |s: &mut H, outcome, _| {
+        match outcome {
+            PresentedOutcome::Presented(_) => s.approvals_mut().shown(turn),
+            // The window went away. The focus, or a click, asks again: by itself this could go round in a covered window.
+            PresentedOutcome::Discarded => {}
+        }
+    });
+    true
+}
+
+/// What an approval would allow. The rest of it only explains that.
+fn allows(request: &Request) -> Option<(&[String], &[String], Option<&Automation>)> {
+    match &request.ask {
+        Ask::Approval(approval) => Some((&approval.resources, &approval.always, approval.automation.as_ref())),
+        Ask::Questions(_) => None,
+    }
+}
+
+/// Answers `request`, which stands in `session`, unless the click wasn't meant for it.
+pub fn give<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, answer: Answer, tx: &mut Tx) {
+    // Only what stood there can be answered, and not what it became since the last frame.
+    let drawn = s.approvals().places.get(session).and_then(|stands| stands.request.as_ref());
+    let same = drawn.is_some_and(|drawn| drawn.id == request && s.store().request(request) == Some(drawn));
+    if !meant(s, session, tx) || !same || on_its_way(s, request) {
+        return;
+    }
+    // Whoever doesn't want to answer lets go of what they typed.
+    s.approvals_mut().refused.remove(request);
+    let typed = if answer == Answer::Dismiss { None } else { typed(s, request) };
+    let ticket = s.send(Command::Answer { request: request.to_owned(), answer });
+    let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
+    let sent = &mut s.approvals_mut().sent;
+    // The harness needn't say that it took an answer.
+    sent.retain(|_, sent| waits.contains(&sent.request));
+    sent.insert(ticket, Sent { request: request.to_owned(), typed });
+}
+
+/// What was typed for the questions of `request`, also when another answer is picked now.
+fn typed<H: ApprovalsHost>(s: &H, request: &str) -> Option<Typed> {
+    let given = s.approvals().given.get(request)?;
+    Some(Typed { session: given.session.clone(), words: given.typed()? })
+}
+
+/// Puts what was typed for a question that is gone into the text box, and says so.
+fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
+    let Typed { session, words } = typed;
+    let here = match s.place() {
+        Place::Session(here) => Some(here),
+        _ => None,
+    };
+    // A thread has no text box, and its conversation has one only when it was opened.
+    let root = session.or_else(|| here.clone()).map(|session| s.store().root(&session).to_owned());
+    match root.filter(|root| here.as_ref() == Some(root) || s.draft(root).is_some()) {
+        Some(root) => {
+            s.insert(&root, Insert::Text(words), tx);
+            let whose = if here.as_ref() == Some(&root) { "the text box" } else { "the text box of its conversation" };
+            s.say(format!(
+                "The question is gone: it was answered elsewhere or taken back. What you wrote is in {whose}."
+            ));
+        }
+        None => {
+            s.say(format!("The question is gone: it was answered elsewhere or taken back. You wrote: {words}"));
+        }
     }
 }
 
 /// Takes in what the store doesn't keep, such as an answer that was refused.
-pub fn hear<H: ApprovalsHost>(_: &mut H, _: &Update, _: &mut Tx) {}
+pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    match update {
+        Update::Done(ticket) => {
+            s.approvals_mut().going.remove(ticket);
+            s.approvals_mut().sent.remove(ticket);
+        }
+        // The window says why. An approval that still waits can be answered again, and so can a question.
+        Update::Refused { ticket, .. } => {
+            s.approvals_mut().going.remove(ticket);
+            let sent = s.approvals_mut().sent.remove(ticket);
+            s.approvals_mut().refused.extend(sent.iter().map(|sent| sent.request.clone()));
+            let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());
+            if let Some(typed) = gone.and_then(|sent| sent.typed) {
+                give_back(s, typed, tx);
+            }
+        }
+        // It didn't get through, so what was typed is only in the card again.
+        Update::Answering { request, sent: false } => {
+            s.approvals_mut().sent.retain(|_, sent| sent.request != *request);
+        }
+        Update::Answered(request) => {
+            let ours = s.approvals().sent.values().any(|sent| sent.request == *request);
+            if let Some(typed) = typed(s, request).filter(|_| !ours) {
+                give_back(s, typed, tx);
+            }
+            s.approvals_mut().given.remove(request);
+        }
+        _ => {}
+    }
+}
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.
 pub fn hear_tracker<H: ApprovalsHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
-/// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: ApprovalsHost>(_: &mut H, _: &mut Tx) -> bool {
-    false
+/// What [`poll`] has to know of the window.
+#[derive(Default)]
+pub struct OnScreen {
+    /// The sessions whose chat is on screen, each with the folder it works in. Empty on a page without one.
+    pub sessions: Vec<(String, String)>,
+    /// Whether the window has the focus.
+    pub focused: bool,
+}
+
+/// What [`poll`] found.
+#[derive(Default)]
+pub struct Polled {
+    /// Something changed that is drawn.
+    pub changed: bool,
+    /// The sessions on screen where a card came, went or made way for another.
+    pub swapped: Vec<String>,
+}
+
+/// Runs before each frame. Without it no button of a card can be pressed: a click counts only when the card has been on
+/// screen for [`TOO_SOON`] in a window with the focus, and this is how that is known.
+pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Polled {
+    let OnScreen { sessions, focused } = on_screen;
+    s.approvals_mut().focus(focused);
+    // A press that ended without a click isn't one that a key goes on with.
+    let state = s.approvals_mut();
+    state.press = state.press.filter(|(_, ended)| !ended);
+    let (changed, swapped) = places(s, sessions);
+    let changed = rooms(s.approvals_mut()) | changed | await_frame(s, tx);
+    if changed {
+        // So that a card that comes by itself fades in.
+        tx.animated();
+    }
+    keep_answers(s);
+    ask_for_models(s);
+    Polled { changed, swapped }
+}
+
+/// Notes what stands in each session on screen. Returns whether any of it changed, and the sessions where another card
+/// stands now, or one that asks for something else. When it only tells more, the keyboard stays where it is.
+fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool, Vec<String>) {
+    let face = |(session, directory): (String, String)| {
+        let request = waiting(s, &session, &directory).first().copied().cloned();
+        let face = face(s, &session, &directory);
+        (session, (face, request))
+    };
+    let now: HashMap<String, (Option<String>, Option<Request>)> = sessions.into_iter().map(face).collect();
+    let State { places, rooms, turn, .. } = s.approvals_mut();
+    let next = *turn + 1;
+    places.retain(|session, _| now.contains_key(session));
+    rooms.retain(|session, _| now.contains_key(session));
+    let (mut changed, mut swapped) = (false, Vec::new());
+    for (session, (face, request)) in now {
+        let known = places.get(&session);
+        if known.is_some_and(|known| known.face == face && known.request == request) {
+            continue;
+        }
+        let same_face = known.is_some_and(|known| known.face == face);
+        let before = known.and_then(|known| known.request.as_ref()).filter(|_| same_face);
+        let other = before.zip(request.as_ref()).is_some_and(|(before, now)| allows(before) != allows(now));
+        let told = known.and_then(|known| known.changed).filter(|_| same_face);
+        let tells = if other || told == Some(OTHER) { OTHER } else { MORE };
+        let tells = before.is_some().then_some(tells);
+        // A session that comes on screen with its text box has nothing new to tell.
+        if other || known.map_or(face.is_some(), |known| known.face != face) {
+            swapped.push(session.clone());
+        }
+        changed |= known.is_some() || face.is_some();
+        // The next card may fit. The foot tells its place again only when that changes.
+        if let Some(room) = rooms.get_mut(&session) {
+            (room.low, room.buttons) = (None, None);
+        }
+        let fits = request.as_ref().map_or(Fits::Yes, |request| match &request.ask {
+            Ask::Approval(approval) => approval.fits(),
+            Ask::Questions(_) => Fits::Yes,
+        });
+        places.insert(session, Stands { face, request, fits, turn: next, since: None, changed: tells });
+        *turn = next;
+    }
+    (changed, swapped)
+}
+
+/// Changes to a card that scrolls as a whole when its buttons didn't fit, and back when there is more room.
+fn rooms(state: &mut State) -> bool {
+    let State { rooms, places, ends, turn, .. } = state;
+    let mut changed = false;
+    for (session, room) in rooms {
+        let Some((top, height)) = room.foot else { continue };
+        let low = match (room.low, room.buttons) {
+            (Some(little), _) if height > little + 1.0 => None,
+            (None, Some(buttons)) if buttons + card::UNDER > top + height + 1.0 => Some(height),
+            _ => continue,
+        };
+        (room.low, room.buttons) = (low, None);
+        ends.remove(&format!("all-in-{session}"));
+        // Something else is under the pointer now.
+        if let Some(Stands { face: Some(face), since, turn: from, .. }) = places.get_mut(session) {
+            // What scrolled by itself tells anew where it stands.
+            ends.retain(|key, _| !key.ends_with(&format!("-{face}")));
+            *turn += 1;
+            (*from, *since) = (*turn, None);
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// Makes room for the answers to what waits, and lets go of the others.
+fn keep_answers<H: ApprovalsHost>(s: &mut H) {
+    let same = |request: &Request, questions| {
+        s.approvals().given.get(&request.id).is_some_and(|given| given.is_for(questions))
+    };
+    let new = s.store().requests().iter().filter_map(|request| match &request.ask {
+        Ask::Questions(questions) if same(request, questions) => None,
+        Ask::Questions(questions) => Some((request.id.clone(), Given::new(request.session.clone(), questions))),
+        Ask::Approval(_) => None,
+    });
+    let new: Vec<(String, Given)> = new.collect();
+    let waits: HashSet<String> = s.store().requests().iter().map(|request| request.id.clone()).collect();
+    let ids = |by: UsedUpBy| by.sessions.iter().map(|session| session.id.clone()).collect();
+    let limits: HashMap<String, HashSet<String>> =
+        s.store().used_up().into_iter().map(|by| (used_up::id(by.used_up), ids(by))).collect();
+    let state = s.approvals_mut();
+    state.given.retain(|request, _| waits.contains(request));
+    state.refused.retain(|request| waits.contains(request));
+    for (request, mut new) in new {
+        // What was typed stays when the harness tells a request anew.
+        state.given.remove(&request).into_iter().for_each(|old| new.take_over(old));
+        state.given.insert(request, new);
+    }
+    state.plans.retain(|limit, plan| limits.get(limit).map(|stopped| plan.keep(stopped)).is_some());
+    let State { ends, places, .. } = state;
+    ends.retain(|key, _| {
+        let of = |id: &String| key.strip_suffix(&**id).is_some_and(|rest| rest.ends_with('-'));
+        waits.iter().any(of) || limits.keys().any(of) || places.keys().any(of)
+    });
+}
+
+/// Asks for the models that threads can go on with, once for each folder.
+fn ask_for_models<H: ApprovalsHost>(s: &mut H) {
+    let store = s.store();
+    let stopped = store.used_up().into_iter().flat_map(|by| by.sessions).map(|session| &session.directory);
+    let missing = stopped.filter(|directory| store.catalog(directory).is_none());
+    let missing: HashSet<String> =
+        missing.filter(|directory| !s.approvals().asked.contains(*directory)).cloned().collect();
+    for directory in missing {
+        s.approvals_mut().asked.insert(directory.clone());
+        s.send(Command::Catalog { directory });
+    }
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
