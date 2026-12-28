@@ -385,6 +385,8 @@ fn idle_connections_do_not_keep_others_out_for_long() {
     let access: Access = serde_json::from_str(&std::fs::read_to_string(tracker.access()).unwrap()).unwrap();
     let mut window = tracker.window();
     window.save("project_1", project(), 0);
+    // It may have looked for the tracker before that one listened.
+    window.heard.clear();
     let address = access.url.strip_prefix("http://").unwrap();
     let idle: Vec<_> = (0..600).filter_map(|_| TcpStream::connect(address).ok()).collect();
     assert!(idle.len() > 256);
