@@ -631,6 +631,18 @@ fn a_change_stays_while_only_the_dialog_has_it() {
     assert!(words(&mut drawn(stage, LONE)).contains("from_secs(12)"));
 }
 
+#[test]
+fn a_long_path_stands_there_whole() {
+    let path = format!("{}lamp.rs", "a_long_folder/".repeat(12));
+    let item = Item::Asked { request: "per_1".into(), path: path.clone() };
+    let mut stage = one(Look::dark(), item);
+    let asked = Update::AskedChange { request: "per_1".into(), path, patch: HUNKS.into() };
+    hear(&mut stage, &asked, &mut Tx::default());
+    let page = drawn(stage, (480.0, 600.0));
+    let (right, _, height) = edges(&page, "a_long_folder/a_long_folder/");
+    assert!(right <= 480.0 && height > 30.0, "{right} {height}");
+}
+
 /// Shows the change `patch` in a display of this size.
 fn asked_with(patch: &str, size: (f32, f32)) -> Runtime<Window> {
     let mut stage = asked_change(Look::dark());

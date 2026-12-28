@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use look::{Look, space, text};
+use look::{Look, space, text, unseen};
 use rune::{El, Tx, col, row};
 use rune_kit::diff::{DiffRowKind, DiffRowMeta, DiffState, DiffView, LineKind, LineRange, parse};
 use types::agents::Since;
@@ -53,6 +53,9 @@ const SHAPED: usize = 4096;
 const WORD: usize = 30;
 /// More of one line isn't drawn, and that is said.
 const LINE: usize = 20_000;
+
+/// A path that is longer than this stands whole above the change.
+const PATH: usize = 40;
 
 /// Whether Rune could cut this line, and where it may not break.
 fn long(kind: LineKind, text: &str) -> Option<Long> {
@@ -212,7 +215,7 @@ fn parts(patch: &str) -> Parts {
         } else if let Some(before) = bare.strip_prefix("--- ") {
             from = Some(before);
         } else if TELL.iter().any(|tell| bare.starts_with(tell)) {
-            read.notes.push(format!("It says: {}", kind::spelled(bare)));
+            read.notes.push(format!("It says: {}", unseen::spelled(bare)));
         } else {
             read.all &= bare.trim().is_empty() || PLAIN.iter().any(|plain| bare.starts_with(plain));
         }
@@ -232,8 +235,9 @@ fn moved(before: &str, after: &str) -> Option<String> {
         _ => (before, after),
     };
     let same = before == after || before == "/dev/null" || after == "/dev/null";
-    let words =
-        || format!("The file moves: {} goes away, and it is {} then.", kind::spelled(&before), kind::spelled(&after));
+    let words = || {
+        format!("The file moves: {} goes away, and it is {} then.", unseen::spelled(&before), unseen::spelled(&after))
+    };
     (!same).then(words)
 }
 
@@ -245,7 +249,7 @@ fn endings(change: &Change) -> Option<String> {
         lines.filter(|line| line.ends_with("\r\n") == with).count() > 0
     };
     let other = (ends('-', true) && ends('+', false)) || (ends('-', false) && ends('+', true));
-    other.then(|| format!("Some lines of {} end in another way afterward (CRLF or LF).", kind::spelled(&change.path)))
+    other.then(|| format!("Some lines of {} end in another way afterward (CRLF or LF).", unseen::spelled(&change.path)))
 }
 
 /// Where a hunk begins in the old file, and how many lines it has of the old and of the new one: `@@ -4,7 +4,8 @@`.
@@ -262,7 +266,7 @@ fn heading(line: &str) -> Option<(u32, u32, u32)> {
 
 /// A patch in which every character can be seen.
 fn spelled(patch: &str) -> String {
-    let lines = patch.split('\n').map(|line| kind::spelled(line.strip_suffix('\r').unwrap_or(line)));
+    let lines = patch.split('\n').map(|line| unseen::spelled(line.strip_suffix('\r').unwrap_or(line)));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -287,7 +291,7 @@ fn hidden(change: &Change) -> Option<String> {
             let new = hunk.split_once('+').map_or("", |(_, new)| new);
             at = new.split(|letter: char| !letter.is_ascii_digit()).next()?.parse().unwrap_or(0);
         } else if at > 0 && !line.starts_with(['-', '\\']) {
-            if line.strip_prefix('+').is_some_and(|line| !kind::hidden(line).is_empty()) {
+            if line.strip_prefix('+').is_some_and(|line| !unseen::hidden(line).is_empty()) {
                 found.push(at);
             }
             at += 1;
@@ -416,10 +420,28 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
             let waits = s.store().request(request).is_some() || s.store().offline.is_some();
             let words = if waits { "Waits for your answer" } else { "No longer waits for an answer" };
             let color = if waits { look.waits } else { look.muted };
-            frame::bar(look).child(rune::text(words).font(text::SMALL).color(color).nowrap())
+            // OpenCode takes away what all lines of a part have in common there, and doesn't say when it did.
+            let shorter = rune::text("Indentation may be shortened").font(text::SMALL).color(look.muted).truncate();
+            frame::bar(look)
+                .child(rune::text(words).font(text::SMALL).color(color).nowrap())
+                .child(shorter.grow(1.0).min_w(0.0))
         }
     };
     let bar = bar.children(counts.filter(|_| matches!(id, Id::Since(..))));
+    // The heading below cuts a long one.
+    let path = match id {
+        Id::Asked(_, path) if path.chars().count() > PATH => Some(
+            row().w_full().shrink_by(0.0).px(space::M).py(space::XS).child(
+                rune::text(unseen::spelled(path))
+                    .font(text::SMALL)
+                    .color(look.muted)
+                    .wrap_anywhere()
+                    .grow(1.0)
+                    .min_w(0.0),
+            ),
+        ),
+        _ => None,
+    };
     let room = format!("changes-of-{session}-{id:?}");
     let content = match changes {
         Some(Changes { problem: Some(why), .. }) => {
@@ -463,6 +485,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
             frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))
+        .children(path)
         .children(changes.into_iter().flat_map(|changes| changes.told()).map(|words| frame::told(look, &words)))
         .children(
             changes

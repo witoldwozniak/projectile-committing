@@ -5,6 +5,7 @@
 
 mod elements;
 pub mod motion;
+pub mod unseen;
 
 use std::sync::Arc;
 
