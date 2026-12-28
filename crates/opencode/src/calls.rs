@@ -47,6 +47,9 @@ const PUT_BACK: usize = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(500);
 /// How often the server is asked whether it has a model before work goes on.
 const MODEL_TRIES: usize = 20;
+/// The same before a message of the person, who waits for it. It's sent after that all the same, and the server says why
+/// it can't be answered.
+const MODEL_SOON: usize = 6;
 
 pub(crate) struct Call {
     /// The command that it carries out. `None`: the adapter wants it by itself.
@@ -245,6 +248,8 @@ pub(crate) struct GoOn {
     pub waiting: Option<String>,
     /// What to keep in the session from now on.
     pub note: Option<Note>,
+    /// How often that didn't get through before.
+    pub failed: u32,
 }
 
 /// What came back.
@@ -797,6 +802,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             // It has its parent's rules, but not its parent's agent.
             looked = guard(server, shared, &session, None, None, Instant::now()).await?;
         }
+        has_model(server, &session, None, MODEL_SOON).await.ok();
         if shared.is_stopped(&id) {
             return Err(Stopped::ByPerson);
         }
@@ -844,6 +850,7 @@ async fn send(
     if let Some(model) = &prompt.model {
         server.switch_model(session, model).await?;
     }
+    has_model(server, session, None, MODEL_SOON).await.ok();
     if prompt.id.as_ref().is_some_and(|id| shared.is_stopped(id)) {
         return Err(Stopped::ByPerson);
     }
@@ -941,7 +948,7 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
 }
 
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
-    let GoOn { session, stop, id, model, waiting, note } = go_on;
+    let GoOn { session, stop, id, model, waiting, note, failed } = go_on;
     // Another window was faster. Its run must not be touched.
     let told = match server.get(&at(session, &format!("/message/{id}"))).await {
         Ok(_) => true,
@@ -959,11 +966,16 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         server.switch_model(session, model).await?;
     }
     keep(server, session, note.as_ref(), false).await?;
-    has_model(server, session, model.as_ref()).await?;
+    has_model(server, session, model.as_ref(), MODEL_TRIES).await?;
     match waiting {
         Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
         None => {
-            let body = json!({"id": id, "text": GO_ON, "description": GOES_ON});
+            let words = match failed {
+                0 => GOES_ON.to_owned(),
+                1 => "Goes on where it stopped. The first try didn't get through.".to_owned(),
+                failed => format!("Goes on where it stopped. {failed} tries before that didn't get through."),
+            };
+            let body = json!({"id": id, "text": GO_ON, "description": words});
             server.write("POST", &at(session, "/synthetic"), Some(body)).await?;
         }
     }
@@ -972,13 +984,13 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
 
 /// Waits until the server has the model that `session` goes on with: `model`, or its own, or the default one. While OpenCode
 /// loads its plugins again it has none for a moment, and a run that begins then fails and isn't tried again.
-async fn has_model(server: &Server, session: &str, model: Option<&ModelRef>) -> Result<(), Stopped> {
+async fn has_model(server: &Server, session: &str, model: Option<&ModelRef>, tries: usize) -> Result<(), Stopped> {
     let info = server.get(&at(session, "")).await?["data"].take();
     let query = location_query(info["location"]["directory"].as_str());
     let own = &info["model"];
     let named = model.map(|model| (&*model.provider, &*model.id));
     let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
-    for again in 0..MODEL_TRIES {
+    for again in 0..tries {
         if again > 0 {
             sleep_async(TRY_AGAIN).await;
         }
@@ -1314,7 +1326,12 @@ mod tests {
         for (own, other) in [(Value::Null, None), (model("m"), None), (model("gone"), Some("m"))] {
             let count = std::sync::atomic::AtomicUsize::new(0);
             let session = own.clone();
-            let (server, asked) = played(move |_, words| {
+            let said = Arc::new(std::sync::Mutex::new(Value::Null));
+            let kept = said.clone();
+            let (server, asked) = heard_by(move |_, words, body| {
+                if words.contains("/synthetic") {
+                    *kept.lock().unwrap() = body["description"].clone();
+                }
                 let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
                 let looks = || count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
                 let data = match path {
@@ -1344,8 +1361,15 @@ mod tests {
             let other = other.map(|id| {
                 translate::their_model(&types::ModelChoice { provider: "p".into(), id: id.into(), effort: None })
             });
-            let go_on =
-                GoOn { session: "s".into(), stop: false, id: "m".into(), model: other, waiting: None, note: None };
+            let go_on = GoOn {
+                session: "s".into(),
+                stop: false,
+                id: "m".into(),
+                model: other,
+                waiting: None,
+                note: None,
+                failed: 2,
+            };
             calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
             while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { failed: None, .. }) {}
             let asked = asked.lock().unwrap();
@@ -1353,6 +1377,31 @@ mod tests {
             assert_eq!(looks, 3, "{own} {asked:?}");
             let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
             assert!(at("/api/model") < at("/synthetic"), "{asked:?}");
+            let said = said.lock().unwrap().clone();
+            assert_eq!(said, "Goes on where it stopped. 2 tries before that didn't get through.");
+        }
+    }
+
+    /// Somebody waits for the answer to it, so it goes out after a while whether there is a model or not.
+    #[test]
+    fn a_message_waits_a_moment_for_a_model_and_is_sent_all_the_same() {
+        for (looks, most) in [(2, 3), (usize::MAX, MODEL_SOON)] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let (server, asked) = played(move |_, words| {
+                if !words.contains("/api/model/default") {
+                    return careful(words);
+                }
+                let is_there = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= looks;
+                Some((200, json!({"data": if is_there { json!({"id": "m"}) } else { Value::Null }})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            calls(Call { ticket: None, what: What::Send { session: "s".into(), permissions: None, prompt } });
+            heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().filter(|asked| asked.contains("/api/model")).count(), most, "{asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/prompt"), "{asked:?}");
         }
     }
 

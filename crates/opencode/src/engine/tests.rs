@@ -1017,6 +1017,22 @@ fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
     code.halts.forget_clock();
     window.hear(&mut code);
     assert!(!asked.has(&code, "go on ses_root with other"), "it was told already");
+
+    // It doesn't get through. That is said once, and the conversation hears how often when it does.
+    for times in 1..=3 {
+        let failed = Some("OpenCode doesn't have any model at the moment.".into());
+        code.hear_call(Heard::WentOn { session: ROOT.into(), failed, asked_for: false });
+        let problem = |news: Update| if let Update::Problem(why) = news { Some(why) } else { None };
+        let said: Vec<String> = code.poll().into_iter().filter_map(problem).collect();
+        assert_eq!(said.len(), usize::from(times == 1), "{said:?}");
+        assert!(
+            said.iter().all(|why| why.contains("doesn't have any model") && why.contains("tried again")),
+            "{said:?}"
+        );
+        code.halts.forget_told();
+        code.poll();
+        assert!(asked.has(&code, &format!("go on ses_root with other after {times}")));
+    }
 }
 
 #[test]

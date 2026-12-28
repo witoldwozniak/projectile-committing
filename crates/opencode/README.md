@@ -183,6 +183,8 @@ What to know about the rest:
   window has to be open at that time. Several send the same message id, so it arrives once. Before
   work goes on, by itself or not, the adapter waits up to ten seconds until the server has the model for it. While
   OpenCode loads its plugins again it has none for a moment, and a run that begins then fails for good.
+  Work that goes on later is tried again every minute after that, and the conversation says how many tries didn't get
+  through. A message of the person waits up to three seconds, and is sent all the same.
 
 ### Usage
 

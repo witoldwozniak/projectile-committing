@@ -45,6 +45,8 @@ pub(crate) struct Halts {
     resumed: HashSet<String>,
     /// When each session was last told to go on.
     told: HashMap<String, Instant>,
+    /// How often in a row that didn't get through.
+    failed: HashMap<String, u32>,
     /// Rings when it's time to look at those that go on later.
     clock: Option<Receiver<()>>,
 }
@@ -243,7 +245,10 @@ impl Opencode {
             }
             let note = Note { made: Self::moment(info), restart: true, restarts, ..Note::default() };
             let id = after_restart(&session, info.busy.get().unwrap_or(0));
-            self.tell_to_go_on(None, GoOn { session, stop: false, id, model: None, waiting: None, note: Some(note) });
+            self.tell_to_go_on(
+                None,
+                GoOn { session, stop: false, id, model: None, waiting: None, note: Some(note), failed: 0 },
+            );
         }
     }
 
@@ -272,6 +277,7 @@ impl Opencode {
                 self.halts.cut_off.remove(session);
                 self.halts.suspects.remove(session);
                 self.halts.told.remove(session);
+                self.halts.failed.remove(session);
                 self.failed_with(session, None, 0);
                 self.tell_session(session);
                 if self.halts.resumed.remove(session) {
@@ -315,8 +321,15 @@ impl Opencode {
             // After a stop the queue is what waits. Work in the middle comes before it.
             let waiting = queued.filter(|_| halted.is_none()).map(|waiting| waiting.message.id);
             let model = model.as_ref().map(translate::their_model);
-            let go_on =
-                GoOn { stop: self.runs.on(&session), session, id: client::message_id(), model, waiting, note: None };
+            let go_on = GoOn {
+                stop: self.runs.on(&session),
+                session,
+                id: client::message_id(),
+                model,
+                waiting,
+                note: None,
+                failed: 0,
+            };
             return self.tell_to_go_on(Some(ticket), go_on);
         };
         let Some(Halted { why, .. }) = halted else {
@@ -334,15 +347,24 @@ impl Opencode {
     }
 
     fn tell_to_go_on(&mut self, ticket: Option<Ticket>, go_on: GoOn) {
+        let failed = self.halts.failed.get(&go_on.session).copied().unwrap_or(0);
+        let go_on = GoOn { failed, ..go_on };
         self.halts.told.insert(go_on.session.clone(), Instant::now());
         self.call(ticket, What::GoOn(Box::new(go_on)));
     }
 
     pub(super) fn went_on(&mut self, session: &str, failed: Option<String>, asked_for: bool) {
-        // It's told again when the clock rings the next time.
-        if let Some(why) = failed.filter(|_| !asked_for) {
-            let title = self.sessions.get(session).map(|info| info.title.to_string()).unwrap_or_default();
-            self.news.push(Update::Problem(format!("{title} couldn't go on: {why}")));
+        let Some(why) = failed.filter(|_| !asked_for) else { return };
+        let times = self.halts.failed.entry(session.to_owned()).or_default();
+        *times += 1;
+        // What was to go on later is told again when the clock rings the next time. That isn't said each time: the
+        // conversation says it once it goes on.
+        if *times == 1 {
+            let info = self.sessions.get(session);
+            let title = info.map(|info| info.title.to_string()).unwrap_or_default();
+            let again = info.and_then(|info| self.note(info)).is_some_and(|note| note.later.is_some());
+            let again = if again { " It is tried again every minute." } else { "" };
+            self.news.push(Update::Problem(format!("{title} couldn't go on: {why}{again}")));
         }
     }
 
@@ -381,7 +403,10 @@ impl Opencode {
             // The note stays until the run begins, so nothing is lost when this doesn't get through.
             let note = self.halts.details.get(&session).and_then(|details| details.note.clone());
             let model = later.model.as_ref().map(translate::their_model);
-            self.tell_to_go_on(None, GoOn { session, stop: false, id: later.id, model, waiting: None, note });
+            self.tell_to_go_on(
+                None,
+                GoOn { session, stop: false, id: later.id, model, waiting: None, note, failed: 0 },
+            );
         }
         let wait = Duration::from_millis(u64::try_from(next - now()).unwrap_or(0).max(1));
         let wait = if next <= now() { LOOK } else { wait.min(LOOK) };
@@ -409,6 +434,12 @@ impl Opencode {
 #[cfg(test)]
 impl Halts {
     pub fn forget_clock(&mut self) {
+        self.clock = None;
+    }
+
+    /// Whatever was told to go on was told so long ago that it's told again.
+    pub fn forget_told(&mut self) {
+        self.told.clear();
         self.clock = None;
     }
 }
