@@ -563,6 +563,75 @@ fn undo_goes_back_to_the_file_as_it_was_opened_and_no_further() {
     assert_eq!(text(&page), opened);
 }
 
+#[test]
+fn what_a_request_would_change_is_shown_and_stays_after_the_answer() {
+    let asked = |s: &Window| {
+        let asks = s.done.iter().filter(|done| matches!(done, Done::Sent(Command::AskedChange { .. })));
+        asks.count()
+    };
+    let mut page = drawn(asked_change(Look::dark()), LONE);
+    assert!(words(&mut page).contains("lamp.rs") && words(&mut page).contains("from_secs(12)"));
+    // Nothing of it is asked for again: not after a while, and not with a new connection, when nobody may know it any more.
+    let once = asked(&page.state);
+    page.update(|s, tx| {
+        hear(s, &Update::Connected, tx);
+        poll(s, tx);
+    });
+    assert_eq!((once, asked(&page.state)), (1, 1));
+    assert!(words(&mut page).contains("No longer waits for an answer"), "no such request is known");
+    // The tab closes, and it isn't kept.
+    let is_here = |s: &Window| {
+        s.part.changes.counts(&changes::Id::Asked("per_first_lamp".into(), "src/lamp.rs".into())).is_some()
+    };
+    assert!(is_here(&page.state));
+    page.update(|s, tx| {
+        let empty = json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": []});
+        s.part.canvases.changed(ROOT, &empty).unwrap();
+        poll(s, tx);
+    });
+    assert!(!is_here(&page.state));
+}
+
+#[test]
+fn a_change_says_that_somebody_waits_for_the_answer() {
+    let mut stage = asked_change(Look::dark());
+    let request = types::Request {
+        id: "per_first_lamp".into(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval::default()),
+    };
+    stage.store.apply(Update::Asked(request));
+    assert!(words(&mut drawn(stage, LONE)).contains("Waits for your answer"));
+}
+
+#[test]
+fn a_change_that_nobody_knows_any_more_says_why() {
+    let item = Item::Asked { request: "per_gone".into(), path: "a.md".into() };
+    let mut stage = one(Look::dark(), item);
+    let ticket = stage.done.iter().position(|done| matches!(done, Done::Sent(Command::AskedChange { .. })));
+    let ticket = Ticket(ticket.expect("it is asked for") as u64 + 1);
+    let why = Refusal::Failed("This request was answered already.".into());
+    hear(&mut stage, &Update::Refused { ticket, why }, &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    let says = words(&mut page);
+    assert!(says.contains("can't be shown") && says.contains("was answered already"), "{says}");
+}
+
+#[test]
+fn a_very_large_change_draws_what_is_on_screen() {
+    let lines: String = (1..=60_000).map(|at| format!("+const STEP_{at}: u32 = {at};\n")).collect();
+    let mut stage = asked_change(Look::dark());
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    let patch = format!("@@ -0,0 +1,60000 @@\n{lines}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    page.wheel(300.0, 400.0, -2000.0);
+    (0..10).for_each(|_| _ = page.frame(1.0 / 60.0));
+    let drawn = words(&mut page).matches("const STEP_").count();
+    assert!((10..1_000).contains(&drawn), "{drawn} lines");
+}
+
 /// Every view of something long gets to its end, by the wheel alone.
 #[test]
 fn each_kind_of_long_thing_scrolls_to_its_end() {
@@ -578,7 +647,7 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
             removed: 0,
             patch: Some(patch),
         };
-        s.part.changes.arrived(&("/work/lighthouse".into(), Since::LastCommit), &[change]);
+        s.part.changes.arrived(&changes::Id::Since("/work/lighthouse".into(), Since::LastCommit), &[change]);
     };
     let folder_of = |s: &mut Window| {
         let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
@@ -885,7 +954,7 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     let mut stage = one(Look::dark(), changes());
     let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
     let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
-    stage.part.changes.arrived(&("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    stage.part.changes.arrived(&changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
     let mut drawn = drawn(stage, (480.0, 700.0));
     let says = words(&mut drawn);
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");

@@ -46,6 +46,13 @@ test("what can't be done is refused with its reason", async () => {
 	expect((await rpc("show", { session, item: { kind: "tv" }, beside: false })).body.message).toContain("doesn't know")
 })
 
+test("only the user opens a change that was asked for", async () => {
+	const item = { kind: "asked", request: "per_first_lamp", path: "src/lamp.rs" }
+	const shown = await rpc("show", { session: "ses_asked", item: { ...item, more: 1 }, beside: false })
+	expect(shown.body.output.sides[0].tabs[0].item).toEqual(item)
+	expect((await rpc("show", { session: "ses_asked", item: { kind: "asked", path: "a.md" }, beside: false })).body.message).toContain("needs its request")
+})
+
 test("a page of the project gets a file that agents may read, and no other", async () => {
 	writeFileSync(join(server.home, "plan.css"), "p {}")
 	expect(await rpc("beside", { path: "plan.css" })).toEqual({ status: 200, body: { output: { data: btoa("p {}") } } })

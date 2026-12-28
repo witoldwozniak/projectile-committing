@@ -259,6 +259,9 @@ all tabs as if they were on one side. A tab says what it shows (`item`), who ope
 which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
 there already brings its tab forward. With `beside`, a new tab goes to the other side.
 
+A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
+request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
+
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
 and a time that has passed ends it. The plugin forgets it when the server restarts.

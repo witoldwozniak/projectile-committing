@@ -555,6 +555,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
+        Update::AskedChange { request, path, patch } => {
+            let state = s.display_mut();
+            let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
+            // It names itself, and not its ticket.
+            state.asked.retain(|_, asked| *asked != about);
+            state.changes.arrived_asked(request, path, patch);
+        }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {
             let state = s.display_mut();
@@ -597,10 +604,19 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         match &seen.item {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Asked { .. } => {}
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
+    let state = s.display_mut();
+    let over = state.over.as_ref().map(|(_, item)| item);
+    let items: Vec<&Item> =
+        state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();
+    state.changes.keep_asked(|id| {
+        let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
+        items.iter().any(is)
+    });
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);

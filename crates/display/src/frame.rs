@@ -243,11 +243,11 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
     match item {
         Item::File { path, .. } => files::view(s, session, tab, &(directory, path.clone())),
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
-        Item::Changes { since } => changes::view(s, session, &(directory, *since)),
+        Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
-        Item::Asked { path, .. } => note(s.look(), "This change can't be shown here yet", path),
+        Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     }
 }
 
@@ -259,7 +259,8 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         Item::Folder { path } if path.is_empty() => "Files".to_owned(),
         Item::Folder { path } => last(path),
         Item::Changes { since } => {
-            let counts = s.display().changes.counts(&(s.directory(session).unwrap_or_default(), *since));
+            let counts =
+                s.display().changes.counts(&changes::Id::Since(s.directory(session).unwrap_or_default(), *since));
             counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
         }
         Item::Web { address, .. } => {

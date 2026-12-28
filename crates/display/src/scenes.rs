@@ -255,6 +255,14 @@ fn deleted_over(look: Look) -> Window {
     stage
 }
 
+fn asked_change(look: Look) -> Window {
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    let mut stage = one(look, item);
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    hear(&mut stage, &Update::AskedChange { request, path, patch: HUNKS.into() }, &mut Tx::default());
+    stage
+}
+
 /// Code of 200 lines.
 fn long(look: Look) -> Window {
     let path = "src/steps.rs";
@@ -343,6 +351,7 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),
         Scene::new(
             "display/terminal",
             "A terminal",

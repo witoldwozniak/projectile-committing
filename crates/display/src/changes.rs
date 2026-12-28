@@ -1,4 +1,5 @@
-//! What changed in the code: the files with their lines, since the last commit or since the branch left the main one.
+//! What changed in the code: the files with their lines, since the last commit or since the branch left the main one. And
+//! what a request that waits for the user would change in a file.
 
 use std::collections::HashMap;
 
@@ -10,8 +11,13 @@ use types::{Change, ChangeKind, Command, Item};
 
 use crate::{Asked, DisplayHost, comment, frame, kind, request};
 
-/// The folder, and since when.
-pub type Id = (String, Since);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Id {
+    /// In this folder, and since when.
+    Since(String, Since),
+    /// What this request would do to the file with this path.
+    Asked(String, String),
+}
 
 #[derive(Default)]
 pub struct All(HashMap<Id, Changes>);
@@ -42,13 +48,27 @@ impl All {
         (entry.problem, entry.asked) = (None, false);
     }
 
+    /// The whole of what a request would change. It comes as a patch alone.
+    pub fn arrived_asked(&mut self, request: &str, path: &str, patch: &str) {
+        self.arrived(&Id::Asked(request.to_owned(), path.to_owned()), &[of_patch(path, patch)]);
+    }
+
     pub fn failed(&mut self, id: &Id, why: &str) {
         let entry = self.0.entry(id.clone()).or_default();
         (entry.problem, entry.asked) = (Some(why.to_owned()), false);
     }
 
+    /// Something may have changed. What a request would do stays the same, and once it's answered nobody can say it again.
     pub fn gap(&mut self) {
-        self.0.values_mut().for_each(|changes| (changes.old, changes.asked) = (true, false));
+        for (id, changes) in &mut self.0 {
+            changes.old = matches!(id, Id::Since(..)) || changes.here.is_none();
+            changes.asked = false;
+        }
+    }
+
+    /// Lets go of what requests would do, which can be large, unless `shown` says that a tab has it.
+    pub fn keep_asked(&mut self, shown: impl Fn(&Id) -> bool) {
+        self.0.retain(|id, _| matches!(id, Id::Since(..)) || shown(id));
     }
 
     /// Lines added and removed.
@@ -63,6 +83,19 @@ impl All {
     fn state_mut(&mut self, id: &Id) -> &mut DiffState {
         self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).expect("drawn only when it's here")
     }
+}
+
+/// What a patch does to the file `path`.
+fn of_patch(path: &str, patch: &str) -> Change {
+    let hunks = patch.find("@@").map_or("", |at| &patch[at..]);
+    let begins = |first: char| hunks.lines().filter(|line| line.starts_with(first)).count();
+    let count = |first| u32::try_from(begins(first)).unwrap_or(u32::MAX);
+    let change = match hunks.split(' ').collect::<Vec<_>>().get(1..3) {
+        Some(["-0,0", _]) => ChangeKind::Added,
+        Some([_, "+0,0"]) => ChangeKind::Deleted,
+        _ => ChangeKind::Modified,
+    };
+    Change { path: path.to_owned(), change, added: count('+'), removed: count('-'), patch: Some(patch.to_owned()) }
 }
 
 /// Names the new lines of a change that have characters nobody sees.
@@ -116,14 +149,18 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
         return;
     }
     (entry.old, entry.asked) = (false, true);
-    request(s, Command::Changes { directory: id.0.clone(), since: id.1 }, Asked::Changes(id.clone()));
+    let command = match id.clone() {
+        Id::Since(directory, since) => Command::Changes { directory, since },
+        Id::Asked(request, path) => Command::AskedChange { request, path },
+    };
+    request(s, command, Asked::Changes(id.clone()));
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let look: &Look = s.look();
     let changes = s.display().changes.0.get(id);
     let kind = |since: Since, words: &str| {
-        let chosen = id.1 == since;
+        let chosen = matches!(id, Id::Since(_, chosen) if *chosen == since);
         let button = look::button(look, &format!("since-{words}"), words).h(look.icon);
         let button = if chosen { button.fill(look.selected) } else { button };
         let session = session.to_owned();
@@ -138,13 +175,29 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         let count = |words: String, color| rune::text(words).font(text::SMALL).color(color);
         row().gap(space::S).child(count(format!("+{more}"), look.done)).child(count(format!("−{less}"), look.failed))
     });
-    let bar = frame::bar(look)
-        .child(kind(Since::LastCommit, "Since the last commit"))
-        .child(kind(Since::MainBranch, "Since the main branch"))
-        .child(rune::spacer())
-        .children(counts);
+    let bar = match id {
+        Id::Since(..) => frame::bar(look)
+            .child(kind(Since::LastCommit, "Since the last commit"))
+            .child(kind(Since::MainBranch, "Since the main branch"))
+            .child(rune::spacer()),
+        // The file is named below, with its counts.
+        Id::Asked(request, _) => {
+            // Without a connection nobody knows.
+            let waits = s.store().request(request).is_some() || s.store().offline.is_some();
+            let words = if waits { "Waits for your answer" } else { "No longer waits for an answer" };
+            let color = if waits { look.waits } else { look.muted };
+            frame::bar(look).child(rune::text(words).font(text::SMALL).color(color).nowrap())
+        }
+    };
+    let bar = bar.children(counts.filter(|_| matches!(id, Id::Since(..))));
     let content = match changes {
-        Some(Changes { problem: Some(why), .. }) => frame::note(look, "The changes didn't load", why),
+        Some(Changes { problem: Some(why), .. }) => {
+            let title = match id {
+                Id::Since(..) => "The changes didn't load",
+                Id::Asked(..) => "This change can't be shown",
+            };
+            frame::note(look, title, why)
+        }
         Some(Changes { here: Some(state), .. }) if state.files().is_empty() => frame::note(look, "Nothing changed", ""),
         Some(Changes { here: Some(_), .. }) => {
             let (get, get_mut, commented) = (id.clone(), id.clone(), id.clone());
@@ -153,7 +206,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 move |s: &H| s.display().changes.state(&get),
                 move |s: &mut H| s.display_mut().changes.state_mut(&get_mut),
             )
-            .key(format!("changes-{:?}", id.1))
+            .key(match id {
+                Id::Since(_, since) => format!("changes-{since:?}"),
+                Id::Asked(request, path) => format!("asked-{request}-{path}"),
+            })
             .on_comment(move |s: &mut H, lines: LineRange, tx: &mut Tx| {
                 let file = &s.display().changes.state(&commented).files()[lines.file];
                 let path = file.new_path.as_ref().or(file.old_path.as_ref()).cloned().unwrap_or_default();
@@ -201,6 +257,20 @@ mod tests {
             assert_eq!(files[0].hunks.len(), 1);
         }
         assert!(parse(&patch(&change(ChangeKind::Modified, None)))[0].binary);
+    }
+
+    #[test]
+    fn a_patch_alone_says_what_it_does() {
+        for (patch, change, counts) in [
+            ("@@ -1,2 +1,3 @@\n door\n-lamp\n+big lamp\n+++ sea\n", ChangeKind::Modified, (2, 1)),
+            ("--- /dev/null\n+++ b/a.md\n@@ -0,0 +1 @@\n+lamp\n", ChangeKind::Added, (1, 0)),
+            ("@@ -1 +0,0 @@\n-lamp\n", ChangeKind::Deleted, (0, 1)),
+            ("", ChangeKind::Modified, (0, 0)),
+        ] {
+            let read = of_patch("a.md", patch);
+            assert_eq!((read.change, (read.added, read.removed)), (change, counts), "{patch}");
+            assert_eq!(parse(&super::patch(&read)).len(), 1);
+        }
     }
 
     #[test]
