@@ -60,6 +60,14 @@ The style follows Discord. The picture shows it.
 - They also arrive when the window is closed. While the window has focus, a small note inside it takes their place, which can be turned off, and nothing is said about the thread that is on screen.
 - A project can be muted.
 
+### Usage
+
+- **Limits:** how much of each subscription is left and when it renews. Where a provider doesn't tell, the app says "unknown" and never guesses.
+- **Tokens and cost:** for each project, thread, task and model, over a day, a week, a month or three. With a subscription the cost is what the same work would have cost through the API, and it says so.
+- **How full a thread's context is,** beside the model in the text box.
+- The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
+- A notification comes when a limit is nearly used up, and when agents wait for it to renew.
+
 ### What the tracker holds
 
 | Record | Fields to start with |
@@ -109,6 +117,8 @@ Coordinators report when a project has been idle for 30 to 60 minutes after work
 - stopping, forking, compacting, renaming and archiving a session;
 - going back to an earlier message, in two steps so that it can be undone;
 - answering approvals and questions, and terminals.
+
+For usage, the server has `experimental.session.stats` (`packages/protocol/src/groups/session.ts:167`), `contextUsage` for one session (`:578`) and `experimental.usage.limits` (`groups/usage.ts`). The last one knows only OpenCode Console. For a Claude subscription, OpenCode's Claude Agent provider sees the plan's limit events (`packages/core/src/plugin/provider/claude-agent/`), and whether they can be read before a limit is hit is not known yet. Reading another program's stored sign-in to ask for them is out.
 
 For messages that the user didn't type, such as a reaction, the server has `session.synthetic`: it adds a message for the agent and either starts it or waits for its next run (`packages/protocol/src/groups/session.ts:460`). Sending the same ID twice adds it only once.
 
@@ -207,7 +217,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **OpenCode adapter**
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
-- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, and survive a server restart.
+- Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, and survive a server restart.
 - Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
 - Pointers: `opencode-kit`'s `client/wire.rs`, `src/runs.rs`, `src/requests.rs`, `src/flights.rs`, `team/config/test-server.ts`.
 - Carries out: OpenCode Server runs the agents.
@@ -248,7 +258,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, and home with what waits and a card per project; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the settings page, the notes inside the window that stand in for notifications, and muting a project.
+- Scope: shows reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `src/start.rs`, `src/threads.rs`, `src/view.rs`, `src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.
