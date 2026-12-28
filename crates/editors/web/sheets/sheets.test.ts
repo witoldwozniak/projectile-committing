@@ -136,6 +136,7 @@ test("the user stays where they are when somebody else writes", async () => {
   theirs.sheets.main.cellData[4] = { 0: { v: "new" } }
   sheet.write(JSON.stringify(theirs))
   await turned(sheet.page, 2)
+  await pause()
   await sheet.page.keyboard.type("here")
   await press(sheet, "Enter")
   await until(() => cell(sheet, 5, 3)?.v === "here", "it is written where the user was")
