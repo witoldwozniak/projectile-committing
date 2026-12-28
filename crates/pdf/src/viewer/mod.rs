@@ -55,8 +55,10 @@ pub struct Viewer {
     trouble: BTreeMap<usize, End>,
     /// The process does one job at a time, to find out which page ends it.
     careful: bool,
-    /// A process ended in that way and no page was to blame.
+    /// A process ended in that way and no page was to blame, and none has done since what was asked of it.
     lost: bool,
+    /// This process did something that was asked of it.
+    useful: bool,
     sizes: Arc<Vec<Size>>,
     read: HashMap<usize, Read>,
     /// The pages that are being read.
@@ -104,6 +106,7 @@ impl Viewer {
             trouble: BTreeMap::new(),
             careful: false,
             lost: false,
+            useful: false,
             sizes: Arc::new(sizes),
             read: HashMap::new(),
             reading: BTreeSet::new(),
@@ -148,6 +151,8 @@ impl Viewer {
     fn hear(&mut self) -> Result<bool, End> {
         for count in 0..AT_ONCE {
             let Some(heard) = self.process.hear() else {
+                // All is there again, so what ended the ones before has passed.
+                self.lost &= !self.useful || self.busy();
                 return Ok(count > 0);
             };
             match heard {
@@ -178,7 +183,8 @@ impl Viewer {
         } else if !self.careful {
             self.careful = true;
         } else if self.lost {
-            return Err(end);
+            // It isn't about opening, which is what the other words are about.
+            return Err(End::Failed);
         } else {
             self.lost = true;
         }
@@ -190,6 +196,7 @@ impl Viewer {
     fn renew(&mut self) {
         let without = self.trouble.keys().copied().collect();
         self.process = Process::start(self.bytes.clone(), without, self.careful, self.waker.clone());
+        self.useful = false;
         self.drawing.clear();
         self.reading.clear();
         // The selection was in the process.
@@ -239,6 +246,7 @@ impl Viewer {
                     _ => return None,
                 };
                 self.tiles.insert(tile, Shown { size, colors, cut });
+                self.useful = true;
                 self.let_go();
             }
             Say::Page { page, links, picture, cut } => {
@@ -247,6 +255,7 @@ impl Viewer {
                 // One that was scrolled away in the meantime is read again when it comes back.
                 if self.reading.remove(&page) {
                     self.read.insert(page, Read { links, cut });
+                    self.useful = true;
                 }
             }
             Say::Selected { any, places } => {
@@ -1014,7 +1023,9 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    /// One whose processes say nothing, so that only the test speaks. They belong to the thread of the test.
     fn viewer() -> Viewer {
+        crate::process::tests::OTHER.set(Some("mute".into()));
         let bytes: Arc<[u8]> = Arc::from(&b"%PDF"[..]);
         let waker: Waker = Arc::new(|| {});
         let process = Process::start(bytes.clone(), BTreeSet::new(), false, waker.clone());
@@ -1072,5 +1083,32 @@ mod tests {
         assert!(found(1, 0).is_none());
         assert!(found(2, 5).is_some());
         assert_eq!(viewer.matches(), (Some(0), 12));
+    }
+
+    #[test]
+    fn processes_that_ended_long_ago_do_not_count() {
+        let mut viewer = viewer();
+        let useful = |viewer: &mut Viewer| {
+            for tile in viewer.drawing.clone() {
+                let say = Say::Tile { tile, size: (1, 1), color: Some([255; 4]), cut: false };
+                viewer.take(say, Vec::new()).unwrap();
+            }
+            for page in viewer.reading.clone() {
+                viewer.take(Say::Page { page, links: Vec::new(), picture: false, cut: false }, Vec::new()).unwrap();
+            }
+            viewer.hear().unwrap();
+        };
+        for time in 0..9 {
+            assert_eq!(viewer.start_again(End::Slow, &[]), Ok(()), "time {time}");
+            // It is asked for again, as after a jump.
+            viewer.tiles.clear();
+            viewer.read.clear();
+            viewer.sync();
+            useful(&mut viewer);
+        }
+        // Those that end at once do count, so this comes to an end.
+        assert_eq!(viewer.start_again(End::Slow, &[]), Ok(()));
+        viewer.hear().ok();
+        assert_eq!(viewer.start_again(End::Slow, &[]), Err(End::Failed));
     }
 }

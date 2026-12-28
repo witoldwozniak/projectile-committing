@@ -1,5 +1,6 @@
 //! Opens a PDF and draws it with its bar and its search.
 
+pub mod elsewhere;
 mod samples;
 mod scenes;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use look::{Look, motion, size, space, text};
@@ -19,6 +21,7 @@ use crate::process::{End, Heard, Process};
 use crate::viewer::{self, Fit, Spot, Viewer};
 use crate::wire::{Link, Say, To, Why};
 use crate::{PdfHost, address, broken, frame, name, note};
+use elsewhere::{Copy, Told};
 pub use scenes::scenes;
 
 enum Content {
@@ -64,6 +67,12 @@ pub struct Pdf {
     news: bool,
     /// Since when nobody sees it.
     unseen: Option<Instant>,
+    /// Another program is opening it.
+    elsewhere: Option<Receiver<Told>>,
+    /// Why that failed.
+    not_opened: Option<String>,
+    /// What other programs read.
+    copies: Vec<Copy>,
 }
 
 impl Pdf {
@@ -83,6 +92,9 @@ impl Pdf {
             doubt: None,
             news: false,
             unseen: None,
+            elsewhere: None,
+            not_opened: None,
+            copies: Vec::new(),
         }
     }
 
@@ -139,7 +151,7 @@ impl Pdf {
 
     /// Runs before each frame. Returns whether something changed that is drawn.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let news = self.hear() | std::mem::take(&mut self.news);
+        let news = self.hear() | self.hear_elsewhere() | std::mem::take(&mut self.news);
         let Content::Open(viewer) = &mut self.content else { return news };
         match viewer.poll(tx) {
             Ok(changed) => changed || news,
@@ -148,6 +160,23 @@ impl Pdf {
                 true
             }
         }
+    }
+
+    /// Takes in what became of opening it in another program. Returns whether something changed.
+    fn hear_elsewhere(&mut self) -> bool {
+        let Some(told) = &self.elsewhere else { return false };
+        match told.try_recv() {
+            Ok(Told::Copied(copy)) => self.copies.push(copy),
+            Ok(Told::Failed(problem)) => self.not_opened = Some(problem),
+            Err(TryRecvError::Disconnected) => self.elsewhere = None,
+            Err(TryRecvError::Empty) => return false,
+        }
+        true
+    }
+
+    /// The copies that other programs read. They stay longer than the document does here.
+    pub fn take_copies(&mut self) -> Vec<Copy> {
+        std::mem::take(&mut self.copies)
     }
 
     /// Takes in what the process says that opens the file. Returns whether something changed.
@@ -287,10 +316,11 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
         Content::Unprotected => {
             let mine = key.to_owned();
             let open = look::button(look, &format!("pdf-elsewhere-{key}"), "Open in another program");
-            let open = open.on_press(move |s: &mut H, tx: &mut Tx| open_elsewhere(s, &mine, tx));
+            let open = open.on_press(move |s: &mut H, _: &mut Tx| open_elsewhere(s, &mine));
             let words =
                 "This system can't keep a PDF away from your files (its kernel has no Landlock), so none is read here.";
-            frame.child(broken(look, &pdf.path, words, Some(open)))
+            let words = pdf.not_opened.iter().fold(words.to_owned(), |words, problem| format!("{words} {problem}"));
+            frame.child(broken(look, &pdf.path, &words, Some(open)))
         }
         Content::Ended(end) => {
             let mine = key.to_owned();
@@ -500,31 +530,12 @@ fn question<H: PdfHost>(look: &Look, pdf: &Pdf, key: &str) -> Option<El> {
 }
 
 /// Opens the document in the user's own program: the file itself when it is on this computer, or else a copy.
-fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
+fn open_elsewhere<H: PdfHost>(s: &mut H, key: &str) {
     let Some(pdf) = s.pdf(key) else { return };
-    let Some(bytes) = pdf.bytes.clone() else { return };
     let folder = s.store().session(&pdf.session).map(|session| std::path::PathBuf::from(&session.directory));
-    let file = folder.map(|folder| folder.join(&pdf.path));
-    // The server can be on another computer, where the same path is another file.
-    let here = file.filter(|file| file.metadata().is_ok_and(|about| about.len() == bytes.len() as u64));
-    let opened = here.map_or_else(|| copy(name(&pdf.path), &bytes), Ok);
-    let opened = opened.map_err(|problem| problem.to_string());
-    if let Err(problem) = opened.and_then(|file| tx.open_path(file).map_err(|problem| format!("{problem:?}"))) {
-        s.say(format!("The PDF didn't open in another program: {problem}"));
-    }
-}
-
-/// Writes a copy that only the user can read.
-fn copy(name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let folder = std::env::temp_dir().join(format!("projectile-pdf-{}-{nth}", std::process::id()));
-    let mut make = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    // An error when it is there already, so nobody can have put something in its place.
-    make.create(&folder)?;
-    let file = folder.join(name);
-    std::fs::write(&file, bytes)?;
-    Ok(file)
+    let original = folder.map(|folder| folder.join(&pdf.path));
+    let Some(pdf) = s.pdf_mut(key) else { return };
+    let Some(bytes) = pdf.bytes.clone() else { return };
+    pdf.not_opened = None;
+    pdf.elsewhere = Some(elsewhere::open(original, name(&pdf.path), bytes, pdf.waker.clone()));
 }

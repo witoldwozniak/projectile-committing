@@ -49,6 +49,12 @@ pub struct Pdfs {
     spots: HashMap<String, Spot>,
     // What `draw` found. It can only look at the window, so `poll` does the rest.
     wanted: RefCell<Vec<Wanted>>,
+    /// What other programs read of closed ones.
+    #[cfg(not(target_arch = "wasm32"))]
+    copies: Vec<crate::reader::elsewhere::Copy>,
+    /// What earlier windows left was looked for.
+    #[cfg(not(target_arch = "wasm32"))]
+    cleaned: bool,
 }
 
 impl Pdfs {
@@ -70,8 +76,24 @@ impl Pdfs {
         self.wanted.borrow().is_empty()
     }
 
+    /// Removes what other programs read of the documents. The window closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn quit(&mut self) {
+        self.copies.clear();
+        self.open.iter_mut().for_each(|open| drop(open.pdf.take_copies()));
+    }
+
     /// Runs before each frame. Returns whether something changed that is drawn.
     pub fn poll(&mut self, waker: &Waker, tx: &mut Tx) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !std::mem::replace(&mut self.cleaned, true) {
+            // Nobody waits for it, and the next window tries again.
+            std::thread::spawn(|| {
+                if let Err(problem) = crate::reader::elsewhere::clean(&std::env::temp_dir()) {
+                    eprintln!("Old copies of PDFs weren't looked for: {problem}");
+                }
+            });
+        }
         let mut changed = false;
         for Wanted { key, session, path, bytes, version } in self.wanted.take() {
             let before = self.open.iter().position(|open| open.key == key).map(|at| self.open.remove(at).pdf);
@@ -99,7 +121,10 @@ impl Pdfs {
         if self.spots.len() > SPOTS {
             self.spots.clear();
         }
-        for closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
+        for mut closed in self.open.extract_if(.., |open| open.pdf.unseen().is_some_and(|unseen| unseen >= longest)) {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.copies.extend(closed.pdf.take_copies());
             self.spots.extend(closed.pdf.spot().map(|spot| (closed.key, spot)));
         }
         let next = self.open.iter().filter_map(|open| open.pdf.unseen()).max();

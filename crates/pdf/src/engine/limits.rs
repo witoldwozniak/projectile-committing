@@ -3,7 +3,7 @@
 //! The window ends the process when it takes too long. The memory it can only limit itself, and only Linux lets it. There
 //! it is also shut in, for the day when a document finds an error in the engine that runs its own code:
 //!
-//! - The files of the computer can't be read or changed, but for fonts and libraries, which can be read. This is Landlock,
+//! - The files of the computer can't be read or changed, but for fonts and libraries, which can be read, also through links ([`super::fonts`]). This is Landlock,
 //!   and a kernel that doesn't have it, or not enough of it, gets no PDFs at all: [`Problem::Unprotected`].
 //! - Only the calls to the system that reading a PDF needs are let through ([`linux::calls`]). There are no sockets, no
 //!   other processes, and no signals to them.
@@ -47,6 +47,7 @@ pub mod linux {
         TargetArch,
     };
 
+    use crate::engine::fonts;
     use crate::limits::MEMORY;
 
     fn done(result: libc::c_long) -> Result<(), String> {
@@ -80,12 +81,12 @@ pub mod linux {
     /// Reads fonts and what the system needs for them, and nothing else. An error when files could still be read, changed
     /// or emptied.
     pub fn files() -> Result<(), String> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let fonts = [".fonts", ".local/share/fonts", ".config/fontconfig", ".cache/fontconfig"];
+        let fonts = fonts::folders(|name| std::env::var_os(name).map(PathBuf::from));
+        let linked = fonts::linked(&fonts);
         let system =
             ["/usr", "/lib", "/lib64", "/etc/fonts", "/etc/ld.so.cache", "/nix/store", "/var/cache/fontconfig"];
         let readable = system.into_iter().map(PathBuf::from);
-        let readable = readable.chain(home.into_iter().flat_map(|home| fonts.map(|fonts| home.join(fonts))));
+        let readable = readable.chain(fonts).chain(linked.fonts);
         let read = AccessFs::ReadFile | AccessFs::ReadDir;
         let rules = || {
             Ruleset::default()
@@ -100,6 +101,7 @@ pub mod linux {
                 .create()?
                 // It leaves out what isn't there.
                 .add_rules(path_beneath_rules(readable, read))?
+                .add_rules(path_beneath_rules(linked.folders, AccessFs::ReadDir))?
                 .restrict_self()
         };
         let ruled = rules().map_err(|problem| problem.to_string())?;

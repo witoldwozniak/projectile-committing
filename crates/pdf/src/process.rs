@@ -3,7 +3,7 @@
 //!
 //! Nothing here waits on the thread that draws. Three threads do: one writes, one listens, and one watches the time.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -41,9 +41,20 @@ pub enum Heard {
     Ended(End, Vec<Job>),
 }
 
+/// What the window can wait for. A newer wish takes the place of the one before, but for those about the text.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Matter {
+    Tiles,
+    Pages,
+    Search,
+    Text,
+}
+
 enum Event {
     /// The window asked for something that is always answered.
-    Asked,
+    Asked(Matter),
+    /// It doesn't want that any more. What nobody began isn't answered then.
+    Withdrawn(Matter),
     /// It said something.
     Spoke,
     Began(Job),
@@ -130,16 +141,17 @@ impl Process {
     pub fn ask(&self, ask: Ask) {
         #[cfg(test)]
         self.asked.set(self.asked.get() + 1);
-        let answered = match &ask {
-            Ask::Tiles(tiles) => !tiles.is_empty(),
-            Ask::Pages(pages) => !pages.is_empty(),
-            Ask::Select { .. } | Ask::Copy | Ask::Find { .. } => true,
-            // One about words from before isn't.
-            Ask::Open { .. } | Ask::Places { .. } | Ask::StopFinding => false,
+        let wants = |matter, wanted: bool| Some(if wanted { Event::Asked(matter) } else { Event::Withdrawn(matter) });
+        let event = match &ask {
+            Ask::Tiles(tiles) => wants(Matter::Tiles, !tiles.is_empty()),
+            Ask::Pages(pages) => wants(Matter::Pages, !pages.is_empty()),
+            Ask::Find { .. } => wants(Matter::Search, true),
+            Ask::StopFinding => wants(Matter::Search, false),
+            Ask::Select { .. } | Ask::Copy => wants(Matter::Text, true),
+            // Places of words from before aren't answered, and opening has a limit of its own.
+            Ask::Open { .. } | Ask::Places { .. } => None,
         };
-        if answered {
-            self.events.send(Event::Asked).ok();
-        }
+        event.into_iter().for_each(|event| drop(self.events.send(event)));
         // When it has ended, that is what is heard next.
         self.asks.send((ask, Arc::default())).ok();
     }
@@ -263,18 +275,21 @@ impl Watch {
         thread("pdf-errors", move || drop(say_last.send(end_of(errors))));
 
         let mut doing = HashMap::from([(Job::Open, Instant::now() + self.limits.0)]);
-        // Until when it has to say something, when it was asked and does nothing.
-        let mut silent: Option<Instant> = None;
+        // Until when it has to say something, when it was asked for this and does nothing.
+        let mut silent: BTreeMap<Matter, Instant> = BTreeMap::new();
         let (end, jobs) = loop {
-            let next =
-                doing.values().min().copied().or(silent).map(|until| until.saturating_duration_since(Instant::now()));
+            let next = doing.values().min().or_else(|| silent.values().min());
+            let next = next.map(|until| until.saturating_duration_since(Instant::now()));
             let event = match next {
                 Some(left) => happened.recv_timeout(left),
                 None => happened.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match event {
-                Ok(Event::Asked) => drop(silent.get_or_insert(Instant::now() + self.limits.1)),
-                Ok(Event::Spoke) => silent = None,
+                Ok(Event::Asked(matter)) => {
+                    silent.entry(matter).or_insert(Instant::now() + self.limits.1);
+                }
+                Ok(Event::Withdrawn(matter)) => drop(silent.remove(&matter)),
+                Ok(Event::Spoke) => silent.clear(),
                 // More than it has threads for.
                 Ok(Event::Began(_)) if doing.len() > JOBS => {
                     kill(&mut process);
@@ -300,7 +315,7 @@ impl Watch {
                 Err(RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
                     let slow = doing.iter().find(|(_, until)| **until <= now).map(|(job, _)| *job);
-                    if slow.is_none() && !(doing.is_empty() && silent.is_some_and(|until| until <= now)) {
+                    if slow.is_none() && !(doing.is_empty() && silent.values().any(|until| *until <= now)) {
                         continue;
                     }
                     kill(&mut process);
@@ -405,6 +420,8 @@ pub mod tests {
                 probe::without_landlock();
                 crate::engine::read_for_the_window();
             }
+            // It says nothing at all.
+            Ok("mute") => std::thread::sleep(Duration::from_secs(60)),
             Ok("silent") => {
                 use std::io::Write;
                 std::io::stdout().write_all(wire::HELLO).unwrap();
@@ -467,6 +484,14 @@ pub mod tests {
                 // The probe has a home of its own.
                 let font = format!("{}/.fonts/a.ttf", std::env::var("HOME").unwrap());
                 assert_eq!(std::fs::read(&font).expect("fonts can be read"), b"font");
+                let home = std::env::var("HOME").unwrap();
+                for font in ["linked.ttf", "folder/deep/b.otf"] {
+                    let font = std::fs::read(format!("{home}/.fonts/{font}"));
+                    assert_eq!(font.expect("a font can be a link"), b"font");
+                }
+                std::fs::read_dir(format!("{home}/.fonts/folder/deep")).expect("a folder can be one");
+                refused("no font behind a link", std::fs::read(format!("{home}/.fonts/folder/key")).map(drop));
+                refused("no font beside one", std::fs::read(format!("{home}/dotfiles/key")).map(drop));
                 let file = std::fs::File::open(&font).unwrap();
                 refused("changing a font", std::fs::OpenOptions::new().write(true).open(&font).map(drop));
                 refused("another font", std::fs::write(format!("{font}.new"), "x"));
@@ -563,6 +588,14 @@ pub mod tests {
         let home = std::env::temp_dir().join(format!("pdf-probe-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".fonts")).unwrap();
         std::fs::write(home.join(".fonts/a.ttf"), "font").unwrap();
+        // As a manager of dotfiles makes them.
+        std::fs::create_dir_all(home.join("dotfiles/fonts/deep")).unwrap();
+        for (file, content) in [("a.ttf", "font"), ("key", "key"), ("fonts/key", "key"), ("fonts/deep/b.otf", "font")] {
+            std::fs::write(home.join("dotfiles").join(file), content).unwrap();
+        }
+        std::os::unix::fs::symlink("../dotfiles/a.ttf", home.join(".fonts/linked.ttf")).unwrap();
+        std::os::unix::fs::symlink(home.join("dotfiles/fonts"), home.join(".fonts/folder")).unwrap();
+        std::os::unix::fs::symlink(".", home.join("dotfiles/fonts/deep/around")).unwrap();
         let secret = home.join("secret");
         std::fs::write(&secret, "secret").unwrap();
         let mut probe = program().unwrap();
@@ -592,6 +625,25 @@ pub mod tests {
         assert!(matches!(next(&mut process), Heard::Say(Say::Opened(_), _)));
         process.ask(Ask::Pages(vec![0]));
         assert!(matches!(next(&mut process), Heard::Ended(End::Slow, jobs) if jobs.is_empty()));
+    }
+
+    #[test]
+    fn a_process_that_nothing_is_asked_of_any_more_may_be_silent() {
+        let mut process = other("silent", Duration::from_millis(300));
+        assert!(matches!(next(&mut process), Heard::Say(Say::Opened(_), _)));
+        let tile = wire::Tile { page: 0, scale: 256, part: None };
+        let find = Ask::Find { id: 1, words: "a".into(), from: 0 };
+        for ask in [Ask::Tiles(vec![tile]), Ask::Pages(vec![0]), find] {
+            process.ask(ask);
+        }
+        for ask in [Ask::Tiles(Vec::new()), Ask::Pages(Vec::new()), Ask::StopFinding] {
+            process.ask(ask);
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(process.hear().is_none(), "nobody waits for it");
+        // And then it counts again.
+        process.ask(Ask::Pages(vec![0]));
+        assert!(matches!(next(&mut process), Heard::Ended(End::Slow, _)));
     }
 
     /// A window that is killed can't end anything, but its pipes close.

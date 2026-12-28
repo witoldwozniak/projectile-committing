@@ -794,17 +794,39 @@ fn a_link_with_a_place_that_can_not_be_costs_only_itself() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_system_without_protection_reads_none_and_offers_another_program() {
+    use elsewhere::tests::PROGRAM;
+
     let mut drawn = crate::process::tests::with_other("old kernel", || shown(samples::long(2)));
     assert!(matches!(pdf_of(&drawn).content, Content::Unprotected));
     assert!(host::words(&mut drawn).contains("no Landlock"), "{}", host::words(&mut drawn));
-    host::click(&mut drawn, &format!("pdf-elsewhere-{KEY}"));
-    let asked = drawn.take_path_requests();
-    let [asked] = &asked[..] else { panic!("{asked:?}, {:?}", drawn.state.done) };
-    // The project of the scenes isn't on this computer, so it is a copy that nobody else can read.
-    let folder = asked.path.parent().unwrap().to_owned();
+
+    // Nothing opens it, and the user hears that.
+    let open = |drawn: &mut Drawn, program: &str| {
+        PROGRAM.set(program.into());
+        host::click(drawn, &format!("pdf-elsewhere-{KEY}"));
+        until(drawn, "it is tried", |drawn| pdf_of(drawn).elsewhere.is_none());
+        host::words(drawn).contains("No program opened it")
+    };
+    assert!(open(&mut drawn, "false"));
+
+    // A program that says what it got. The project of the scenes isn't on this computer, so it is a copy.
+    let program = std::env::temp_dir().join(format!("pdf-program-{}", std::process::id()));
+    let said = program.with_extension("said");
+    std::fs::write(&program, "#!/bin/sh\necho \"$1\" > \"$0.said\"\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    assert!(!open(&mut drawn, program.to_str().unwrap()), "and it isn't said any more");
+    let file = std::path::PathBuf::from(std::fs::read_to_string(&said).unwrap().trim());
+    std::fs::remove_file(&program).unwrap();
+    std::fs::remove_file(&said).unwrap();
+    let folder = file.parent().unwrap().to_owned();
     let mode = std::os::unix::fs::PermissionsExt::mode(&folder.metadata().unwrap().permissions());
-    let copied = std::fs::read(&asked.path).unwrap();
-    std::fs::remove_dir_all(&folder).unwrap();
-    assert_eq!((asked.path.file_name().unwrap(), mode & 0o777), ("handbook.pdf".as_ref(), 0o700));
-    assert_eq!(copied, samples::long(2));
+    assert_eq!((file.file_name().unwrap(), mode & 0o777), ("handbook.pdf".as_ref(), 0o700));
+    assert_eq!(std::fs::read(&file).unwrap(), samples::long(2));
+
+    // It stays when the document is closed, and goes with the window.
+    let copies = drawn.state.pdf_mut(KEY).unwrap().take_copies();
+    drawn.update(|s, _| s.part = None);
+    assert!(file.exists());
+    drop(copies);
+    assert!(!folder.exists());
 }
