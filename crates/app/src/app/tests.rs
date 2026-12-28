@@ -926,3 +926,22 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
     }
 }
+
+/// The team starts without the tracker, so the window has to say what doesn't work then.
+#[test]
+fn a_tracker_that_is_not_there_is_said_until_it_is() {
+    use types::tracker::Update;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    told.borrow_mut().news.push(Update::Offline("Nobody answers.".into()));
+    app.listen(&mut Tx::default());
+    let said = app.chat_trouble();
+    assert_eq!(said.len(), 1, "{said:?}");
+    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+        assert!(said[0].contains(words), "{said:?}");
+    }
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    app.listen(&mut Tx::default());
+    assert!(app.chat_trouble().is_empty());
+}

@@ -158,6 +158,10 @@ pub struct Service {
     since: Option<Time>,
     /// It told of all conversations at least once.
     listed: bool,
+    /// When it was connected for the first time, by the steady clock. That list is waited for from then on.
+    first: Option<Time>,
+    /// It should be here by now.
+    list_is_late: bool,
     letters: HashMap<Key, Letter>,
     /// How many times a letter was sent in vain, and how many times of these it was refused.
     tries: HashMap<Key, (u32, u32)>,
@@ -223,6 +227,8 @@ impl Service {
             out_of_reach: None,
             connected: false,
             listed: false,
+            first: None,
+            list_is_late: false,
             since: None,
             letters: HashMap::new(),
             tries: HashMap::new(),
@@ -308,6 +314,7 @@ impl Service {
         if self.rules_again.is_some_and(|at| at <= now) {
             self.write_rules(now);
         }
+        self.list_is_late = self.list_comes_until().is_some_and(|until| until <= now);
         if let Some((_, why)) = self.out_of_reach.take_if(|(since, _)| now - *since >= policy::OUT_OF_REACH) {
             self.problem("tracker", Some(why));
         }
@@ -327,7 +334,6 @@ impl Service {
         let mut due: Vec<Time> = self.maybe.iter().map(|(at, _)| *at).collect();
         due.extend(self.looks.values().map(|look| look.asked + policy::LOOK));
         if self.connected {
-            due.extend(self.list_comes_until().filter(|until| *until > now));
             due.extend(self.letters.values().filter_map(|letter| match letter {
                 Letter::Looks => None,
                 Letter::Sent { at, .. } => Some(at + policy::TELL),
@@ -341,6 +347,7 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        due.extend(self.list_comes_until().filter(|until| *until > now));
         due.extend(self.out_of_reach.as_ref().map(|(since, _)| since + policy::OUT_OF_REACH));
         due.extend(self.unclear().map(|at| steady(at + policy::UNCLEAR)).filter(|at| *at > now));
         due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
@@ -395,7 +402,16 @@ impl Service {
                  keeps trying."
             )
         });
-        self.problems.values().chain(asked).chain(lost).cloned().chain(unclear).collect()
+        let unsent = self.memory.now.waiting.iter().filter(|waiting| waiting.sent.is_none()).count();
+        let unlisted = (self.list_is_late && unsent > 0).then(|| {
+            let letters = if unsent == 1 {
+                "One message to an agent waits".into()
+            } else {
+                format!("{unsent} messages to agents wait")
+            };
+            format!("{letters}, because OpenCode hasn't told yet which conversations there are.")
+        });
+        self.problems.values().chain(asked).chain(lost).cloned().chain(unclear).chain(unlisted).collect()
     }
 
     /// When each letter was sent the first time that nobody has confirmed yet.
@@ -670,7 +686,7 @@ impl Service {
 
     /// Until when the first list of conversations is waited for. `None` when it is here.
     fn list_comes_until(&self) -> Option<Time> {
-        self.since.filter(|_| !self.listed).map(|since| since + policy::LOOK)
+        self.first.filter(|_| !self.listed).map(|first| first + policy::LOOK)
     }
 
     /// The session that gets it. `None` while a project has no main channel, or while that isn't known.
@@ -710,6 +726,10 @@ impl Service {
         let held = self.memory.now.held.get(name).cloned();
         if held.is_none() && self.count(sessions) < most {
             return true;
+        }
+        if !self.listed {
+            // What the user did there can't be known yet, so nothing is decided: not to ask, to drop it, nor to let it go.
+            return false;
         }
         // The user may have written something there. That is known once the messages were read, after the last run ended
         // for one that is held already, and just now for one that would be.
@@ -1143,6 +1163,7 @@ impl Service {
             Update::Connected => {
                 self.connected = true;
                 self.since = Some(now);
+                self.first.get_or_insert(now);
                 self.problem("harness", None);
                 self.say_go_on();
             }

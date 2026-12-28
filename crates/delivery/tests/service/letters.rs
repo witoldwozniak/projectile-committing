@@ -555,3 +555,33 @@ fn only_rules_that_the_user_accepted_are_handed_on_while_they_are_on() {
     world.tracker(News::Changed { revision: 6, id: "rule_2".into(), record: None });
     assert_eq!(kept(&world), json!([]));
 }
+
+#[test]
+fn a_connection_that_breaks_again_and_again_does_not_hold_letters_back_in_silence() {
+    let mut world = World::silent(Settings::default());
+    world.window(1, true, &[]);
+    world.tracker(all(0, vec![]));
+    world.record(reaction(1, "ses_a", "👍"));
+    // It never lasts until the conversations are known.
+    let (mut sent, mut said) = (Vec::new(), Vec::new());
+    for round in 0..4 {
+        world.agents(vec![Update::Connected]);
+        world.pass(4000);
+        for did in world.done() {
+            match did {
+                Did::Sent(ticket, command @ Command::Tell { .. }) => sent.push((round, ticket, command)),
+                Did::Told(1, Told::Problems(problems)) => said.extend(problems),
+                _ => {}
+            }
+        }
+        world.agents(vec![Update::Offline("gone".into())]);
+        world.pass(11_000);
+        let did = world.done().into_iter();
+        said.extend(
+            did.filter_map(|did| if let Did::Told(1, Told::Problems(all)) = did { Some(all) } else { None }).flatten(),
+        );
+    }
+    assert_eq!(sent.first().map(|(round, ..)| *round), Some(2), "at the first connection after 20 seconds");
+    let words = "One message to an agent waits, because OpenCode hasn't told yet which conversations there are.";
+    assert!(said.iter().any(|problem| problem == words), "{said:?}");
+}

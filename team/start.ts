@@ -27,6 +27,8 @@ bun start connect   connects a model provider, such as OpenCode Console or Claud
 const project = join(home, "project")
 const log = join(home, "server.log")
 const deliveryLog = join(home, "delivery.log")
+/** The window says more. */
+const NO_TRACKER = `The work tracker isn't running yet. The team works without it, but keeps no reactions, tasks or reminders. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
 const control = join(home, "control.sock")
 const url = `http://127.0.0.1:${PORT}`
 const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -40,8 +42,8 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
-/** How long the tracker may take to answer. The tests don't wait as long. */
-const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 20_000)
+/** How long the server waits for the tracker. The tests don't wait as long. */
+const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
 /** How much of a program's error output a message holds. */
 const ERRORS = 2000
 
@@ -98,7 +100,6 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 async function team(first: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
-	need("projectile-committing-tracker", "`bun run install-app` installs it with the app. tracker/README.md says how to build it alone.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
 	const claimed = await claim(control, first, (request) => running.take(request))
@@ -167,7 +168,7 @@ class Team {
 	async #start(signal: AbortSignal) {
 		const { server, password } = await start(signal, async (password) => {
 			void this.#deliver(password).catch(this.#end.reject)
-			await tracked(signal)
+			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
 		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
@@ -313,8 +314,10 @@ async function free(signal?: AbortSignal) {
 	signal?.throwIfAborted()
 }
 
-/** Waits until the tracker answers. OpenCode is told only at its start where it is, and connects to it then. */
+/** Waits a moment for the tracker, so that agents have its tools from their first message on. Whether it came. Without it the
+ * team works too: the window says what doesn't, and the agents get the tools when it comes. */
 async function tracked(signal: AbortSignal) {
+	if (!Bun.which("projectile-committing-tracker")) return false
 	const end = Date.now() + TRACKER_MS
 	while (Date.now() < end) {
 		signal.throwIfAborted()
@@ -322,13 +325,13 @@ async function tracked(signal: AbortSignal) {
 			const access = JSON.parse(readFileSync(join(home, "tracker.json"), "utf8")) as { url: string }
 			const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal])
 			const health = (await (await fetch(`${access.url}/v1/health`, { signal: patience })).json()) as { program?: string }
-			if (health.program === "projectile-committing-tracker") return
+			if (health.program === "projectile-committing-tracker") return true
 		} catch {
 			// It isn't there yet. Whatever else is wrong is in the log.
 		}
 		await Bun.sleep(50)
 	}
-	throw new Problem(`The work tracker doesn't answer, and without it the agents can't work. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`)
+	return false
 }
 
 function serve(env: Env) {

@@ -10,6 +10,8 @@ import { join } from "node:path"
 
 /** How long the tracker may take. */
 const PATIENCE_MS = 10_000
+/** How often it looks for the tracker. */
+const LOOK_MS = 2000
 
 /** `tracker.json` in the data folder: format/README.md, "Finding it and signing in". */
 interface Access {
@@ -35,22 +37,43 @@ const plugin: Plugin.Plugin = {
 		/** Read again each time, because the tracker's keeper may write it anew. */
 		const find = async () => JSON.parse(await readFile(join(data, "tracker.json"), "utf8")) as Access
 
-		// The tracker's own tools. `team/start.ts` starts the server when the tracker answers. While a provider is connected
-		// there is none, and no agent that could use it.
-		const tracker = await find().catch((problem: NodeJS.ErrnoException) => {
-			if (problem.code === "ENOENT") return
-			throw problem
+		// The tracker's own tools. OpenCode soon gives up on a server that it never reached, so it is told of the tracker once
+		// that answers: at the start, later when the tracker comes later, and again when it got another address.
+		let tracker: Access | undefined
+		const look = async () => {
+			try {
+				const found = await find()
+				if (found.url === tracker?.url && found.tokens.agents === tracker.tokens.agents) return false
+				const answer = await fetch(`${found.url}/v1/health`, { signal: AbortSignal.timeout(LOOK_MS) })
+				if (((await answer.json()) as { program?: string }).program !== "projectile-committing-tracker") return false
+				tracker = found
+				return true
+			} catch {
+				// It isn't there. The window says so, and why.
+				return false
+			}
+		}
+		await look()
+		await ctx.mcp.transform((servers) => {
+			if (!tracker) return
+			servers.set("tracker", {
+				type: "remote",
+				url: `${tracker.url}/mcp`,
+				headers: { authorization: `Bearer ${tracker.tokens.agents}` },
+				oauth: false,
+				codemode: false,
+			})
 		})
-		if (tracker)
-			await ctx.mcp.transform((servers) =>
-				servers.set("tracker", {
-					type: "remote",
-					url: `${tracker.url}/mcp`,
-					headers: { authorization: `Bearer ${tracker.tokens.agents}` },
-					oauth: false,
-					codemode: false,
-				}),
-			)
+		let next: ReturnType<typeof setTimeout>
+		const again = () => {
+			next = setTimeout(async () => {
+				if (await look()) await ctx.mcp.reload()
+				if (!ended) again()
+			}, LOOK_MS)
+			next.unref()
+		}
+		let ended = false
+		again()
 
 		/** Saves a record as the agent of `session`, through the same call as the tracker's own tools. */
 		const save = async (session: string, kind: string, fields: object) => {
@@ -139,6 +162,11 @@ const plugin: Plugin.Plugin = {
 				Object.assign(message, { content: [...message.content, mark] })
 			}
 		})
+
+		return () => {
+			ended = true
+			clearTimeout(next)
+		}
 	},
 }
 

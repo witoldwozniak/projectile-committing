@@ -322,3 +322,22 @@ fn only_so_many_letters_are_kept_and_the_rest_is_told_as_a_number() {
     flood(&mut world, 60..61);
     assert_eq!(told_text(&settle(&mut world, &[]).1), [] as [&str; 0]);
 }
+
+#[test]
+fn after_a_restart_nothing_is_decided_about_a_stopped_pair_before_the_conversations_are_known() {
+    let mut world = two();
+    write(&mut world, 1..22, &[]);
+    world.desktop(desktop::News::Chose { key: KEY.into(), choice: "stop".into() });
+    settle(&mut world, &[]);
+    world.pass(1000);
+    // While the program is away, the user writes to one of them.
+    let written = Message::User(UserMessage { created: Some(world.now), ..Default::default() });
+    world.pass(1000);
+    world.kill();
+    world.agents(vec![Update::Connected]);
+    post(&mut world, 22, "ses_a", "ses_b");
+    world.pass(30_000);
+    assert_eq!(settle(&mut world, &[]).0, 0);
+    world.arrive(vec![session("ses_a"), session("ses_b")]);
+    assert_eq!(settle(&mut world, &[written]).0, 1, "it isn't dropped");
+}

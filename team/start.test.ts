@@ -343,13 +343,17 @@ test("the program that delivers is started again when it ends by itself", async 
 	expect(written("problems")).toBe("")
 })
 
-test("a tracker that doesn't start is said, and no server starts", async () => {
-	program("projectile-committing-delivery", 'echo $$ >> "$HOME/deliveries"; exec sleep 600')
-	expect(await start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "1000" }).exited).toBe(1)
-	expect(written("problems")).toContain("The work tracker doesn't answer")
-	expect(await serverRuns()).toBe(false)
-	expect(commandOf(deliveries()[0]![0]!)).toBe("")
-	expect(windows()).toEqual([])
+test("the team starts without the tracker, and finds it when it comes", async () => {
+	program("projectile-committing-delivery", `while [ ! -e "$HOME/later" ]; do sleep 0.05; done; exec ${process.execPath} "$HOME/delivery.ts"`)
+	start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "500" })
+	await until("the window", () => windows().length === 1)
+	expect(written("problems")).toBe("")
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	const servers = async () => (await ask(`mcp?${new URLSearchParams({ "location[directory]": project() })}`)) as { name: string }[]
+	expect(await servers()).toEqual([])
+	writeFileSync(join(home, "later"), "")
+	await until("a call from OpenCode", () => written("calls").includes("/mcp Bearer agents-token"))
+	expect((await servers()).map(({ name }) => name)).toEqual(["tracker"])
 })
 
 test("stop closes the window and the server", async () => {

@@ -26,6 +26,10 @@ pub const NAME: &str = "Projectile Committing";
 const LAST_WAIT: Duration = Duration::from_secs(2);
 /// Where they are kept when that isn't enough.
 const UNSAVED: &str = "tracker";
+/// What the person has to know while the tracker isn't there. The reason follows.
+const NO_TRACKER: &str = "The work tracker isn't running. Until it is, reactions, replies, tasks, reminders and messages \
+                          between agents don't work. It is tried again by itself. The logs are delivery.log and tracker.log in \
+                          ~/.local/share/projectile-committing.";
 
 /// What fills the window beside the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,7 +553,8 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
-        self.store.offline.iter().chain(&self.store.trouble).cloned().collect()
+        let tracker = self.store.records.offline.as_ref().map(|why| format!("{NO_TRACKER} {why}"));
+        self.store.offline.iter().chain(&self.store.trouble).cloned().chain(tracker).collect()
     }
 
     /// Everything to say above the text box.
