@@ -1,7 +1,7 @@
 // What has to be true before a pull request is approved or merged. The roles decide what to do; this decides what they
 // can't skip.
 
-import type { Commit, GitHub, LineComment, Pull } from "./github.ts"
+import { type Commit, type GitHub, GitHubRefused, type LineComment, type Pull } from "./github.ts"
 
 export interface Policy {
 	/** The branch that pull requests go into. */
@@ -24,6 +24,31 @@ export interface Standing {
 export interface Ledger {
 	get(key: string): Promise<Standing | undefined>
 	set(key: string, record: Standing): Promise<void>
+}
+
+export interface Merge {
+	repository: string
+	pull: number
+	url: string
+	title: string
+	/** The commit that was approved. */
+	head: string
+	/** Who merges it. */
+	coordinator: string
+	/** The sessions that made its commits. */
+	makers: string[]
+	why: string
+	at: number
+}
+
+/** Where it is written down what became of a pull request. */
+export interface Book {
+	/** Before GitHub is asked. After an end in the middle, whoever keeps the book asks GitHub what happened. */
+	before(merge: Merge): Promise<void>
+	/** The commit on the main branch, `"refused"`, or `"unsure"` when there was no clear answer. Returns what the agent has to
+	 * know about it. */
+	after(merge: Merge, outcome: { commit: string } | "refused" | "unsure"): Promise<string>
+	judged(caller: Caller, pull: Pull, approved: boolean, summary: string): Promise<void>
 }
 
 export interface Caller {
@@ -69,6 +94,7 @@ export function signedBy(message: string): Maker[] {
 }
 
 function mustBeOpen(pull: Pull, policy: Policy) {
+	if (pull.merged) throw new Error(`Pull request ${pull.number} is merged already.`)
 	if (pull.state !== "open") throw new Error(`Pull request ${pull.number} is ${pull.state}, not open.`)
 	if (pull.draft) throw new Error(`Pull request ${pull.number} is a draft. The builder has to mark it as ready.`)
 	if (pull.base.ref !== policy.base)
@@ -96,7 +122,7 @@ export interface ReviewInput {
 	comments?: LineComment[]
 }
 
-export async function review(github: GitHub, policy: Policy, ledger: Ledger, input: ReviewInput, caller: Caller) {
+export async function review(github: GitHub, policy: Policy, ledger: Ledger, input: ReviewInput, caller: Caller, book?: Book) {
 	const pull = await github.pull(input.pull, caller.signal)
 	mustBeOpen(pull, policy)
 	if (pull.head.sha !== input.commit)
@@ -117,6 +143,7 @@ export async function review(github: GitHub, policy: Policy, ledger: Ledger, inp
 	].join("\n\n")
 	const posted = await github.review(input.pull, input.commit, body, input.comments ?? [], caller.signal)
 
+	await book?.judged(caller, pull, approved, input.summary)
 	if (approved) {
 		await ledger.set(id, { rounds: before.rounds, approved: input.commit, reviewer: caller.session })
 		return `Approved ${input.commit}. The coordinator can merge it. ${posted.html_url}`
@@ -131,6 +158,7 @@ export async function review(github: GitHub, policy: Policy, ledger: Ledger, inp
 
 export interface MergeInput {
 	pull: number
+	why?: string
 }
 
 export async function merge(
@@ -140,6 +168,7 @@ export async function merge(
 	input: MergeInput,
 	caller: Caller,
 	waiting: Waiting = patience,
+	book?: Book,
 ) {
 	const pull = await github.pull(input.pull, caller.signal)
 	mustBeOpen(pull, policy)
@@ -165,8 +194,29 @@ export async function merge(
 		signature(caller.agent, caller.session),
 	]
 	const title = `${pull.title} (#${pull.number})`
-	const merged = await github.merge(input.pull, head, title, [...new Set(lines)].join("\n"), caller.signal)
-	return `Merged as ${merged.sha}. ${pull.html_url}`
+	const approved = `The reviewer approved ${head.slice(0, 7)}, and ${policy.check} passed on it.`
+	const merging: Merge = {
+		repository: github.repository,
+		pull: input.pull,
+		url: pull.html_url,
+		title: pull.title,
+		head,
+		coordinator: caller.session,
+		makers: [...new Set(commits.map((maker) => maker.session))],
+		why: input.why ? `${input.why.trim()} ${approved}` : approved,
+		at: Date.now(),
+	}
+	await book?.before(merging)
+	let merged: { sha: string }
+	try {
+		merged = await github.merge(input.pull, head, title, [...new Set(lines)].join("\n"), caller.signal)
+	} catch (problem) {
+		if (problem instanceof GitHubRefused) await book?.after(merging, "refused")
+		else await book?.after(merging, "unsure")
+		throw problem
+	}
+	const said = await book?.after(merging, { commit: merged.sha })
+	return `Merged as ${merged.sha}. ${pull.html_url}${said ? `\n${said}` : ""}`
 }
 
 async function mustNotConflict(github: GitHub, policy: Policy, number: number, signal: AbortSignal) {

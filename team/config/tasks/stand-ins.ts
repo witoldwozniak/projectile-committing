@@ -371,6 +371,14 @@ export class World {
 		return data.id
 	}
 
+	/** What a role may do in a folder. */
+	async rulesOf(directory: string, agent: string) {
+		let found: any
+		// OpenCode reads the settings when a folder is first used.
+		await until(`the rules of ${agent}`, async () => (found = (await this.call("GET", `agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`)).data.find(({ id }: any) => id === agent)) !== undefined)
+		return found.permissions
+	}
+
 	async info(session: string): Promise<any> {
 		return (await this.call("GET", `session/${session}`)).data
 	}

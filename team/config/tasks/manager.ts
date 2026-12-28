@@ -10,6 +10,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, join, relative } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
+import type { Merge } from "../pull-requests/rules.ts"
 import { type Choice, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
@@ -70,20 +71,8 @@ interface Job {
 	next: number
 }
 
-/** A merge that GitHub was asked for. */
-export interface Landing {
-	repository: string
-	pull: number
-	url: string
-	title: string
-	head: string
-	home: string
-	coordinator: string
-	/** The sessions that made its commits. */
-	makers: string[]
-	why: string
-	at: number
-}
+/** A merge that GitHub was asked for, in the project in the folder `home`. */
+type Landing = Merge & { home: string }
 
 export interface Wish {
 	home: string
@@ -228,11 +217,7 @@ export class Manager {
 		const theirs = record !== undefined && isUser(record.made.by) && isUser(record.changed.by) && !(await this.#storage.get(`touched:${record.id}`))
 		if (theirs && record.fields.permissions && !wish.permissions) mode = record.fields.permissions
 		else if (!starter && !parent) mode = asked
-		else {
-			const grant = granted(asked, await this.harness.mode(parent!.id))
-			if ("refused" in grant) throw new Refused(grant.refused)
-			mode = grant.mode
-		}
+		else mode = await this.mode(parent!.id, asked)
 
 		const inherited = parent?.model && { provider: parent.model.providerID, id: parent.model.id, ...(parent.model.variant && { effort: parent.model.variant }) }
 		const chosen = record?.fields.model ? [record.fields.model] : wish.models?.length ? wish.models : [ready?.model ?? inherited]
@@ -276,6 +261,13 @@ export class Manager {
 				at: Date.now(),
 			}
 		})
+	}
+
+	/** The mode that the agent of `session` can give a task when it wants `asked`. */
+	async mode(session: string, asked: Mode | undefined): Promise<Mode | undefined> {
+		const grant = granted(asked, await this.harness.mode(session))
+		if ("refused" in grant) throw new Refused(grant.refused)
+		return grant.mode
 	}
 
 	async #place({ record, home, where, folder, branch, agent }: Wish, projectID: string, models: number, theirs: boolean): Promise<Task["place"]> {
@@ -710,12 +702,12 @@ export class Manager {
 		return `${isCoordinator ? "The Coordinator" : "That Worker"} gets it. An answer comes as a message, so don't wait for it.`
 	}
 
-	async decided(home: string, session: string, text: string, why: string, task: string | undefined) {
+	async decided(home: string, session: string, text: string, why: string, task: string | undefined, pull?: string) {
 		const project = await this.tracker.project(home)
 		const own = task ?? (await this.taskOf(session))?.id
 		if (task && (await this.tracker.task(task))?.fields.project !== project.id) throw new Refused(`This project has no task ${task}.`)
 		const id = newId("post")
-		await this.#do(id, [event(session, { project: project.id, ...(own && { task: own }), who: session, what: "decided", text: line(text, 500), why: line(why, 1000), leads_to: { session } }, id)])
+		await this.#do(id, [event(session, { project: project.id, ...(own && { task: own }), who: session, what: "decided", text: line(text, 500), why: line(why, 1000), leads_to: pull ? { pull_request: pull } : { session } }, id)])
 	}
 
 	async reported(home: string, session: string, now: string, waits: string, next: string) {
@@ -747,6 +739,12 @@ export class Manager {
 		const key = `merge:${landing.repository}#${landing.pull}`
 		this.#landing.add(key)
 		await this.#storage.set(key, landing as any)
+	}
+
+	/** GitHub gave no clear answer. It is asked soon. */
+	unsure({ repository, pull }: { repository: string; pull: number }) {
+		this.#landing.delete(`merge:${repository}#${pull}`)
+		this.#checked = 0
 	}
 
 	/** GitHub answered. Without a commit it refused. */
@@ -783,9 +781,13 @@ export class Manager {
 	async #askWhatMerged() {
 		for (const landing of await this.#stored<Landing>("merge:")) {
 			if (this.#landing.has(`merge:${landing.repository}#${landing.pull}`)) continue
-			const github = new GitHub(landing.repository, process.env.GH_TOKEN ?? "", process.env.PROJECTILE_COMMITTING_GITHUB_API)
-			const pull = await github.pull(landing.pull, AbortSignal.timeout(CHECK_MS))
-			await this.landed(landing, pull.merged && pull.head.sha === landing.head ? (pull.merge_commit_sha ?? undefined) : undefined)
+			try {
+				const github = new GitHub(landing.repository, process.env.GH_TOKEN ?? "", process.env.PROJECTILE_COMMITTING_GITHUB_API)
+				const pull = await github.pull(landing.pull, AbortSignal.timeout(CHECK_MS))
+				await this.landed(landing, pull.merged && pull.head.sha === landing.head ? (pull.merge_commit_sha ?? undefined) : undefined)
+			} catch (problem) {
+				this.#say(problem)
+			}
 		}
 	}
 
@@ -809,7 +811,7 @@ export class Manager {
 			for (const record of await this.tracker.tasks()) await this.#look(record)
 			await this.#lookAtHeld()
 			if (Date.now() - this.#checked >= CHECK_MS) {
-				await this.#askWhatMerged().catch((problem) => this.#say(problem))
+				await this.#askWhatMerged()
 				await this.#check()
 				await this.#lookAtReports()
 				this.#checked = Date.now()

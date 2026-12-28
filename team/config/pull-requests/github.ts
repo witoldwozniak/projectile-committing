@@ -33,6 +33,9 @@ export interface LineComment {
 	body: string
 }
 
+/** GitHub said no, so nothing was changed. */
+export class GitHubRefused extends Error {}
+
 export class GitHub {
 	readonly repository: string
 	readonly #token: string
@@ -90,7 +93,11 @@ export class GitHub {
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		})
-		if (!response.ok) throw new Error(`GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`)
+		if (!response.ok) {
+			const why = `GitHub answered ${response.status} to ${method} ${path}: ${await response.text()}`
+			// What went wrong on its side may be done all the same.
+			throw response.status < 500 ? new GitHubRefused(why) : new Error(why)
+		}
 		return (await response.json()) as T
 	}
 }
