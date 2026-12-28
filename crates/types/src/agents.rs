@@ -82,11 +82,28 @@ pub enum Command {
         directory: String,
         path: String,
     },
-    /// Replaces a file, or makes it.
+    /// Replaces a file, or makes it. Answered by [`Update::Written`], or by [`Refusal::Changed`] when the file isn't the
+    /// one that it was changed from. Then nothing is written, and whoever asked reads it again and brings both together.
     Write {
         directory: String,
         path: String,
         text: String,
+        /// The version that `text` was made from: that of [`Update::File`] or [`Update::Written`]. `None`: there was no
+        /// such file.
+        from: Option<String>,
+    },
+    /// Reads which terminals `session` has ([`Update::Terminals`]).
+    Terminals {
+        session: String,
+    },
+    /// Starts one in the session's folder. It shows up in [`Update::Terminals`].
+    StartTerminal {
+        session: String,
+        name: String,
+    },
+    /// Ends what runs in it, and forgets it.
+    EndTerminal {
+        terminal: String,
     },
     /// Tells of changes to a file from now on ([`Update::FileChanged`]).
     Watch {
@@ -307,6 +324,8 @@ pub enum Refusal {
     /// The harness has no way to do it.
     NotSupported(String),
     Failed(String),
+    /// It was changed by somebody else since, so nothing was done.
+    Changed(String),
     /// The connection broke before an answer came: it may have been done.
     Unsure(String),
 }
@@ -460,6 +479,18 @@ pub enum Update {
     File {
         ticket: Ticket,
         file: Attachment,
+        /// Names this content, for [`Command::Write`]. Two contents that differ never have the same.
+        version: String,
+    },
+    /// The file was written.
+    Written {
+        ticket: Ticket,
+        version: String,
+    },
+    /// Every terminal of the session.
+    Terminals {
+        session: String,
+        terminals: Vec<Terminal>,
     },
     Changes {
         ticket: Ticket,
@@ -488,6 +519,15 @@ pub struct Entry {
     pub folder: bool,
 }
 
+/// A terminal on the server. It runs on when nobody looks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub id: String,
+    pub name: String,
+    /// Whether the program in it still runs.
+    pub runs: bool,
+}
+
 /// Why the display's plugin did nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -503,7 +543,7 @@ pub enum DisplayRefusal {
 impl Refusal {
     pub fn words(&self) -> &str {
         match self {
-            Refusal::NotSupported(why) | Refusal::Failed(why) | Refusal::Unsure(why) => why,
+            Refusal::NotSupported(why) | Refusal::Failed(why) | Refusal::Changed(why) | Refusal::Unsure(why) => why,
         }
     }
 }

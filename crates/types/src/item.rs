@@ -25,7 +25,7 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Profile::is_agents")]
         profile: Profile,
     },
-    /// A terminal in the session's folder. Each name is one of its own.
+    /// A terminal in the session's folder, by its [`crate::agents::Terminal::name`].
     Terminal { name: String },
     /// The chat of another session.
     Chat { session: String },

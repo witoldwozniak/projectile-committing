@@ -73,16 +73,27 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 
 | Call | Answer | Examples |
 |---|---|---|
-| `GET /v1/records` | All records, with the number of the last change. `kind`, `project`, `session` and `message` narrow it down | `tracker/list.json`, `tracker/list-some.json` |
+| `GET /v1/records` | All records, with the number of the last change. `kind`, `project`, `session` and `message` narrow it down | `tracker/list.json`, `tracker/list-some.json`, `tracker/list-project.json`, `tracker/list-session.json` |
 | `GET /v1/records/{id}` | One record | `tracker/get.json`, `tracker/unknown.json` |
-| `PUT /v1/records/{id}` | Makes or changes a record, and answers with it | `tracker/create.json`, `tracker/change.json`, `tracker/conflict.json`, `tracker/invalid.json` |
+| `PUT /v1/records/{id}` | Makes or changes a record, and answers with it | `tracker/create.json`, `tracker/change.json`, `tracker/conflict.json`, `tracker/conflict-removed.json`, `tracker/invalid.json` |
 | `DELETE /v1/records/{id}` | Nothing (204) | `tracker/remove.json` |
 | `GET /v1/changes?after={number}` | Changes as they happen | `tracker/changes.json` |
 
-Lists are sorted by `position` for issues and tasks, by `at` for events, and by the time they were made otherwise.
+What narrows a list down:
+
+- `kind` gives the records of one kind.
+- `project` gives what has that id in its field `project`: issues, tasks, events, duels and reports. The project's own
+  record and a post to the project aren't among them.
+- `session` gives what is on a message of that session, so what has it in `on`. The task that the session does, a forward
+  to it and a post to it aren't among them. `message` goes with `session` and gives what is on that one message.
+- Several at once give what fits all of them.
+
+With `kind=issue` or `kind=task`, a list is sorted by `position`, and with `kind=event` by `at`. Every other list is sorted
+by the time that the records were made, whatever kinds are in it. Two that are equal in that are sorted by `id`.
 
 `PUT` names the `revision` that the change was made from, or 0 for a new record. When the record has changed since, the
-answer is 409 with the record as it is, and nothing is saved. A `PUT` that repeats the last one (the same fields, by the
+answer is 409 with the record as it is, and nothing is saved. When it was removed since, the answer is 409 too, with
+`null` as the record. The tracker doesn't remember what was removed, so a `PUT` with revision 0 makes the record again. A `PUT` that repeats the last one (the same fields, by the
 same author, from the same revision) answers like the first, so a caller that got no answer can send it again. An answer
 comes only after the change is safely on disk.
 

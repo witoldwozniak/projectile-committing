@@ -9,7 +9,7 @@ use serde_json::Value;
 use types::tracker::{
     Access, Change, Changed, Content, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
 };
-use types::{Item, Settings, recordings};
+use types::{Item, Settings, State, recordings};
 
 fn folder(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../format").join(name)
@@ -45,13 +45,27 @@ fn there_is_an_example_of_every_kind_of_record() {
 }
 
 #[test]
+fn what_narrows_a_list_down_is_what_the_format_says() {
+    let read = |name: &str| -> List { same(name, &example(&format!("tracker/{name}.json"))["response"]["body"]) };
+    let ids = |records: &mut dyn Iterator<Item = &Record>| -> Vec<String> { records.map(|r| r.id.clone()).collect() };
+    let all = read("list");
+    let mut known = Records::default();
+    known.apply(Update::All(all.records.clone()));
+    // The window keeps the same order as the tracker's list of all kinds.
+    assert_eq!(ids(&mut known.iter()), ids(&mut all.records.iter()));
+    assert_eq!(ids(&mut known.of_project("project_1")), ids(&mut read("list-project").records.iter()));
+    let on = known.iter().filter(|r| r.content.on().is_some_and(|on| on.session == "ses_lighthouse"));
+    assert_eq!(ids(&mut on.into_iter()), ids(&mut read("list-session").records.iter()));
+}
+
+#[test]
 fn changes_and_their_answers_are_read() {
     let some: List = same("list-some", &example("tracker/list-some.json")["response"]["body"]);
     assert!(some.records.iter().all(|record| record.content.project() == Some("project_1")));
     for name in ["get", "create", "change"] {
         same::<Record>(name, &example(&format!("tracker/{name}.json"))["response"]["body"]);
     }
-    for name in ["create", "change", "conflict"] {
+    for name in ["create", "change", "conflict", "conflict-removed"] {
         same::<Save>(name, &example(&format!("tracker/{name}.json"))["request"]["body"]);
     }
     let invalid = example("tracker/invalid.json")["request"]["body"].clone();
@@ -60,9 +74,14 @@ fn changes_and_their_answers_are_read() {
 
 #[test]
 fn every_problem_has_its_status() {
-    for name in ["conflict", "signed-out", "not-allowed", "unknown", "invalid"] {
+    for name in ["conflict", "conflict-removed", "signed-out", "not-allowed", "unknown", "invalid"] {
         let example = example(&format!("tracker/{name}.json"));
-        let problem: Problem = same(name, &example["response"]["body"]);
+        let mut body = example["response"]["body"].clone();
+        // A record that is `null` and one that isn't there mean the same.
+        if body["record"].is_null() {
+            body.as_object_mut().unwrap().remove("record");
+        }
+        let problem: Problem = same(name, &body);
         assert_eq!(example["response"]["status"], problem.error.status(), "{name}");
     }
 }
@@ -147,6 +166,22 @@ fn a_recording_is_written_as_it_is_read() {
     let store = recordings::store(&told);
     assert!(store.talk(recordings::LIGHTHOUSE_COORDINATOR).unwrap().loaded);
     assert_eq!(store.threads(recordings::LIGHTHOUSE_COORDINATOR).len(), 1);
+}
+
+#[test]
+fn the_example_of_usage_has_a_limit_that_stopped_three_threads() {
+    let told = recordings::usage();
+    assert_eq!(recordings::read(&recordings::write(&told)), told);
+    let store = recordings::store(&told);
+    let used_up = store.used_up();
+    assert_eq!(used_up.iter().map(|by| by.sessions.len()).collect::<Vec<_>>(), [3]);
+    let plans = store.plans.as_ref().unwrap();
+    let plan = plans.iter().find(|plan| plan.provider == used_up[0].used_up.provider).unwrap();
+    assert!(plan.closest().unwrap().used_up);
+    assert!(plans.iter().any(|plan| plan.closest().is_none()), "one doesn't tell");
+    let talk = store.talk("ses_harbor").unwrap();
+    assert!(talk.context.is_some() && talk.waiting.len() == 2 && talk.terminals.len() == 1);
+    assert!(store.state("ses_restarted", None) == State::Waits);
 }
 
 #[test]

@@ -11,6 +11,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |
 | `catalog.rs` | The agents and models of a folder |
 | `display.rs` | Calls to the display's plugin |
+| `terminal.rs` | Terminals for the display. It belongs to that part, and holds only its plan so far |
 | `server.rs` | Finds the server and the folder on it |
 | `raw.rs` | What OpenCode's own views need until they are replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
@@ -28,8 +29,11 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 set, and neither is `Failure::used_up`: a used-up limit still looks like any other failure.
 
 `Update::Messages` holds the newest 80 messages at most, with `older` saying that there may be more. `Update::Older`,
-`Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Limits`, `Versions`, `Usage` and
+`Found`, `Listed`, `File`, `Changes`, `FileChanged`, `Forked`, `Queue`, `Context`, `Terminals`, `Written`, `Limits`, `Versions`, `Usage` and
 `Done` for the refused commands never come yet.
+
+OpenCode's call to write a file takes no version (`fs.write` in `packages/protocol/src/groups/fs.ts`). So `Write` has to
+read the file and compare it first, and a change in the moment between the two is lost.
 
 ## Tests
 

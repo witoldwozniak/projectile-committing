@@ -1,5 +1,5 @@
 {
-  "about": "Everything the tracker keeps: one record of each kind.",
+  "about": "Everything the tracker keeps: one record of each kind. A list of several kinds is sorted by the time that the records were made.",
   "request": {
     "method": "GET",
     "path": "/v1/records",
@@ -35,11 +35,11 @@
           "revision": 2,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468546000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468546000
           },
           "kind": "issue",
           "fields": {
@@ -59,13 +59,13 @@
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468547000
           },
           "changed": {
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468547000
           },
           "kind": "task",
           "fields": {
@@ -104,13 +104,13 @@
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468548000
           },
           "changed": {
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468548000
           },
           "kind": "event",
           "fields": {
@@ -135,11 +135,11 @@
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468549000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468549500
           },
           "kind": "duel",
           "fields": {
@@ -162,13 +162,13 @@
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468550000
           },
           "changed": {
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468550000
           },
           "kind": "report",
           "fields": {
@@ -183,11 +183,11 @@
           "revision": 7,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468551000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468551000
           },
           "kind": "reaction",
           "fields": {
@@ -203,11 +203,11 @@
           "revision": 8,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468552000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468552000
           },
           "kind": "reply",
           "fields": {
@@ -223,11 +223,11 @@
           "revision": 9,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468553000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468553000
           },
           "kind": "bookmark",
           "fields": {
@@ -243,11 +243,11 @@
           "revision": 10,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468554000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468554000
           },
           "kind": "reminder",
           "fields": {
@@ -265,11 +265,11 @@
           "revision": 11,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468555000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468555000
           },
           "kind": "edit",
           "fields": {
@@ -285,11 +285,11 @@
           "revision": 12,
           "made": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468556000
           },
           "changed": {
             "by": "user",
-            "at": 1798468545000
+            "at": 1798468556000
           },
           "kind": "forward",
           "fields": {
@@ -309,13 +309,13 @@
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468557000
           },
           "changed": {
             "by": {
               "agent": "ses_lighthouse"
             },
-            "at": 1798468546000
+            "at": 1798468557000
           },
           "kind": "post",
           "fields": {

@@ -8,7 +8,8 @@ a change elsewhere asks the coordinator.
 | `crates/types/`, `crates/look/`, `crates/host/`, `crates/gallery/` | The coordinator, who has changes made in a pull request of their own |
 | `Cargo.toml`, `Cargo.lock`, `.github/`, `CLAUDE.md`, `docs/`, `dev/model.ts` | The coordinator |
 | `crates/app/`, apart from `src/parts/` | The coordinator until "Putting it together" |
-| `crates/opencode/`, `dev/scripts/`, `crates/types/recordings/` | OpenCode adapter |
+| `crates/opencode/src/terminal.rs` | Display |
+| The rest of `crates/opencode/`, `dev/scripts/`, `crates/types/recordings/` | OpenCode adapter |
 | `crates/conversation/`, `crates/app/src/parts/conversation.rs` | Conversation |
 | `crates/text-box/`, `crates/app/src/parts/text_box.rs` | Text box |
 | `crates/approvals/`, `crates/app/src/parts/approvals.rs` | Approvals and questions |
@@ -92,8 +93,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
-The window doesn't show these yet. It shows OpenCode's views, connected in `crates/app/src/parts/`. To put yours in
-their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
+The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
+`crates/app/src/parts/`. It doesn't call `view` yet: it shows OpenCode's views, connected in the same files. To put yours
+in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
 take the crates that are no longer used off `crates/app/Cargo.toml` and `opencode-crates.json`. OpenCode's text box and
 approvals build on its message view (`ComposerHost` and `DockHost` need `TimelineHost`), so `session-view` can only go
 with the last of the three. Until then, an implementation that another part's old view needs has to stay.
@@ -136,6 +138,13 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` isn't sent by the window yet, because the adapter still refuses it. Whoever changes
   `Settings::go_on` sends it, and the window sends it once at its start.
 
+Two things that are known and left to a part:
+
+- Two windows overwrite each other's settings, because each writes all of what it read at its start
+  (`crates/app/src/kept.rs`). "Projects, channels and home" makes the last change count for each setting.
+- One record of a kind that the window doesn't know makes a whole list unreadable (`tracker::List`). "Tracker" decides how
+  a newer tracker and an older window get along.
+
 ## Where to find what the plan asks for
 
 | What | Where |
@@ -147,4 +156,7 @@ What other parts fill or connect later:
 | A session that stands still after a restart | `Session::halted`, and `Command::GoOn` |
 | The timeline, and which commits a task led to | The records `event` and `task` of the tracker |
 | Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
+| Data for scenes about usage, limits, the queue and terminals | `recordings::usage()` |
+| Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |
+| A file that the user and an agent change at once | `Command::Write` names the version that it was made from, and is refused with `Refusal::Changed` |
 | Whose sign-ins a web page gets | `Item::Web`. The display's plugin sets `profile` to `agents` for every page that an agent opens |

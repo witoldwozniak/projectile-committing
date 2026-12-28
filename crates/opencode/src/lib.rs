@@ -11,6 +11,7 @@ mod runs;
 mod server;
 mod sessions;
 mod talk;
+mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod translate;

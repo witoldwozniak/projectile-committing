@@ -286,6 +286,22 @@ fn a_failed_read_is_said_until_it_works() {
     assert!(window.hear(&mut code).trouble.is_empty());
 }
 
+/// The server answers a read of the messages with the same ones as before, so there's no other news.
+#[test]
+fn messages_that_did_not_load_are_said_until_they_do() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    let page = |code: &mut Opencode| code.hear(Incoming::Messages { session: ROOT.into(), messages: Vec::new() });
+    page(&mut code);
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().problem, None);
+    let path = format!("/api/session/{ROOT}/message");
+    code.hear(Incoming::Failed(WireError::new("GET", &path, WireKind::TimedOut)));
+    let problem = window.hear(&mut code).talk(ROOT).unwrap().problem.clone();
+    assert!(problem.unwrap().contains("didn't load"));
+    page(&mut code);
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().problem, None);
+}
+
 #[test]
 fn nothing_is_said_to_wait_before_everything_that_runs_was_asked() {
     let (mut code, mut window) = (new(), Window::default());

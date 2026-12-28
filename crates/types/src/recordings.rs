@@ -40,6 +40,12 @@ pub fn lighthouse() -> Vec<Told> {
 /// The conversation with the Coordinator in [`lighthouse`].
 pub const LIGHTHOUSE_COORDINATOR: &str = "ses_lighthouse";
 
+/// Limits, use, a queue and terminals, and three threads that a used-up limit stopped. Written by hand, unlike
+/// [`lighthouse`], because the adapter can't tell these yet. Whoever makes it able to records it anew.
+pub fn usage() -> Vec<Told> {
+    read(include_str!("../recordings/usage.jsonl"))
+}
+
 /// An approval that waits.
 pub fn approval() -> crate::Request {
     let approval = crate::Approval {

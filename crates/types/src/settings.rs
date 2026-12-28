@@ -1,5 +1,5 @@
-//! What the user chose for the whole app. The window writes it to `settings.json` in the data folder, and the program
-//! that delivers to agents reads it there, because it works on when the window is closed (`format/settings.json`).
+//! What the user chose for the whole app. The window writes it to `~/.config/projectile-committing/settings.json`, and the
+//! program that delivers to agents reads it there, because it works on when the window is closed (`format/settings.json`).
 //! Whoever needs another setting asks the coordinator for a field here.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -57,6 +57,10 @@ Without a script, the words of a message decide, such as `run`, `ask`, `subagent
    }
    ```
 
+   For the same model through two providers, add a second entry under `providers` with another name and the same
+   `baseURL`. For a limit that is used up, let a rule of a script fail with the status 429: `"fail": { "status": 429,
+   "message": "Usage limit reached" }`. How OpenCode takes that wasn't tried yet.
+
 2. Run `bun install` in `team/`, then start the model, the server and the window, each in a terminal of its own:
 
    ```sh

@@ -80,6 +80,8 @@ struct Told {
     threads: HashMap<String, ThreadsNote>,
     /// The messages of the open sessions.
     talks: HashMap<String, Vec<Message>>,
+    /// The sessions whose messages were said not to load.
+    failed: HashSet<String>,
 }
 
 /// An OpenCode server, as [`Agents`].
@@ -273,6 +275,7 @@ impl Opencode {
             Command::Close { session } => {
                 self.talks.remove(&session);
                 self.told.talks.remove(&session);
+                self.told.failed.remove(&session);
                 self.touched.remove(&session);
             }
             Command::Reload { session } => self.reload(&session),
@@ -306,6 +309,9 @@ impl Opencode {
             | Command::Read { .. }
             | Command::Write { .. }
             | Command::Watch { .. }
+            | Command::Terminals { .. }
+            | Command::StartTerminal { .. }
+            | Command::EndTerminal { .. }
             | Command::Changes { .. }
             | Command::Send { when: When::Queued, .. }
             | Command::Move { .. }
@@ -812,6 +818,7 @@ impl Opencode {
                 if let Some(talk) = self.talks.get_mut(session) {
                     let why = format!("The messages didn't load: {}", plain(error));
                     talk.load_problem = Some(why.clone());
+                    self.told.failed.insert(session.to_owned());
                     self.news.push(Update::MessagesFailed { session: session.to_owned(), why });
                 }
                 self.page_landed(session);
@@ -911,6 +918,7 @@ impl Opencode {
             }
             self.talks.remove(session);
             self.told.talks.remove(session);
+            self.told.failed.remove(session);
             self.touched.remove(session);
         }
         self.news.push(Update::Gone(session.to_owned()));
@@ -1008,6 +1016,10 @@ impl Opencode {
         let Some(told) = self.told.talks.get_mut(&session) else {
             return self.tell_all_messages(session);
         };
+        // They load again. The window has to hear it, also when they are the same as before.
+        if talk.load_problem.is_none() && self.told.failed.contains(&session) {
+            return self.tell_all_messages(session);
+        }
         let ids =
             |messages: &[theirs::Message]| -> Vec<String> { messages.iter().map(|m| m.id().to_owned()).collect() };
         let now = ids(&talk.talk.messages);
@@ -1045,6 +1057,7 @@ impl Opencode {
 
     fn tell_all_messages(&mut self, session: String) {
         let messages: Vec<Message> = self.talks[&session].talk.messages.iter().map(translate::message).collect();
+        self.told.failed.remove(&session);
         self.told.talks.insert(session.clone(), messages.clone());
         let older = messages.len() >= PAGE;
         self.news.push(Update::Messages { session, messages, older });

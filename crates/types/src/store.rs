@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::Waiting;
+use crate::agents::{Terminal, Waiting};
 use crate::{
     Catalog, Context, Family, Halt, Halted, Message, Outcome, Part, Plan, Projects, Request, Session, Update, UsedUp,
     Versions, tracker,
@@ -48,6 +48,7 @@ pub struct Talk {
     pub waiting: Vec<Waiting>,
     /// How full it is, once that is known.
     pub context: Option<Context>,
+    pub terminals: Vec<Terminal>,
 }
 
 /// A limit that is used up, and the sessions that it stopped. The user is asked once for all of them.
@@ -175,6 +176,7 @@ impl Store {
             }
             Update::Queue { session, waiting } => self.talks.entry(session).or_default().waiting = waiting,
             Update::Context { session, context } => self.talks.entry(session).or_default().context = Some(context),
+            Update::Terminals { session, terminals } => self.talks.entry(session).or_default().terminals = terminals,
             Update::Limits(plans) => self.plans = Some(plans),
             Update::Versions(versions) => self.versions = versions,
             Update::Asked(request) => {
@@ -208,6 +210,7 @@ impl Store {
             | Update::Found { .. }
             | Update::Listed { .. }
             | Update::File { .. }
+            | Update::Written { .. }
             | Update::Changes { .. }
             | Update::Usage { .. }
             | Update::FileChanged { .. }
