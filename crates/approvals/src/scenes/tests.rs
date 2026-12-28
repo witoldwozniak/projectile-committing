@@ -1377,6 +1377,14 @@ fn judged_by(stage: &Window) -> Vec<String> {
     evidence.lines().flat_map(|line| words(line).lines().map(str::to_owned).collect::<Vec<_>>()).collect()
 }
 
+fn change_approval(stage: &mut Window, change: impl Fn(&mut Approval)) {
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    change(approval);
+    stage.hear(Update::Asked(request));
+    poll(stage, &mut Tx::default());
+}
+
 /// An approval of a patch, as OpenCode asks for it. Each part has the path, the change that is shown and the agent's lines.
 fn patched(parts: &[(&str, &str, &str)], end: &str) -> Window {
     approval_as(Look::dark(), |approval| {
@@ -1414,7 +1422,9 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     let whole = words(&[("a.py", shown, shown), other], END);
     assert!(!whole.contains("indentation"), "{whole}");
     // Of a very long patch only the beginning comes here. What is there can be compared, and the last part can't.
-    let begun = words(&[("a.py", shown, shown), ("b.py", "+    on()\n+    off()\n", "+    on()\n")], "");
+    let mut stage = patched(&[("a.py", shown, shown), ("b.py", "+    on()\n+    off()\n", "+    on()\n")], "");
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let begun = judged_by(&stage).join("\n");
     assert!(
         begun.contains("may leave out some of the indentation") && begun.contains("The beginning of the patch"),
         "{begun}"
@@ -1557,4 +1567,45 @@ fn whatever_is_only_partly_there_is_named() {
     let words = host::words(&mut drawn);
     assert!(words.contains("Only the beginning of what is written to lamp"), "{words}");
     assert!(!words.contains('\u{202e}'), "nothing hidden: {words}");
+}
+
+/// What the agent wrote can come here without its end. That matters only when no change says the same.
+#[test]
+fn what_is_missing_of_the_agents_words_is_told_when_nothing_else_says_it() {
+    let says = "Only the beginning of what the agent gives to the tool stands here.";
+    let mut stage = file(Look::dark());
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let words = host::words(&mut drawn(stage));
+    assert!(!words.contains(says) && words.contains("What stands above, this one time"), "{words}");
+    let mut stage = file(Look::dark());
+    change_approval(&mut stage, |approval| {
+        approval.input_cut = true;
+        approval.step.as_mut().unwrap().changes.clear();
+    });
+    let mut drawn = drawn(stage);
+    let words = host::words(&mut drawn);
+    let request = first(&drawn.state);
+    assert!(words.contains(says) && words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
+    assert!(drawn.find(&format!("always-{request}")).is_none());
+}
+
+/// "Always" would also allow another change that waits, whose file was changed by hand.
+#[test]
+fn when_always_is_refused_the_window_says_why_and_once_still_works() {
+    let mut drawn = drawn(file(Look::dark()));
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("always-{request}"));
+    let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
+    let refused = Update::Refused { ticket, why: Refusal::Changed("Allow this one once.".into()) };
+    drawn.update(|s, tx| {
+        for update in [Update::Answering { request: request.clone(), sent: false }, refused.clone()] {
+            assert!(!crate::shows_itself(s, &update));
+            s.hear(update.clone());
+            crate::hear(s, &update, tx);
+        }
+    });
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn), [(request.clone(), Answer::Always), (request, Answer::Once)]);
 }

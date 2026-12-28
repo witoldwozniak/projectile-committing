@@ -193,7 +193,7 @@ impl Evidence {
         let amount = card::amount(&told.join("\n"));
         let whole = |line| vec![Piece { line, first: true, last: true }];
         let pieces = lines.into_iter().flat_map(|line| if large { line.pieces() } else { whole(line) }).collect();
-        Evidence { pieces, amount, large, whole: missing(approval).is_empty() }
+        Evidence { pieces, amount, large, whole: missing(approval).is_empty() && !lacks_input(approval) }
     }
 
     #[cfg(test)]
@@ -400,6 +400,16 @@ fn is_whole(change: &Change) -> bool {
     lines('+') == change.added as usize && lines('-') == change.removed as usize
 }
 
+/// Whether `changes` say what a tool for files was given.
+fn tells_all(changes: &[Change]) -> bool {
+    !changes.is_empty() && changes.iter().all(|change| change.patch.is_some())
+}
+
+/// Whether something that the agent gives to the tool isn't here, and no change says it.
+fn lacks_input(approval: &Approval) -> bool {
+    approval.input_cut && !tells_all(changes(approval))
+}
+
 fn changes(approval: &Approval) -> &[Change] {
     approval.step.as_ref().map(|step| &*step.changes).unwrap_or_default()
 }
@@ -413,7 +423,7 @@ enum Indentation {
 }
 
 /// Compares `changes` with `written`, the patch as the agent wrote it.
-fn indentation(written: &str, changes: &[Change]) -> Indentation {
+fn indentation(written: &str, whole: bool, changes: &[Change]) -> Indentation {
     let mut parts: Vec<Vec<&str>> = Vec::new();
     for line in written.lines() {
         if ["*** Add File:", "*** Update File:", "*** Delete File:"].iter().any(|head| line.starts_with(head)) {
@@ -423,7 +433,7 @@ fn indentation(written: &str, changes: &[Change]) -> Indentation {
         }
     }
     // A very long one comes here without its end, and then its last part isn't whole.
-    if !is_whole_patch(written) {
+    if !whole {
         parts.pop();
     }
     // OpenCode makes one change of each part, in the same order.
@@ -443,10 +453,6 @@ fn indentation(written: &str, changes: &[Change]) -> Indentation {
         (false, true) => Indentation::Unknown,
         (false, false) => Indentation::Whole,
     }
-}
-
-fn is_whole_patch(written: &str) -> bool {
-    written.trim_end().ends_with("*** End Patch")
 }
 
 /// Compares the lines that a part of a patch adds with those that are `shown` of it.
@@ -497,6 +503,9 @@ fn itself(approval: &Approval) -> bool {
 /// All that is known of what is asked for, the main thing first.
 pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> {
     let mut lines = unseen(approval, outdated);
+    if lacks_input(approval) {
+        lines.push(Line::Says("Only the beginning of what the agent gives to the tool stands here.".into()));
+    }
     for name in missing(approval) {
         lines.push(Line::Says(cut(approval, name).into()));
         if changes(approval).iter().any(|change| change.path == name) {
@@ -532,9 +541,9 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
     let command = given.get("command").and_then(Value::as_str);
     lines.extend(command.map(|command| Line::Code(command.to_owned())));
     let changes = step.map(|step| &*step.changes).unwrap_or_default();
-    let whole = !changes.is_empty() && changes.iter().all(|change| change.patch.is_some());
+    let whole = tells_all(changes);
     let written = given.get("patchText").and_then(Value::as_str).filter(|_| whole);
-    let written = written.map(|written| (written, indentation(written, changes)));
+    let written = written.map(|written| (written, indentation(written, !approval.input_cut, changes)));
     let written = written.filter(|(_, indentation)| *indentation != Indentation::Whole);
     lines.extend(written.map(|(_, indentation)| {
         Line::Says(match indentation {
@@ -588,7 +597,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &[String]) -> Vec<Line> 
     let rest = given.iter().filter(|(name, given)| *name != "command" && !whole && !named(given));
     lines.extend(rest.map(|(name, given)| code(name, &value(given))));
     if let Some((written, _)) = written {
-        lines.push(Line::Note(match is_whole_patch(written) {
+        lines.push(Line::Note(match !approval.input_cut {
             true => "The patch as the agent wrote it:",
             false => "The beginning of the patch as the agent wrote it:",
         }));

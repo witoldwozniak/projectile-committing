@@ -26,9 +26,7 @@ mod used_up;
 
 pub use scenes::scenes;
 
-/// A click that begins this soon after an approval appeared on the display, or changed there, was meant for what stood there
-/// before.
-pub const TOO_SOON: Duration = Duration::from_millis(500);
+pub use look::motion::TOO_SOON;
 
 /// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
