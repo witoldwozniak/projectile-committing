@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::Value;
-use types::Setups;
+use types::{Reach, Setups};
+
+use crate::page::REACHES;
 
 const NAME: &str = "setups.json";
 /// What the window wrote last.
@@ -138,7 +140,8 @@ fn parsed(file: &Path) -> Result<Option<Setups>, String> {
     })
 }
 
-/// Names the lines that aren't the same, without what they hold.
+/// Names the lines that aren't the same. For a tool it says how far agents may go, before and now. What other lines hold
+/// isn't said, because somebody may have put a secret there.
 fn changed(before: &Setups, after: &Setups) -> String {
     let value = |setups: &Setups| serde_json::to_value(setups).expect("all keys are text");
     let mut found = BTreeSet::new();
@@ -165,8 +168,18 @@ fn lines(before: &Value, after: &Value, path: &[&str], found: &mut BTreeSet<Stri
         }
     } else if before != after {
         let path = path.strip_prefix(&["projects"]).unwrap_or(path);
-        found.insert(path.join(" > "));
+        let levels = match path {
+            [_, "tools", _] => format!(" (was {}, now {})", level(before), level(after)),
+            _ => String::new(),
+        };
+        found.insert(path.join(" > ") + &levels);
     }
+}
+
+/// How far agents may go with a tool, in the words of the page.
+fn level(value: &Value) -> String {
+    let reach: Option<Reach> = serde_json::from_value(value.clone()).ok();
+    REACHES.iter().find(|(one, ..)| Some(*one) == reach).map_or("not set".into(), |(.., name)| format!("\"{name}\""))
 }
 
 /// Writes beside the old file first, so that a crash leaves either the old one or the new one. Only the user can read it.
@@ -188,7 +201,6 @@ fn write(folder: &Path, name: &str, setups: &Setups) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use types::Reach;
 
     struct Folder(PathBuf);
 
@@ -247,7 +259,7 @@ mod tests {
         folder.put(&free);
         assert!(file.look() && !file.look());
         let says = file.differs().unwrap().says.clone();
-        assert!(says.contains("general > tools > gh"), "{says}");
+        assert!(says.contains(r#"general > tools > gh (was "Not at all", now "Freely")"#), "{says}");
         // What holds for agents is what shows, and nothing is changed over it.
         assert_eq!(file.setups(), &with("gh", Reach::Freely));
         assert!(file.change(with("cf", Reach::Never)).unwrap_err().contains("Decide about that first"));
@@ -260,6 +272,24 @@ mod tests {
         file.look();
         file.keep().unwrap();
         assert_eq!((file.setups(), file.differs()), (&with("gh", Reach::Freely), None));
+    }
+
+    #[test]
+    fn the_levels_of_tools_are_said_and_no_other_value() {
+        let folder = Folder::new();
+        folder.read().change(with("gh", Reach::Never)).unwrap();
+        let project = r#"{"tools": {"cf": "look_only"}, "variables": {"LAMP": "hunter2"}, "secrets": {"KEY": "pass://hunter3/x/y"}}"#;
+        folder.put(&format!(r#"{{"projects": {{"/garden": {project}}}}}"#));
+        let says = folder.read().differs().unwrap().says.clone();
+        for line in [
+            r#"general > tools > gh (was "Not at all", now not set)"#,
+            r#"/garden > tools > cf (was not set, now "Look only")"#,
+            "/garden > variables > LAMP",
+            "/garden > secrets > KEY",
+        ] {
+            assert!(says.contains(line), "{line} in {says}");
+        }
+        assert!(!says.contains("hunter"), "{says}");
     }
 
     #[test]

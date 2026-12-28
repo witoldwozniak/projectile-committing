@@ -161,7 +161,7 @@ pub(crate) fn changed(look: Look) -> Window {
     let mut stage = stage(look);
     stage.part.differs = Some(Differs {
         says:
-            "Something other than this app changed ~/.config/projectile-committing/setups.json: general > tools > gh."
+            "Something other than this app changed ~/.config/projectile-committing/setups.json: general > tools > gh (was \"Not at all\", now \"Freely\")."
                 .into(),
         can_stay: true,
     });

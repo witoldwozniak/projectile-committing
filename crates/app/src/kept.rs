@@ -126,7 +126,6 @@ impl Kept {
     /// When the file can't be written, nothing was taken, and what `change` returned is dropped.
     ///
     /// This window's own copy ([`Self::part`]) gets the same change, and nothing else that others wrote.
-    #[allow(dead_code, reason = "the text box starts to use it for its drafts")]
     pub fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         let (before, after, taken) = in_one_step(&self.folder, PARTS, |file| {
             let mut parts = object(file, PARTS)?;
@@ -577,8 +576,12 @@ pub mod tests {
     #[test]
     fn many_windows_at_once_lose_nothing() {
         let folder = nowhere();
+        // All of them know of nothing at first. One that starts later would have read what another wrote, and take it
+        // out again by keeping only its own.
+        let all_read = std::sync::Barrier::new(4);
         let write = |window: u32| {
             let mut kept = Kept::read(folder.clone()).unwrap();
+            all_read.wait();
             let drafts = |last: u32| (0..=last).map(|at| (format!("ses_{window}_{at}"), json!(at))).collect();
             (0..20).for_each(|last| kept.keep("text-box", Value::Object(drafts(last))).unwrap());
         };

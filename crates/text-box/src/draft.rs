@@ -4,7 +4,7 @@ use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::agents::PermissionMode;
-use types::{ModelChoice, Prompt, Refusal, Session};
+use types::{Attachment, ModelChoice, Prompt, Refusal, Session};
 
 use crate::written::{Attached, Written};
 
@@ -61,15 +61,49 @@ pub struct Draft {
     unknown: Map<String, Value>,
 }
 
+impl Picked {
+    /// Nothing, when this lets the agent do more than it may `now`. What a draft brings along by itself never gives more.
+    pub(crate) fn within(&self, now: Option<PermissionMode>) -> Picked {
+        let rank = |mode| match mode {
+            PermissionMode::AskFirst => 0,
+            PermissionMode::AcceptEdits => 1,
+            PermissionMode::FullAccess => 2,
+        };
+        let more = self.permissions.is_some_and(|mode| now.is_none_or(|now| rank(mode) > rank(now)));
+        if more { Picked::default() } else { self.clone() }
+    }
+
+    /// This, and what it leaves open from `other`.
+    pub(crate) fn or(self, other: Picked) -> Picked {
+        Picked {
+            agent: self.agent.or(other.agent),
+            model: self.model.or(other.model),
+            permissions: self.permissions.or(other.permissions),
+        }
+    }
+}
+
 /// Whether the rows above the text box stand still. A click that comes right after they moved was meant for another one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Rows {
+pub(crate) enum Rows {
     #[default]
     Still,
     /// Since the last frame.
     Moved,
     /// Since then, by the clock of the window.
     Since(f64),
+}
+
+impl Rows {
+    /// Returns when they stand still, unless they do.
+    pub fn tick(&mut self, now: f64) -> Option<f64> {
+        *self = match *self {
+            Rows::Moved => Rows::Since(now),
+            Rows::Since(since) if now >= since + SETTLES => Rows::Still,
+            same => same,
+        };
+        if let Rows::Since(since) = self { Some(*since + SETTLES) } else { None }
+    }
 }
 
 /// Seconds until rows that moved take a click again.
@@ -108,6 +142,8 @@ pub struct Unsent {
     pub written: Written,
     /// Why it stands here, in a sentence.
     pub why: String,
+    /// What was picked for it in another window. It shows, and holds only for this message.
+    pub(crate) pick: Picked,
     /// The harness may have it, as the message with this id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) maybe: Option<String>,
@@ -205,6 +241,11 @@ impl Draft {
     /// Whether the harness had this conversation when it was last heard of.
     pub fn has_begun(&self) -> bool {
         self.begun
+    }
+
+    /// The harness has this conversation, whatever its list says.
+    pub fn begin(&mut self) {
+        self.begun = true;
     }
 
     /// Whether a message is on its way.
@@ -367,7 +408,11 @@ impl Draft {
 
     /// Puts something into the list above the text box.
     fn list(&mut self, written: Written, why: String, maybe: Option<String>) {
-        self.unsent.push(Unsent { id: self.next, written, why, maybe, stands: Stands::Waits });
+        self.list_with(written, why, maybe, Picked::default());
+    }
+
+    fn list_with(&mut self, written: Written, why: String, maybe: Option<String>, pick: Picked) {
+        self.unsent.push(Unsent { id: self.next, written, why, maybe, pick, stands: Stands::Waits });
         self.next += 1;
         self.rows = Rows::Moved;
         self.touched = true;
@@ -380,11 +425,17 @@ impl Draft {
         Some(self.unsent.remove(at))
     }
 
-    /// Brings one of those that wait here into the text box.
-    pub(crate) fn bring_unsent(&mut self, id: u64) -> Result<(), &'static str> {
+    /// Brings one of those that wait here into the text box, with what was picked for it. `now` is what the agent may do.
+    pub(crate) fn bring_unsent(&mut self, id: u64, now: Option<PermissionMode>) -> Result<(), &'static str> {
         self.ready()?;
         if let Some(unsent) = self.take_unsent(id) {
+            let pick = unsent.pick.within(now);
+            let own = if pick == Picked::default() { Picked::default() } else { self.pick.clone() };
+            let before = self.next;
             self.bring(unsent.written)?;
+            // What made room keeps what was picked for it.
+            self.unsent.iter_mut().filter(|unsent| unsent.id >= before).for_each(|unsent| unsent.pick = own.clone());
+            self.pick = pick.or(std::mem::take(&mut self.pick));
             self.problem = Some(unsent.why);
         }
         Ok(())
@@ -408,13 +459,10 @@ impl Draft {
             _ => true,
         });
         let changed = self.unsent.len() != before;
-        self.rows = match self.rows {
-            _ if changed => Rows::Since(now),
-            Rows::Moved => Rows::Since(now),
-            Rows::Since(since) if now >= since + SETTLES => Rows::Still,
-            same => same,
-        };
-        let settles = if let Rows::Since(since) = self.rows { Some(since + SETTLES) } else { None };
+        if changed {
+            self.rows = Rows::Moved;
+        }
+        let settles = self.rows.tick(now);
         let gone = self.unsent.iter().filter_map(|unsent| match unsent.stands {
             Stands::Thrown(since) => since.map(|since| since + UNDO),
             _ => None,
@@ -544,7 +592,7 @@ impl Draft {
     }
 
     /// Message `id` didn't get to the harness.
-    pub(crate) fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {
+    pub(crate) fn give_back(&mut self, id: &str, text: &str, files: &[Attachment], why: &Refusal) {
         let words = why.words();
         let unsure = matches!(why, Refusal::Unsure(_));
         if let Some(unsent) = self.unsent.iter_mut().find(|unsent| unsent.maybe.as_deref() == Some(id)) {
@@ -559,9 +607,10 @@ impl Draft {
         if !self.back.insert(id.to_owned()) {
             return;
         }
-        // One that this window didn't send has only its text.
+        // One that this window didn't send has only its text and files.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
-        let back = self.outbox.remove(id).or(taken).unwrap_or_else(|| Written::plain(text));
+        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
+        let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
         if unsure {
             // It may run with what went out with it.
             self.list(back, format!("The server didn't confirm it ({words}). {LOOK}"), Some(id.to_owned()));
@@ -575,7 +624,7 @@ impl Draft {
     pub(crate) fn take_back(&mut self, id: &str, why: &Refusal) {
         // It may have come back already.
         if self.outbox.contains_key(id) {
-            self.give_back(id, "", why);
+            self.give_back(id, "", &[], why);
         }
     }
 
@@ -647,7 +696,7 @@ impl Draft {
     /// and what was picked.
     pub fn moved_to(&self, session: String) -> Draft {
         let mut moved = Draft::new(session, self.directory.clone());
-        moved.load(self.saved(|_| ("Its conversation was deleted before it arrived.".into(), None)));
+        moved.load(self.saved(|_| ("Its conversation was deleted before it arrived.".into(), None)), Comes::First);
         for unsent in &mut moved.unsent {
             unsent.maybe = None;
         }
@@ -688,20 +737,31 @@ impl Draft {
         }
     }
 
-    /// Takes in what was kept, beside what is here already.
-    pub(crate) fn load(&mut self, saved: Saved) {
-        for Unsent { written, why, maybe, .. } in saved.unsent {
-            self.list(written, why, maybe);
+    /// Takes in what was kept.
+    pub(crate) fn load(&mut self, saved: Saved, comes: Comes) {
+        // The words stay with what was picked for them. In a conversation that somebody has before them it changes nothing
+        // by itself, above all not what the agent may do.
+        let pick = match comes {
+            Comes::First => {
+                self.pick = saved.pick;
+                Picked::default()
+            }
+            Comes::Beside(now) => saved.pick.within(now),
+        };
+        for Unsent { written, why, maybe, pick: own, .. } in saved.unsent {
+            let own = match comes {
+                Comes::First => own,
+                Comes::Beside(now) => own.within(now),
+            };
+            self.list_with(written, why, maybe, if own == Picked::default() { pick.clone() } else { own });
         }
         self.begun |= saved.begun;
         self.unknown.extend(saved.unknown);
-        if self.box_is_empty() && self.ready().is_ok() {
+        let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
+        if free && pick == Picked::default() {
             self.fill(saved.written);
         } else if !saved.written.is_empty() {
-            self.list(saved.written, "You wrote it in an earlier window.".into(), None);
-        }
-        if self.pick == Picked::default() {
-            self.pick = saved.pick;
+            self.list_with(saved.written, "You wrote it in another window.".into(), None, pick);
         }
     }
 
@@ -711,6 +771,15 @@ impl Draft {
         let parked = self.change.iter_mut().map(|change| &mut change.files);
         [&mut self.files].into_iter().chain(parked).chain(unsent)
     }
+}
+
+/// What a kept draft finds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Comes {
+    /// Nobody has the conversation open, and this window has nothing for it.
+    First,
+    /// The window has a draft for it already, where the agent may do this now.
+    Beside(Option<PermissionMode>),
 }
 
 impl Saved {
@@ -744,7 +813,6 @@ fn settle<T: PartialEq>(pick: &mut Option<T>, expected: &mut Option<T>, runs: &O
 mod tests {
     use super::*;
     use crate::written::Chip;
-    use types::Attachment;
 
     fn draft() -> Draft {
         Draft::new("ses_root".into(), "/work".into())
@@ -782,10 +850,10 @@ mod tests {
     fn a_message_comes_back_into_an_empty_text_box_and_otherwise_beside_it() {
         let mut draft = draft();
         ["one", "two", "three"].into_iter().for_each(|text| say(&mut draft, text));
-        draft.give_back("one", "one", &refused());
+        draft.give_back("one", "one", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft).len()), ("one", 0));
         assert!(draft.problem.as_ref().is_some_and(|problem| problem.contains("wasn't sent")));
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("one", vec!["two".to_owned()]));
         assert!(draft.sending() && draft.unsent());
         assert_eq!(draft.unarrived_text(), "two\n\nthree\n\none");
@@ -802,12 +870,12 @@ mod tests {
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
         write(&mut draft, "typed since");
         draft.edit.set_caret(3);
-        draft.give_back("one", "one", &refused());
+        draft.give_back("one", "one", &[], &refused());
         assert_eq!((draft.edit.range(), &*draft.edit.text), ((3, 3), "typed since"));
         draft.edit.undo();
         assert_eq!(draft.edit.text, "");
         // In an empty one what was undone can be redone after what came back is undone.
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!(draft.edit.text, "two");
         draft.edit.undo();
         assert_eq!(draft.edit.text, "");
@@ -817,11 +885,11 @@ mod tests {
     fn a_message_that_may_have_arrived_says_so() {
         let mut draft = draft();
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
-        draft.give_back("one", "one", &Refusal::Unsure("no answer".into()));
+        draft.give_back("one", "one", &[], &Refusal::Unsure("no answer".into()));
         // It would go out twice with the next Enter if it were in the text box.
         assert!(draft.box_is_empty() && draft.unsent());
         assert!(draft.listed()[0].why.contains("didn't confirm"));
-        draft.give_back("two", "two", &refused());
+        draft.give_back("two", "two", &[], &refused());
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned()]));
         // Then it turns out that the harness has it.
         draft.arrived(&["other"]);
@@ -839,8 +907,8 @@ mod tests {
             draft.attach(picture());
             say(&mut draft, "one");
             write(&mut draft, "mine");
-            draft.give_back("one", "one", &first);
-            draft.give_back("one", "one", &second);
+            draft.give_back("one", "one", &[], &first);
+            draft.give_back("one", "one", &[], &second);
             assert_eq!((texts(&draft), &*draft.edit.text), (vec!["one".to_owned()], "mine"));
             // The last word counts.
             let definite = !matches!(second, Refusal::Unsure(_));
@@ -848,13 +916,13 @@ mod tests {
             if definite {
                 // Nor when it isn't in the list any more.
                 draft.take_unsent(draft.listed()[0].id).unwrap();
-                draft.give_back("one", "one", &second);
+                draft.give_back("one", "one", &[], &second);
                 assert_eq!(texts(&draft), [""; 0]);
             } else {
                 // It arrived after all, and then the person stopped the agent before it read it.
                 draft.arrived(&["one"]);
                 assert_eq!(texts(&draft), [""; 0]);
-                draft.give_back("one", "one", &refused());
+                draft.give_back("one", "one", &[], &refused());
                 assert_eq!((texts(&draft), draft.listed()[0].written.files.len()), (vec!["one".to_owned()], 1));
             }
         }
@@ -870,7 +938,7 @@ mod tests {
         let prompt = draft.post("one".into(), Picked::default(), None).unwrap();
         assert_eq!((&*prompt.text, prompt.files.len()), ("See @docs/guide.md", 1));
         assert!(draft.box_is_empty() && !draft.is_empty());
-        draft.give_back("one", &prompt.text, &refused());
+        draft.give_back("one", &prompt.text, &[], &refused());
         assert_eq!(draft.written(), was);
     }
 
@@ -892,7 +960,7 @@ mod tests {
         draft.start_change("msg_1", "queued").unwrap();
         draft.attach(picture());
         draft.write_behind(|edit| edit.insert("a comment"));
-        draft.give_back("sent", "sent", &refused());
+        draft.give_back("sent", "sent", &[], &refused());
         write(&mut draft, ", and more");
         assert_eq!((draft.written().text.as_str(), draft.files.len()), ("queued, and more", 0));
         assert_eq!(draft.bring(Written::plain("put aside")), Err(CHANGES));
@@ -938,12 +1006,12 @@ mod tests {
         let mut draft = draft();
         ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
         write(&mut draft, "mine");
-        ["one", "two"].into_iter().for_each(|text| draft.give_back(text, text, &refused()));
-        draft.bring_unsent(draft.listed()[1].id).unwrap();
+        ["one", "two"].into_iter().for_each(|text| draft.give_back(text, text, &[], &refused()));
+        draft.bring_unsent(draft.listed()[1].id, None).unwrap();
         assert_eq!((&*draft.edit.text, texts(&draft)), ("two", vec!["one".to_owned(), "mine".to_owned()]));
         assert!(draft.problem.is_some());
         draft.listens = true;
-        assert_eq!(draft.bring_unsent(draft.listed()[0].id), Err(LISTENS));
+        assert_eq!(draft.bring_unsent(draft.listed()[0].id, None), Err(LISTENS));
         assert_eq!(texts(&draft).len(), 2);
     }
 
@@ -958,7 +1026,7 @@ mod tests {
         write(&mut draft, ", and changed");
         let mut next = Draft::new("ses_root".into(), "/work".into());
         let kept = serde_json::to_value(draft.to_save().unwrap()).unwrap();
-        next.load(serde_json::from_value(kept).unwrap());
+        next.load(serde_json::from_value(kept).unwrap(), Comes::First);
         for after in [draft.moved_to("ses_new".into()), next] {
             assert_eq!((&*after.edit.text, after.written().chips.len()), ("#first-room", 1));
             assert_eq!(texts(&after), ["on its way", "queued, and changed"]);
@@ -969,6 +1037,60 @@ mod tests {
 
     fn runs(permissions: PermissionMode) -> Session {
         Session { permissions: Some(permissions), ..Session::default() }
+    }
+
+    /// Somebody writes in this window while another one closes that had other picks for the same conversation.
+    #[test]
+    fn a_draft_from_another_window_changes_no_pick_here() {
+        use PermissionMode::{AcceptEdits, AskFirst, FullAccess};
+        let theirs = |permissions| {
+            let mut other = draft();
+            write(&mut other, "theirs");
+            other.pick = Picked { agent: Some("plan".into()), permissions, ..Picked::default() };
+            other.to_save().unwrap()
+        };
+        for text in ["mine", ""] {
+            for (mode, now, taken) in [
+                (Some(FullAccess), Some(AskFirst), false),
+                (Some(FullAccess), Some(AcceptEdits), false),
+                (Some(AcceptEdits), Some(AskFirst), false),
+                (Some(FullAccess), None, false),
+                (Some(AskFirst), Some(AskFirst), true),
+                (Some(AskFirst), Some(FullAccess), true),
+                (None, Some(AskFirst), true),
+            ] {
+                let mut draft = draft();
+                write(&mut draft, text);
+                draft.load(theirs(mode), Comes::Beside(now));
+                assert_eq!(draft.pick, Picked::default(), "{mode:?} at {now:?}");
+                let pick = draft.waiting().next().map(|unsent| unsent.pick.clone()).unwrap_or_default();
+                assert_eq!(pick.agent.is_some(), taken, "{mode:?} at {now:?}");
+                assert_eq!(pick.permissions, mode.filter(|_| taken));
+                assert_eq!(draft.unarrived().iter().filter(|written| written.text == "theirs").count(), 1);
+            }
+        }
+        // What the agent may do can have been lowered since it was listed.
+        let mut draft = draft();
+        write(&mut draft, "mine");
+        draft.load(theirs(Some(AcceptEdits)), Comes::Beside(Some(FullAccess)));
+        let id = draft.listed()[0].id;
+        draft.bring_unsent(id, Some(AskFirst)).unwrap();
+        assert_eq!((&*draft.edit.text, &draft.pick), ("theirs", &Picked::default()));
+    }
+
+    #[test]
+    fn a_draft_brings_its_picks_when_the_person_takes_it_up() {
+        let mut other = draft();
+        write(&mut other, "theirs");
+        other.pick.agent = Some("plan".into());
+        let mut draft = draft();
+        write(&mut draft, "mine");
+        draft.pick.agent = Some("build".into());
+        draft.load(other.to_save().unwrap(), Comes::Beside(None));
+        draft.bring_unsent(draft.listed()[0].id, None).unwrap();
+        assert_eq!((&*draft.edit.text, draft.pick.agent.as_deref()), ("theirs", Some("plan")));
+        draft.bring_unsent(draft.listed()[0].id, None).unwrap();
+        assert_eq!((&*draft.edit.text, draft.pick.agent.as_deref()), ("mine", Some("build")));
     }
 
     /// Whatever the harness still confirms, the last thing that was picked is what the next message goes out with.
