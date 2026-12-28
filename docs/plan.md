@@ -161,7 +161,8 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 - It is for looking, answering and steering: approvals, questions, messages, reactions, starting and stopping tasks, and what the display can show in a browser, such as changes in the code, documents and pictures. Editors, the terminal and the built-in browser stay on the computer.
 - Notifications reach the phone when it is locked, with the same settings as on the computer. A touch opens the place where the answer is given. What was answered in one place disappears in the other.
 - The computer does all the work and has to be on. Without a connection the phone shows the last known state and says so.
-- The phone reaches the computer only over the user's private network, encrypted, and has to be paired once with a code from the computer. Nothing is reachable from the internet, and a paired phone can be removed.
+- The phone reaches the computer in one of two ways, always encrypted: over the user's private network, or through a server of the user's own that signs them in first. For the second, the computer connects out to that server, so no port at home is opened.
+- Either way the phone has to be paired once with a code from the computer, and can be removed there. The server's sign-in doesn't replace that: behind it are agents that run commands on the computer, so a mistake on the server alone must not be enough to reach them.
 
 ### Sounds
 
@@ -267,6 +268,7 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 - Rune's web target is experimental and builds with `scripts/web-build.sh` (`WEB.md` at the pinned release). It draws with WebGPU and falls back to the processor. On phones the processor is the one to use, see "Assumptions". For Safari its `jspi` feature has to be off.
 - OpenCode's own app does the same: `packages/desktop/apps/web` is a thin entry over the desktop app, with a manifest, a service worker and pairing, and OpenCode 2.6.4 and later run on iOS 17.4 and later. Which crates have a browser variant can be read from the `wasm32` lines in their `Cargo.toml`: `terminal`, `hex-client`, `opencode-kit` and `session-view` have one.
 - Web push reaches an iPhone only when the page was added to the home screen, comes over HTTPS and the user allowed it by a touch. The computer sends to Apple's push service, and the content is encrypted.
+- A server of the user's own needs nothing special from this app: it passes HTTPS and WebSocket or event streams on to the program on the computer, through any tunnel that the computer opens. How it signs the user in is its own matter.
 - `tailscale serve` gives a local port an HTTPS address that only the user's own devices reach ([documentation](https://tailscale.com/kb/1312/serve)).
 
 ### Speech
@@ -546,7 +548,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Phone**
 
 - Problem: away from the computer the user can't see what waits, and agents stand still.
-- Check: the app builds for the browser. In a browser the size of a phone, with touch, on a real OpenCode server with the stand-in model: pair, see what waits, answer an approval and a question, write to a Coordinator, react, follow a streamed answer, start and stop a task, and get the state back after the connection was gone. A request without pairing, and one after the phone was removed, is refused. A push message is sent once to a stand-in for the push service, and none for what was answered already. The pull request says how big the first load is. Scenes for each tab, on a small phone and with large text.
+- Check: the app builds for the browser. In a browser the size of a phone, with touch, on a real OpenCode server with the stand-in model: pair, see what waits, answer an approval and a question, write to a Coordinator, react, follow a streamed answer, start and stop a task, and get the state back after the connection was gone. A request without pairing, and one after the phone was removed, is refused, also when it comes through a stand-in for the user's server that says the user is signed in. It works under an address with a path of its own, such as `/committing/`. A push message is sent once to a stand-in for the push service, and none for what was answered already. The pull request says how big the first load is. Scenes for each tab, on a small phone and with large text.
 - Scope: the entry for the browser, the phone's layout, the program on the computer that serves it and passes requests on, pairing, and push. No app for an app store.
 - Pointers: "Rune in the browser" under "Facts for builders"; OpenCode's `packages/desktop/apps/web`.
 - Carries out: on the phone.
