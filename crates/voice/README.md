@@ -72,8 +72,45 @@ speaks like that recording of its own. No voice is copied from a person.
   learn the room first, or the voice would stop itself. The bar says so, and "Quiet" and the key work at any time. Only a
   word or two alone stays without effect.
 - What the user began to say in that time is never sent by itself, because the canceller can have taken away a "don't". It
-  goes into the text box, and the voice and the bar ask the user to check it. When it isn't clear when they began, the
+  stands in the bar, with "Send" and "Change". The voice reads it back once and asks whether to send it. "Yes, send it" or
+  "no" answers that question for 20 seconds, unless something else is said in between. Words of more than 300 letters aren't
+  read back, so only the screen can send them. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
+
+## When something doesn't answer
+
+- `llama-server` is started again when it died or when nothing came of a sentence for much
+  longer than a slow computer needs, which is 15 to 60 seconds. The sentence goes on where
+  it was. "Quiet" doesn't wait for it.
+- Voices are closed 5 minutes after the last conversation.
+- A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
+- A download ends when nothing came for a minute, and can be cancelled.
+
+## Connecting it with the chat
+
+The part "Putting it together" connects this program and [`voice-view`](../voice-view/src/lib.rs) with the window. Nothing
+else of the app knows them.
+
+1. **The program.** Build `voice` beside the window's own program and start it with `voice_wire::Program::start` at the
+   first `VoiceHost::ask_voice`, not before. Give everything from `Program::hear` to `voice_view::hear_voice`. When `hear` or
+   `ask` fails, tell the user and give `Tell::State { state: Off }` and `Tell::Microphone { open: false }`, because
+   nobody listens any more.
+2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes. `poll` has to run for as long as a
+   thread is switched to voice, also while another one is open.
+3. **The held key.** `voice_view::key_up` at the root of the window (`El::on_key_up`), and `voice_view::focus(s, false)`
+   whenever the window loses the focus. Without that the microphone stays open when F9 is let go elsewhere.
+4. **The bar.** Where the text box of a session is drawn, `voice_view::view(s, session)` comes first. It is `None` when the
+   thread isn't switched to voice. `voice_view::button` belongs beside the buttons of the text box, and
+   `voice_view::settings` on the settings page.
+5. **The sign.** `voice_view::sign(s)` in the frame of the window and at the top of every other thread. It is there only
+   while the microphone is open.
+6. **Dictation.** `text_box::dictation::Ears` turns speech into words for the text box. It has its own way to Hex and
+   doesn't need this program. Only one of the two should listen: discard a dictation (`text_box::dictation::discard`)
+   before a thread is switched to voice, and don't offer it while `State::microphone_is_on`.
+7. **The browser** has no program beside the window, so `button` isn't drawn there.
+
+`State` and `VoiceHost` come from `voice-view`. The scenes in `voice-view/src/scenes.rs` show a small window that does all of
+this without the program.
 
 ## Files
 
