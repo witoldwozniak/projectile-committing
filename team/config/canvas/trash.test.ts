@@ -1,0 +1,207 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import type { Storage } from "./store.ts"
+import { Trash } from "./trash.ts"
+
+const DAY = 24 * 60 * 60_000
+const PLAN = ".projectile/new/Document.md"
+let home: string
+let tree: string
+let storage: Storage
+let ended: Set<string>
+/** What issues and reports say. Nothing: the tracker isn't there. */
+let written: string | undefined
+let heirs: Map<string, string>
+
+beforeEach(() => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-trash-")))
+	home = join(root, "lighthouse")
+	tree = join(root, "worktree")
+	for (const folder of [home, tree]) mkdirSync(folder)
+	const kept = new Map<string, unknown>()
+	storage = {
+		get: async (key) => kept.get(key),
+		set: async (key, value) => void kept.set(key, value),
+		remove: async (key) => void kept.delete(key),
+		// In parts, as OpenCode does it.
+		scan: async ({ prefix, after }) => {
+			const [first, second] = [...kept.keys()].filter((key) => key.startsWith(prefix) && (after === undefined || key > after)).sort()
+			return { entries: first === undefined ? [] : [{ key: first }], ...(second !== undefined && { next: first }) }
+		},
+	}
+	ended = new Set()
+	written = ""
+	heirs = new Map()
+})
+afterEach(() => rmSync(dirname(home), { recursive: true }))
+
+const trash = (directory = home) =>
+	new Trash(directory, home, 7, storage, {
+		ended: async (session) => ended.has(session),
+		heir: async (_, path) => heirs.get(path),
+		written: async () => {
+			if (written === undefined) throw new Error("no tracker")
+			return written
+		},
+	})
+function write(directory: string, path: string, text = path) {
+	mkdirSync(dirname(join(directory, path)), { recursive: true })
+	writeFileSync(join(directory, path), text)
+}
+const read = (directory: string, path: string) => readFileSync(join(directory, path), "utf8")
+
+test("a new file goes to the trash after its conversation, and is deleted a week later", async () => {
+	write(home, PLAN, "words")
+	const it = trash()
+	await it.made("ses_a", PLAN)
+	// Who shows it later doesn't matter.
+	await it.made("ses_b", PLAN)
+	ended.add("ses_b")
+	await it.sweep(DAY)
+	expect(existsSync(join(home, PLAN))).toBe(true)
+	ended.add("ses_a")
+	await it.sweep(DAY)
+	expect(existsSync(join(home, PLAN))).toBe(false)
+	const [file, ...more] = await it.list()
+	expect([file!.path, file!.until, more]).toEqual([PLAN, 8 * DAY, []])
+	expect(read(home, `.projectile/trash/${file!.id}/file`)).toBe("words")
+	expect(read(home, ".projectile/trash/.gitignore")).toBe("*\n")
+	await it.sweep(8 * DAY - 1)
+	expect(await it.list()).toHaveLength(1)
+	await it.sweep(8 * DAY)
+	expect(readdirSync(join(home, ".projectile/trash"))).toEqual([".gitignore"])
+})
+
+test("nothing else is touched", async () => {
+	write(home, PLAN)
+	write(home, "docs/guide.md")
+	const theirs = ".projectile/trash/mine/letter.md"
+	write(home, theirs)
+	const it = trash()
+	await it.made("ses_a", "docs/guide.md")
+	ended.add("ses_a")
+	await it.sweep(100 * DAY)
+	// Nobody knows whose the new one is.
+	for (const path of [PLAN, "docs/guide.md", theirs]) expect(read(home, path)).toBe(path)
+	expect(await it.list()).toEqual([])
+})
+
+test("a file stays while an issue or a report leads to it, and while nobody can say", async () => {
+	const path = ".projectile/new/Document 2.md"
+	write(home, path)
+	const it = trash()
+	await it.made("ses_a", path)
+	ended.add("ses_a")
+	written = undefined
+	await expect(it.sweep()).rejects.toThrow("no tracker")
+	for (written of [`See ${path}.`, "[the plan](.projectile/new/Document%202.md)"]) {
+		await it.sweep()
+		expect(existsSync(join(home, path))).toBe(true)
+	}
+	written = "See .projectile/new/Document.md."
+	await it.sweep()
+	expect(existsSync(join(home, path))).toBe(false)
+})
+
+test("a file that another conversation shows is that one's then", async () => {
+	write(home, PLAN)
+	const it = trash()
+	await it.made("ses_a", PLAN)
+	ended.add("ses_a")
+	heirs.set(PLAN, "ses_b")
+	await it.sweep()
+	heirs.clear()
+	await it.sweep()
+	expect(existsSync(join(home, PLAN))).toBe(true)
+	ended.add("ses_b")
+	await it.sweep()
+	expect(existsSync(join(home, PLAN))).toBe(false)
+})
+
+test("what was made in a worktree outlives it", async () => {
+	write(tree, PLAN, "words")
+	await trash(tree).made("ses_a", PLAN)
+	ended.add("ses_a")
+	// Nothing runs in the worktree any more.
+	await trash(home).sweep()
+	rmSync(tree, { recursive: true })
+	write(home, PLAN, "another")
+	const [file] = await trash(home).list()
+	expect(await trash(home).back("ses_b", file!.id)).toBe(".projectile/new/Document 2.md")
+	expect([read(home, PLAN), read(home, ".projectile/new/Document 2.md")]).toEqual(["another", "words"])
+	expect(await trash(home).list()).toEqual([])
+	await expect(trash(home).back("ses_b", file!.id)).rejects.toThrow("isn't in the trash any more")
+	// It is that conversation's now.
+	ended.add("ses_b")
+	await trash(home).sweep()
+	expect(await trash(home).list()).toHaveLength(1)
+})
+
+test("a conversation that goes on has its files again", async () => {
+	write(tree, PLAN, "words")
+	const it = trash(tree)
+	await it.made("ses_a", PLAN)
+	ended.add("ses_a")
+	await it.sweep()
+	expect(existsSync(join(tree, PLAN))).toBe(false)
+	ended.clear()
+	await it.sweep()
+	expect(read(tree, PLAN)).toBe("words")
+	expect(await it.list()).toEqual([])
+})
+
+test("two folders of a project that look at once lose nothing", async () => {
+	for (let number = 1; number <= 20; number++) {
+		write(tree, `.projectile/new/Document ${number}.md`)
+		await trash(tree).made("ses_a", `.projectile/new/Document ${number}.md`)
+	}
+	ended.add("ses_a")
+	await Promise.all([trash(tree).sweep(), trash(home).sweep()])
+	const files = await trash(home).list()
+	expect(new Set(files.map(({ path }) => path)).size).toBe(20)
+	expect(readdirSync(join(home, ".projectile/trash"))).toHaveLength(21)
+})
+
+test("a file is kept in the project, and never over another one", async () => {
+	const it = trash()
+	for (const [path, as, kept] of [
+		[PLAN, undefined, "Document.md"],
+		[PLAN, undefined, "Document 2.md"],
+		[PLAN, "docs/plans/lamp.md", "docs/plans/lamp.md"],
+		[".projectile/new/Sheet 2.sheet.json", undefined, "Sheet 2.sheet.json"],
+		[".projectile/new/Sheet 2.sheet.json", undefined, "Sheet 3.sheet.json"],
+	] as const) {
+		write(home, path, String(kept))
+		await it.made("ses_a", path)
+		expect(await it.keep(path, as)).toBe(kept)
+		expect([read(home, kept), existsSync(join(home, path))]).toEqual([kept, false])
+	}
+	// The trash has nothing to do with them any more.
+	ended.add("ses_a")
+	await it.sweep()
+	expect(await it.list()).toEqual([])
+})
+
+test("what can't be kept stays and is said", async () => {
+	write(home, PLAN, "words")
+	write(home, "taken.md")
+	write(home, "a file")
+	symlinkSync(tree, join(home, "out"))
+	const it = trash()
+	for (const [as, why] of [
+		["taken.md", "There is a"],
+		["../plan.md", "outside the project"],
+		["out/plan.md", "outside the project"],
+		["a file/plan.md", "is no folder"],
+		[".github/plan.md", "begins with a dot"],
+		["docs/.git/plan.md", "begins with a dot"],
+		["plan.txt", 'with ".md" at its end'],
+	]) {
+		await expect(it.keep(PLAN, as)).rejects.toThrow(why)
+		expect(read(home, PLAN)).toBe("words")
+	}
+	await expect(it.keep("taken.md")).rejects.toThrow("in the project already")
+	await expect(it.keep(".projectile/new/none.md")).rejects.toThrow("There is no file")
+})

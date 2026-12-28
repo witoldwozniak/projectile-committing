@@ -5,7 +5,7 @@ import { readdirSync } from "node:fs"
 import { join } from "node:path"
 
 /** `FOLDER` of crates/editors/src/new.rs. */
-const FOLDER = ".projectile/new"
+export const FOLDER = ".projectile/new"
 
 /** Those files in `directory`, by their names. */
 export function made(directory: string): string[] {

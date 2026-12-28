@@ -1,0 +1,24 @@
+{
+  "about": "What is in the project's trash, the newest first, and when it is deleted, in milliseconds since 1970.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/trash?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {}
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "files": [
+          {
+            "id": "2099-12-31-0a1b2c3d4e5f",
+            "path": ".projectile/new/Lamps.md",
+            "until": 4103049600000
+          }
+        ]
+      }
+    }
+  }
+}

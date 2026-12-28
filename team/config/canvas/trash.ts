@@ -1,0 +1,271 @@
+// New files on the display are temporary (docs/plan.md, "Files made on the display"). They start in a folder that Git
+// doesn't see, and go to the project's trash when the conversation they were made in has ended. After some days they are
+// deleted there. Until then the user can take one back, and at any time a file can be kept, which moves it into the project.
+
+import { randomBytes } from "node:crypto"
+import { constants, type Dirent } from "node:fs"
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises"
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
+import { FOLDER } from "../setups/made.ts"
+import { inside, isIn } from "./files.ts"
+import kinds from "./kinds.json"
+import { Refusal } from "./layout.ts"
+import type { Storage } from "./store.ts"
+
+const TRASH = ".projectile/trash"
+/** Beside each file in the trash: where it came from. */
+const ABOUT = "about.json"
+const DAY = 24 * 60 * 60_000
+/** Before the name of what is stored here. Canvases are stored by the id of their session, which never begins like this. */
+export const MADE = "made:"
+
+/** A new file, and the conversation that it belongs to. */
+interface Made {
+	/** The folder of the conversation, which may be a worktree. */
+	directory: string
+	/** The project's main folder. The trash is there, because a worktree is removed with all that is in it. */
+	home: string
+	path: string
+	session: string
+}
+
+interface About extends Made {
+	/** When it was put there, in milliseconds since 1970. */
+	at: number
+}
+
+/** A file in the trash, for the window. */
+export interface Trashed {
+	id: string
+	path: string
+	/** When it is deleted. */
+	until: number
+}
+
+/** What is asked of OpenCode and the tracker. */
+export interface World {
+	/** Whether the conversation was deleted or put away, or the one that started it was. */
+	ended(session: string): Promise<boolean>
+	/** Another conversation in `directory` that has `path` on its display and hasn't ended. */
+	heir(directory: string, path: string): Promise<string | undefined>
+	/** All that issues and reports say. It throws when the tracker can't be asked. */
+	written(): Promise<string>
+}
+
+export const isNew = (path: string) => path.startsWith(`${FOLDER}/`)
+
+export class Trash {
+	/** The last thing that was done. The next waits for it: two at once could move the same file. */
+	#last: Promise<unknown> = Promise.resolve()
+
+	constructor(
+		readonly directory: string,
+		readonly home: string,
+		readonly days: number,
+		private readonly storage: Storage,
+		private readonly world: World,
+	) {}
+
+	/** `session` shows `path`. The first one that shows a new file is the one that it was made in. */
+	made(session: string, path: string): Promise<void> {
+		return this.#inTurn(async () => {
+			if (!isNew(path) || (await this.storage.get(this.#key(path)))) return
+			await this.#belongs(session, path)
+		})
+	}
+
+	/** Puts what was left behind into the trash, and deletes what has been there long enough. */
+	sweep(now = Date.now()): Promise<void> {
+		return this.#inTurn(async () => {
+			for (const { id, about } of await this.#thrown())
+				// A conversation that goes on after all has its files again.
+				if (about.directory === this.directory && !(await this.world.ended(about.session))) await this.#return(id, about, about.session)
+				else if (about.at + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
+			let written: string | undefined
+			for (const [key, made] of await this.#all()) {
+				const file = join(made.directory, made.path)
+				if (!(await isThere(file))) {
+					await this.storage.remove(key)
+					continue
+				}
+				if (!(await this.world.ended(made.session))) continue
+				const heir = await this.world.heir(made.directory, made.path)
+				if (heir) {
+					await this.storage.set(key, { ...made, session: heir })
+					continue
+				}
+				written ??= await this.world.written()
+				// It stays where the link leads.
+				if ([made.path, encodeURI(made.path)].some((path) => written!.includes(path))) continue
+				if (await this.#throwAway(made, now)) await this.storage.remove(key)
+			}
+		})
+	}
+
+	/** What is in the project's trash, the newest first. */
+	async list(): Promise<Trashed[]> {
+		const all = await this.#thrown()
+		return all.toSorted((a, b) => b.about.at - a.about.at).map(({ id, about }) => ({ id, path: about.path, until: about.at + this.days * DAY }))
+	}
+
+	/** Takes a file out of the trash. It belongs to `session` then. Returns its path. */
+	back(session: string, id: string): Promise<string> {
+		return this.#inTurn(async () => {
+			const thrown = (await this.#thrown()).find((one) => one.id === id)
+			if (!thrown) throw new Refusal("That file isn't in the trash any more.")
+			return this.#return(id, thrown.about, session)
+		})
+	}
+
+	/** Moves a new file into the project, to `as` or under its own name into the project's folder. Returns where it is. */
+	keep(path: string, as?: string): Promise<string> {
+		return this.#inTurn(async () => {
+			const from = await inside(this.directory, path)
+			if (!isNew(from)) throw new Refusal(`${JSON.stringify(path)} is in the project already. Only what is in ${FOLDER} is temporary.`)
+			const target = as === undefined ? basename(from) : relative(this.directory, resolve(this.directory, as))
+			const parts = target.split(sep)
+			if (!isIn(this.directory, join(this.directory, target))) throw new Refusal(`${JSON.stringify(as)} is outside the project ${this.directory}.`)
+			// Programs keep their own files there, and agents their instructions. An agent that may not write those can't this way.
+			if (parts.some((part) => part.startsWith("."))) throw new Refusal(`Nothing is kept under a name that begins with a dot, as in ${JSON.stringify(target)}.`)
+			const ending = kinds.flatMap(({ endings }) => endings).find((ending) => from.endsWith(ending)) ?? extname(from)
+			if (!target.endsWith(ending)) throw new Refusal(`It has to stay a file with ${JSON.stringify(ending)} at its end, or it can't be opened as before.`)
+			const folder = await this.#folder(dirname(join(this.directory, target)))
+			// A name that somebody chose is taken as it is. Of its own names, the next free one.
+			const name = await place(join(this.directory, from), folder, basename(target), as === undefined)
+			await this.storage.remove(this.#key(from))
+			return join(dirname(target), name).split(sep).join("/")
+		})
+	}
+
+	#key(path: string, directory = this.directory) {
+		return `${MADE}${JSON.stringify([directory, path])}`
+	}
+
+	#belongs(session: string, path: string) {
+		return this.storage.set(this.#key(path), { directory: this.directory, home: this.home, path, session } satisfies Made)
+	}
+
+	async #all(): Promise<[string, Made][]> {
+		const keys: string[] = []
+		let after: string | undefined
+		do {
+			const { entries, next } = await this.storage.scan({ prefix: MADE, ...(after !== undefined && { after }) })
+			keys.push(...entries.map(({ key }) => key))
+			after = next
+		} while (after !== undefined)
+		const all = await Promise.all(keys.map(async (key) => [key, (await this.storage.get(key)) as Made | undefined] as const))
+		return all.filter((one): one is [string, Made] => one[1] !== undefined)
+	}
+
+	/** `folder` in the project, made when it isn't there. No link may lead out of the project on the way. */
+	async #folder(folder: string): Promise<string> {
+		let there = folder
+		while (!(await isThere(there))) there = dirname(there)
+		const [root, real] = await Promise.all([realpath(this.directory), realpath(there)])
+		if (real !== root && !isIn(root, real)) throw new Refusal(`${JSON.stringify(folder)} is outside the project ${this.directory}.`)
+		await mkdir(folder, { recursive: true }).catch((problem: NodeJS.ErrnoException) => {
+			if (problem.code === "EEXIST" || problem.code === "ENOTDIR") throw new Refusal(`${JSON.stringify(there)} is no folder.`)
+			throw problem
+		})
+		return folder
+	}
+
+	/** Returns whether it is in the trash now. */
+	async #throwAway(made: Made, now: number): Promise<boolean> {
+		// Without its project there is nowhere to put it, and nobody would look for it there.
+		if (!(await isThere(made.home))) return false
+		const id = `${new Date(now).toISOString().slice(0, 10)}-${randomBytes(6).toString("hex")}`
+		const folder = join(made.home, TRASH, id)
+		await mkdir(folder, { recursive: true })
+		await hide(join(made.home, TRASH))
+		// First where it came from: a file that nobody knows anything about would stay there for good.
+		await writeFile(join(folder, ABOUT), JSON.stringify({ ...made, at: now } satisfies About))
+		try {
+			await move(join(made.directory, made.path), join(folder, "file"))
+		} catch (problem) {
+			await rm(folder, { recursive: true })
+			// OpenCode has this plugin once for each folder, and another one was faster.
+			if ((problem as NodeJS.ErrnoException).code === "ENOENT") return true
+			throw problem
+		}
+		return true
+	}
+
+	async #return(id: string, about: About, session: string): Promise<string> {
+		const [from, to] = [join(this.home, TRASH, id), join(this.directory, FOLDER)]
+		await this.#folder(to)
+		await hide(to)
+		const name = await place(join(from, "file"), to, basename(about.path), true)
+		const path = `${FOLDER}/${name}`
+		await this.#belongs(session, path)
+		await rm(from, { recursive: true })
+		return path
+	}
+
+	async #thrown(): Promise<{ id: string; about: About }[]> {
+		const folder = join(this.home, TRASH)
+		const all = await readdir(folder, { withFileTypes: true }).catch((problem: NodeJS.ErrnoException): Dirent[] => {
+			if (problem.code === "ENOENT") return []
+			throw problem
+		})
+		const read = async ({ name: id }: Dirent) => {
+			// Whatever else somebody put there isn't ours to show or to delete.
+			const about = await readFile(join(folder, id, ABOUT), "utf8").then(JSON.parse, () => undefined).catch(() => undefined)
+			return typeof about?.at === "number" && typeof about.path === "string" && (await isThere(join(folder, id, "file"))) ? [{ id, about: about as About }] : []
+		}
+		return (await Promise.all(all.filter((one) => one.isDirectory()).map(read))).flat()
+	}
+
+	#inTurn<T>(work: () => Promise<T>): Promise<T> {
+		const turn = this.#last.then(work)
+		this.#last = turn.catch(() => {})
+		return turn
+	}
+}
+
+/** Keeps Git from seeing what is in `folder`, and this file too. */
+async function hide(folder: string) {
+	await writeFile(join(folder, ".gitignore"), "*\n", { flag: "wx" }).catch((problem: NodeJS.ErrnoException) => {
+		if (problem.code !== "EEXIST") throw problem
+	})
+}
+
+const isThere = (path: string) =>
+	lstat(path).then(
+		() => true,
+		(problem: NodeJS.ErrnoException) => {
+			if (problem.code === "ENOENT" || problem.code === "ENOTDIR") return false
+			throw problem
+		},
+	)
+
+/** Also to another disk. */
+async function move(from: string, to: string) {
+	await rename(from, to).catch(async (problem: NodeJS.ErrnoException) => {
+		if (problem.code !== "EXDEV") throw problem
+		await copyFile(from, to, constants.COPYFILE_EXCL)
+		await unlink(from)
+	})
+}
+
+/** Moves a file into `folder` as `name`, and never over another one: with `next`, as "Name 2" then. Returns its name there. */
+async function place(from: string, folder: string, name: string, next: boolean): Promise<string> {
+	// An ending can have two parts, such as `.sheet.json`.
+	const [, stem, ending] = /^(.+?)(\.[^ ]*)?$/.exec(name)!
+	const plain = next ? stem!.replace(/ \d+$/, "") : stem!
+	for (let number = Number(/ (\d+)$/.exec(stem!)?.[1] ?? 1); ; number++) {
+		const free = next && number > 1 ? `${plain} ${number}${ending ?? ""}` : name
+		try {
+			// Unlike a rename, both refuse a name that is taken.
+			await link(from, join(folder, free)).catch((problem: NodeJS.ErrnoException) => {
+				if (!["EXDEV", "EPERM", "ENOTSUP", "EOPNOTSUPP"].includes(problem.code ?? "")) throw problem
+				return copyFile(from, join(folder, free), constants.COPYFILE_EXCL)
+			})
+			await unlink(from)
+			return free
+		} catch (problem) {
+			if ((problem as NodeJS.ErrnoException).code !== "EEXIST") throw problem
+			if (!next) throw new Refusal(`There is a ${JSON.stringify(name)} already. Choose another name.`)
+		}
+	}
+}

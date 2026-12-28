@@ -43,7 +43,7 @@ export default { ...plugin, setup: (ctx) => plugin.setup(over(ctx, { storage: wa
 export const TALK_BETWEEN_TWO = 20
 
 /** The tracker as far as this plugin and Delivery's stand-in use it (format/README.md). It keeps to what agents may do. */
-class Tracker {
+export class Tracker {
 	records = new Map<string, Kept & { changed_from: number }>()
 	revision = 0
 	/** Another one after an older file took the place of the records. */
