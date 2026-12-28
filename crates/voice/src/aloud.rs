@@ -20,6 +20,9 @@ struct Signs {
     exclamation: String,
     /// What is counted. In front of it, "10 000" is surely one number.
     units: Vec<String>,
+    /// Where numbers are written with spaces, as in Polish, any word is counted except for these.
+    #[serde(default)]
+    not_counted: Option<Vec<String>>,
     about: String,
     not: String,
     dollar: String,
@@ -121,7 +124,9 @@ fn whole_number<'a>(text: &'a str, signs: &Signs) -> Option<(String, &'a str)> {
         return None;
     }
     let next = rest.split_whitespace().next().unwrap_or_default().trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
-    let counted = signs.units.iter().any(|unit| unit == next);
+    let word = next.chars().next().is_some_and(char::is_alphabetic);
+    let counted = signs.units.iter().any(|unit| unit == next)
+        || signs.not_counted.as_ref().is_some_and(|others| word && !others.contains(&next.to_lowercase()));
     (joined || number.ends_with("000") || counted).then_some((number, rest))
 }
 
@@ -286,6 +291,8 @@ mod tests {
         ("10 000 zł", "10000 zł", "10000 zł"),
         ("12 500 zł, 1 250 000 rows", "12500 zł, 1250000 rows", "12500 zł, 1250000 rows"),
         ("12\u{a0}500 lines", "12500 lines", "12500 lines"),
+        ("3 100 osób, 12 345 plików", "3 100 osób, 12 345 plików", "3100 osób, 12345 plików"),
+        ("200 404 i 500", "200 404 i 500", "200 404 i 500"),
         ("codes 200 404", "codes 200 404", "codes 200 404"),
         ("16:9, at 16:30", "16 colon 9, at 16:30", "16 dwukropek 9, at 16:30"),
         ("9:50–10:30 or 3–2", "9:50 to 10:30 or 3 dash 2", "9:50 do 10:30 or 3 myślnik 2"),

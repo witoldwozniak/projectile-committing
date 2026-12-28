@@ -47,6 +47,8 @@ pub struct State {
     /// What the user said last, and what they heard of the answer that they talked over.
     said: String,
     heard: Option<Heard>,
+    /// That is in the text box, because its beginning may be missing.
+    check: bool,
     held: bool,
     /// Whether the settings stand over the bar.
     open: bool,
@@ -140,7 +142,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str) {
     voice.listening = None;
     voice.heard = None;
     voice.said.clear();
-    (voice.held, voice.open, voice.unsure) = (false, false, false);
+    (voice.held, voice.open, voice.unsure, voice.check) = (false, false, false, false);
 }
 
 /// Something that the user didn't type. The agent reads it with their next words.
@@ -176,8 +178,12 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
                 }
             }
         }
-        Tell::State { state } => s.voice_mut().now = state,
-        Tell::Turn { to, text, heard } => turn(s, &to, text, heard, tx),
+        Tell::State { state } => {
+            let voice = s.voice_mut();
+            voice.now = state;
+            voice.check &= state != voice_wire::State::Hearing;
+        }
+        Tell::Turn { to, text, heard, check } => turn(s, &to, text, heard, check, tx),
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
         Tell::TooLong => {
@@ -205,7 +211,7 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
 }
 
 /// The user has said something: it goes to the agent like a message that was typed, also into its running work.
-fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, tx: &mut Tx) {
+fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, check: bool, tx: &mut Tx) {
     let (_, session) = to.split_once(' ').expect("the program gives back what it was given");
     if s.voice().listening.as_deref() != Some(to) {
         // Voice was switched off meanwhile, or the thread was left. The user decides whether it is still meant.
@@ -214,6 +220,14 @@ fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, t
     let voice = s.voice_mut();
     voice.said.clone_from(&text);
     voice.heard.clone_from(&heard);
+    voice.check = check;
+    if check {
+        // The answer was cut off all the same, and what they send later says nothing of it.
+        if let Some(heard) = &heard {
+            tell_agent(s, session, &heard.note(), "Talked over the answer");
+        }
+        return insert(s, session, text, tx);
+    }
     if s.store().session(session).is_some() {
         send(s, session, text, heard);
     } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
@@ -229,8 +243,15 @@ fn keep<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
         return s.say(format!("This conversation is gone, so what you said wasn't sent: {text}"));
     }
     let name = s.name(session);
-    s.insert(session, Insert::Text(text), tx);
+    insert(s, session, text, tx);
     s.say(format!("What you said last in \u{201c}{name}\u{201d} wasn't sent. It stands in the text box there."));
+}
+
+fn insert<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
+    if s.store().is_gone(session) {
+        return s.say(format!("This conversation is gone, so what you said wasn't sent: {text}"));
+    }
+    s.insert(session, Insert::Text(text), tx);
 }
 
 fn send<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {

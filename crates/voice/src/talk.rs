@@ -35,9 +35,9 @@ pub enum Do {
         pause: u64,
         sound: Vec<f32>,
     },
-    /// The user talked when the voice couldn't be told from theirs yet. The last frames that were heard have to be cleaned
-    /// once more, before the next one comes. Answered with [`Talk::cleaned`].
-    CleanAgain {
+    /// Did somebody talk in these last frames already, before they were noticed? Answered with [`Talk::looked_back`], before
+    /// the next frame comes.
+    LookBack {
         frames: usize,
     },
     /// Answered with [`Talk::written`].
@@ -90,9 +90,10 @@ pub struct Talk {
     /// count anew.
     voiced: usize,
     speaks: bool,
-    /// Frames since somebody talked who couldn't interrupt yet, and how many of them are silent at the end. If they go on,
-    /// their turn begins there.
-    missed: Option<(usize, usize)>,
+    /// Frames since the voice began to speak before it could be told from the user's, and since it last did.
+    unclear: Option<(usize, usize)>,
+    /// Frames since the microphone was opened.
+    open: usize,
     /// Frames of the app's own voice since the microphone was opened.
     learned: usize,
     turn: Option<Turn>,
@@ -135,6 +136,7 @@ struct Said {
     number: u64,
     to: String,
     over: Option<Heard>,
+    check: bool,
 }
 
 struct Turn {
@@ -149,6 +151,10 @@ struct Turn {
     /// It is being written down under this number.
     writing: Option<u64>,
     held: bool,
+    /// Its beginning may be missing.
+    check: bool,
+    /// Frames from when the voice could be told from the user's to when they were noticed.
+    clear: usize,
     /// What was heard of the answer that the user talked over.
     over: Option<Heard>,
 }
@@ -192,7 +198,8 @@ impl Talk {
             lead: VecDeque::new(),
             voiced: 0,
             speaks: false,
-            missed: None,
+            unclear: None,
+            open: 0,
             learned: 0,
             turn: None,
             said: Vec::new(),
@@ -240,7 +247,7 @@ impl Talk {
     fn microphone(&mut self, open: bool) {
         (self.voiced, self.speaks) = (0, false);
         self.lead.clear();
-        self.missed = None;
+        (self.unclear, self.open) = (None, 0);
         if self.ears != open {
             self.ears = open;
             self.learned = 0;
@@ -369,11 +376,14 @@ impl Talk {
         self.push(Kind::Aside, text, language, Some(voice), self.lines.len());
     }
 
-    /// The end of what the turn has so far, cleaned once more.
-    pub fn cleaned(&mut self, sound: &[f32]) {
-        if let Some(turn) = &mut self.turn {
-            let from = turn.sound.len().checked_sub(sound.len()).expect("no more than what was asked for");
-            turn.sound[from..].copy_from_slice(sound);
+    /// The sound from a moment before they began, if they did so before they were noticed. It is what the turn has so far.
+    /// Empty: that can't be known.
+    pub fn looked_back(&mut self, began: Option<Vec<f32>>) {
+        if let (Some(turn), Some(sound)) = (&mut self.turn, began) {
+            turn.check |= sound.is_empty() || sound.len() / HEARD_FRAME >= turn.clear;
+            if !sound.is_empty() {
+                turn.sound = sound;
+            }
         }
     }
 
@@ -392,7 +402,7 @@ impl Talk {
             self.said.remove(at)
         } else if self.turn.as_ref().is_some_and(|turn| turn.writing == Some(number)) {
             let turn = self.turn.take().expect("it is being written down");
-            Said { number, to: turn.to, over: turn.over }
+            Said { number, to: turn.to, over: turn.over, check: turn.check }
         } else {
             // They went on talking, so this was only the beginning.
             return;
@@ -416,9 +426,16 @@ impl Talk {
             // What was read out and talked over isn't repeated either.
             self.forget(|line| line.kind == Kind::Aside && line.played > 0);
             self.heard = None;
-            self.waits = true;
+            // What isn't sent gets no answer.
+            self.waits = !said.check;
+            if said.check {
+                // Who only talks may not look at the screen, where their words are now.
+                let known = language::of(&text).map_or_else(|| self.fallback(), str::to_owned);
+                let (language, text) = phrases::check(&known);
+                self.push(Kind::Aside, text, language.into(), None, 0);
+            }
         }
-        self.todo.push(Do::Tell(Tell::Turn { to: said.to, text, heard: said.over }));
+        self.todo.push(Do::Tell(Tell::Turn { to: said.to, text, heard: said.over, check: said.check }));
         self.tell_state();
     }
 
@@ -510,16 +527,15 @@ impl Talk {
         self.voiced = if self.speaks { (self.voiced + 2).min(2 * FRAMES) } else { self.voiced.saturating_sub(1) };
         let talks = self.voiced >= 2 * frames(self.policy.begins_after);
         let own = speaking && !self.knows_its_echo();
-        self.missed = match self.missed {
-            None if own && talks && self.turn.is_none() => Some((0, 0)),
-            // After a pause that would have ended their turn, it is something new.
-            Some((_, silent)) if silent >= frames(self.policy.pause(self.choices.patience).longest) => None,
-            Some((all, silent)) => Some((all + 1, if self.speaks { 0 } else { silent + 1 })),
-            None => None,
+        self.open += 1;
+        let longest = frames(self.policy.pause(self.choices.patience).longest);
+        self.unclear = match self.unclear {
+            _ if own => Some((self.unclear.map_or(0, |(all, _)| all + 1), 0)),
+            Some((all, since)) if since < longest => Some((all + 1, since + 1)),
+            _ => None,
         };
         self.lead.extend(heard.sound);
-        let missed = self.missed.map_or(0, |(all, _)| all).min(frames(self.policy.longest_turn));
-        let keep = (frames(self.policy.lead) + missed) * HEARD_FRAME;
+        let keep = frames(self.policy.lead) * HEARD_FRAME;
         self.lead.drain(..self.lead.len().saturating_sub(keep));
 
         let Some(turn) = &mut self.turn else {
@@ -574,11 +590,13 @@ impl Talk {
     }
 
     fn begin_turn(&mut self, held: bool) {
-        if let Some((frames, _)) = self.missed.take() {
-            self.todo.push(Do::CleanAgain {
-                frames: (frames + self::frames(self.policy.lead)).min(self.lead.len() / HEARD_FRAME),
-            });
+        // The microphone was opened in the middle of a word, unless it was opened by the key that they press to talk.
+        let late = !held && self.open <= frames(2.0 * self.policy.begins_after);
+        let unclear = self.unclear.take().filter(|_| !held);
+        if let Some((all, _)) = unclear {
+            self.todo.push(Do::LookBack { frames: all });
         }
+        let check = late || unclear.is_some_and(|(_, since)| since < frames(self.policy.doubts));
         // Someone who talks again before it is written down has cut nothing off anew.
         let over = if self.said.is_empty() { self.stop_speaking() } else { None };
         if let Some(heard) = &over {
@@ -592,6 +610,8 @@ impl Talk {
             finished: false,
             writing: None,
             held,
+            check,
+            clear: unclear.map_or(0, |(_, since)| since),
             over,
         });
     }
@@ -617,7 +637,7 @@ impl Talk {
             self.todo.push(Do::Write { turn: self.count, sound: turn.sound });
             self.count
         });
-        self.said.push(Said { number, to: turn.to, over: turn.over });
+        self.said.push(Said { number, to: turn.to, over: turn.over, check: turn.check });
     }
 
     /// How much of the answer was heard, if it is being read. It isn't played on while there is a turn.

@@ -22,7 +22,7 @@ use voice::ears::{Detector, Runtime};
 use voice::echo::Echo;
 use voice::hex::Hex;
 use voice::policy::Policy;
-use voice::program::{Event, Places, run};
+use voice::program::{Event, Places, look_back, run};
 use voice::store::{Catalog, Speaks, Store};
 use voice::talk::{Do, Frame, HEARS, SPEAKS, SPOKEN_FRAME, Talk};
 use voice::voices::Voice;
@@ -571,6 +571,118 @@ fn talking_over_the_answer_stops_it_at_once() {
     }
 }
 
+/// What becomes of `words` that are said so many seconds after the voice began to speak: whether they have to be checked
+/// before they are sent, and what was recorded. It needs no clock.
+fn said_over(sentences: &[(&str, Vec<f32>)], words: &[f32], after: f32) -> (bool, Vec<f32>) {
+    let store = store();
+    let runtime = Runtime::open(&store.path(Catalog::read().program("onnxruntime"))).unwrap();
+    let detector = || Detector::load(&runtime, &store.path("silero-vad/model.onnx")).unwrap();
+    let policy = Policy::read();
+    let mut talk = Talk::new(policy.clone(), Choices { language: Some("en".into()), ..Choices::default() }, 11);
+    let (mut echoes, mut ears) = (Echo::new(), detector());
+    let (mut played, mut noise, mut recorded) = (Vec::new(), Noise(1), Vec::new());
+    let begins = ((0.5 + after) * SPEAKS as f32) as usize;
+    talk.listen("1 here".into());
+    for frame in 0..2000 {
+        if frame == 50 {
+            sentences.iter().for_each(|(text, _)| talk.answer("a", 0, &format!("{text} ")));
+            talk.answer_done("a", 0);
+        }
+        let mut next = [0.0; SPOKEN_FRAME];
+        talk.play(&mut next);
+        let from = played.len();
+        played.extend(next);
+        let mut said =
+            |at: usize| at.checked_sub(begins).and_then(|at| words.get(at / 3)).unwrap_or(&0.0) + noise.next();
+        let heard: Vec<f32> = (from..played.len()).map(|at| (said(at) + echo(&played, at)).clamp(-1.0, 1.0)).collect();
+        echoes.played(&next);
+        let clean = echoes.clean(&heard);
+        let speech = ears.hear(&clean).unwrap();
+        talk.frame(&Frame { sound: &clean, speech });
+        for one in talk.take() {
+            match one {
+                Do::Speak { line, text, .. } => {
+                    if let Some((_, sound)) = sentences.iter().find(|(known, _)| *known == text) {
+                        talk.sound(line, sound);
+                    }
+                    talk.spoken(line, Ok(()));
+                }
+                Do::LookBack { frames } => {
+                    talk.looked_back(look_back(&echoes, &mut detector(), &policy, frames).unwrap());
+                }
+                Do::Judge { pause, .. } => talk.judged(pause, 1.0),
+                Do::Write { turn, sound } => {
+                    recorded = sound;
+                    // They still talk after a pause, so this isn't all of it.
+                    if frame * HEARS / 100 > begins / 3 + words.len() {
+                        talk.written(turn, Ok("Understood.".into()));
+                    }
+                }
+                Do::Tell(Tell::Turn { check, .. }) => return (check, recorded),
+                _ => {}
+            }
+        }
+    }
+    panic!("nothing was understood of what was said after {after} s")
+}
+
+#[test]
+fn what_may_have_begun_before_it_could_interrupt_is_never_sent_by_itself() {
+    let store = store();
+    let catalog = Catalog::read();
+    let runtime = Runtime::open(&store.path(catalog.program("onnxruntime"))).unwrap();
+    let mut voice = Voice::load(catalog.voice("phonon").unwrap(), &catalog, &store, Some(&runtime)).unwrap();
+    let answer = [
+        "All of the tests pass now.",
+        "The first one was too slow, because it waited for the disk each time.",
+        "I have changed it so that it keeps the file in memory.",
+    ];
+    let answer = answer.map(|text| {
+        let mut sound = Vec::new();
+        let mut add = |piece: &[f32]| {
+            sound.extend_from_slice(piece);
+            true
+        };
+        voice.speak(text, &mut add).unwrap();
+        (text, sound)
+    });
+    let mut wrong = Vec::new();
+    for (text, first) in [
+        ("Do not delete the branch, only show me what is in it.", "do not delete"),
+        ("Don't publish it yet, first run the tests again.", "don't publish"),
+        ("No, never push to main without asking me.", "no"),
+        ("Stop, that is the wrong file, open the other one.", "stop"),
+        ("Wait, only the second test should be skipped.", "wait"),
+        ("Never mind the warning, just show me the list.", "never mind"),
+    ] {
+        let words = person(text, "en");
+        for (after, sent) in [
+            (0.05, Some(false)),
+            (0.3, Some(false)),
+            (0.6, Some(false)),
+            (0.9, Some(false)),
+            (1.2, Some(false)),
+            // Here it depends on how surely the recording shows it.
+            (1.5, None),
+            (1.8, None),
+            (2.1, None),
+            (2.5, None),
+            (3.0, Some(true)),
+            (4.0, Some(true)),
+        ] {
+            let (check, sound) = said_over(&answer, &words, after);
+            let written = understands().map(|hex| hex.write(&sound, Some("en")).unwrap().to_lowercase());
+            println!("{after} {}: {written:?}", if check { "to check" } else { "sent" });
+            if sent.is_some_and(|sent| sent == check)
+                || !check && written.is_some_and(|written| !written.contains(first))
+            {
+                wrong.push((text, after, check));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// They begin while it can't be interrupted yet, and what they say first turns the rest around.
 #[test]
 fn who_talks_right_after_the_voice_began_is_heard_from_the_first_word() {
@@ -588,6 +700,7 @@ fn who_talks_right_after_the_voice_began_is_heard_from_the_first_word() {
         talking.until("it stops", 5.0, |tell| matches!(tell, Tell::Interrupted { .. }));
         let (_, text, _) = talking.turn(20.0);
         has(&text, &[first]);
+        assert!(matches!(talking.told.last(), Some((_, Tell::Turn { check: true, .. }))), "it isn't sent by itself");
     }
 }
 

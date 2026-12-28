@@ -86,6 +86,10 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
     let (says, more) = match voice.now {
+        Now::Listening | Now::Thinking | Now::Speaking | Now::OnlySpeaking if voice.check => {
+            let more = format!("I was still speaking, so check this before you send it: “{}”", voice.said);
+            ("Your words are in the text box", more)
+        }
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }

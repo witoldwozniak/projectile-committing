@@ -15,6 +15,10 @@ pub struct Policy {
     /// So much of its own voice the echo canceller has to hear until it knows the room. Before that nobody can interrupt by
     /// talking, because the voice would interrupt itself: in 9 of 72 first sentences, and in none after this.
     pub learns_echo: f32,
+    /// So long it takes at most until somebody who talks is noticed. So who is noticed sooner after that began before it.
+    /// Who is noticed later may have done so too, because the canceller takes whole words away while it learns. Then the
+    /// recording, cleaned once more, has to show that nobody talked earlier.
+    pub doubts: f32,
     /// So much from before that belongs to the turn too.
     pub lead: f32,
     /// After so much silence the model is asked whether the sentence is finished, and from this on it is.

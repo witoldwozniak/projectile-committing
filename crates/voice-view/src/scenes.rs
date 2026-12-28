@@ -37,6 +37,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/key", "It speaks, and a key is held to interrupt", bar, key_interrupts, draw),
         Scene::new("voice/unsure", "Nobody knows whether the screen is locked", bar, unsure, draw),
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
+        Scene::new("voice/check", "The beginning of what the user said may be missing", bar, check, draw),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
         Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
         Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
@@ -141,6 +142,13 @@ fn interrupted(look: Look) -> Window {
 fn holding(look: Look) -> Window {
     let mut s = on(look);
     s.part.state.setup.as_mut().expect("it was told").choices.hold = true;
+    s
+}
+
+fn check(look: Look) -> Window {
+    let mut s = on(look);
+    let to = s.part.state.listening.clone().expect("it listens");
+    tell(&mut s, Tell::Turn { to, text: "Only show me what is in it.".into(), heard: None, check: true });
     s
 }
 
@@ -277,10 +285,10 @@ mod tests {
     fn what_was_said_goes_to_the_agent_and_stands_in_the_chat() {
         let mut s = on(Look::dark());
         let to = session(&s);
-        let turn = Tell::Turn { to: listening(&s), text: "Run the tests.".into(), heard: None };
+        let turn = Tell::Turn { to: listening(&s), text: "Run the tests.".into(), heard: None, check: false };
         tell(&mut s, turn);
         let heard = Heard { answer: "x".into(), text: "They pass".into() };
-        let turn = Tell::Turn { to: listening(&s), text: "Stop.".into(), heard: Some(heard) };
+        let turn = Tell::Turn { to: listening(&s), text: "Stop.".into(), heard: Some(heard), check: false };
         tell(&mut s, turn);
         let sent: Vec<(String, bool)> = s
             .done
@@ -327,7 +335,7 @@ mod tests {
         let read = Ask::Read { what: Reading::Approval { of: "cargo publish".into(), cut: false } };
         assert_eq!(poll(&mut s), [read]);
         assert_eq!(poll(&mut s), []);
-        let turn = Tell::Turn { to: listening(&s), text: "Yes, allow it.".into(), heard: None };
+        let turn = Tell::Turn { to: listening(&s), text: "Yes, allow it.".into(), heard: None, check: false };
         tell(&mut s, turn);
         assert!(!s.done.iter().any(|done| matches!(done, Done::Sent(Command::Answer { .. }))));
     }
@@ -390,7 +398,7 @@ mod tests {
     #[test]
     fn writing_again_closes_the_microphone_and_the_agent_knows() {
         let mut s = on(Look::dark());
-        let turn = Tell::Turn { to: listening(&s), text: "Hello.".into(), heard: None };
+        let turn = Tell::Turn { to: listening(&s), text: "Hello.".into(), heard: None, check: false };
         tell(&mut s, turn);
         let id = session(&s);
         let mut drawn = drawn(s);
@@ -451,7 +459,7 @@ mod tests {
     fn words_that_come_too_late_are_kept_where_they_were_said() {
         let mut s = on(Look::dark());
         let (first, before) = (session(&s), listening(&s));
-        let turn = |to: &str, text: &str| Tell::Turn { to: to.into(), text: text.into(), heard: None };
+        let turn = |to: &str, text: &str| Tell::Turn { to: to.into(), text: text.into(), heard: None, check: false };
         switch(&mut s, "ses_first_room");
         tell(&mut s, turn(&before, "For the first."));
         assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*first, "For the first.")]));
@@ -472,7 +480,7 @@ mod tests {
         let (id, before) = (session(&s), listening(&s));
         tell(&mut s, Tell::Locked);
         tell(&mut s, Tell::State { state: Now::Off });
-        tell(&mut s, Tell::Turn { to: before, text: "Half a sentence".into(), heard: None });
+        tell(&mut s, Tell::Turn { to: before, text: "Half a sentence".into(), heard: None, check: false });
         poll(&mut s);
         assert!(s.part.state.session().is_none() && view(&s, &id).is_none());
         assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*id, "Half a sentence")]));
@@ -489,7 +497,7 @@ mod tests {
             tell(&mut s, setup(true));
             switch(&mut s, new);
             for text in ["First.", "Second.", "Third."] {
-                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None };
+                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None, check: false };
                 tell(&mut s, turn);
             }
             poll(&mut s);
@@ -528,7 +536,7 @@ mod tests {
         for (new, words) in [("ses_a", ["A one.", "A two."]), ("ses_b", ["B one.", "B two."])] {
             switch(&mut s, new);
             for text in words {
-                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None };
+                let turn = Tell::Turn { to: listening(&s), text: text.into(), heard: None, check: false };
                 tell(&mut s, turn);
             }
         }
@@ -548,6 +556,28 @@ mod tests {
             })
             .collect();
         assert_eq!(told, [("ses_a", voice_wire::READ_AGAIN)]);
+    }
+
+    #[test]
+    fn words_whose_beginning_may_be_missing_are_not_sent() {
+        let mut s = on(Look::dark());
+        let id = session(&s);
+        let heard = Some(Heard { answer: "a".into(), text: "All of".into() });
+        let turn = |to: String, check| Tell::Turn { to, text: "Only show me.".into(), heard: heard.clone(), check };
+        let to = listening(&s);
+        tell(&mut s, turn(to.clone(), true));
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*id, "Only show me.")]));
+        let told = |done: &Done| matches!(done, Done::Sent(Command::Tell { text, .. }) if text.contains("All of"));
+        assert!(s.done.iter().any(told), "the agent knows how much was heard");
+        let shown = words(&mut drawn(s));
+        assert!(shown.contains("check this before you send it"), "{shown}");
+        // What comes after it is as sure as ever.
+        let mut s = on(Look::dark());
+        tell(&mut s, turn(to.clone(), true));
+        tell(&mut s, Tell::State { state: Now::Hearing });
+        tell(&mut s, turn(to, false));
+        assert_eq!(sent(&s).len(), 1);
+        assert!(!words(&mut drawn(s)).contains("check this"));
     }
 
     #[test]

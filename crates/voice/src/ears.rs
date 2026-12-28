@@ -11,7 +11,7 @@ use ort::value::Tensor;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
-use crate::talk::HEARS;
+use crate::talk::{HEARD_FRAME, HEARS};
 
 /// The library that runs the models. It is downloaded with them.
 #[derive(Clone)]
@@ -81,6 +81,23 @@ impl Detector {
         self.state = out["stateN"].try_extract_tensor::<f32>()?.1.to_vec();
         Ok(speech)
     }
+}
+
+/// The sound from where somebody begins to talk, if they do so before its last `known` frames, where they talk for sure.
+/// `quiet` is how sure it has to be. The sound that is given back begins a little earlier.
+pub fn first_words(
+    detector: &mut Detector,
+    sound: &[f32],
+    known: usize,
+    quiet: f32,
+) -> Result<Option<Vec<f32>>, String> {
+    let before = sound.len().saturating_sub(known * HEARD_FRAME) / HEARD_FRAME;
+    for (at, frame) in sound.chunks_exact(HEARD_FRAME).take(before).enumerate() {
+        if detector.hear(frame)?.is_some_and(|speech| speech >= quiet) {
+            return Ok(Some(sound[at.saturating_sub(known) * HEARD_FRAME..].to_vec()));
+        }
+    }
+    Ok(None)
 }
 
 /// Tells a finished sentence from a pause to think.

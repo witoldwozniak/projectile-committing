@@ -33,6 +33,7 @@
     "minus": "minus", "dash": "myślnik", "times": "razy", "to": "do", "colon": "dwukropek",
     "exclamation": "wykrzyknik",
     "units": ["zł", "złotych", "PLN", "EUR", "USD", "€", "$", "%", "B", "kB", "KB", "MB", "GB", "ms", "s", "km", "m", "kg", "linii", "wierszy", "tokenów"],
+    "not_counted": ["i", "oraz", "lub", "albo", "a", "ale", "to", "w", "z", "na", "do", "od", "nie", "jest", "są", "czy", "po", "dla"],
     "about": "około", "not": "nie", "dollar": "dolar",
     "number": "numer", "emoji": "emotikon", "link": "link do", "done": "Zrobione:", "open": "Do zrobienia:"
   }

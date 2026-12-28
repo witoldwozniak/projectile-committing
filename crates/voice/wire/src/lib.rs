@@ -130,6 +130,8 @@ pub enum Tell {
         to: String,
         text: String,
         heard: Option<Heard>,
+        /// Words can be missing at its beginning, and that can be a "don't". So the user has to read it before it is sent.
+        check: bool,
     },
     /// The user started to talk over the answer, and the voice stopped.
     Interrupted {
@@ -169,8 +171,8 @@ pub enum State {
     /// Whoever talks now interrupts it.
     Speaking,
     /// It speaks, and talking doesn't interrupt it: because a key is held to talk, or because it can't tell its own voice in
-    /// this room from the user's yet. A turn that the user begins meanwhile comes whole, but a word or
-    /// two can stay without effect. [`Ask::Quiet`] and the key stop it.
+    /// this room from the user's yet. A turn that the user begins meanwhile has `check`, and a word or
+    /// two alone can stay without effect. [`Ask::Quiet`] and the key stop it.
     OnlySpeaking,
     /// The microphone is closed until the next [`Ask::Listen`].
     Paused,

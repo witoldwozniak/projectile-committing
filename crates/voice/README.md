@@ -69,8 +69,11 @@ speaks like that recording of its own. No voice is copied from a person.
 - Only a real microphone counts. The sound of the speaker, which PipeWire offers when there is no other, doesn't.
 - What was said belongs to the thread that was open when it began, and comes back with that thread's name.
 - For the first 1.5 seconds that it speaks after the microphone opened, talking doesn't interrupt it. The canceller has to
-  learn the room first, or the voice would stop itself. The bar says so, and "Quiet" and the key work at any time. Who goes
-  on talking is heard from their first word. Only a word or two alone stays without effect.
+  learn the room first, or the voice would stop itself. The bar says so, and "Quiet" and the key work at any time. Only a
+  word or two alone stays without effect.
+- What the user began to say in that time is never sent by itself, because the canceller can have taken away a "don't". It
+  goes into the text box, and the voice and the bar ask the user to check it. When it isn't clear when they began, the
+  recording is cleaned once more and searched for their voice.
 
 ## Files
 

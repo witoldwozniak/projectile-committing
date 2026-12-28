@@ -25,11 +25,16 @@ struct Room {
     waiting: Vec<Do>,
     /// Whether the microphone is open.
     microphone: bool,
+    /// What the recording shows of somebody who began earlier, and how often it was asked for.
+    began: Option<Vec<f32>>,
+    looked: usize,
 }
 
 fn room() -> Room {
     let mut talk = Talk::new(Policy::read(), Choices::default(), 0);
     talk.listen("here".into());
+    // It has been listening for a while.
+    talk.open = 1000;
     // The room is known already.
     talk.policy.learns_echo = 0.0;
     Room {
@@ -45,6 +50,8 @@ fn room() -> Room {
         slow: false,
         waiting: Vec::new(),
         microphone: false,
+        began: None,
+        looked: 0,
     }
 }
 
@@ -59,7 +66,7 @@ impl Room {
                 match one {
                     Do::Tell(tell) => self.told.push(tell),
                     Do::Microphone { open } => self.microphone = open,
-                    one if self.slow && !matches!(one, Do::CleanAgain { .. }) => self.waiting.push(one),
+                    one if self.slow && !matches!(one, Do::LookBack { .. }) => self.waiting.push(one),
                     one => self.carry_out(one),
                 }
             }
@@ -80,12 +87,9 @@ impl Room {
                 self.talk.sound(line, &sound);
                 self.talk.spoken(line, Ok(()));
             }
-            Do::CleanAgain { frames } => {
-                // Cleaned once more, it can be told from what wasn't.
-                let sound = &self.talk.turn.as_ref().expect("it has just begun").sound;
-                let from = sound.len() - frames * HEARD_FRAME;
-                let clean: Vec<f32> = sound[from..].iter().map(|sample| sample + 0.01).collect();
-                self.talk.cleaned(&clean);
+            Do::LookBack { .. } => {
+                self.looked += 1;
+                self.talk.looked_back(self.began.clone());
             }
             Do::Forget { .. } | Do::Tell(_) | Do::Microphone { .. } => {}
         }
@@ -322,25 +326,62 @@ fn its_first_words_are_not_taken_for_the_user() {
 }
 
 #[test]
-fn who_talks_before_they_can_interrupt_is_heard_from_their_first_word() {
-    let lead = frames(Policy::read().lead);
-    // How long they talk at once, how long they pause then, and what of it belongs to the turn that begins later.
-    for (first, pause, whole) in [(0.9, 0.0, true), (0.3, 0.3, true), (0.3, 1.5, true), (0.3, 3.5, false)] {
+fn words_whose_beginning_may_be_missing_have_to_be_checked() {
+    let earlier = || Some(vec![0.5; frames(5.0) * HEARD_FRAME]);
+    // The voice is known after 1 s. When somebody is noticed, what the recording shows, whether it is asked, and the result.
+    for (noticed, began, looked, check) in [
+        (0.1, None, 1, true),
+        (0.1, earlier(), 1, true),
+        (0.9, None, 1, true),
+        (1.1, None, 1, true),
+        (1.6, None, 1, false),
+        (1.6, earlier(), 1, true),
+        (3.0, earlier(), 1, true),
+        // They were noticed late, but began when the voice was known.
+        (3.0, Some(vec![0.5; frames(1.0) * HEARD_FRAME]), 1, false),
+        (4.8, earlier(), 0, false),
+    ] {
         let mut room = room();
         room.talk.policy.learns_echo = 1.0;
         room.answer("a", &format!("{}. ", ["word"; 80].join(" ")));
-        room.silence(0.1);
+        room.silence(noticed);
+        let longer = check && looked == 1 && began.is_some();
+        room.began = began;
         room.slow = true;
-        room.pass(first, 0.7);
-        room.silence(pause);
-        room.pass(2.0, 0.6);
+        room.user_talks(1.5);
         room.silence(3.2);
-        let [(length, loudest)] = recordings(&mut room)[..] else { panic!("it is one turn") };
-        // What was missed is cleaned once more, and nothing else is.
-        assert_eq!(loudest, if whole { 0.71 } else { 0.6 }, "{first} {pause}");
-        let said = frames(2.0) + if whole { frames(first + pause) } else { 0 };
-        let least = if whole { said } else { said.min(frames(2.0)) };
-        assert!((least..=least + lead + frames(3.2)).contains(&length), "{first} {pause}: {length}");
+        let [(length, _)] = recordings(&mut room)[..] else { panic!("it is one turn") };
+        assert_eq!(length > frames(5.0), longer, "{noticed}: they are heard from where they began");
+        let played = room.played.len();
+        room.catch_up();
+        let checks: Vec<bool> = room
+            .told
+            .iter()
+            .filter_map(|tell| if let Tell::Turn { check, .. } = tell { Some(*check) } else { None })
+            .collect();
+        assert_eq!((checks, room.looked), (vec![check], looked), "{noticed}");
+        room.silence(5.0);
+        // It says so too. Then it listens again, because nothing was sent that gets an answer.
+        let said = room.played[played..].iter().map(|(word, _)| word.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(said, if check { phrases::check("en").1 } else { String::new() }, "{noticed}");
+        assert_eq!(room.states().last(), Some(if check { &State::Listening } else { &State::Thinking }), "{noticed}");
+    }
+}
+
+#[test]
+fn who_talks_while_the_microphone_opens_has_to_check_it_too() {
+    for (silence, hold, check) in [(0.0, false, true), (0.5, false, false), (0.0, true, false)] {
+        let mut room = room();
+        room.talk.choose(Choices { hold, ..Choices::default() });
+        room.talk.stop();
+        room.talk.listen("here".into());
+        room.silence(silence);
+        room.talk.hold(true);
+        room.user_talks(1.0);
+        room.talk.hold(false);
+        room.silence(1.0);
+        let told = room.told.iter().any(|tell| matches!(tell, Tell::Turn { check: true, .. }));
+        assert_eq!((told, room.turns().len()), (check, 1), "{silence} {hold}");
     }
 }
 
@@ -580,7 +621,11 @@ fn words_belong_to_the_thread_where_they_were_said() {
         room.catch_up();
         room.silence(1.0);
         let turns: Vec<&Tell> = room.told.iter().filter(|tell| matches!(tell, Tell::Turn { .. })).collect();
-        assert_eq!(turns, [&Tell::Turn { to: "here".into(), text: "Run the tests.".into(), heard: None }], "{silence}");
+        assert_eq!(
+            turns,
+            [&Tell::Turn { to: "here".into(), text: "Run the tests.".into(), heard: None, check: false }],
+            "{silence}"
+        );
         assert_eq!(room.played(), "One two three.", "the answer there isn't cut off by it");
     }
 }

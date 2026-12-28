@@ -11,6 +11,7 @@ use voice_wire::{Doing, Reading};
 struct Phrases {
     on_screen: String,
     more: String,
+    check: String,
     approval: String,
     question: String,
     doing: BTreeMap<Doing, String>,
@@ -30,6 +31,12 @@ fn phrases(language: &str) -> (&'static str, &'static Phrases) {
 pub fn on_screen(language: &str) -> (&'static str, String) {
     let (language, phrases) = phrases(language);
     (language, phrases.on_screen.clone())
+}
+
+/// After words that weren't sent, because their beginning may be missing.
+pub fn check(language: &str) -> (&'static str, String) {
+    let (language, phrases) = phrases(language);
+    (language, phrases.check.clone())
 }
 
 pub fn doing(language: &str, doing: Doing) -> (&'static str, String) {

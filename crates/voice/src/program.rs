@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use voice_wire::{Ask, Choices, LISTENING, Measured, State, Tell, Voice as Known};
 
 use crate::device::{Devices, Hear, Microphone, Sound, Speaker};
-use crate::ears::{Detector, EndOfTurn, Runtime};
+use crate::ears::{Detector, EndOfTurn, Runtime, first_words};
 use crate::echo::Echo;
 use crate::hex::Hex;
 use crate::kept::Kept;
 use crate::policy::Policy;
 use crate::store::{Catalog, Entry, Store};
-use crate::talk::{Do, FRAMES, Frame, SPEAKS, SPOKEN_FRAME, Talk};
+use crate::talk::{Do, FRAMES, Frame, HEARD_FRAME, SPEAKS, SPOKEN_FRAME, Talk};
 use crate::voices::Voice;
 
 /// So many pieces of 10 ms are on the way to the speaker, in case this is held up for a moment.
@@ -320,14 +320,10 @@ impl Program<'_> {
 
     fn open_ears(&mut self) -> Result<(), String> {
         let runtime = self.open_runtime()?;
-        let path = |ending: &str| -> Result<PathBuf, String> {
-            let pack = self.catalog.pack(LISTENING)?;
-            let file = pack.files.iter().find(|file| file.to.contains(ending));
-            Ok(self.store.path(&file.expect("the list names both models").to))
-        };
-        self.detector = Some(Detector::load(&runtime, &path("silero")?)?);
+        let [silero, smart_turn] = [self.listening_file("silero")?, self.listening_file("smart-turn")?];
+        self.detector = Some(Detector::load(&runtime, &silero)?);
         if self.ears.is_none() {
-            let end = EndOfTurn::load(&runtime, &path("smart-turn")?)?;
+            let end = EndOfTurn::load(&runtime, &smart_turn)?;
             let (send, jobs) = channel();
             let (out, hex) = (self.send.clone(), Hex::new(self.places.hex.clone()));
             thread::spawn(move || hear(&jobs, end, &hex, &out));
@@ -434,7 +430,14 @@ impl Program<'_> {
                 match one {
                     Do::Tell(tell) => self.tells.push(tell),
                     Do::Microphone { open } => self.set_microphone(open),
-                    Do::CleanAgain { frames } => self.talk.cleaned(&self.echo.clean_again(frames)),
+                    Do::LookBack { frames } => {
+                        let began = self.look_back(frames).unwrap_or_else(|why| {
+                            self.problem(why);
+                            // Nothing shows that they didn't.
+                            Some(Vec::new())
+                        });
+                        self.talk.looked_back(began);
+                    }
                     Do::Judge { pause, sound } => self.hear(Job::Judge { pause, sound }),
                     Do::Write { turn, sound } => {
                         let language = self.kept.choices.language.clone();
@@ -460,6 +463,20 @@ impl Program<'_> {
                 }
             }
         }
+    }
+
+    /// The sound from where the user began, if that was in these last frames already.
+    fn look_back(&mut self, frames: usize) -> Result<Option<Vec<f32>>, String> {
+        let runtime = self.open_runtime()?;
+        let mut detector = Detector::load(&runtime, &self.listening_file("silero")?)?;
+        look_back(&self.echo, &mut detector, &self.policy, frames)
+    }
+
+    /// Where one of the models that hear is, by a part of its name.
+    fn listening_file(&self, part: &str) -> Result<PathBuf, String> {
+        let pack = self.catalog.pack(LISTENING)?;
+        let file = pack.files.iter().find(|file| file.to.contains(part));
+        Ok(self.store.path(&file.expect("the list names both models").to))
     }
 
     fn hear(&mut self, job: Job) {
@@ -638,6 +655,22 @@ impl Program<'_> {
         };
         self.tells.push(setup);
     }
+}
+
+/// See [`Do::LookBack`]. The recording is cleaned once more, because the canceller may have taken away what is looked for.
+pub fn look_back(
+    echo: &Echo,
+    detector: &mut Detector,
+    policy: &Policy,
+    frames: usize,
+) -> Result<Option<Vec<f32>>, String> {
+    let sound = echo.clean_again(frames);
+    if sound.len() < frames * HEARD_FRAME {
+        // So much isn't kept, so nothing shows that they didn't.
+        return Ok(Some(sound));
+    }
+    let known = (policy.doubts * FRAMES as f32) as usize;
+    first_words(detector, &sound, known, policy.sure_over_voice.speech)
 }
 
 fn hear(jobs: &Receiver<Job>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>) {
