@@ -35,9 +35,12 @@ pub enum Place {
         path: String,
         at: [u32; 2],
     },
-    /// `None`: a page with the user's own sign-ins, which is never named.
+    /// It may have gone on to another one. `None`: one with the user's own sign-ins, which is never named.
     Page {
         address: Option<String>,
+    },
+    OwnPage {
+        path: String,
     },
     Terminal {
         name: String,
@@ -151,6 +154,7 @@ pub fn place(pointed: &Pointed, mark: &Mark, record: &Record) -> Result<Placed, 
             Place::Picture { path: path.clone(), at: [percent(x - left, width), percent(y - top, height)] }
         }
         What::Page { address } => Place::Page { address: address.clone() },
+        What::OwnPage { path } => Place::OwnPage { path: path.clone() },
         What::Terminal { name } => Place::Terminal { name: name.clone() },
         What::Folder => Place::Folder,
         What::Changes => Place::Changes,

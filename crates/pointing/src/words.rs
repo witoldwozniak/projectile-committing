@@ -42,7 +42,10 @@ impl Place {
             Place::Picture { path, at: [x, y] } => {
                 format!("the picture {}, {x}% from the left and {y}% from the top", code(path, MOST_PATH))
             }
-            Place::Page { address: Some(address) } => format!("the web page {}", code(&bare(address), MOST_PATH)),
+            Place::Page { address: Some(address) } => {
+                format!("the web page that was opened as {}", code(&bare(address), MOST_PATH))
+            }
+            Place::OwnPage { path } => format!("the web page that was opened as {}", code(path, MOST_PATH)),
             Place::Page { address: None } => "a page of the user's own".to_owned(),
             Place::Terminal { name } => format!("the terminal {}", code(name, MOST_QUOTED)),
             Place::Folder => "the list of files".to_owned(),

@@ -48,8 +48,11 @@ pub enum What {
     File { path: String },
     /// A picture. The rectangle is that of the picture itself.
     Picture { path: String },
-    /// A web page. `None` for a page with the user's own sign-ins: its address never comes here.
+    /// A web page, by the address that its tab was opened with. `None` for a page with the user's own sign-ins, or with an
+    /// address that nobody may know: it never comes here.
     Page { address: Option<String> },
+    /// A web page of the project, by the file that its tab was opened with.
+    OwnPage { path: String },
     Terminal { name: String },
     Folder,
     Changes,

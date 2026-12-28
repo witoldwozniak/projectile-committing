@@ -78,14 +78,8 @@ pub(crate) mod here {
     }
 
     pub fn captured(name: &str) -> crate::Pointed {
-        let lock = std::env::temp_dir().join(format!("pointing-scene-{}", std::process::id()));
-        let mut windows = Windows::at(&lock);
-        windows.look();
-        windows.alone_from(0);
         let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("captures").join(name);
-        let read = folder::read(&package, name, "Projectile Committing", &windows);
-        // It is this scene's own, and empty.
-        std::fs::remove_file(lock).expect("it was made above");
+        let read = folder::read(&package, name, "Projectile Committing", &Windows::only());
         read.unwrap_or_else(|why| panic!("{name}: {why}"))
     }
 

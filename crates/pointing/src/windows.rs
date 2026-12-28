@@ -26,6 +26,11 @@ impl Windows {
         Windows { lock, alone: None }
     }
 
+    /// The only one there ever was, for scenes.
+    pub fn only() -> Windows {
+        Windows { lock: None, alone: Some(0) }
+    }
+
     /// Looks again. Between two looks nobody can say what was.
     pub fn look(&mut self) {
         let Some(lock) = &self.lock else { return };

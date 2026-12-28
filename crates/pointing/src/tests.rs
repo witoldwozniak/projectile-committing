@@ -233,7 +233,7 @@ fn an_address_loses_what_can_be_a_secret() {
     let pointed = pointed(json!([mark("m1", "circle", (4000, 5000), [0.6, 0.3, 0.7, 0.4])]));
     let places = [place(&pointed, &pointed.marks[0], &record)];
     let message = words::message(&pointed, &places, &words::From { directory: HOME, record: &record });
-    assert!(message.contains("the web page `https://example.org/lamps`"), "{message}");
+    assert!(message.contains("the web page that was opened as `https://example.org/lamps`"), "{message}");
     assert!(!message.contains("pass") && !message.contains("17") && !message.contains("token"), "{message}");
 }
 
