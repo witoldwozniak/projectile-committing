@@ -197,7 +197,8 @@ export class World {
 		const world = new World(script)
 		try {
 			mkdirSync(world.project)
-			writeFileSync(join(world.project, "notes.md"), "# Notes\n")
+			writeFileSync(join(world.project, "notes.md"), "# Notes\n\nThe lamp burns at night.\n")
+			writeFileSync(join(world.project, "lamp.txt"), "Lit since 1870\n")
 			const git = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
 			for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Start"]]) Bun.spawnSync(["git", ...git, ...args], { cwd: world.project })
 			const settings = join(world.home, ".config/opencode")

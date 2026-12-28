@@ -12,6 +12,7 @@ beforeAll(async () => {
 	const questions = [{ header: "Color", question: "Which color?", options: [{ label: "Blue", description: "Like the sea" }, { label: "Red", description: "Like fire" }] }]
 	const rules = [
 		{ said: "Ask me", turns: [{ tools: [{ name: "question", input: { questions } }] }, { text: "Then it is painted." }] },
+		{ said: "Where is it written?", turns: [{ text: "In [the notes](notes.md)." }] },
 		{ said: "Zażółć", turns: [{ text: "Gęślą jaźń." }] },
 	]
 	world = await World.start({ rules, otherwise: "words", title: "Lamps" })
@@ -251,6 +252,34 @@ test("Polish, Japanese and emoji are drawn", async () => {
 		const empty = (await page.screenshot({ clip: { x: 200, y: 60, width: 20, height: 20 } })).toString("base64")
 		await until(`${one} and ${other} to be drawn`, async () => new Set([await picture(one!), await picture(other!), empty]).size === 3)
 	}
+	await context.close()
+})
+
+test("a file from a link and the display are looked at, and nothing is changed there", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Where is it written?")
+	await open(page, session)
+	await says(page, "the notes")
+	const link = (await page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first().boundingBox())!
+	await page.touchscreen.tap(link.x + link.width * 0.7, link.y + link.height / 2)
+	await says(page, "This link leads to")
+	await touch(page, "button", "Open it")
+	const file = page.locator("[data-rune-a11y]").getByRole("dialog", { name: /notes.md/ })
+	await until("the file's words", async () => (await file.textContent())?.includes("The lamp burns at night."))
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-over.png` })
+	await touch(page, "button", "Close")
+	await until("the chat", async () => (await file.count()) === 0)
+
+	// An agent, or the user on the computer, puts something on the display.
+	const place = `location%5Bdirectory%5D=${encodeURIComponent(world.project)}`
+	const shown = await world.opencode("POST", `/api/rpc/command-center.canvas/show?${place}`, { input: { session, item: { kind: "file", path: "lamp.txt" }, beside: false } })
+	expect(shown.status).toBe(200)
+	await touch(page, "button", "Show the display")
+	await says(page, "lamp.txt")
+	await until("its words", async () => (await page.locator("[data-rune-a11y] textarea, [data-rune-a11y] [role=textbox]").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value ?? one.textContent).join())).includes("Lit since 1870") || (await words(page)).includes("Lit since 1870"))
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-beside.png` })
+	await touch(page, "button", "Back to the chat")
+	await says(page, "Where is it written?")
 	await context.close()
 })
 

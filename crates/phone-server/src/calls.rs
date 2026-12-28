@@ -19,6 +19,8 @@ pub enum Care {
     MakesSession,
     /// It makes a worktree of the checkout that its body names, and answers with the new folder.
     MakesWorktree,
+    /// It puts something on a display, which the computer shows too.
+    Shows,
 }
 
 /// The calls of OpenCode. `{ses}` stands for an id that begins with `ses_`, and so on, `{owner}` for a session or for what
@@ -85,7 +87,8 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/{ses}/permission/{per}/reply", Care::None),
     // The display's plugin.
     ("POST", "/api/rpc/command-center.canvas/read", Care::None),
-    ("POST", "/api/rpc/command-center.canvas/show", Care::None),
+    ("POST", "/api/rpc/command-center.canvas/show", Care::Shows),
+    ("POST", "/api/rpc/command-center.canvas/open", Care::None),
     ("POST", "/api/rpc/command-center.canvas/resize", Care::None),
     ("POST", "/api/rpc/command-center.canvas/close", Care::None),
 ];
@@ -166,6 +169,14 @@ const SECRET: &[&str] = &[
 ];
 /// The same for parts of a name, anywhere in them.
 const SECRET_NAMES: &[&str] = &["key", "token", "secret", "password", "auth", "credential", "header", "env", "options"];
+
+/// Whether the phone may put on a display what this body names. A web page would open in the computer's browser, with the
+/// user's own sign-ins if the body says so, and a terminal runs on the computer.
+pub fn may_show(body: &[u8]) -> bool {
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    let kind = body["input"]["item"]["kind"].as_str();
+    kind.is_some_and(|kind| ["file", "folder", "changes", "chat"].contains(&kind))
+}
 
 fn without_secrets(value: &Value) -> Value {
     match value {
@@ -288,7 +299,7 @@ pub fn reduced(care: Care, answer: &[u8]) -> Option<Vec<u8>> {
             };
             rows.iter().map(|row| json!({ "id": row["id"], "name": row["name"], "connections": of(row) })).collect()
         }
-        Care::None | Care::InFolder | Care::MakesSession | Care::MakesWorktree => return None,
+        Care::None | Care::InFolder | Care::MakesSession | Care::MakesWorktree | Care::Shows => return None,
     };
     // In the shape that it came in.
     let kept = if answer.get("data").is_some() { json!({ "data": kept }) } else { Value::from(kept) };
@@ -355,6 +366,20 @@ mod tests {
         {
             assert!(!tracker(method, path), "{method} {path}");
         }
+    }
+
+    #[test]
+    fn a_phone_opens_neither_web_pages_nor_terminals_on_the_computer() {
+        let show =
+            |item: Value| may_show(json!({ "input": { "session": "ses_1", "item": item } }).to_string().as_bytes());
+        assert!(show(json!({ "kind": "file", "path": "notes.md" })));
+        assert!(show(json!({ "kind": "changes", "since": "last_commit" })));
+        assert!(!show(json!({ "kind": "web", "address": "https://example.com", "profile": "user" })));
+        assert!(!show(json!({ "kind": "terminal", "name": "sh" })));
+        assert!(!show(json!({ "kind": "from_the_future" })));
+        assert!(!may_show(b"") && !may_show(b"[]"));
+        // As the plugin reads it, there is no other place for the item.
+        assert!(!may_show(br#"{"item": {"kind": "file"}}"#));
     }
 
     /// The list says what is allowed, so a call that a later OpenCode adds is refused until somebody puts it there.

@@ -366,6 +366,7 @@ impl Server {
                 Some(Care::MakesSession) => folders.push(calls::folder_of_new(&body).ok_or_else(refused)?),
                 Some(Care::MakesWorktree) => folders.push(calls::folder_of_worktree(&body).ok_or_else(refused)?),
                 Some(Care::InFolder) if folders.is_empty() => return Err(refused()),
+                Some(Care::Shows) if !calls::may_show(&body) => return Err(refused()),
                 _ => {}
             }
             if !folders.iter().all(|folder| self.harness.knows(folder)) {

@@ -84,8 +84,8 @@ pub struct App {
     project: Option<String>,
     /// The session in the tab with the chat.
     open: Option<String>,
-    /// What stands over the chat, and in which session.
-    pub(crate) shown: Option<(String, Item)>,
+    /// Whether the session's display stands in the place of its chat.
+    pub(crate) beside: bool,
     /// Where to go as soon as the harness has told of it, and since when it could have.
     ahead: Option<(Place, Option<f64>)>,
     /// The harness was asked for the messages of these.
@@ -142,7 +142,7 @@ impl App {
             tab: Tab::Home,
             project: None,
             open: None,
-            shown: None,
+            beside: false,
             ahead: None,
             asked: HashSet::new(),
             catalogs: HashSet::new(),
@@ -273,7 +273,7 @@ impl App {
             Update::Session(_) if self.listed => self.heard.arrange(&[]),
             Update::Gone(session) if self.open.as_ref() == Some(session) => {
                 self.open = None;
-                self.shown = None;
+                self.beside = false;
                 self.say("This conversation or thread was deleted.".into());
             }
             _ => {}
@@ -369,13 +369,18 @@ impl App {
 
     pub(crate) fn turn_to(&mut self, tab: Tab, tx: &mut Tx) {
         self.tab = tab;
-        self.shown = None;
+        self.beside = false;
         tx.blur();
+    }
+
+    /// Whether a file or something else stands over the app.
+    fn covered(&self) -> bool {
+        display::layer(self).is_some()
     }
 
     /// The conversation whose chat is on screen, with its folder. There is one at most.
     fn on_screen(&self) -> Vec<(String, String)> {
-        let open = self.open.iter().filter(|_| self.tab == Tab::Chat && self.shown.is_none());
+        let open = self.open.iter().filter(|_| self.tab == Tab::Chat && !self.beside && !self.covered());
         open.map(|open| (open.clone(), self.directory(open))).collect()
     }
 
@@ -499,13 +504,18 @@ impl App {
     }
 }
 
+const NO_TERMINALS: &str = "Terminals can't be used from the phone. Do it on the computer.";
+
 /// Why the phone doesn't do it at all. The program on the computer refuses these calls too (`crates/phone-server`).
 fn never(command: &Command) -> Option<&'static str> {
     match command {
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
-        Command::StartTerminal { .. } | Command::EndTerminal { .. } => {
-            Some("Terminals can't be used from the phone. Do it on the computer.")
-        }
+        Command::StartTerminal { .. } | Command::EndTerminal { .. } => Some(NO_TERMINALS),
+        Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
+            Some("web") => Some("The browser on the display can't be used from the phone. Do it on the computer."),
+            Some("terminal") => Some(NO_TERMINALS),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -594,32 +604,22 @@ impl Host for App {
             Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
         }
     }
-    fn show(&mut self, item: Item, _: Beside, tx: &mut Tx) {
+    fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
         match item {
             Item::Chat { session } => self.open_session(&session, tx),
             Item::Terminal { .. } => self.say("Terminals stay on the computer.".into()),
-            Item::Web { address, .. } => self.follow("", &address, None, false, tx),
+            Item::Web { address, .. } => display::DisplayHost::open_outside(self, &address, tx),
             item => {
                 let Some(open) = self.open.clone() else { return };
-                self.shown = Some((open, item));
+                display::show(self, &open, item, how, tx);
             }
         }
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
-    fn follow(&mut self, _: &str, link: &str, _: Option<&str>, _: bool, tx: &mut Tx) {
-        // An agent's words are untrusted: nothing but the web and mail opens, and a file stands over the chat.
-        let scheme = link.split_once(':').map(|(scheme, _)| scheme.to_ascii_lowercase());
-        match scheme.as_deref() {
-            Some("https" | "http" | "mailto") => {
-                if tx.open_url(link).is_err() {
-                    self.say("This link can't be opened.".into());
-                }
-            }
-            Some(_) => self.say("Only links to web pages, mail and files of the project open.".into()),
-            None => self.show(Item::File { path: link.to_owned(), lines: None }, Beside::Over, tx),
-        }
+    fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
+        display::follow(self, session, link, in_file, other, tx);
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
@@ -702,5 +702,22 @@ impl display::DisplayHost for App {
     }
     fn display_mut(&mut self) -> &mut display::State {
         &mut self.display
+    }
+    fn waker(&self) -> Waker {
+        self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}))
+    }
+    fn here(&self) -> Option<String> {
+        // What stands on the display is read only when the user looks at it, because a phone may pay for each byte.
+        self.open.clone().filter(|_| self.tab == Tab::Chat && (self.beside || self.covered()))
+    }
+    fn directory(&self, session: &str) -> Option<String> {
+        Some(App::directory(self, session)).filter(|directory| !directory.is_empty())
+    }
+    fn bring_forward(&mut self) {
+        self.beside = true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn terminal(&self, _: &str, _: display::TerminalConfig) -> Result<display::TerminalSession, String> {
+        Err(NO_TERMINALS.into())
     }
 }

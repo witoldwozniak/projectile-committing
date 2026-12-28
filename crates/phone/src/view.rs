@@ -36,7 +36,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(page.grow(1.0).min_h(0.0).w_full())
         .child(look::line_across(look))
         .child(tabs(s).pb(bottom));
-    projects::with_layers(s, window)
+    // What stands over the app keeps clear of the notch and the round corners too.
+    let over = display::layer(s)
+        .map(|over| col().key("over-app").pin(Some(top), Some(right), Some(bottom), Some(left)).child(over));
+    projects::with_layers(s, window).children(over)
 }
 
 /// What is wrong, one line each. Only what doesn't mend by itself can be closed.
@@ -141,16 +144,19 @@ fn chat(s: &App) -> El {
     let Some(session) = s.session() else {
         return empty(s, "Open a conversation under Projects.").fill(look.chat);
     };
-    if let Some((_, item)) = &s.shown {
-        let close = look::icon_button(look, "close-shown", "Back to the chat", &icons::ARROW_LEFT)
-            .on_press(|s: &mut App, _: &mut Tx| s.shown = None);
-        let shown = display::view(s, std::slice::from_ref(item), 0);
+    if s.beside {
+        let close = look::icon_button(look, "close-display", "Back to the chat", &icons::ARROW_LEFT)
+            .on_press(|s: &mut App, _: &mut Tx| s.beside = false);
+        let name = rune::text(s.name(session)).role("heading").font(text::HEADING).color(look.text).truncate();
+        let heading = row().w_full().shrink_by(0.0).items_center().gap(space::S).fill(look.side);
         return col()
-            .key("shown")
+            .key("beside")
+            .role("main")
             .fill(look.chat)
             .transition(motion::arrive())
-            .child(row().w_full().shrink_by(0.0).fill(look.side).child(close))
-            .child(shown.grow(1.0).min_h(0.0));
+            .child(heading.child(close).child(name))
+            .child(look::line_across(look))
+            .child(display::view(s, session).grow(1.0).min_h(0.0));
     }
     let directory = s.directory(session);
     let foot = match approvals::view(s, session, &directory) {
@@ -180,6 +186,8 @@ fn heading(s: &App, session: &str) -> El {
             s.send(Command::Stop { session: session.clone() });
         })
     });
+    let display = look::icon_button(look, "display", "Show the display", &icons::LAYOUT_RIGHT)
+        .on_press(|s: &mut App, _: &mut Tx| s.beside = true);
     row()
         .w_full()
         .min_h(size::TOUCH + space::S)
@@ -190,4 +198,5 @@ fn heading(s: &App, session: &str) -> El {
         .fill(look.side)
         .child(col().grow(1.0).min_w(0.0).child(name).children(project))
         .children(stop)
+        .child(display)
 }
