@@ -6,12 +6,12 @@ use voice_wire::{Measured, Patience};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    /// How sure the detector has to be that someone speaks, and below what it is silent.
-    pub speech: f32,
-    pub silence: f32,
-    /// So much speech begins a turn. While the voice speaks it takes a little more, so that a cough doesn't stop it.
+    /// How sure the detector has to be that someone speaks. While the app's voice speaks less is enough, because the
+    /// echo canceller muffles whoever talks over it, and leaves next to nothing of the voice itself.
+    pub sure: Sure,
+    pub sure_over_voice: Sure,
+    /// So much speech begins a turn, and stops the voice. If it was only a cough, the voice goes on after a moment.
     pub begins_after: f32,
-    pub interrupts_after: f32,
     /// So much from before that belongs to the turn too.
     pub lead: f32,
     /// After so much silence the model is asked whether the sentence is finished, and from this on it is.
@@ -25,6 +25,14 @@ pub struct Policy {
     /// What the agent does is said after so long without a word.
     pub doing_after: f32,
     pub keeps_up: KeepsUp,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sure {
+    pub speech: f32,
+    /// Below this they have stopped.
+    pub silence: f32,
 }
 
 #[derive(Clone, Debug, Deserialize)]

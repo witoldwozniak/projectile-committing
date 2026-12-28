@@ -232,16 +232,16 @@ fn a_noise_begins_nothing() {
 fn talking_over_the_answer_stops_it_and_says_how_much_was_heard() {
     let mut room = room();
     room.answer("a", "One two three. Four five six seven eight nine ten. Eleven twelve.");
-    room.silence(0.3 + 0.12 + 0.2);
+    room.silence(0.3 + 0.12 + 0.25);
     let before = room.played.len();
     room.user_talks(0.3);
-    assert!(room.played.len() <= before + 3, "it takes less than a quarter of a second: {}", room.played());
+    assert!(room.played.len() <= before + 2, "it takes less than a fifth of a second: {}", room.played());
     let Some(Tell::Interrupted { heard }) = room.told.iter().find(|tell| matches!(tell, Tell::Interrupted { .. }))
     else {
         panic!("nothing was told: {:?}", room.told)
     };
     let heard = heard.clone();
-    assert_eq!(heard, Heard { answer: "a".into(), text: "One two three. Four five six seven".into() });
+    assert_eq!(heard, Heard { answer: "a".into(), text: "One two three. Four five six".into() });
 
     let stopped = room.played();
     room.says = Ok("Stop, only the first.".into());
@@ -261,18 +261,29 @@ fn talking_over_the_answer_stops_it_and_says_how_much_was_heard() {
 }
 
 #[test]
+fn a_gap_between_two_short_words_does_not_matter() {
+    let mut room = room();
+    room.answer("a", "One two three four five six seven eight nine ten. ");
+    room.silence(0.2);
+    room.user_talks(0.1);
+    room.silence(0.05);
+    room.user_talks(0.1);
+    assert_eq!(room.states().last(), Some(&State::Hearing));
+}
+
+#[test]
 fn the_time_until_the_speaker_is_heard_counts() {
     let mut room = room();
     room.talk.delay = 20;
     room.answer("a", "One two three four five six.");
     room.done("a");
-    room.silence(0.3);
+    room.silence(0.35);
     room.user_talks(0.22);
     let told = room.told.iter().find_map(|tell| match tell {
         Tell::Interrupted { heard } => Some(heard.text.clone()),
         _ => None,
     });
-    assert_eq!(told.as_deref(), Some("One two three"));
+    assert_eq!(told.as_deref(), Some("One two"));
 }
 
 #[test]

@@ -69,7 +69,8 @@ pub struct Talk {
 
     /// The last moments, for the beginning of a turn.
     lead: VecDeque<f32>,
-    /// Frames of speech in a row.
+    /// Frames of speech lately, doubled. Silence takes away one at a time, so the gap in "Stop, wait" doesn't start the
+    /// count anew.
     voiced: usize,
     speaks: bool,
     turn: Option<Turn>,
@@ -385,15 +386,15 @@ impl Talk {
         self.lead.extend(heard.sound);
         let keep = frames(self.policy.lead) * HEARD_FRAME;
         self.lead.drain(..self.lead.len().saturating_sub(keep));
+        let speaking = self.turn.is_none() && self.lines.front().is_some_and(|line| line.played > 0);
         if let Some(speech) = heard.speech {
-            self.speaks = speech >= if self.speaks { self.policy.silence } else { self.policy.speech };
+            let sure = if speaking { self.policy.sure_over_voice } else { self.policy.sure };
+            self.speaks = speech >= if self.speaks { sure.silence } else { sure.speech };
         }
-        self.voiced = if self.speaks { self.voiced + 1 } else { 0 };
+        self.voiced = if self.speaks { (self.voiced + 2).min(2 * FRAMES) } else { self.voiced.saturating_sub(1) };
 
         let Some(turn) = &mut self.turn else {
-            let speaking = self.lines.front().is_some_and(|line| line.played > 0);
-            let needed = if speaking { self.policy.interrupts_after } else { self.policy.begins_after };
-            if !self.choices.hold && self.voiced >= frames(needed) {
+            if !self.choices.hold && self.voiced >= 2 * frames(self.policy.begins_after) {
                 self.begin_turn(false);
             }
             return;
@@ -408,7 +409,7 @@ impl Talk {
         if self.speaks {
             turn.silent = 0;
             (turn.pause, turn.finished) = (None, false);
-            if self.voiced >= frames(self.policy.begins_after) {
+            if self.voiced >= 2 * frames(self.policy.begins_after) {
                 // They go on, so what is being written down isn't all of it.
                 turn.writing = None;
             }
@@ -420,6 +421,7 @@ impl Talk {
         }
         if turn.silent >= frames(self.policy.judged_after) && turn.pause.is_none() {
             self.count += 1;
+            self.voiced = 0;
             turn.pause = Some(self.count);
             // The model looks at the last 8 seconds.
             let from = turn.sound.len().saturating_sub(8 * HEARS);
