@@ -33,6 +33,7 @@ mod parts;
 #[cfg(not(target_arch = "wasm32"))]
 mod replace;
 mod scenes;
+pub mod sheets;
 pub mod slides;
 pub mod whiteboard;
 // Editors stay on the computer: the phone's browser has nothing that could serve a page.
@@ -46,6 +47,7 @@ pub use scenes::scenes;
 pub const EDITORS: &[&dyn Editor] = &[
     &docs::Docs,
     &whiteboard::Whiteboard,
+    &sheets::Sheets,
     &slides::Slides,
     &design::Design,
     #[cfg(not(target_arch = "wasm32"))]
@@ -342,7 +344,7 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
             kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
             page
         })
-        .show(file.turn(), file.text());
+        .show(file.turn(), file.text(), !file.is_saved());
     }
     problems.into_iter().for_each(|problem| s.say(problem));
     changed

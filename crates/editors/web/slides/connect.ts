@@ -57,9 +57,9 @@ export function text(make: (root: HTMLElement, port: Port) => Shown, name: strin
   changed = connect({
     text: () => source,
     busy: () => types,
-    async show(text) {
+    show(text) {
       source = text
-      await shown.show(text)
+      shown.show(text)
     },
   })
 }

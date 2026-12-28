@@ -7,6 +7,7 @@ editor implements, `src/frame.rs` what all have in common, and `web/` the pages 
 |---|---|---|---|
 | Docs | `.md`, `.markdown` | Writes | Rune |
 | Whiteboard | `.excalidraw`, `.excalidraw.json` | Draws | Excalidraw |
+| Sheets | `.sheet.json`, `.univer.json` | Fills cells, writes formulas | Univer |
 | Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents, exports a PDF | `web/slides/` |
 | Design | `.design.html`, one HTML page | Changes texts, comments, looks at it at three widths | `web/design/` |
 | 3D Builds | `.blend` | Turns it, renames, moves, turns, resizes and removes objects, comments | `web/builds/`, with pictures from Baku |

@@ -6,8 +6,9 @@
 //!
 //! - `POST open` says that a page is there: `{"viewer": 2}`. One that was there before gets 410 from then on, because two
 //!   pages would overwrite each other.
-//! - `GET next?viewer=2&after=3` gives `{"turn": 4, "text": "…"}` once there is a turn after 3, and 204 when there was
-//!   none for a while.
+//! - `GET next?viewer=2&after=3` gives `{"turn": 4, "text": "…", "mixed": false}` once there is a turn after 3, and 204
+//!   when there was none for a while. `mixed` says that the text has changes by the user and by somebody else, so what the
+//!   editor calculates from it belongs into the file.
 //! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
 //!   when it opened it, and what the user has made of that since.
 //! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]).
@@ -56,6 +57,7 @@ pub struct Sent {
 struct Desk {
     turn: u64,
     text: String,
+    mixed: bool,
     viewer: u64,
     /// The text of each turn as the page got it, from the one it was last known to have.
     given: Vec<(u64, String)>,
@@ -166,14 +168,14 @@ impl Page {
         std::mem::take(&mut self.open.desk().sent)
     }
 
-    /// The file has `text` now. The page gets it when `turn` is a new one, and otherwise when it is loaded again.
-    pub fn show(&self, turn: u64, text: &str) {
+    /// The file has `text` now, and `mixed` says whether not all of it is on disk. The page gets it when `turn` is a new one, and otherwise when it is loaded again.
+    pub fn show(&self, turn: u64, text: &str, mixed: bool) {
         let mut desk = self.open.desk();
         if desk.text != text {
             text.clone_into(&mut desk.text);
         }
         if desk.turn != turn {
-            desk.turn = turn;
+            (desk.turn, desk.mixed) = (turn, mixed);
             self.open.turned.notify_all();
         }
     }
@@ -295,7 +297,7 @@ fn reply(asked: &Asked, pages: &Pages) -> Reply {
             let (turn, text) = (desk.turn, desk.text.clone());
             desk.given.retain(|(given, _)| *given != turn);
             desk.given.push((turn, text.clone()));
-            Reply::Json(json!({"turn": turn, "text": text}))
+            Reply::Json(json!({"turn": turn, "text": text, "mixed": desk.mixed}))
         }
         (true, "change") => {
             let Ok(sent) = serde_json::from_slice::<Sent>(&asked.body) else { return ODD };
@@ -401,10 +403,16 @@ mod tests {
         assert_eq!(ask(&server, "GET", &to("../secret"), "", "").0, 404);
         assert_eq!(ask(&server, "POST", &to("open"), "", ""), (200, r#"{"viewer":1}"#.into()));
         assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 400, "it never got turn 1");
-        assert_eq!(ask(&server, "GET", &to("next?viewer=1"), "", ""), (200, r#"{"turn":1,"text":"one"}"#.into()));
-        page.show(1, "one and more");
-        page.show(2, "two");
-        assert_eq!(ask(&server, "GET", &to("next?viewer=1&after=1"), "", "").1, r#"{"turn":2,"text":"two"}"#);
+        assert_eq!(
+            ask(&server, "GET", &to("next?viewer=1"), "", ""),
+            (200, r#"{"turn":1,"text":"one","mixed":false}"#.into())
+        );
+        page.show(1, "one and more", true);
+        page.show(2, "two", true);
+        assert_eq!(
+            ask(&server, "GET", &to("next?viewer=1&after=1"), "", "").1,
+            r#"{"turn":2,"text":"two","mixed":true}"#
+        );
         assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 204);
         assert_eq!(woken.load(Ordering::Relaxed), 1);
         let sent = Sent { turn: 1, before: "b".into(), after: "a".into() };
@@ -421,8 +429,8 @@ mod tests {
             let waits = scope.spawn(|| ask(&server, "GET", &format!("{at}next?viewer=1&after=1"), "", ""));
             std::thread::sleep(Duration::from_millis(100));
             assert!(!waits.is_finished());
-            page.show(2, "two");
-            assert_eq!(waits.join().unwrap().1, r#"{"turn":2,"text":"two"}"#);
+            page.show(2, "two", true);
+            assert_eq!(waits.join().unwrap().1, r#"{"turn":2,"text":"two","mixed":true}"#);
         });
     }
 

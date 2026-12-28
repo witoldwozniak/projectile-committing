@@ -91,7 +91,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
             part.page = Some(page);
         }
         let Some(page) = &part.page else { continue };
-        page.show(part.turn, "");
+        page.show(part.turn, "", false);
         told.extend(page.told().into_iter().map(|told| (place.clone(), told)));
     }
     for (place, page) in pages {

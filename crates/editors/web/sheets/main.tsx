@@ -1,0 +1,68 @@
+import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core"
+import "@univerjs/preset-sheets-core/lib/index.css"
+import english from "@univerjs/preset-sheets-core/locales/en-US"
+import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
+import type { ICellData, IWorkbookData } from "@univerjs/presets"
+import { connect } from "../frame"
+import "./style.css"
+
+const { univerAPI: api } = createUniver({
+  locale: LocaleType.EN_US,
+  locales: { [LocaleType.EN_US]: english },
+  darkMode: true,
+  presets: [
+    UniverSheetsCorePreset({
+      container: "root",
+      // An agent writes formulas without their values, or changes a number and not the total.
+      formula: { initialFormulaComputing: 0 },
+    }),
+  ],
+})
+
+const book = () => api.getActiveWorkbook()!
+
+type Cells = Record<string, Record<string, ICellData | null> | undefined>
+
+const changed = connect({
+  text: () => JSON.stringify(book().save()),
+  show(file, first) {
+    const data: Partial<IWorkbookData> = JSON.parse(file)
+    let at: { sheet: string; range?: string; row: number; column: number } | undefined
+    if (!first) {
+      const sheet = book().getActiveSheet()
+      const { sheetViewStartRow: row, sheetViewStartColumn: column } = sheet.getScrollState()
+      at = { sheet: sheet.getSheetId(), range: sheet.getActiveRange()?.getA1Notation(), row, column }
+      api.disposeUnit(book().getId())
+    }
+    api.createWorkbook({ locale: LocaleType.EN_US, ...data })
+    // Where the user was.
+    const sheet = at && book().getSheetBySheetId(at.sheet)
+    if (at && sheet) {
+      book().setActiveSheet(sheet)
+      if (at.range) sheet.getRange(at.range).activate()
+      sheet.scrollToCell(at.row, at.column, 0)
+    }
+  },
+  busy: () => !!api.getActiveWorkbook()?.isCellEditing(),
+  // It calculates all formulas once more after it has opened a file.
+  counts(text) {
+    const data: IWorkbookData = JSON.parse(text)
+    for (const sheet of Object.values(data.sheets))
+      for (const row of Object.values((sheet.cellData ?? {}) as Cells))
+        for (const cell of Object.values(row ?? {}))
+          if (cell?.f || cell?.si) {
+            delete cell.v
+            delete cell.t
+          }
+    return JSON.stringify(data)
+  },
+})
+
+api.addEvent(api.Event.CommandExecuted, ({ type }) => {
+  if (type === CommandType.MUTATION) changed()
+})
+
+// The tests wait for this: nothing hears a key before it.
+api.addEvent(api.Event.LifeCycleChanged, ({ stage }) => {
+  if (stage === api.Enum.LifecycleStages.Rendered) document.documentElement.dataset.ready = "yes"
+})

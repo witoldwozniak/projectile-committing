@@ -17,8 +17,8 @@ export function parts(make: (root: HTMLElement, port: Port) => Asks, name: strin
     text: () => "",
     busy: () => types,
     show() {
-      if (shown) return shown.changed()
-      shown = make(root, { ...port(kept), save: () => {}, typing: (on) => (types = on) })
+      if (shown) shown.changed()
+      else shown = make(root, { ...port(kept), save: () => {}, typing: (on) => (types = on) })
     },
   })
 }

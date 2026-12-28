@@ -3,12 +3,15 @@
 
 export interface Editor {
   /** Shows the text of the file, in place of what is shown. `first` is the first time. Whatever the editor makes of the
-   * text by itself is no change by the user. Throws when it can't. */
-  show(text: string, first: boolean): void | Promise<void>
+   * text at once is no change by the user. Throws when it can't. */
+  show(text: string, first: boolean): void
   /** The whole file as the editor writes it now. */
   text(): string
   /** Whether the user is in the middle of something, such as a line that is being drawn. Nothing new is shown then. */
   busy(): boolean
+  /** What counts in `text`, when the editor also changes it by itself later, such as by calculating. As long as that stays
+   * the same after a turn was shown, nothing is sent. */
+  counts?(text: string): string
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -53,7 +56,10 @@ export function connect(editor: Editor): () => void {
   // What the editor made of the text of this turn by itself, and what was last sent.
   let before = ""
   let sent = ""
+  // The user has changed something since this turn was shown.
+  let worked = false
   let touched = false
+  let shows = false
   let sending: Promise<void> | undefined
   let over = false
 
@@ -65,6 +71,8 @@ export function connect(editor: Editor): () => void {
       touched = false
       const after = editor.text()
       if (after === sent) continue
+      if (!worked && editor.counts && editor.counts(after) === editor.counts(before)) continue
+      worked = true
       try {
         await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
         // The file is gone, and that has just been said.
@@ -82,6 +90,7 @@ export function connect(editor: Editor): () => void {
   }
 
   function changed() {
+    if (shows) return
     touched = true
     sending ??= send().finally(() => {
       sending = undefined
@@ -98,7 +107,7 @@ export function connect(editor: Editor): () => void {
     if (!viewer) viewer = (await answered(post("open", ""))).viewer
     opened(viewer)
     while (!over) {
-      const next: { turn: number; text: string } | undefined = await answered(
+      const next: { turn: number; text: string; mixed: boolean } | undefined = await answered(
         fetch(`next?viewer=${viewer}&after=${turn}`),
       )
       if (!next) continue
@@ -107,9 +116,16 @@ export function connect(editor: Editor): () => void {
         while (editor.busy() || touched || sending) await wait(50)
         continue
       }
-      await editor.show(next.text, turn < 0)
+      shows = true
+      try {
+        editor.show(next.text, turn < 0)
+      } finally {
+        shows = false
+      }
       turn = next.turn
       before = sent = editor.text()
+      worked = next.mixed
+      touched = false
       document.documentElement.dataset.turn = String(turn)
       say("")
     }
