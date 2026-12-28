@@ -68,13 +68,15 @@ pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -
     let directory = draft.directory.clone();
     let prompt = Prompt { agent: pick.agent, model: pick.model, permissions: pick.permissions, ..prompt };
     let session = session.to_owned();
-    s.send(if s.store().session(&session).is_none() {
+    let ticket = s.send(if s.store().session(&session).is_none() {
         let permissions = prompt.permissions;
         let place = Place::Folder(directory);
         Ask::Start(Box::new(Start { session: session.clone(), place, parent: None, permissions, prompt }))
     } else {
         Ask::Send { session: session.clone(), prompt, when }
     });
+    let asked = crate::Asked::Send { session: session.clone(), message: id.clone() };
+    s.text_box_mut().asked.insert(ticket, asked);
     s.sent(&session, &id, tx);
     Some(id)
 }

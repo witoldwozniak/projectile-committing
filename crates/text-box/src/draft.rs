@@ -168,6 +168,14 @@ impl Draft {
         self.outbox.remove(id);
     }
 
+    /// The harness refused to take message `id`.
+    pub(crate) fn take_back(&mut self, id: &str, why: &Refusal) {
+        // It may have come back already.
+        if self.outbox.contains_key(id) {
+            self.give_back(id, "", why);
+        }
+    }
+
     /// Message `id` didn't get to the harness. It goes back into the text box, before anything typed since and behind
     /// those that came back earlier.
     pub fn give_back(&mut self, id: &str, text: &str, why: &Refusal) {

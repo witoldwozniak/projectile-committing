@@ -115,6 +115,9 @@ impl State {
 
 /// What the answer to a command means here.
 enum Asked {
+    /// If the harness refuses the command, the message goes back into the text box. [`Update::NotSent`] tells of one that
+    /// it took and then couldn't deliver.
+    Send { session: String, message: String },
     /// The copy opens.
     Fork,
     /// If the harness refuses, the text goes back into the text box.
@@ -543,9 +546,11 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Connected => s.text_box_mut().found.refused = false,
         Update::Sent { session, message } => {
+            forget_sending(s, message);
             s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.sent(message));
         }
         Update::NotSent { session, message, text, why } => {
+            forget_sending(s, message);
             // A conversation that was deleted handed its messages on.
             let draft = s.text_box_mut().draft_mut(session);
             draft.into_iter().for_each(|draft| draft.give_back(message, text, why));
@@ -567,17 +572,29 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         Update::Done(ticket) => _ = s.text_box_mut().asked.remove(ticket),
-        Update::Refused { ticket, .. } => {
+        Update::Refused { ticket, why } => {
             let state = s.text_box_mut();
             if state.found.asked.take_if(|(asked, _, _)| asked == ticket).is_some() {
                 state.found.refused = true;
             }
-            if let Some(Asked::Rewrite { session, text }) = state.asked.remove(ticket) {
-                commands::put_back(s, &session, &text);
+            match state.asked.remove(ticket) {
+                Some(Asked::Rewrite { session, text }) => commands::put_back(s, &session, &text),
+                Some(Asked::Send { session, message }) => {
+                    // A conversation that was deleted handed its messages on.
+                    let draft = state.draft_mut(&session);
+                    draft.into_iter().for_each(|draft| draft.take_back(&message, why));
+                }
+                Some(Asked::Fork) | None => {}
             }
         }
         _ => {}
     }
+}
+
+/// The harness said what became of `message`, so its command has nothing more to tell.
+fn forget_sending<H: TextBoxHost>(s: &mut H, message: &str) {
+    let this = |asked: &Asked| matches!(asked, Asked::Send { message: sent, .. } if sent == message);
+    s.text_box_mut().asked.retain(|_, asked| !this(asked));
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.

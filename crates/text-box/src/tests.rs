@@ -210,6 +210,31 @@ fn a_message_that_was_not_sent_is_drawn_again() {
     assert!(words(&mut drawn).contains("Is the lamp lit at dusk?"));
 }
 
+/// The harness can refuse the command itself, such as one with files that it can't take. Then it names no message.
+#[test]
+fn a_message_that_is_refused_comes_back_with_everything() {
+    let new = "ses_new";
+    for session in [HARBOR, new] {
+        let mut stage = window(Look::dark(), HARBOR);
+        stage.part.insert(Draft::new(new.into(), "/work/lighthouse".into()));
+        stage.place = Place::Session(session.into());
+        let writes = stage.part.draft_mut(session).unwrap();
+        writes.edit.insert_pill("file:docs/guide.md", "@guide.md");
+        writes.files.push(picture());
+        let written = writes.written();
+        let mut drawn = on(stage);
+        press_with(&mut drawn, Key::Enter, CTRL);
+        let ticket = Ticket(drawn.state.done.len() as u64);
+        assert!(draft(&drawn).is_empty() && draft(&drawn).sending());
+        type_in(&mut drawn, "since");
+        hear(&mut drawn, Update::Refused { ticket, why: Refusal::NotSupported("not yet".into()) });
+        let back = draft(&drawn);
+        assert_eq!(back.edit.text, "@guide.md\n\nsince");
+        assert_eq!((back.written().chips, back.files.clone()), (written.chips, written.files));
+        assert!(back.unsent() && !back.sending());
+    }
+}
+
 // Steering and the queue
 
 #[test]
