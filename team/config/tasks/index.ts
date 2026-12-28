@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import type { Choice } from "./harness.ts"
+import { BY, type Choice } from "./harness.ts"
 import { Manager, type Started } from "./manager.ts"
 import { MODES, type Mode } from "./modes.ts"
 import { policy } from "./policy.ts"
@@ -20,6 +20,9 @@ const TOLD_LATER = "Don't call this again: it is written down, and is done by it
 
 /** The words of a problem as an agent should get them. */
 const words = (problem: unknown) => (problem instanceof Error ? problem.message : String(problem))
+
+/** Marks a message that the user has to approve. */
+const ASKS = "projectile-committing-asks"
 
 /** As many tasks are listed, the open ones first. */
 const LISTED = 60
@@ -41,6 +44,26 @@ const plugin: Plugin.Plugin = {
 				action,
 				resources: [resource],
 			} as Parameters<typeof ctx.permission.assert>[0])
+
+		/** Has the user look at a message to an agent that may do more than the sender, so that none gets work done that it may not do
+		 * itself. Returns whom the user let it reach. */
+		const approved = async (receiver: string | undefined, to: string, message: string, context: { sessionID: string; agent: string; messageID: string; id: string }): Promise<string | undefined> => {
+			if (!(await manager.outranks(context.sessionID, receiver))) return undefined
+			await ctx.permission.assert({
+				sessionID: context.sessionID,
+				agent: context.agent,
+				source: { type: "tool", messageID: context.messageID, id: context.id },
+				action: "message_send",
+				resources: [receiver ?? to],
+				metadata: { [ASKS]: true, message },
+			} as Parameters<typeof ctx.permission.assert>[0])
+			return receiver ?? to
+		}
+		await ctx.permission.hook("evaluate", (event) => {
+			if (event.action !== "message_send" || event.metadata?.[ASKS] !== true || event.effect === "deny") return
+			event.effect = "ask"
+			event.message = `This message goes to ${event.resources[0]}, which may do more than the agent that writes it:\n${event.metadata.message}`
+		})
 
 		await ctx.tool.transform((tools) => {
 			const add = (name: string, description: string, properties: object, required: string[], execute: (input: any, context: any) => Promise<string>) =>
@@ -86,7 +109,7 @@ const plugin: Plugin.Plugin = {
 					const { goal, task, agent, models, permissions, where, folder, branch, check, issue } = input as { goal?: string; task?: string; agent?: string; models?: Choice[]; permissions?: Mode; where?: "worktree" | "folder"; folder?: string; branch?: string; check?: string; issue?: string }
 					const record = task === undefined ? undefined : (await manager.list(home)).tasks.find(({ id }) => id === task)
 					if (task !== undefined && !record) throw new Error(`This project has no task ${task}.`)
-					if (record && (record.fields.state !== "next" || record.fields.session)) throw new Error(`The task ${task} is "${record.fields.state}" already. To have its Worker go on, use \`task_go_on\`.`)
+					if (record && record.fields.state !== "next") throw new Error(`The task ${task} is "${record.fields.state}" already. To have its Worker go on, use \`task_go_on\`.`)
 					if (record && goal) throw new Error("The task has a goal already, in the user's words. Leave `goal` out, or start another task.")
 					if (!record && !goal) throw new Error("Say what the goal is, or name a task that is in the tracker.")
 					// Before the user may be asked: they shouldn't approve what is refused afterwards.
@@ -110,8 +133,12 @@ const plugin: Plugin.Plugin = {
 				{ task: taskId, text: text("What to do now, with everything that the Worker doesn't know yet") },
 				["task", "text"],
 				async ({ task, text }, context) => {
-					await allowed("task_start", (await manager.list(home)).tasks.find(({ id }) => id === task)?.fields.agent ?? "builder", context)
-					return manager.goOn(home, context.sessionID, task, text)
+					const fields = (await manager.list(home)).tasks.find(({ id }) => id === task)?.fields
+					if (!fields) throw new Error(`This project has no task ${task}.`)
+					// Before the user may be asked.
+					await manager.mayGoOn(task)
+					await allowed("task_start", fields.agent ?? "builder", context)
+					return manager.goOn(home, context.sessionID, task, text, fields.session && (await approved(fields.session, fields.session, text, context)))
 				},
 			)
 			add(
@@ -161,10 +188,13 @@ const plugin: Plugin.Plugin = {
 			)
 			add(
 				"message_send",
-				"Writes to another agent: a Worker of this project, its Coordinator, or the main channel of another project. The message starts that agent, so write only what it needs to know or answer, and don't thank or confirm. An answer comes as a message later.",
+				"Writes to another agent: a Worker of this project, its Coordinator, or the main channel of another project. The message starts that agent, so write only what it needs to know or answer, and don't thank or confirm. An answer comes as a message later: until then you can end your turn, and you are told when none came. When the receiver may do more than you, the user is asked first.",
 				{ to: text("The session of a Worker of this project (`task_list` shows them), \"coordinator\", or the id or name of another project"), text: text("The message, clear without this conversation"), why: text("What it is for, when the user wouldn't see that from the message") },
 				["to", "text"],
-				({ to, text, why }, context) => later(() => manager.send(home, context.sessionID, to, text, why)),
+				async ({ to, text, why }, context) => {
+					const allowed = await approved(await manager.receiver(home, context.sessionID, to), to, text, context)
+					return later(() => manager.send(home, context.sessionID, to, text, why, allowed))
+				},
 			)
 			add(
 				"note_decision",
@@ -228,7 +258,9 @@ const plugin: Plugin.Plugin = {
 				.filter((text, at, all) => text !== "" && all.indexOf(text) === at)
 				.join("\n\n")
 		const told = new Map<string, string>()
-		await ctx.session.hook("prompt", async ({ sessionID }) => {
+		await ctx.session.hook("prompt", async ({ sessionID, metadata }) => {
+			// Not what this plugin or another agent says.
+			if (metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
 			try {
 				const now = instructions()
 				if (told.get(sessionID) === now) return
@@ -242,7 +274,7 @@ const plugin: Plugin.Plugin = {
 		})
 
 		// Last, when nothing can go wrong any more: from here on it looks after the tasks.
-		return manager.join(ctx, rules)
+		return manager.join(ctx, rules, home)
 	},
 }
 

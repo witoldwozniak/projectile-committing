@@ -21,6 +21,7 @@
 			"options": {
 				"base": "main",
 				"nudges": 2,
+				"answer_minutes": 30,
 				"starts_an_hour": 30,
 				"report_after_idle_minutes": 30,
 				"report_every_minutes": 45,

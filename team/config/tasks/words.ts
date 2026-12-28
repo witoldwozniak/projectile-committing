@@ -16,10 +16,29 @@ export function line(text: string, most = 120): string {
 	return all.length > most ? `${all.slice(0, most).join("").trimEnd()}…` : one
 }
 
-/** What a task gives its Worker, for the user to look at before they start it. */
-export function gives({ permissions, agent, place }: Task): string {
-	const where = "folder" in place ? `in ${place.folder}` : `in a new worktree of ${place.new_worktree.of}`
-	return line(`the role "${agent ?? "builder"}", ${permissions ? `the permission mode "${permissions}"` : "no permission mode of its own"}, ${where}`, 400)
+/** Everything that decides what a Worker does and may do, for the user to read. Nothing is cut: what is missing here, an agent
+ * could have hidden. */
+function parts({ goal, check, agent, permissions, model, place, issue }: Task): [string, string][] {
+	const whole = (text: string) => `“${line(text, Number.POSITIVE_INFINITY)}”`
+	return [
+		["goal", whole(goal)],
+		["check", check ? whole(check) : "none"],
+		["role", whole(agent ?? "builder")],
+		["permission mode", permissions ? whole(permissions) : "none of its own"],
+		["model", model ? whole([model.provider, model.id, model.effort].filter(Boolean).join("/")) : "that of the Coordinator"],
+		["place", "folder" in place ? whole(place.folder) : `a new worktree of ${whole(place.new_worktree.of)}, from ${place.new_worktree.branch ? whole(place.new_worktree.branch) : "what is checked out there"}`],
+		["issue", issue ? whole(issue) : "none"],
+	]
+}
+
+/** What the user is asked before a task starts that an agent may have changed: each part that differs from their own last word,
+ * or all of it when none is known. */
+export function changed(now: Task, before: Task | undefined): string {
+	if (!before) return `An agent wrote this task or may have changed it. This is all it says. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
+	const old = new Map(parts(before))
+	const differs = parts(now).filter(([name, says]) => old.get(name) !== says)
+	if (differs.length === 0) return `Somebody changed this task since you did. It says what it said then: ${parts(now).map(([name, says]) => `the ${name}: ${says}`).join("; ")}.`
+	return `An agent may have changed this task since you last did. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as you left it.`
 }
 
 const FROM = "From: the program that runs tasks, not the user"
@@ -59,6 +78,14 @@ export function result(record: Kept<Task>, state: "done" | "failed" | "needs_use
 /** A Worker went idle and didn't say how its task ended. */
 export const nudge = (id: string) =>
 	`${FROM}\nYou stopped, and your task ${id} is still open. If it is done, or can't be done, call \`task_end\` and say so. If you wait for something that runs in the background, say what it is. Otherwise go on with it.`
+
+/** Nobody answered a Worker that waits. */
+export const unanswered = (id: string, to: string) =>
+	`${FROM}\nNo answer came from ${to}, to which you wrote about your task ${id}, and none is to be expected now. Go on without it, or end the task with \`task_end\` and say what is missing.`
+
+/** The user started a task again whose Worker is still there. */
+export const goesOn = (record: Kept<Task>) =>
+	`${FROM}\nThe user has you go on with your task ${record.id}. What to do:\n${quoted(record.fields.goal)}\nEnd it with \`task_end\`, as before.`
 
 /** Something happened to a task that its Worker didn't say itself. */
 export function happened(record: Kept<Task>, what: string, why: string): string {

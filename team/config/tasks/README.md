@@ -34,7 +34,10 @@ There is no call for the window. It changes the task's record, and the plugin lo
   can't be started, the state becomes `failed`, and an event says why. It becomes `needs_user`, still without a `session`, when the
   user has to look at what it gives first: the event `asked` says it, and saving it as `working` once more starts it.
 - **Add a task without starting it:** save it as `next`. The Coordinator is told of it once.
-- **Stop a task:** save it as `failed` (or `done`). The Worker is stopped, and nothing an agent says afterwards changes that.
+- **Stop a task:** save it as `failed` (or `done`). The Worker is stopped, the Coordinator hears of it, and nothing an agent says
+  or changes afterwards takes that back.
+- **Start it again,** also one that failed: save it as `working`, with its `session` left as it is. The same Worker goes on, or
+  another one begins when the goal, check, role, model, mode or place was changed.
 - **"Update now":** run the command `update-now`, without text, in any conversation of the project
   (`POST /api/session/{id}/command`). The Coordinator then saves a new `report`. It is under way until a report of the project is
   there that was made after the click. Without a Coordinator the call fails.
@@ -69,20 +72,29 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - A task keeps the mode, the role and the folder that the user gave it: when they made it, and when they changed it on top of
   their own word (`changed_from` in the tracker). A change that the plugin didn't see in between may be an agent's.
 - Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
-  `needs_user`, and an event says what it gives and what it gave before. When the user starts it again as it is, that is their
-  word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+  `needs_user`, and an event names every part that differs from the user's own last word, whole. When the user starts it again as
+  it is, that is their word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
 - A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
 - In "ask first" and "accept edits" the Coordinator's own tools ask the user too, so each start of a task waits for them.
 - What the Worker's role may not do is denied in every mode, so a reviewer only reads, whoever starts it.
-- A Worker works in its project's folder or in a worktree of it, unless the user named another one.
-- Only the Coordinator starts tasks, and no more than 30 within an hour.
+- A Worker works in its project's folder or in a worktree of it, also when the user names the folder. In a project inside another
+  one, the innermost counts, because agents get the variables and secrets of the project that their folder belongs to.
+- Only the Coordinator starts tasks, and has Workers begin or go on at most 30 times within an hour.
+- A message to an agent that may do more than the sender is shown to the user first, by the permission modes. An agent without a
+  mode counts as one that may do more, except for another one without: the same settings hold for both.
+- A task that the user ended stays ended until the user starts it again, whatever agents change in it. So does one that an agent
+  ends with the tracker's own tools.
 
 ## Messages
 
 Between agents they are posts in the tracker, which [Delivery](../../../crates/delivery/README.md) hands on, once, with who
 wrote them. It also holds back agents that start each other again and again. The plugin reads that out of `delivery.json`, tells
 their Coordinator, and has nobody begin or go on in place of a message that is held back.
+
+A Worker that wrote to another agent may end its turn: its task stays `working` until the answer comes. When whoever was asked
+stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in
+the Worker's conversation or through the Coordinator, and not by a message of another Worker.
 
 What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
 reads it in its next run. Agents of another project are reached through its main channel only.
@@ -92,6 +104,8 @@ behind `>`.
 
 ## What is known not to work
 
+- That a commit has to be made in its task's folder stops mistakes, not intent. An agent can put somebody else's commit into
+  the log of another worktree, with `git -C <worktree> checkout --detach <commit>`.
 - The worktree of a task stays when the task is over. `git worktree remove` takes it away.
 - An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
   about rights.

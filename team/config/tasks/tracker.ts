@@ -65,8 +65,15 @@ export class Conflict extends Error {
 		super(message)
 	}
 }
-/** The tracker says no, and would again. */
-export class Refused extends Error {}
+/** It can't be done, and couldn't the next time. `message` is for an agent, and `user` says the same to the user. */
+export class Refused extends Error {
+	constructor(
+		message: string,
+		readonly user = message,
+	) {
+		super(message)
+	}
+}
 
 const PATIENCE_MS = 10_000
 const MOST = 100
@@ -85,6 +92,10 @@ export class Tracker {
 
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
 
+	/** The tracker's name for the row of changes that its revisions count, as of the last look. After a backup is put back, it is
+	 * another one, and the same numbers are used again. */
+	history = ""
+
 	get runs() {
 		return existsSync(this.path)
 	}
@@ -92,6 +103,7 @@ export class Tracker {
 	/** The number of the last change. */
 	async at(): Promise<string> {
 		const { history, revision } = await this.#call<{ history: string; revision: number }>("tasks", "list", { kind: "project", limit: 1 })
+		this.history = history
 		return `${history} ${revision}`
 	}
 

@@ -7,7 +7,7 @@ import { until, World } from "./stand-ins.ts"
 const LIMIT = 60_000
 let world: World
 beforeAll(async () => {
-	world = await World.start({ starts_an_hour: 2, report_after_idle_minutes: 0.05, report_every_minutes: 0.5, check_every_seconds: 1 })
+	world = await World.start({ starts_an_hour: 2, report_after_idle_minutes: 0.05, report_every_minutes: 0.5, check_every_seconds: 1, answer_minutes: 0.05 })
 	world.quiet()
 }, 90_000)
 afterAll(() => world?.stop())
@@ -42,4 +42,17 @@ test("one Coordinator can't have Workers begin or go on without end", async () =
 	const worker = (await world.task(id)).fields.session!
 	if (world.tracker) writeFileSync(world.data("delivery.json"), JSON.stringify({ held: { [["between", ...[other, worker].sort()].join(" ")]: { since: 1, stopped: false } } }))
 	if (world.tracker) expect(await world.use(other, "task_go_on", { task: id, text: "Go on" })).toContain("held back until the user decides")
+}, LIMIT)
+
+test("a Worker whose question nobody answers is told so, and not asked whether it is done", async () => {
+	const { folder } = await world.project("unanswered")
+	const [one, two] = [await world.session(folder), await world.session(folder)]
+	world.work("Say nothing back", done)
+	const silent = /task_[0-9a-f]+/.exec(await world.use(one, "task_start", { goal: "Say nothing back", where: "folder", why: "x" }))![0]
+	await until("the silent one", async () => (await world.task(silent)).fields.state === "done")
+	world.work("Ask it", { tools: [{ name: "message_send", input: { to: (await world.task(silent)).fields.session!, text: "Well?" } }] })
+	world.answer("No answer came from", done)
+	const id = /task_[0-9a-f]+/.exec(await world.use(two, "task_start", { goal: "Ask it", where: "folder", why: "x" }))![0]
+	await until("it to go on without", async () => (await world.task(id)).fields.state === "done")
+	expect((await heard((await world.task(id)).fields.session!)).some((text) => text.includes("is still open"))).toBe(false)
 }, LIMIT)

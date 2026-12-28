@@ -190,7 +190,10 @@ export async function merge(
 	const by = book ? await book.makers(found, pull) : [...new Set(commits.map((maker) => maker.session))]
 	await checked(github, policy, input.pull, head, caller.signal, waiting)
 	// The tests can take many minutes. Meanwhile, another pull request may have been merged, or the approval taken back.
-	await mustNotConflict(github, policy, input.pull, caller.signal)
+	const now = await github.pull(input.pull, caller.signal)
+	mustBeOpen(now, policy)
+	if (now.head.sha !== head) throw new Error(`The newest commit is ${now.head.sha} by now, not ${head}. It needs a new review.`)
+	mustNotConflict(now, policy)
 	const reviewer = await approval()
 
 	const lines = [
@@ -224,8 +227,8 @@ export async function merge(
 	return `Merged as ${merged.sha}. ${pull.html_url}${said ? `\n${said}` : ""}`
 }
 
-async function mustNotConflict(github: GitHub, policy: Policy, number: number, signal: AbortSignal) {
-	if ((await github.pull(number, signal)).mergeable === false)
+function mustNotConflict({ number, mergeable }: Pull, policy: Policy) {
+	if (mergeable === false)
 		throw new Error(
 			`Pull request ${number} conflicts with ${policy.base}. The builder has to merge origin/${policy.base} into its ` +
 				"branch and push. Then it needs a new review.",
@@ -244,7 +247,7 @@ async function checked(github: GitHub, policy: Policy, number: number, sha: stri
 		}
 		if (!run && waited >= waiting.start) {
 			// GitHub runs no tests while there is a conflict.
-			await mustNotConflict(github, policy, number, signal)
+			mustNotConflict(await github.pull(number, signal), policy)
 			throw new Error(
 				`${policy.check} didn't run on ${sha}. It may skip some changes, such as those to Markdown files only. ` +
 					"Then this pull request needs the user.",

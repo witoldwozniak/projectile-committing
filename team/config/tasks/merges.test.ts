@@ -12,7 +12,7 @@ let folder: string
 let coordinator: string
 let number = 0
 beforeAll(async () => {
-	world = await World.start()
+	world = await World.start({ check_every_seconds: 2 })
 	world.quiet()
 	folder = (await world.project("lamps", { "a.txt": "one\n", "b.txt": "one\n" }, true)).folder
 	coordinator = await world.session(folder)
@@ -85,6 +85,32 @@ test("a merge without an answer from GitHub is found out and written down once",
 	expect(world.github.merges.filter((merge) => merge.number === pull)).toHaveLength(1)
 }, LIMIT)
 
+test("GitHub may say late that it merged, and only the commit that was approved counts", async () => {
+	const lost = async (goal: string, meanwhile: (pull: any) => void) => {
+		const { id, pull, head } = await built(goal, `echo ${number} > late-${number}.txt`)
+		await reviewed(pull, head)
+		world.github.silent = true
+		await world.say(coordinator, { tools: [{ name: "merge_pull", input: { pull } }] })
+		await until("the merge", () => world.github.merges.some((merge) => merge.number === pull))
+		const there = world.github.pulls.get(pull)!
+		const real = { ...there, head: { ...there.head } }
+		meanwhile(there)
+		await world.kill()
+		world.github.silent = false
+		await world.serve()
+		return { id, there, real }
+	}
+	const commits = async (id: string) => (await world.task(id)).fields.commits ?? []
+	const late = await lost("Said late", (pull) => Object.assign(pull, { state: "open", merged: false, merge_commit_sha: null }))
+	await Bun.sleep(5000)
+	expect(await commits(late.id)).toEqual([])
+	Object.assign(late.there, late.real)
+	await until("the commit at the task", async () => (await commits(late.id)).length === 1, 40_000)
+	const other = await lost("Another head", (pull) => (pull.head = { sha: "f".repeat(40) }))
+	await Bun.sleep(5000)
+	expect(await commits(other.id)).toEqual([])
+}, LIMIT)
+
 test("a commit counts only for the task that made it, whatever it says", async () => {
 	const victim = await built("Victim", "echo v > v.txt")
 	const session = (await world.task(victim.id)).fields.session!
@@ -98,6 +124,14 @@ test("a commit counts only for the task that made it, whatever it says", async (
 	expect(await world.use(coordinator, "merge_pull", { pull })).toContain("wasn't made by the task of that session")
 	expect(world.github.merges.some((merge) => merge.number === pull)).toBe(false)
 	expect((await world.task(victim.id)).fields.commits ?? []).toEqual([])
+	// One of a conversation without a task isn't told to end one.
+	const alone = await world.session(folder, "builder")
+	const own = ++number
+	world.git(folder, "fetch", "-q", join(world.home, "lamps.git"), "main")
+	await world.use(alone, "shell", { command: `git switch -q -c change-${own} FETCH_HEAD && echo y > y.txt && git add -A && git commit -q -m Alone --trailer "Role: builder" --trailer "Session: ${alone}" && git push -q origin change-${own} && git switch -q main`, description: "Change it" })
+	open(own, "Alone", `change-${own}`)
+	await reviewed(own, world.git(join(world.home, "lamps.git"), "rev-parse", `change-${own}`))
+	expect(await world.use(coordinator, "merge_pull", { pull: own })).toMatch(/has no task here.*Start a task for a builder/)
 	// What an agent writes into the record can't be undone.
 	const main = world.git(join(world.home, "lamps.git"), "rev-parse", "main")
 	const { revision, fields } = await world.task(victim.id)

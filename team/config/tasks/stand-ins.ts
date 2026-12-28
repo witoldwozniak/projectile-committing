@@ -25,6 +25,8 @@ export const TALK_BETWEEN_TWO = 20
 class Tracker {
 	records = new Map<string, Kept & { changed_from: number }>()
 	revision = 0
+	/** Another one after an older file took the place of the records. */
+	history = "history_1"
 	/** Answers nothing, as while it is started again. */
 	away = false
 	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
@@ -68,7 +70,7 @@ class Tracker {
 		const { tokens, proof } = this.access
 		if (pathname === "/v1/health") {
 			const challenge = searchParams.get("challenge")
-			return Response.json({ program: "projectile-committing-tracker", format: 1, history: "history_1", ...(challenge && { proof: createHmac("sha256", proof).update(`${this.#server.port}:${challenge}`).digest("hex") }) })
+			return Response.json({ program: "projectile-committing-tracker", format: 1, history: this.history, ...(challenge && { proof: createHmac("sha256", proof).update(`${this.#server.port}:${challenge}`).digest("hex") }) })
 		}
 		const all = [...this.records.values()]
 		if (pathname === "/mcp") {
@@ -81,7 +83,7 @@ class Tracker {
 			if (params.name === "list") {
 				const found = all.filter((one) => !kind || one.kind === kind)
 				const end = skip + Math.min(limit, 100)
-				return say({ history: "history_1", revision: this.revision, ...(found.length > limit && { total: found.length, ...(end < found.length && { next: { skip: end } }) }), records: found.slice(skip, end) })
+				return say({ history: this.history, revision: this.revision, ...(found.length > limit && { total: found.length, ...(end < found.length && { next: { skip: end } }) }), records: found.slice(skip, end) })
 			}
 			const saved = this.save({ agent: session }, record, revision, fields)
 			if (this.away) return new Response("away", { status: 503 })
@@ -91,7 +93,7 @@ class Tracker {
 			return say(saved.refused, true)
 		}
 		if (token !== tokens.window) return new Response("no", { status: 401 })
-		if (request.method === "GET") return Response.json({ history: "history_1", revision: this.revision, records: all })
+		if (request.method === "GET") return Response.json({ history: this.history, revision: this.revision, records: all })
 		const { revision, fields } = (await request.json()) as any
 		const saved = this.save("user", pathname.slice("/v1/records/".length), revision, fields)
 		return "record" in saved ? Response.json(saved.record) : Response.json({ error: "conflict" }, { status: 409 })
@@ -335,7 +337,7 @@ export class World {
 	/** A new project with a repository, which the user has in the window. */
 	async project(name: string, files: Record<string, string> = {}, origin = false) {
 		const folder = join(this.home, name)
-		mkdirSync(folder)
+		mkdirSync(folder, { recursive: true })
 		for (const [file, text] of Object.entries({ "README.md": `# ${name}\n`, ...files })) writeFileSync(join(folder, file), text)
 		this.git(folder, "init", "-q")
 		this.git(folder, "add", "-A")
@@ -419,7 +421,11 @@ export class World {
 		await this.say(session, { tools: [{ name, input }] })
 		let last: any
 		await until(`${name} to end`, async () => {
+			const quiet = !(await this.active()).includes(session)
 			last = (await this.steps(session))[before]
+			// A message of an agent came in the same moment. The stand-in answers only the last one, so this one was read and not
+			// answered.
+			if (!last && quiet && JSON.stringify(await this.messages(session)).includes(`Message number ${this.#said} of the user.`)) await this.say(session, { tools: [{ name, input }] })
 			return ["completed", "error"].includes(last?.state.status)
 		}, 40_000)
 		await this.idle(session)

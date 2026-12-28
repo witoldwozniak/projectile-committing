@@ -106,7 +106,8 @@ test("a change that waited while the tracker was away undoes nothing that the us
 	await back
 	await Bun.sleep(5000)
 	expect((await world.task(task!.id)).fields.state).toBe("failed")
-	expect((await world.events(task!.id)).map(({ what }) => what)).toEqual(["started"])
+	// The second is the user's stop.
+	expect((await world.events(task!.id)).map(({ what, text }) => [what, text.includes("stopped by the user")])).toEqual([["started", false], ["failed", true]])
 	expect((await heard(coordinator)).some((text) => text.includes("> It is there."))).toBe(false)
 }, LIMIT)
 
@@ -131,4 +132,47 @@ test("while the tracker is away nothing is lost, and the agent reads what to do"
 	expect(await said).toContain("Don't call this again")
 	world.tracker!.away = false
 	await once(folder, coordinator, goal)
+}, LIMIT)
+
+test("what the user changes while a task starts is looked at again, and not failed", async () => {
+	const { id: project, folder } = await world.project("edited")
+	await world.session(folder)
+	world.work("Edit it twice", done)
+	const fields = { project, goal: "Edit it", place: { folder }, agent: "builder", check: "", state: "working", position: 1 }
+	world.tracker!.before = (id, changed) => {
+		if (id !== "task_edited" || !changed.session) return
+		world.tracker!.before = undefined
+		world.tracker!.save("user", id, world.tracker!.records.get(id)!.revision, { ...fields, goal: "Edit it twice" })
+	}
+	await world.save("task_edited", fields)
+	await until("it to be done", async () => (await world.task("task_edited")).fields.state === "done")
+	await until("its events", async () => (await world.events("task_edited")).length === 2)
+	expect((await world.events("task_edited")).map(({ what }) => what)).toEqual(["started", "finished"])
+}, LIMIT)
+
+test("a task that is stopped while its worktree is prepared starts nobody", async () => {
+	const { id: project, folder } = await world.project("halted")
+	const [begun, go] = [join(world.home, "begun2"), join(world.home, "go2")]
+	writeFileSync(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [folder]: { worktree_made: [`touch ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	await world.session(folder)
+	await world.save("task_halted", { project, goal: "Halt", place: { new_worktree: { of: folder } }, agent: "builder", check: "", state: "working", position: 1 })
+	await until("the commands to run", () => existsSync(begun))
+	const { revision, fields } = await world.task("task_halted")
+	await world.save("task_halted", { ...fields, state: "failed" }, revision)
+	writeFileSync(go, "")
+	await Bun.sleep(4000)
+	const { status } = await world.call("GET", `session/${fields.session}`)
+	expect([status, (await world.task("task_halted")).fields.state]).toEqual([404, "failed"])
+	rmSync(join(world.home, ".config/projectile-committing/setups.json"))
+}, LIMIT)
+
+test("after a backup took the place of the records, an old revision is nobody's word", async () => {
+	const { id: project, folder } = await world.project("backup")
+	const coordinator = await world.session(folder)
+	const fields = { project, goal: "Go back", place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "full_access" }
+	const { revision } = await world.save("task_backup", fields)
+	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes("task_backup")))
+	world.tracker!.history = "history_2"
+	await world.save("task_backup", { ...fields, state: "working" }, revision)
+	await until("it to be shown", async () => (await world.task("task_backup")).fields.state === "needs_user")
 }, LIMIT)
