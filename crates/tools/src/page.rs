@@ -35,6 +35,7 @@ pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
     let page = Page { s, look, home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) };
     let sections = [
+        page.differs(),
         page.troubles(),
         Some(page.tools()),
         Some(page.variables()),
@@ -94,6 +95,13 @@ enum From {
     Own,
 }
 
+/// The button that writes `block`, and whether that was done.
+pub(crate) fn written<H: ToolsHost>(s: &H, home: Option<&str>, block: Block, button: El) -> El {
+    let done = s.tools().wrote.as_ref().is_some_and(|(at, what)| Some(at.as_str()) == home && *what == block);
+    let said = done.then(|| words("AGENTS.md has it.".into(), text::SMALL, s.look().muted));
+    row().items_center().gap(space::S).child(button).children(said)
+}
+
 impl<H: ToolsHost> Page<'_, H> {
     fn own(&self) -> Option<&Setup> {
         self.home.as_ref().and_then(|home| self.s.setups().projects.get(home))
@@ -136,18 +144,32 @@ impl<H: ToolsHost> Page<'_, H> {
             return None;
         }
         let lines = said.into_iter().map(|problem| words(problem, text::BODY, look.text).wrap_anywhere());
+        Some(self.alert("setup-problems", lines.collect()))
+    }
+
+    /// Something else changed the setup: the user puts it back or keeps it.
+    fn differs(&self) -> Option<El> {
+        let differs = self.s.differs()?;
+        let look = self.look;
+        let back = small_button(look, "put-back", "Put mine back").on_press(|s: &mut H, _: &mut Tx| {
+            s.put_back();
+            s.tools_mut().asked.clear();
+        });
+        let keep = differs.can_stay.then(|| {
+            small_button(look, "keep-it", "Keep what is there now").on_press(|s: &mut H, _: &mut Tx| {
+                s.keep_it();
+                s.tools_mut().asked.clear();
+            })
+        });
+        let says = words(differs.says, text::BODY, look.text).w_full().wrap_anywhere();
+        Some(self.alert("setup-differs", vec![says, row().gap(space::S).child(back).children(keep)]))
+    }
+
+    fn alert(&self, key: &str, lines: Vec<El>) -> El {
+        let look = self.look;
         let bar = el().w(3.0).h_full().shrink_by(0.0).fill(look.failed);
         let inside = col().grow(1.0).min_w(0.0).gap(space::XS).padding(space::M).children(lines);
-        Some(
-            row()
-                .key("setup-problems")
-                .role("alert")
-                .w_full()
-                .fill(look.raised)
-                .radius(corner::ROW)
-                .child(bar)
-                .child(inside),
-        )
+        row().key(key.to_owned()).role("alert").w_full().fill(look.sunken).radius(corner::ROW).child(bar).child(inside)
     }
 
     fn tools(&self) -> El {
@@ -608,12 +630,13 @@ impl<H: ToolsHost> Page<'_, H> {
         let look = self.look;
         let Some(home) = self.home.clone() else { return el() };
         let setup = self.setup.clone();
+        let home_now = home.clone();
         let button =
             look::button(look, "write-setup", "Write into AGENTS.md").on_press(move |s: &mut H, _: &mut Tx| {
                 s.write(&home, Block::Setup, write::setup(&setup));
             });
         let about = "Writes the commands and what a new worktree needs into the project, for others who work there. No variables, no secrets and no limits.";
-        self.section("For others", about, vec![row().child(button)], None)
+        self.section("For others", about, vec![written(self.s, Some(&home_now), Block::Setup, button)], None)
     }
 
     fn limits(&self) -> El {

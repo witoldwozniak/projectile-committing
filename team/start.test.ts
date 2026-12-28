@@ -352,7 +352,10 @@ test("a stop during the start doesn't wait for a server that never answers", asy
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts"]) copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config/setups/setup.ts"]) {
+		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
+		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	}
 	const silent = `require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`
 	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${silent}'\n`)
 	chmodSync(opencode, 0o755)

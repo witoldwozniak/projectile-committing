@@ -3,6 +3,7 @@
 //! plugin for OpenCode in `team/config/setups/`. This crate belongs to the "Tools and project setups" part of
 //! docs/plan.md.
 
+mod file;
 mod found;
 mod known;
 mod page;
@@ -18,6 +19,7 @@ use rune::{KeyEvent, TextEdit, Tx};
 use types::agents::DisplayRefusal;
 use types::{Command, Setup, Setups, Update, tracker};
 
+pub use file::{Differs, SetupsFile};
 pub use found::{CommandFound, Envrc, EnvrcState, Found, Server, Skill, Source, Trouble};
 pub use known::{Known, reach, start};
 pub use page::view;
@@ -41,6 +43,8 @@ pub struct State {
     wrong: Option<(&'static str, String)>,
     /// The rule whose words are being changed.
     rewriting: Option<(String, TextEdit)>,
+    /// The last block that was written, and into which project. It is said beside its button.
+    wrote: Option<(String, Block)>,
 }
 
 /// What is typed for a new line, by the name of its field.
@@ -84,6 +88,15 @@ pub trait ToolsHost: Host {
 
     /// Replaces them, and stores them.
     fn change_setups(&mut self, setups: Setups);
+
+    /// Why what is stored isn't what the window stored last, until the user decides.
+    fn differs(&self) -> Option<Differs>;
+
+    /// Stores again what the window stored last.
+    fn put_back(&mut self);
+
+    /// Takes what is stored now for the window's own.
+    fn keep_it(&mut self);
 
     /// Opens a terminal on the display and runs `command` in it, for the user to sign in.
     fn terminal(&mut self, command: &str, tx: &mut Tx);
@@ -135,6 +148,16 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     }
 }
 
+/// The setup was changed elsewhere, so the plugin is asked again.
+pub fn changed<H: ToolsHost>(s: &mut H) {
+    s.tools_mut().asked.clear();
+}
+
+/// A block that [`ToolsHost::write`] was asked for is in the file.
+pub fn wrote<H: ToolsHost>(s: &mut H, home: &str, block: Block) {
+    s.tools_mut().wrote = Some((home.to_owned(), block));
+}
+
 fn why(refusal: &DisplayRefusal) -> String {
     match refusal {
         DisplayRefusal::NoPlugin => "OpenCode runs without the plugin for project setups, so nothing on this page holds. team/config/setups/README.md says how to add it.".into(),
@@ -165,7 +188,7 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, contradicting, general, project, stage, suggestion};
+    use crate::scenes::{Window, changed, contradicting, general, project, stage, suggestion};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -289,6 +312,17 @@ mod tests {
         click(&mut drawn, "add-token");
         assert_eq!(place(&drawn).as_deref(), Some("pass://Own/agents/token"));
         assert!(!words(&mut page(project)).contains("The agents' sign-in"));
+    }
+
+    #[test]
+    fn a_setup_that_something_else_changed_is_put_back_or_kept() {
+        for (button, decided) in [("put-back", "put back"), ("keep-it", "keep")] {
+            let mut drawn = draw(changed(Look::dark()), SIZE, general);
+            assert!(words(&mut drawn).contains("Something other than this app changed"));
+            click(&mut drawn, button);
+            assert_eq!(drawn.state.part.decided, [decided]);
+            assert!(!words(&mut drawn).contains("Something other than this app changed"));
+        }
     }
 
     #[test]

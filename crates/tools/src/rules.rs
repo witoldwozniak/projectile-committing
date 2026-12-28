@@ -7,7 +7,7 @@ use rune_kit::TextArea;
 use types::tracker::{Change, Content, MessageRef, Record, Rule, RuleState};
 
 use crate::ToolsHost;
-use crate::page::{icon, line, section, small_button, words};
+use crate::page::{icon, line, section, small_button, words, written};
 use crate::write::{self, Block};
 
 /// The suggestions out of a message, for whoever draws it. A rule isn't among the records on a message.
@@ -245,13 +245,14 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
         .collect();
     let share = home.filter(|_| !own.is_empty()).map(|home| {
         let home = home.to_owned();
+        let here = home.clone();
         let button = look::button(look, "write-rules", "Write into AGENTS.md")
             .help("Those of this project that hold, for others who work in it");
         let button = button.on_press(move |s: &mut H, _: &mut Tx| {
             let texts: Vec<&str> = own.iter().map(String::as_str).collect();
             s.write(&home, Block::Rules, write::rules(&texts));
         });
-        row().w_full().pt(space::S).child(button).child(spacer())
+        row().w_full().pt(space::S).child(written(s, Some(&here), Block::Rules, button)).child(spacer())
     });
     section(
         look,

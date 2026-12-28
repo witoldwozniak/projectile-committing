@@ -247,6 +247,9 @@ differ, and they win over the general ones. What it does without is in `without_
 anything else. `agents_token` is where the agents' own token for Proton Pass is, and without it that is
 `pass://Agents/projectile-committing-agents/token`. `crates/types/src/setup.rs` explains the fields.
 
+`setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
+file, and the user is asked what counts.
+
 `window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
 
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The

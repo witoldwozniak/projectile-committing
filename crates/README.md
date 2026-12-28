@@ -138,7 +138,10 @@ What other parts fill or connect later:
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
-- Nothing reads or writes `setups.json` yet. "Tools and project setups" says how the window should keep it.
+- `Place::Setup` opens the page of what agents have to work with. Nothing in the window leads there yet: "Projects, channels
+  and home" puts it into a project's menu and beside the settings.
+- A sign-in on that page only names its command. When the display shows terminals, `ToolsHost::terminal`
+  (`crates/app/src/parts/tools.rs`) starts one with `Command::StartTerminal` and shows it.
 - The window doesn't act on most settings yet: only on `colors` and `less_motion`. Each part acts on its own, and
   "Projects, channels and home" makes the page. `Place::Usage`, `Place::Settings` and `Place::Setup` say that
   they aren't there yet.

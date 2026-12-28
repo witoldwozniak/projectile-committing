@@ -810,6 +810,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "text-box",
+ "tools",
  "tracker",
  "types",
 ]

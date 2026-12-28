@@ -38,6 +38,10 @@ impl Kept {
         Ok(Kept { folder, settings, parts })
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }

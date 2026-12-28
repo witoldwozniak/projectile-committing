@@ -73,7 +73,7 @@ impl Files {
 impl App {
     /// Opens in the viewer what is new on the open canvas, at the lines the agent named.
     pub fn place_files(&mut self, tx: &mut Tx) -> bool {
-        if self.page == Page::Start {
+        if self.page != Page::Talk {
             return false;
         }
         let session = self.here().to_owned();
@@ -213,7 +213,7 @@ impl FilesHost for App {
         Some((session, Some(file)))
     }
     fn visible_file_tabs(&self) -> Vec<(String, String)> {
-        if self.page == Page::Start {
+        if self.page != Page::Talk {
             return Vec::new();
         }
         let session = self.here().to_owned();
