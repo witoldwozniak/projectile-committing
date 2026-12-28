@@ -3,13 +3,13 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ring::hmac;
 
-/// The longest answer with a proof that is read.
-const HEALTH: u64 = 10_000;
-/// How long to wait for a proof.
+/// The longest answer with a proof that is read, with its head. Until it is checked it comes from a stranger.
+const HEALTH: usize = 10_000;
+/// How long all of that answer may take.
 const PROOF: Duration = Duration::from_secs(5);
 /// How long to wait for a connection.
 const CONNECT: Duration = Duration::from_secs(5);
@@ -70,31 +70,69 @@ pub fn send(call: &Call) -> Result<Answer, Broken> {
     let mut found = host.to_socket_addrs().map_err(unreached)?;
     let address = found.next().ok_or_else(|| Broken::Unreached(format!("{host} has no address")))?;
     let stream = TcpStream::connect_timeout(&address, CONNECT).map_err(unreached)?;
-    let mut stream = BufReader::new(stream);
     if let Some(proof) = call.proof
-        && !proves(&mut stream, host, address.port(), proof).map_err(unreached)?
+        && !proves(&stream, host, address.port(), proof, PROOF).map_err(unreached)?
     {
         return Err(Broken::Stranger(format!("another program is at {host}, so it isn't sent anything")));
     }
-    exchange(call, host, stream).map_err(|problem| Broken::Lost(format!("{host} didn't answer: {problem}")))
+    exchange(call, host, BufReader::new(stream))
+        .map_err(|problem| Broken::Lost(format!("{host} didn't answer: {problem}")))
 }
 
-/// Whether the other end knows `proof`, which is never sent. The connection can take a call after that.
-fn proves(stream: &mut BufReader<TcpStream>, host: &str, port: u16, proof: &str) -> io::Result<bool> {
+/// Whether the other end knows `proof`, which is never sent. The connection can take a call after that. The whole answer has
+/// to come within `time`, and has one limit for its length, whatever it looks like.
+fn proves(mut stream: &TcpStream, host: &str, port: u16, proof: &str, time: Duration) -> io::Result<bool> {
+    let end = Instant::now() + time;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|problem| io::Error::other(problem.to_string()))?;
     let challenge = hex(&random);
-    stream.get_ref().set_read_timeout(Some(PROOF))?;
-    stream.get_ref().set_write_timeout(Some(PROOF))?;
+    stream.set_write_timeout(Some(time))?;
     let request = format!("GET /v1/health?challenge={challenge} HTTP/1.1\r\nhost: {host}\r\n\r\n");
-    stream.get_mut().write_all(request.as_bytes())?;
-    let (status, left) = head(stream)?;
-    // One without an end would never leave the connection to the call.
-    let Left::Bytes(length @ 0..=HEALTH) = left else { return Ok(false) };
-    let mut health = String::new();
-    stream.by_ref().take(length).read_to_string(&mut health)?;
-    let health: serde_json::Value = serde_json::from_str(&health).unwrap_or_default();
-    Ok(status == 200 && is_proof(health["proof"].as_str().unwrap_or(""), port, &challenge, proof))
+    stream.write_all(request.as_bytes())?;
+    let mut answer = Vec::new();
+    let mut some = [0; 1024];
+    loop {
+        match health(&answer) {
+            Health::Whole(health) => return Ok(is_proof(&health, port, &challenge, proof)),
+            Health::Wrong => return Ok(false),
+            Health::Unfinished if answer.len() >= HEALTH => return Ok(false),
+            Health::Unfinished => {}
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        let most = some.len().min(HEALTH - answer.len());
+        match stream.read(&mut some[..most])? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            read => answer.extend(&some[..read]),
+        }
+    }
+}
+
+enum Health {
+    Unfinished,
+    /// It can't become an answer with a proof any more.
+    Wrong,
+    /// The proof in it.
+    Whole(String),
+}
+
+fn health(answer: &[u8]) -> Health {
+    let Some(end) = answer.windows(4).position(|four| four == b"\r\n\r\n") else { return Health::Unfinished };
+    let Ok((status, Left::Bytes(length))) = head(&mut &answer[..end + 4]) else { return Health::Wrong };
+    let body = &answer[end + 4..];
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
+    // More than it said would be taken for the answer to the call.
+    if status != 200 || length > HEALTH || body.len() > length {
+        return Health::Wrong;
+    }
+    if body.len() < length {
+        return Health::Unfinished;
+    }
+    let health: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    health["proof"].as_str().map_or(Health::Wrong, |proof| Health::Whole(proof.to_owned()))
 }
 
 /// Whether `answer` proves that who sent it knows `proof`. With the port in it, a stranger can't have a tracker at another
@@ -131,7 +169,7 @@ fn exchange(call: &Call, host: &str, mut stream: BufReader<TcpStream>) -> io::Re
 }
 
 /// The status of an answer, and how much follows.
-fn head(stream: &mut BufReader<TcpStream>) -> io::Result<(u16, Left)> {
+fn head(stream: &mut impl BufRead) -> io::Result<(u16, Left)> {
     let first = line(stream)?;
     let status = first.split(' ').nth(1).and_then(|status| status.parse().ok());
     let status = status.ok_or_else(|| wrong(format!("{first:?} isn't an answer")))?;
@@ -337,6 +375,32 @@ mod tests {
             let heard = stranger.join().unwrap();
             assert!(!["secret", "PUT", "words", "of the tracker"].iter().any(|word| heard.contains(word)), "{heard}");
         }
+    }
+
+    /// What `proves` says of somebody who answers with `answer`, and how long that took.
+    fn meet(time: Duration, answer: impl FnOnce(TcpStream) + Send + 'static) -> (io::Result<bool>, Duration) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || answer(listener.accept().unwrap().0));
+        let start = Instant::now();
+        let stream = TcpStream::connect(address).unwrap();
+        (proves(&stream, "127.0.0.1", address.port(), "secret", time), start.elapsed())
+    }
+
+    #[test]
+    fn a_stranger_can_neither_fill_the_memory_nor_keep_the_program_waiting() {
+        // A head that never ends. It is over long before its time, because it is too long.
+        let (proven, took) =
+            meet(Duration::from_secs(60), |mut stream| while stream.write_all(&[b'x'; 4096]).is_ok() {});
+        assert!(matches!(proven, Ok(false)) && took < Duration::from_secs(30), "{proven:?} after {took:?}");
+        // A byte now and then: each comes in time, and all of them don't.
+        let drip = |mut stream: TcpStream| {
+            while stream.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let (proven, took) = meet(Duration::from_millis(400), drip);
+        assert!(proven.is_err() && took < Duration::from_secs(5), "{proven:?} after {took:?}");
     }
 
     #[test]

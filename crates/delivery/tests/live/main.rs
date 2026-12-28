@@ -7,6 +7,7 @@ mod desktop;
 mod proxy;
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
@@ -542,6 +543,37 @@ fn the_user_is_told_once_by_the_desktop_or_the_window_and_it_is_taken_back() {
     assert_eq!(played.lines().filter(|file| file.ends_with("question.wav")).count(), 3, "{played}");
     assert_eq!(played.lines().count(), 3, "{played}");
     assert!(fs::read_to_string(team.home.join("held")).unwrap().starts_with("held\n"));
+}
+
+/// It sits at another address and passes on all that it hears to the real tracker, whose answers are right.
+#[test]
+fn an_impostor_that_asks_the_real_tracker_gets_no_sign_in() {
+    let team = Team::start(json!([]));
+    let _delivery = team.deliver();
+    until("the tracker", || team.track("GET", "/v1/records", None).is_some());
+    let access = team.access().unwrap();
+    let tracker = access.url.trim_start_matches("http://").to_owned();
+    let impostor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", impostor.local_addr().unwrap());
+    let heard = std::thread::spawn(move || {
+        let (mut ours, _) = impostor.accept().unwrap();
+        let mut theirs = std::net::TcpStream::connect(tracker).unwrap();
+        let (mut back, mut answers) = (ours.try_clone().unwrap(), theirs.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut answers, &mut back));
+        let mut heard = Vec::new();
+        let mut some = [0; 4096];
+        while let Ok(read @ 1..) = ours.read(&mut some) {
+            heard.extend(&some[..read]);
+            theirs.write_all(&some[..read]).unwrap();
+        }
+        String::from_utf8(heard).unwrap()
+    });
+    let sign_in = format!("Bearer {}", access.tokens.window);
+    let (path, proof, silence) = ("/v1/records", Some(&*access.proof), PATIENCE);
+    let call = Call { method: "GET", base: &address, path, sign_in: &sign_in, proof, body: None, silence };
+    assert!(matches!(http::send(&call), Err(http::Broken::Stranger(_))));
+    let heard = heard.join().unwrap();
+    assert!(heard.starts_with("GET /v1/health?challenge=") && !heard.contains(&access.tokens.window), "{heard}");
 }
 
 #[test]
