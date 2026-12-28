@@ -30,7 +30,7 @@ a change elsewhere asks the coordinator.
 | `format/README.md` | Tracker and Display, each its own section |
 
 `tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already.
-`phone-server`, `voice`, `pdf`, `editors`, `pointing` and `overview` don't exist yet. A program that runs beside the window
+`phone-server`, `voice`, `pointing` and `overview` don't exist yet. A program that runs beside the window
 also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.

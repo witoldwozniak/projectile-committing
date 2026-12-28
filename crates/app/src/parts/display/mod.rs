@@ -7,9 +7,7 @@ use types::Item;
 
 use crate::app::{App, Page};
 
-pub use display::{
-    PART, follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, saving, to_keep, trouble,
-};
+pub use display::{follow, forget, hear, hear_tracker, ime, key, layer, poll, quit, read, saving, to_keep, trouble};
 
 #[derive(Default)]
 pub struct Part {

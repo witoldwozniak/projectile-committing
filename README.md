@@ -14,14 +14,18 @@ What it does today:
   send.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
-  conversation in, or the one the window was started in, and `+` asks for another one.
+  conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
+  has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
   work from the conversation that started it, so it has no text box, but you can answer its requests there.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
-  new one if the conversation is deleted.
+  new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+- **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
+  reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
+  the files, and asks first when that would overwrite files that may hold changes of yours.
 - **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
@@ -31,12 +35,13 @@ What it does today:
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
-- **Search and commands.** Ctrl+K opens the command palette, and Ctrl+F searches channels and the messages of the
-  conversations that you opened since the window started. F6 moves the keyboard between the areas of the window, and
-  Alt+Up and Alt+Down go from channel to channel.
+- **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
+  channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
+  the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
 - **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
-  What nobody tells is "unknown".
+  What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
+  models. The app looks for them once a day, unless you switch that off, and installs nothing.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
@@ -89,22 +94,24 @@ plugin's folder in the server's `opencode.json`:
 
 ## Known limits
 
-- Only the newest 80 messages of a conversation are loaded, because that is what OpenCode's client asks for.
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
 - The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
   description.
+- The viewer for PDFs, which the display doesn't use yet, reads each one in a process of its own. Only on Linux is that
+  process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
+  (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
   still open to it (WebRTC through a relay), so don't type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
-- The text box offers more than this app can do with OpenCode so far. Files, a message kept until the agent is done,
-  permission modes, looking for files after an `@`, `/compact`, `/fork` and `/rewind` are refused with a note above the
-  text box, and a message that was refused comes back. `/task` and `/remind` wait for the tracker. OpenCode's own commands
-  and skills aren't in the list. They are in OpenCode's own app, which can be open on the same server.
+- `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
+  [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
+- A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
+  comes back.
 - "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
   beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to

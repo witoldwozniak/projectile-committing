@@ -25,6 +25,18 @@ The tests need Node, because Playwright runs on it: with bun it lost what the br
 A page may load nothing but what comes with it: the policy in `server.rs` forbids the rest, and the tests fail when a page
 tries.
 
+## Slides, Design, Data and 3D Builds
+
+They need no framework. Each has its editor as one function in `<editor>/<editor>.js`, which gets the element to draw in and
+a `Port` (`slides/connect.ts`) for everything it asks of the window. `<editor>.test.js` tests that function with a
+stand-in for the window, and `real.test.ts` the page with the real program. `slides/connect.ts` connects those that work on
+a text, and `slides/connect-parts.ts` those that ask for parts of a file. `slides/base.css` has the colors. The
+`example.json` of Data and 3D Builds has questions of the page with the answers of the Rust side, and both are tested
+against it.
+
+`frame.ts` has three calls beside `connect`: `tell` has the window do something, such as putting a comment into the text
+box, and returns whether it did, `ask` asks the program that has a file that isn't read whole, and `kept` gives what the window keeps for the page.
+
 ## A new editor
 
 1. Make the folder with `index.html`, `main.tsx` and `setup.ts`, and run the build.

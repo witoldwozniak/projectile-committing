@@ -38,6 +38,10 @@ pub fn view<H: DisplayHost>(s: &H, _: &str, _: &str, address: &str, profile: Pro
     note.child(open.on_press(move |s: &mut H, tx: &mut Tx| s.open_outside(&to, tx)))
 }
 
+pub fn own_page<H: DisplayHost>(s: &H, _: &str, title: &str) -> El {
+    frame::note(s.look(), title, "It shows on the computer only.")
+}
+
 pub fn page<H: DisplayHost>(s: &H, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
 }

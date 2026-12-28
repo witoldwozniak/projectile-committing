@@ -1,0 +1,81 @@
+{
+  "name": "plants.csv",
+  "states": [
+    {
+      "file": "name,size\nFern,3\nIvy,5\nFern,4\n",
+      "answers": [
+        {
+          "ask": { "ask": "open", "table": null },
+          "answer": {
+            "tables": [""], "table": "", "columns": [{ "name": "name", "kind": "" }, { "name": "size", "kind": "" }],
+            "count": 3, "stamp": "1", "changes": true
+          }
+        },
+        {
+          "ask": { "ask": "rows", "table": "", "first": 0, "count": 100 },
+          "answer": {
+            "rows": [
+              [{ "text": "Fern" }, { "number": "3" }], [{ "text": "Ivy" }, { "number": "5" }],
+              [{ "text": "Fern" }, { "number": "4" }]
+            ],
+            "stamp": "1"
+          }
+        },
+        {
+          "ask": { "ask": "chart", "table": "", "chart": { "form": "bars", "x": "name", "y": ["size"], "how": "sum" } },
+          "answer": {
+            "form": "bars", "bars": [{ "x": "Fern", "y": [7.0] }, { "x": "Ivy", "y": [5.0] }], "rest": null,
+            "series": ["size"]
+          }
+        }
+      ],
+      "change": {
+        "ask": "change",
+        "change": { "set": { "row": 1, "column": 1, "was": { "number": "5" }, "to": "about 6, or 7" } },
+        "stamp": "1"
+      }
+    },
+    {
+      "file": "name,size\nFern,3\nIvy,\"about 6, or 7\"\nFern,4\n",
+      "answers": [
+        {
+          "ask": { "ask": "open", "table": null },
+          "answer": {
+            "tables": [""], "table": "", "columns": [{ "name": "name", "kind": "" }, { "name": "size", "kind": "" }],
+            "count": 3, "stamp": "2", "changes": true
+          }
+        },
+        {
+          "ask": { "ask": "rows", "table": "", "first": 0, "count": 100 },
+          "answer": {
+            "rows": [
+              [{ "text": "Fern" }, { "number": "3" }], [{ "text": "Ivy" }, { "text": "about 6, or 7" }],
+              [{ "text": "Fern" }, { "number": "4" }]
+            ],
+            "stamp": "2"
+          }
+        }
+      ],
+      "change": { "ask": "change", "change": { "remove_row": { "row": 0 } }, "stamp": "2" }
+    },
+    {
+      "file": "name,size\nIvy,\"about 6, or 7\"\nFern,4\n",
+      "answers": [
+        {
+          "ask": { "ask": "open", "table": null },
+          "answer": {
+            "tables": [""], "table": "", "columns": [{ "name": "name", "kind": "" }, { "name": "size", "kind": "" }],
+            "count": 2, "stamp": "3", "changes": true
+          }
+        },
+        {
+          "ask": { "ask": "rows", "table": "", "first": 0, "count": 100 },
+          "answer": {
+            "rows": [[{ "text": "Ivy" }, { "text": "about 6, or 7" }], [{ "text": "Fern" }, { "number": "4" }]],
+            "stamp": "3"
+          }
+        }
+      ]
+    }
+  ]
+}
