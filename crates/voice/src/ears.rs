@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ort::environment::Environment;
 use ort::session::Session;
@@ -19,17 +19,26 @@ pub struct Runtime {
     environment: Environment,
 }
 
+/// The library allows only one in a process, so whoever opens it again gets the same.
+static OPENED: Mutex<Option<Runtime>> = Mutex::new(None);
+
 impl Runtime {
     pub fn open(folder: &Path) -> Result<Runtime, String> {
+        let mut opened = OPENED.lock().expect("nobody panics with it");
+        if let Some(runtime) = &*opened {
+            return Ok(runtime.clone());
+        }
         let library = folder.join("lib/libonnxruntime.so");
         let builder = ort::init_from(&library).map_err(|why| format!("ONNX Runtime can't be opened: {why}"))?;
         let environment =
             builder.with_telemetry(false).build().map_err(|why| format!("ONNX Runtime can't start: {why}"))?;
-        Ok(Runtime { environment })
+        let runtime = Runtime { environment };
+        *opened = Some(runtime.clone());
+        Ok(runtime)
     }
 
     pub fn session(&self, path: &Path, threads: usize) -> Result<Session, String> {
-        let load = || Ok(Session::builder(&self.environment)?.with_intra_threads(threads)?.commit_from_file(path)?);
+        let load = || Session::builder(&self.environment)?.with_intra_threads(threads)?.commit_from_file(path);
         load().map_err(|why: ort::Error| format!("{} can't be loaded: {why}", path.display()))
     }
 }

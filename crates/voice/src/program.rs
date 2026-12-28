@@ -1,0 +1,614 @@
+//! Everything around the conversation in `talk.rs`: the devices, the models, each on a thread where it can't hold up the
+//! sound, and what the window asks. All of it arrives here as one row of events.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use voice_wire::{Ask, Choices, LISTENING, Measured, State, Tell, Voice as Known};
+
+use crate::device::{Devices, Speaker};
+use crate::ears::{Detector, EndOfTurn, Runtime};
+use crate::echo::Echo;
+use crate::hex::Hex;
+use crate::kept::Kept;
+use crate::policy::Policy;
+use crate::store::{Catalog, Entry, Store};
+use crate::talk::{Do, FRAMES, Frame, SPEAKS, SPOKEN_FRAME, Talk};
+use crate::voices::Voice;
+
+/// Where everything is.
+pub struct Places {
+    pub models: PathBuf,
+    pub choices: PathBuf,
+    /// Hex's own file.
+    pub hex: PathBuf,
+}
+
+pub enum Event {
+    Ask(Ask),
+    /// The window is gone.
+    End,
+    /// From the microphone that was opened under this number.
+    Heard(u64, Result<Vec<f32>, String>),
+    Judged {
+        pause: u64,
+        finished: Result<f32, String>,
+    },
+    Written {
+        turn: u64,
+        text: Result<String, String>,
+    },
+    Sound {
+        line: u64,
+        sound: Vec<f32>,
+    },
+    Spoken {
+        line: u64,
+        voice: String,
+        result: Result<Option<Measured>, String>,
+    },
+    Progress {
+        what: String,
+        done: u64,
+        total: u64,
+    },
+    Installed {
+        what: String,
+        result: Result<(), String>,
+    },
+}
+
+/// Runs until the window is gone. Every event comes through `events`, and `send` is its other end.
+pub fn run(
+    places: Places,
+    devices: &dyn Devices,
+    send: Sender<Event>,
+    events: Receiver<Event>,
+    tell: &mut dyn FnMut(Tell),
+) -> Result<(), String> {
+    let mut program = Program::new(places, devices, send)?;
+    program.tell_setup(tell);
+    for event in events {
+        if matches!(event, Event::End) {
+            break;
+        }
+        program.take(event);
+        program.work();
+        program.tells.drain(..).for_each(&mut *tell);
+    }
+    Ok(())
+}
+
+struct Program<'a> {
+    places: Places,
+    devices: &'a dyn Devices,
+    send: Sender<Event>,
+    policy: Policy,
+    catalog: Catalog,
+    store: Store,
+    kept: Kept,
+    talk: Talk,
+    tells: Vec<Tell>,
+
+    runtime: Option<Runtime>,
+    detector: Option<Detector>,
+    echo: Echo,
+    ears: Option<Sender<Hear>>,
+    speaking: Sender<Say>,
+    /// The line that is still wanted from the voice.
+    wanted: Arc<AtomicU64>,
+
+    /// Counts the times the devices were opened, so that sound from before is known as such.
+    opened: u64,
+    speaker: Option<Box<dyn Speaker>>,
+    listens: bool,
+    /// The next 10 ms, when the speaker had no room for them yet.
+    ready: Option<Vec<f32>>,
+    installing: Vec<String>,
+}
+
+enum Hear {
+    Judge { pause: u64, sound: Vec<f32> },
+    Write { turn: u64, sound: Vec<f32>, language: Option<String> },
+}
+
+enum Say {
+    /// These voices are needed. Others are closed, because each takes a lot of memory.
+    Keep(Vec<Entry>, Box<(Catalog, Store, Option<Runtime>)>),
+    Line {
+        line: u64,
+        voice: String,
+        text: String,
+    },
+}
+
+impl Program<'_> {
+    fn new(places: Places, devices: &dyn Devices, send: Sender<Event>) -> Result<Program<'_>, String> {
+        let kept = Kept::read(&places.choices)?;
+        let mut catalog = Catalog::read();
+        for voice in &kept.added {
+            catalog.add(voice.clone())?;
+        }
+        let policy = Policy::read();
+        let wanted = Arc::new(AtomicU64::new(0));
+        let (speaking, lines) = channel();
+        let (out, still) = (send.clone(), wanted.clone());
+        thread::spawn(move || speak(&lines, &out, &still));
+        Ok(Program {
+            store: Store { root: places.models.clone() },
+            talk: Talk::new(policy.clone(), kept.choices.clone(), devices.delay()),
+            places,
+            devices,
+            send,
+            policy,
+            catalog,
+            kept,
+            tells: Vec::new(),
+            runtime: None,
+            detector: None,
+            echo: Echo::new(),
+            ears: None,
+            speaking,
+            wanted,
+            opened: 0,
+            speaker: None,
+            listens: false,
+            ready: None,
+            installing: Vec::new(),
+        })
+    }
+
+    fn tell_setup(&mut self, tell: &mut dyn FnMut(Tell)) {
+        self.setup();
+        self.tells.drain(..).for_each(tell);
+    }
+
+    fn take(&mut self, event: Event) {
+        match event {
+            Event::Ask(ask) => {
+                if let Err(why) = self.ask(ask) {
+                    self.problem(why);
+                }
+            }
+            Event::Heard(opened, sound) if opened == self.opened => {
+                if let Err(why) = sound.and_then(|sound| self.heard(&sound)) {
+                    self.problem(why);
+                    self.close();
+                }
+            }
+            Event::Judged { pause, finished } => match finished {
+                Ok(finished) => self.talk.judged(pause, finished),
+                Err(why) => self.problem(why),
+            },
+            Event::Written { turn, text } => self.talk.written(turn, text),
+            Event::Sound { line, sound } => self.talk.sound(line, &sound),
+            Event::Spoken { line, voice, result } => match result {
+                Ok(measured) => {
+                    self.talk.spoken(line, Ok(()));
+                    if let Some(measured) = measured {
+                        self.measured(voice, measured);
+                    }
+                }
+                Err(why) => self.talk.spoken(line, Err(why)),
+            },
+            Event::Progress { what, done, total } => self.tells.push(Tell::Installing { what, done, total }),
+            Event::Installed { what, result } => {
+                self.installing.retain(|one| *one != what);
+                if let Err(why) = result {
+                    self.problem(why);
+                }
+                self.setup();
+            }
+            Event::Heard(..) | Event::End => {}
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) -> Result<(), String> {
+        match ask {
+            Ask::Listen => self.listen()?,
+            Ask::Stop => self.close(),
+            Ask::Hold { down } => self.talk.hold(down),
+            Ask::Answer { id, text } => self.talk.answer(&id, &text),
+            Ask::AnswerDone { id } => self.talk.answer_done(&id),
+            Ask::Doing { text } => self.talk.doing(text),
+            Ask::Read { text } => self.talk.read(text),
+            Ask::Quiet => self.talk.quiet(),
+            Ask::Choose { choices } => self.choose(choices)?,
+            Ask::Install { what, licenses } => self.install(what, &licenses)?,
+            Ask::Remove { voice } => self.remove(&voice)?,
+            Ask::Add { voice } => {
+                let voice: Entry =
+                    serde_json::from_value(voice).map_err(|why| format!("The new voice can't be read: {why}"))?;
+                self.catalog.add(voice.clone())?;
+                self.kept.added.push(voice);
+                self.keep()?;
+            }
+            Ask::Sample { voice } => self.sample(&voice)?,
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self) -> Result<(), String> {
+        if self.listens {
+            return Ok(());
+        }
+        let language = self.kept.choices.language.clone();
+        Hex::new(self.places.hex.clone()).check(language.as_deref())?;
+        self.tells.push(Tell::State { state: State::Starting });
+        if let Err(why) = self.open_ears().and_then(|()| self.open(true)) {
+            self.tells.push(Tell::State { state: State::Off });
+            return Err(why);
+        }
+        self.load_voices();
+        self.talk.listen();
+        Ok(())
+    }
+
+    fn open_ears(&mut self) -> Result<(), String> {
+        let runtime = self.open_runtime()?;
+        let path = |ending: &str| -> Result<PathBuf, String> {
+            let pack = self.catalog.pack(LISTENING)?;
+            let file = pack.files.iter().find(|file| file.to.contains(ending));
+            Ok(self.store.path(&file.expect("the list names both models").to))
+        };
+        self.detector = Some(Detector::load(&runtime, &path("silero")?)?);
+        if self.ears.is_none() {
+            let end = EndOfTurn::load(&runtime, &path("smart-turn")?)?;
+            let (send, jobs) = channel();
+            let (out, hex) = (self.send.clone(), Hex::new(self.places.hex.clone()));
+            thread::spawn(move || hear(&jobs, end, &hex, &out));
+            self.ears = Some(send);
+        }
+        Ok(())
+    }
+
+    fn open_runtime(&mut self) -> Result<Runtime, String> {
+        if let Some(runtime) = &self.runtime {
+            return Ok(runtime.clone());
+        }
+        let runtime = Runtime::open(&self.store.path(self.catalog.program("onnxruntime")))?;
+        self.runtime = Some(runtime.clone());
+        Ok(runtime)
+    }
+
+    fn open(&mut self, listen: bool) -> Result<(), String> {
+        self.speaker = None;
+        self.opened += 1;
+        let (number, out) = (self.opened, self.send.clone());
+        self.speaker =
+            Some(self.devices.open(listen, Box::new(move |sound| out.send(Event::Heard(number, sound)).is_ok()))?);
+        self.echo = Echo::new();
+        self.listens = listen;
+        self.ready = None;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.talk.stop();
+        self.speaker = None;
+        self.opened += 1;
+        self.listens = false;
+    }
+
+    fn heard(&mut self, sound: &[f32]) -> Result<(), String> {
+        if self.listens {
+            let clean = self.echo.clean(sound);
+            let detector = self.detector.as_mut().expect("it was loaded before the microphone was opened");
+            let speech = detector.hear(&clean)?;
+            self.talk.frame(&Frame { sound: &clean, speech });
+        }
+        // The speaker has a clock of its own. When it runs a little faster it gets two frames, and none when it is slower.
+        let speaker = self.speaker.as_mut().expect("sound only comes while it is open");
+        for _ in 0..2 {
+            let frame = self.ready.take().unwrap_or_else(|| {
+                let mut frame = vec![0.0; SPOKEN_FRAME];
+                self.talk.play(&mut frame);
+                frame
+            });
+            if !speaker.play(&frame)? {
+                self.ready = Some(frame);
+                break;
+            }
+            self.echo.played(&frame);
+        }
+        if !self.listens && self.talk.is_silent() {
+            // The sample is over.
+            self.close();
+        }
+        Ok(())
+    }
+
+    /// Carries out what the conversation wants.
+    fn work(&mut self) {
+        loop {
+            let todo = self.talk.take();
+            if todo.is_empty() {
+                return;
+            }
+            for one in todo {
+                match one {
+                    Do::Tell(tell) => self.tells.push(tell),
+                    Do::Judge { pause, sound } => self.hear(Hear::Judge { pause, sound }),
+                    Do::Write { turn, sound } => {
+                        let language = self.kept.choices.language.clone();
+                        self.hear(Hear::Write { turn, sound, language });
+                    }
+                    Do::Forget { line } => {
+                        // Only if it isn't another one's turn already.
+                        self.wanted.compare_exchange(line, 0, Ordering::SeqCst, Ordering::SeqCst).ok();
+                    }
+                    Do::Speak { line, text, language, voice } => {
+                        let voice = match voice {
+                            Some(voice) => Ok(voice),
+                            None => self.voice_for(&language).map(|voice| voice.id.clone()),
+                        };
+                        match voice {
+                            Ok(voice) => {
+                                self.wanted.store(line, Ordering::SeqCst);
+                                self.speaking.send(Say::Line { line, voice, text }).expect("it runs as long as this");
+                            }
+                            Err(why) => self.talk.spoken(line, Err(why)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn hear(&mut self, job: Hear) {
+        let ears = self.ears.as_ref().expect("they were opened before the microphone");
+        ears.send(job).expect("it runs as long as this");
+    }
+
+    fn is_installed(&self, id: &str) -> bool {
+        self.catalog.pack(id).is_ok_and(|pack| self.store.files(&pack).installed)
+    }
+
+    fn keeps_up(&self, id: &str) -> Option<bool> {
+        self.kept.measured.get(id).map(|measured| self.policy.keeps_up.is_met(*measured))
+    }
+
+    /// The one that the user chose, or what the language starts with.
+    fn speaks(&self, language: &str) -> Option<&Entry> {
+        if let Some(id) = self.kept.choices.voices.get(language) {
+            return self.catalog.voice(id);
+        }
+        let candidates = self.catalog.starts_with.get(language)?;
+        let good = candidates.iter().find(|id| self.is_installed(id) && self.keeps_up(id) == Some(true));
+        self.catalog.voice(good.or(candidates.last())?)
+    }
+
+    fn voice_for(&self, language: &str) -> Result<&Entry, String> {
+        let voice =
+            self.speaks(language).ok_or_else(|| format!("There is no voice for the language \"{language}\""))?;
+        if !self.is_installed(&voice.id) {
+            return Err(format!("The voice {} isn't downloaded yet. It is in the voice settings.", voice.name));
+        }
+        Ok(voice)
+    }
+
+    fn load_voices(&mut self) {
+        let languages: Vec<String> =
+            self.catalog.starts_with.keys().chain(self.kept.choices.voices.keys()).cloned().collect();
+        let mut keep: Vec<Entry> = Vec::new();
+        for language in languages {
+            if let Ok(voice) = self.voice_for(&language)
+                && keep.iter().all(|known| known.id != voice.id)
+            {
+                keep.push(voice.clone());
+            }
+        }
+        self.keep_loaded(keep);
+    }
+
+    fn keep_loaded(&mut self, voices: Vec<Entry>) {
+        if voices.iter().any(|voice| voice.needs.iter().any(|need| need == "onnxruntime"))
+            && let Err(why) = self.open_runtime()
+        {
+            self.problem(why);
+        }
+        let tools = Box::new((self.catalog.clone(), self.store.clone(), self.runtime.clone()));
+        self.speaking.send(Say::Keep(voices, tools)).expect("it runs as long as this");
+    }
+
+    fn choose(&mut self, choices: Choices) -> Result<(), String> {
+        for (language, id) in &choices.voices {
+            let voice = self.catalog.voice(id).ok_or_else(|| format!("There is no voice \"{id}\""))?;
+            if voice.language != *language {
+                return Err(format!("{} doesn't speak the language \"{language}\"", voice.name));
+            }
+            if !self.is_installed(id) {
+                return Err(format!("{} isn't downloaded yet", voice.name));
+            }
+        }
+        self.kept.choices = choices;
+        self.keep()?;
+        if self.listens {
+            self.load_voices();
+        }
+        self.talk.choose(self.kept.choices.clone());
+        Ok(())
+    }
+
+    fn sample(&mut self, id: &str) -> Result<(), String> {
+        let voice = self.catalog.voice(id).ok_or_else(|| format!("There is no voice \"{id}\""))?.clone();
+        if !self.is_installed(id) {
+            return Err(format!("{} isn't downloaded yet", voice.name));
+        }
+        let text = self.catalog.samples.get(&voice.language).unwrap_or(&voice.name).clone();
+        if self.speaker.is_none() {
+            self.open(false)?;
+        }
+        let language = voice.language.clone();
+        self.keep_also(voice);
+        self.talk.sample(id.to_owned(), language, text);
+        Ok(())
+    }
+
+    /// Loads one more, for a sample.
+    fn keep_also(&mut self, voice: Entry) {
+        let mut keep: Vec<Entry> = Vec::new();
+        if self.listens {
+            keep.extend(["en", "pl"].iter().filter_map(|language| self.voice_for(language).ok().cloned()));
+        }
+        if keep.iter().all(|known| known.id != voice.id) {
+            keep.push(voice);
+        }
+        self.keep_loaded(keep);
+    }
+
+    fn install(&mut self, what: String, licenses: &[String]) -> Result<(), String> {
+        let pack = self.catalog.pack(&what)?;
+        if let Some(unseen) = pack.licenses.iter().find(|license| !licenses.contains(&license.name)) {
+            return Err(format!("The license {} of {} has to be shown first", unseen.name, unseen.of));
+        }
+        if self.installing.contains(&what) {
+            return Ok(());
+        }
+        if !self.installing.is_empty() {
+            // Two voices can share files, and only one may write them.
+            return Err("Another download is running. Try again when it is done.".into());
+        }
+        self.installing.push(what.clone());
+        let (store, send) = (self.store.clone(), self.send.clone());
+        thread::spawn(move || {
+            let mut last = Instant::now();
+            let result = store.install(&pack, &mut |done, total| {
+                if last.elapsed() > Duration::from_millis(200) || done == total {
+                    last = Instant::now();
+                    send.send(Event::Progress { what: what.clone(), done, total }).ok();
+                }
+            });
+            send.send(Event::Installed { what, result }).ok();
+        });
+        Ok(())
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.store.remove(&self.catalog, id)?;
+        if self.kept.added.iter().any(|voice| voice.id == id) {
+            self.kept.added.retain(|voice| voice.id != id);
+            self.catalog.voices.retain(|voice| voice.id != id);
+        }
+        self.kept.choices.voices.retain(|_, chosen| chosen != id);
+        self.kept.measured.remove(id);
+        self.keep()?;
+        self.talk.choose(self.kept.choices.clone());
+        Ok(())
+    }
+
+    fn measured(&mut self, id: String, measured: Measured) {
+        let new = self.kept.measured.get(&id).is_none_or(|known| {
+            let far = |a: f32, b: f32| (a - b).abs() > 0.25 * a.max(b);
+            far(known.speed, measured.speed) || (known.begins - measured.begins).abs() > 0.25
+        });
+        if new && self.catalog.voice(&id).is_some() {
+            self.kept.measured.insert(id, measured);
+            if let Err(why) = self.keep() {
+                self.problem(why);
+            }
+        }
+    }
+
+    /// Saves what has changed, and tells the window.
+    fn keep(&mut self) -> Result<(), String> {
+        self.setup();
+        self.kept.write(&self.places.choices)
+    }
+
+    fn problem(&mut self, text: String) {
+        self.tells.push(Tell::Problem { text });
+    }
+
+    fn setup(&mut self) {
+        let listening = self.catalog.pack(LISTENING).expect("the list is tested");
+        let voices = self.catalog.voices.iter().map(|voice| Known {
+            id: voice.id.clone(),
+            name: voice.name.clone(),
+            language: voice.language.clone(),
+            files: self.store.files(&self.catalog.pack(&voice.id).expect("only complete ones are in the list")),
+            chosen: self.speaks(&voice.language).is_some_and(|chosen| chosen.id == voice.id),
+            graphics: voice.graphics,
+            added: self.kept.added.iter().any(|added| added.id == voice.id),
+            measured: self.kept.measured.get(&voice.id).copied(),
+            keeps_up: self.keeps_up(&voice.id),
+        });
+        let setup = Tell::Setup {
+            choices: self.kept.choices.clone(),
+            listening: self.store.files(&listening),
+            voices: voices.collect(),
+        };
+        self.tells.push(setup);
+    }
+}
+
+fn hear(jobs: &Receiver<Hear>, mut end: EndOfTurn, hex: &Hex, out: &Sender<Event>) {
+    for job in jobs {
+        let event = match job {
+            Hear::Judge { pause, sound } => Event::Judged { pause, finished: end.judge(&sound) },
+            Hear::Write { turn, sound, language } => {
+                Event::Written { turn, text: hex.write(&sound, language.as_deref()) }
+            }
+        };
+        if out.send(event).is_err() {
+            return;
+        }
+    }
+}
+
+fn speak(jobs: &Receiver<Say>, out: &Sender<Event>, wanted: &AtomicU64) {
+    let mut loaded: Vec<(String, Result<Voice, String>)> = Vec::new();
+    for job in jobs {
+        match job {
+            Say::Keep(voices, tools) => {
+                loaded.retain(|(id, voice)| voice.is_ok() && voices.iter().any(|voice| voice.id == *id));
+                let (catalog, store, runtime) = *tools;
+                for voice in voices {
+                    if loaded.iter().all(|(id, _)| *id != voice.id) {
+                        loaded.push((voice.id.clone(), Voice::load(&voice, &catalog, &store, runtime.as_ref())));
+                    }
+                }
+            }
+            Say::Line { line, voice, text } => {
+                if wanted.load(Ordering::SeqCst) != line {
+                    continue;
+                }
+                let result = match loaded.iter_mut().find(|(id, _)| *id == voice) {
+                    Some((_, Ok(voice))) => say(voice, line, &text, out, wanted),
+                    Some((_, Err(why))) => Err(why.clone()),
+                    None => Err(format!("The voice {voice} isn't loaded")),
+                };
+                if wanted.load(Ordering::SeqCst) == line && out.send(Event::Spoken { line, voice, result }).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn say(
+    voice: &mut Voice,
+    line: u64,
+    text: &str,
+    out: &Sender<Event>,
+    wanted: &AtomicU64,
+) -> Result<Option<Measured>, String> {
+    let begin = Instant::now();
+    let (mut begins, mut samples) = (0.0, 0);
+    voice.speak(text, &mut |sound| {
+        if samples == 0 {
+            begins = begin.elapsed().as_secs_f32();
+        }
+        samples += sound.len();
+        wanted.load(Ordering::SeqCst) == line && out.send(Event::Sound { line, sound: sound.to_vec() }).is_ok()
+    })?;
+    let seconds = samples as f32 / SPEAKS as f32;
+    // A single word says little about the speed.
+    Ok((seconds >= 1.0).then(|| Measured { begins, speed: seconds / begin.elapsed().as_secs_f32() }))
+}
+
+const _: () = assert!(SPOKEN_FRAME * FRAMES == SPEAKS);

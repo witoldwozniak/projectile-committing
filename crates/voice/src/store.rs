@@ -35,7 +35,7 @@ pub struct Pack {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
-    to: String,
+    pub to: String,
     from: String,
     bytes: u64,
     sha256: String,
@@ -99,6 +99,11 @@ impl Catalog {
 
     pub fn voice(&self, id: &str) -> Option<&Entry> {
         self.voices.iter().find(|voice| voice.id == id)
+    }
+
+    /// The folder of one of the [`programs`](Self::programs), below the folder of the models.
+    pub fn program(&self, name: &str) -> &str {
+        &self.programs.get(name).expect("the list has every program that this one uses").files[0].to
     }
 
     /// Everything that has to be there for a voice, or for [`LISTENING`].
@@ -316,6 +321,9 @@ mod tests {
         }
         assert!(catalog.starts_with.values().flatten().all(|id| catalog.voice(id).is_some()));
         assert!(catalog.pack(LISTENING).is_ok());
+        assert!(
+            catalog.program("onnxruntime").starts_with("onnx") && catalog.program("llama.cpp").starts_with("llama")
+        );
     }
 
     #[test]

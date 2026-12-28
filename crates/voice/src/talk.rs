@@ -364,13 +364,12 @@ impl Talk {
         self.tell_state();
     }
 
-    /// The next 10 ms: what was heard, and in `out` what to play.
-    pub fn frame(&mut self, heard: &Frame, out: &mut [f32]) {
-        assert_eq!((heard.sound.len(), out.len()), (HEARD_FRAME, SPOKEN_FRAME));
+    /// The next 10 ms that were heard.
+    pub fn frame(&mut self, heard: &Frame) {
+        assert_eq!(heard.sound.len(), HEARD_FRAME);
         if self.open {
             self.hear(heard);
         }
-        self.play(out);
         let calm = self.turn.is_none() && self.lines.is_empty();
         self.quiet = if calm { self.quiet + 1 } else { 0 };
         if self.open && calm && self.quiet >= frames(self.policy.doing_after) {
@@ -548,7 +547,9 @@ impl Talk {
         self.ask_for_sound();
     }
 
-    fn play(&mut self, out: &mut [f32]) {
+    /// The next 10 ms to play.
+    pub fn play(&mut self, out: &mut [f32]) {
+        assert_eq!(out.len(), SPOKEN_FRAME);
         out.fill(0.0);
         let mut filled = 0;
         while filled < out.len() && self.turn.is_none() {
@@ -585,6 +586,7 @@ impl Talk {
         } else {
             self.last = out[out.len() - 1];
         }
+        self.tell_state();
     }
 
     fn was_heard(&mut self, line: Line) {

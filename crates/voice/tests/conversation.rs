@@ -1,0 +1,429 @@
+//! The whole program with its real models in a room that is made up: the user is a recording made with one of the voices,
+//! and what the speaker plays comes back into the microphone, later and changed, as in a real room.
+//!
+//! ```sh
+//! cargo test -p voice --features models --release --test conversation -- --test-threads 2
+//! ```
+//!
+//! With `VOICE_HEX` naming the `local-api.json` of a real Hex that one writes down what is said, otherwise a stand-in.
+#![cfg(all(feature = "models", not(target_arch = "wasm32")))]
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use voice::device::{Devices, Heard, Speaker};
+use voice::ears::Runtime;
+use voice::hex::Hex;
+use voice::program::{Event, Places, run};
+use voice::store::{Catalog, Speaks, Store};
+use voice::talk::{HEARD_FRAME, HEARS, SPEAKS, SPOKEN_FRAME};
+use voice::voices::Voice;
+use voice_wire::{Ask, State, Tell};
+
+fn store() -> Store {
+    let usual = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/voices");
+    let store = Store { root: std::env::var_os("PROJECTILE_VOICES").map_or(usual, PathBuf::from) };
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        for what in ["listening", "phonon", "supertonic-f", "supertonic-m"] {
+            store.install(&Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+        }
+    });
+    store
+}
+
+/// A person who says this, at the rate of the microphone, with silence at neither end.
+fn person(text: &str, language: &str) -> Vec<f32> {
+    static VOICES: Mutex<Vec<(String, Voice)>> = Mutex::new(Vec::new());
+    let store = store();
+    let mut voices = VOICES.lock().unwrap();
+    if voices.iter().all(|(known, _)| known != language) {
+        let catalog = Catalog::read();
+        let runtime = Runtime::open(&store.path(catalog.program("onnxruntime"))).unwrap();
+        let mut entry = catalog.voice("supertonic-m").unwrap().clone();
+        entry.language = language.into();
+        let Speaks::Supertonic { language: spoken, .. } = &mut entry.speaks else { panic!("it is another model") };
+        *spoken = language.into();
+        voices.push((language.into(), Voice::load(&entry, &catalog, &store, Some(&runtime)).unwrap()));
+    }
+    let (_, voice) = voices.iter_mut().find(|(known, _)| known == language).unwrap();
+    let mut sound = Vec::new();
+    voice
+        .speak(text, &mut |piece| {
+            sound.extend_from_slice(piece);
+            true
+        })
+        .unwrap();
+    let sound = slower(&sound);
+    let loud = |sample: &f32| sample.abs() > 0.02;
+    sound[sound.iter().position(loud).unwrap()..=sound.iter().rposition(loud).unwrap()].to_vec()
+}
+
+fn slower(sound: &[f32]) -> Vec<f32> {
+    sound.as_chunks::<3>().0.iter().map(|three| three.iter().sum::<f32>() / 3.0).collect()
+}
+
+/// The sentence with a pause to think, at the quietest place near the middle.
+fn thinks(sound: &[f32], pause: f32) -> Vec<f32> {
+    let loudness = |at: usize| sound[at..at + 800].iter().map(|sample| sample * sample).sum::<f32>();
+    let middle = (sound.len() * 35 / 100..sound.len() * 60 / 100).step_by(80);
+    let at = middle.min_by(|a, b| loudness(*a).total_cmp(&loudness(*b))).unwrap() + 400;
+    let mut out = sound[..at].to_vec();
+    out.extend(vec![0.0; (pause * HEARS as f32) as usize]);
+    out.extend(&sound[at..]);
+    out
+}
+
+/// The made-up room.
+#[derive(Clone, Default)]
+struct Room {
+    inside: Arc<Mutex<Inside>>,
+}
+
+#[derive(Default)]
+struct Inside {
+    /// What the user will say.
+    says: VecDeque<f32>,
+    /// What the speaker still has to play, and all that it has played.
+    waits: VecDeque<f32>,
+    played: Vec<f32>,
+    /// What the microphone hears of it.
+    echo: VecDeque<f32>,
+    closed: bool,
+}
+
+/// How loud the speaker comes back, after how many seconds.
+const WALLS: [(f32, f32); 5] = [(0.060, 0.35), (0.067, -0.18), (0.079, 0.12), (0.096, -0.07), (0.130, 0.04)];
+
+impl Room {
+    fn say(&self, sound: &[f32]) {
+        self.inside.lock().unwrap().says.extend(sound);
+    }
+
+    fn played(&self) -> Vec<f32> {
+        self.inside.lock().unwrap().played.clone()
+    }
+}
+
+impl Devices for Room {
+    fn open(&self, listen: bool, heard: Heard) -> Result<Box<dyn Speaker>, String> {
+        assert!(listen);
+        let room = self.inside.clone();
+        *room.lock().unwrap() = Inside::default();
+        thread::spawn(move || {
+            let (mut next, mut noise) = (Instant::now(), 1_u32);
+            loop {
+                let frame = {
+                    let mut room = room.lock().unwrap();
+                    if room.closed {
+                        return;
+                    }
+                    let ready = room.waits.len().min(SPOKEN_FRAME);
+                    let mut playing: Vec<f32> = room.waits.drain(..ready).collect();
+                    playing.resize(SPOKEN_FRAME, 0.0);
+                    room.played.extend(&playing);
+                    room.echo.extend(slower(&playing));
+                    let newest = room.echo.len();
+                    let mut frame = Vec::new();
+                    for at in 0..HEARD_FRAME {
+                        noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let mut sample =
+                            room.says.pop_front().unwrap_or(0.0) + (noise as f32 / u32::MAX as f32 - 0.5) * 0.002;
+                        for (late, loud) in WALLS {
+                            let back = (late * HEARS as f32) as usize + HEARD_FRAME - at;
+                            // A small speaker distorts what is loud.
+                            sample +=
+                                newest.checked_sub(back).map_or(0.0, |at| (room.echo[at] * 1.5).tanh() / 1.5) * loud;
+                        }
+                        frame.push(sample.clamp(-1.0, 1.0));
+                    }
+                    frame
+                };
+                if !heard(Ok(frame)) {
+                    return;
+                }
+                next += Duration::from_millis(10);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        Ok(Box::new(Playing { room: self.inside.clone() }))
+    }
+
+    fn delay(&self) -> usize {
+        2
+    }
+}
+
+struct Playing {
+    room: Arc<Mutex<Inside>>,
+}
+
+impl Speaker for Playing {
+    fn play(&mut self, sound: &[f32]) -> Result<bool, String> {
+        let mut room = self.room.lock().unwrap();
+        let has_room = room.waits.len() < 2 * SPOKEN_FRAME;
+        if has_room {
+            room.waits.extend(sound);
+        }
+        Ok(has_room)
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.room.lock().unwrap().closed = true;
+    }
+}
+
+struct Talking {
+    room: Room,
+    asks: Sender<Event>,
+    tells: Receiver<(Instant, Tell)>,
+    told: Vec<(Instant, Tell)>,
+}
+
+fn talking(choices: &str) -> Talking {
+    static COUNT: Mutex<u32> = Mutex::new(0);
+    let number = {
+        let mut count = COUNT.lock().unwrap();
+        *count += 1;
+        *count
+    };
+    let folder = std::env::temp_dir().join(format!("voice-test-{}-{number}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let kept = folder.join("voice.json");
+    std::fs::write(&kept, choices).unwrap();
+    let places = Places { models: store().root, choices: kept, hex: hex(&folder) };
+    let room = Room::default();
+    let (asks, events) = channel();
+    let (send, tells) = channel();
+    let (devices, back) = (room.clone(), asks.clone());
+    thread::spawn(move || {
+        run(places, &devices, back, events, &mut |tell| {
+            send.send((Instant::now(), tell)).ok();
+        })
+        .unwrap();
+    });
+    let mut talking = Talking { room, asks, tells, told: Vec::new() };
+    talking.ask(Ask::Listen);
+    talking.until("it listens", 20.0, |tell| *tell == Tell::State { state: State::Listening });
+    talking
+}
+
+/// The real one, or one that has always understood the same.
+fn hex(folder: &std::path::Path) -> PathBuf {
+    if let Some(file) = std::env::var_os("VOICE_HEX") {
+        return file.into();
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let file = folder.join("local-api.json");
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(&file, format!(r#"{{"port":{port},"token":"t"}}"#)).unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let (mut all, mut buffer) = (Vec::new(), [0; 1 << 16]);
+            let (head, length) = loop {
+                let count = stream.read(&mut buffer).unwrap();
+                all.extend(&buffer[..count]);
+                if let Some(end) = all.windows(4).position(|four| four == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&all[..end]).to_lowercase();
+                    let length = head
+                        .split("content-length: ")
+                        .nth(1)
+                        .map_or(0, |rest| rest.split('\r').next().unwrap().parse::<usize>().unwrap());
+                    break (head, end + 4 + length);
+                }
+            };
+            while all.len() < length {
+                let count = stream.read(&mut buffer).unwrap();
+                all.extend(&buffer[..count]);
+            }
+            let body = if head.starts_with("get") {
+                r#"[{"id":"x","installed":true,"verified":true,"languages":["en","pl"],"supportsLanguageDetection":true}]"#
+            } else {
+                r#"{"transcript":"understood"}"#
+            };
+            let length = body.len();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    file
+}
+
+impl Talking {
+    fn ask(&self, ask: Ask) {
+        self.asks.send(Event::Ask(ask)).unwrap();
+    }
+
+    fn answer(&self, id: &str, text: &str) {
+        self.ask(Ask::Answer { id: id.into(), text: text.into() });
+    }
+
+    fn until(&mut self, what: &str, seconds: f32, is_it: impl Fn(&Tell) -> bool) -> (Instant, Tell) {
+        let end = Instant::now() + Duration::from_secs_f32(seconds);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let Ok(told) = self.tells.recv_timeout(left) else {
+                panic!("{what}: nothing after {seconds} s, but {:?}", self.after_setup())
+            };
+            assert!(!matches!(told.1, Tell::Problem { .. }), "{told:?}");
+            self.told.push(told.clone());
+            if is_it(&told.1) {
+                return told;
+            }
+        }
+    }
+
+    /// Lets time pass, and gives back what was told.
+    fn wait(&mut self, seconds: f32) -> Vec<Tell> {
+        thread::sleep(Duration::from_secs_f32(seconds));
+        let new: Vec<_> = self.tells.try_iter().collect();
+        self.told.extend(new.clone());
+        new.into_iter().map(|(_, tell)| tell).collect()
+    }
+
+    fn after_setup(&self) -> Vec<&Tell> {
+        self.told.iter().map(|(_, tell)| tell).filter(|tell| !matches!(tell, Tell::Setup { .. })).collect()
+    }
+
+    fn turn(&mut self, seconds: f32) -> (Instant, String, Option<String>) {
+        let (when, tell) = self.until("a turn", seconds, |tell| matches!(tell, Tell::Turn { .. }));
+        let Tell::Turn { text, heard } = tell else { unreachable!("it was asked for") };
+        println!("turn: {text:?}, heard: {heard:?}");
+        (when, text.to_lowercase(), heard.map(|heard| heard.text))
+    }
+}
+
+fn understands() -> Option<Hex> {
+    std::env::var_os("VOICE_HEX").map(|file| Hex::new(file.into()))
+}
+
+/// Whether these words were understood, when there is a real Hex.
+fn has(text: &str, words: &[&str]) {
+    if understands().is_some() {
+        for word in words {
+            assert!(text.contains(word), "\"{word}\" isn't in \"{text}\"");
+        }
+    }
+}
+
+fn a_pause_and_then_the_end(language: &str, sentence: &str, words: &[&str]) {
+    let whole = person(sentence, language);
+    let mut talking = talking(&format!(r#"{{"choices":{{"language":"{language}"}}}}"#));
+    let recording = thinks(&whole, 1.5);
+    let ends = Instant::now() + Duration::from_secs_f32(recording.len() as f32 / HEARS as f32);
+    talking.room.say(&recording);
+    let (when, _) = talking.until("the end", 20.0, |tell| *tell == Tell::State { state: State::Thinking });
+    let after = when.saturating_duration_since(ends).as_secs_f32();
+    let (written, text, _) = talking.turn(20.0);
+    let hex = written.saturating_duration_since(when).as_secs_f32();
+    println!("{language}: it ended {after:.2} s after the last word, and Hex took {hex:.2} s");
+    assert!(when > ends, "it ended in the pause");
+    assert!(after < 1.2);
+    has(&text, words);
+    assert!(!talking.wait(1.0).iter().any(|tell| matches!(tell, Tell::Turn { .. })), "it was one turn");
+}
+
+#[test]
+fn a_pause_to_think_is_not_the_end_in_english() {
+    let sentence = "I would like you to run all the tests again before you open the pull request.";
+    a_pause_and_then_the_end("en", sentence, &["run all the tests", "pull request"]);
+}
+
+#[test]
+fn a_pause_to_think_is_not_the_end_in_polish() {
+    let sentence = "Chciałbym, żebyś najpierw uruchomił wszystkie testy, a potem poprawił dokumentację.";
+    a_pause_and_then_the_end("pl", sentence, &["uruchomił", "dokumentację"]);
+}
+
+const ANSWER: &str = "All of the tests pass now. The first one was too slow, because it waited for the disk each time. \
+     I have changed it so that it keeps the file in memory. That makes the whole run about twice as fast as before. ";
+
+#[test]
+fn its_own_voice_in_the_microphone_starts_nothing() {
+    for (language, answer) in [
+        ("en", ANSWER),
+        (
+            "pl",
+            "Wszystkie testy już przechodzą. Pierwszy był za wolny, bo za każdym razem czekał na dysk. Teraz trzyma \
+             plik w pamięci, więc całość trwa o połowę krócej niż przedtem.",
+        ),
+    ] {
+        let mut talking = talking("{}");
+        talking.answer("a", answer);
+        talking.ask(Ask::AnswerDone { id: "a".into() });
+        talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
+        talking.until("it has finished", 40.0, |tell| *tell == Tell::State { state: State::Listening });
+        talking.wait(1.0);
+        let wrong = |tell: &&Tell| {
+            matches!(tell, Tell::Turn { .. } | Tell::Interrupted { .. } | Tell::State { state: State::Hearing })
+        };
+        assert_eq!(talking.after_setup().into_iter().find(wrong), None, "{language}");
+    }
+}
+
+#[test]
+fn talking_over_the_answer_stops_it_at_once() {
+    let words = person("Stop, please run only the first test.", "en");
+    let mut talking = talking("{}");
+    talking.answer("a", ANSWER);
+    talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::Speaking });
+    talking.wait(4.0);
+    let begins = Instant::now();
+    talking.room.say(&words);
+    let (when, tell) = talking.until("it stops", 5.0, |tell| matches!(tell, Tell::Interrupted { .. }));
+    let after = when.saturating_duration_since(begins).as_secs_f32();
+    println!("stopped after {after:.2} s: {tell:?}");
+    assert!(after < 0.7);
+    thread::sleep(Duration::from_millis(100));
+    let silent = talking.room.played().len();
+    let (_, text, heard) = talking.turn(10.0);
+    let heard = heard.unwrap();
+    assert!(
+        ANSWER.starts_with(&heard) && heard.split(' ').count() > 5 && heard.len() < ANSWER.len() / 2 + 40,
+        "{heard}"
+    );
+    has(&text, &["first test"]);
+    assert!(talking.room.played()[silent..].iter().all(|sample| *sample == 0.0), "it was silent from then on");
+    if let Some(hex) = understands() {
+        // What was really heard from the speaker, against what the agent is told.
+        let written = hex.write(&slower(&talking.room.played()), Some("en")).unwrap();
+        println!("played: {written:?}");
+        let count = |text: &str| text.split(' ').count() as i32;
+        assert!((count(&written) - count(&heard)).abs() <= 2, "{written:?} and {heard:?}");
+    }
+}
+
+#[test]
+fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
+    let mut talking = talking("{}");
+    let answer =
+        "Wszystkie testy już przechodzą. Pierwszy był za wolny. Teraz trzyma plik w pamięci. Możemy iść dalej.";
+    talking.answer("a", answer);
+    talking.ask(Ask::AnswerDone { id: "a".into() });
+    talking.until("it speaks", 15.0, |tell| *tell == Tell::State { state: State::Speaking });
+    talking.wait(0.5);
+    let choices = serde_json::from_str(r#"{"voices":{"pl":"supertonic-m"}}"#).unwrap();
+    talking.ask(Ask::Choose { choices });
+    // It is silent for a moment while the new voice is loaded, and goes on.
+    talking.until("it has finished", 40.0, |tell| *tell == Tell::State { state: State::Listening });
+    assert!(!talking.wait(2.0).iter().any(|tell| matches!(tell, Tell::State { .. })), "that was the end");
+    if let Some(hex) = understands() {
+        let written = hex.write(&slower(&talking.room.played()), Some("pl")).unwrap();
+        println!("played: {written:?}");
+        // Two short words are sometimes written as one.
+        let letters = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphabetic()).collect::<String>();
+        assert_eq!(letters(&written), letters(answer));
+    }
+    if let Some(folder) = std::env::var_os("VOICE_OUT") {
+        let sound = voice::sound::wav(&talking.room.played(), SPEAKS);
+        std::fs::write(PathBuf::from(folder).join("changed.wav"), sound).unwrap();
+    }
+}

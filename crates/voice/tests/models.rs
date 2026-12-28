@@ -1,7 +1,7 @@
 //! With the real models. They are downloaded once, 8 GB for all, to `target/voices` or where `PROJECTILE_VOICES` says.
 //!
 //! ```sh
-//! cargo test -p voice --features models --release -- --test-threads 1 --nocapture
+//! cargo test -p voice --features models --release --test models -- --test-threads 1 --nocapture
 //! ```
 //!
 //! With Hex running (or `VOICE_HEX` naming its `local-api.json`) it also writes down what the voices say.
@@ -27,9 +27,8 @@ fn install(what: &str) -> Store {
     store
 }
 
-fn runtime(store: &Store) -> Runtime {
-    install("listening");
-    Runtime::open(&store.path("onnxruntime-linux-x64-1.32.0")).unwrap()
+fn runtime() -> Runtime {
+    Runtime::open(&install("listening").path(Catalog::read().program("onnxruntime"))).unwrap()
 }
 
 fn hex() -> Option<Hex> {
@@ -38,11 +37,11 @@ fn hex() -> Option<Hex> {
 
 fn speaks(id: &str, text: &str) -> Option<String> {
     let store = install(id);
-    let runtime = runtime(&store);
+    let runtime = runtime();
     let catalog = Catalog::read();
     let entry = catalog.voice(id).unwrap();
     let begin = Instant::now();
-    let mut voice = Voice::load(entry, &store, &runtime).unwrap();
+    let mut voice = Voice::load(entry, &catalog, &store, Some(&runtime)).unwrap();
     let loaded = begin.elapsed().as_secs_f32();
     let begin = Instant::now();
     let (mut sound, mut first) = (Vec::new(), None);
@@ -61,7 +60,7 @@ fn speaks(id: &str, text: &str) -> Option<String> {
     if let Some(folder) = std::env::var_os("VOICE_OUT") {
         std::fs::write(PathBuf::from(folder).join(format!("{id}.wav")), voice::sound::wav(&sound, SPEAKS)).unwrap();
     }
-    let ears: Vec<f32> = sound.chunks_exact(3).map(|three| three.iter().sum::<f32>() / 3.0).collect();
+    let ears: Vec<f32> = sound.as_chunks::<3>().0.iter().map(|three| three.iter().sum::<f32>() / 3.0).collect();
     let written = hex().map(|hex| hex.write(&ears, Some(&entry.language)).unwrap());
     println!("{id}: {written:?}");
     written

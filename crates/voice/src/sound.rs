@@ -32,7 +32,7 @@ pub fn read(wav: &[u8]) -> Result<(Vec<f32>, usize), String> {
     while let (Some(name), Some(length)) = (wav.get(at..at + 4), number(at + 4)) {
         if name == b"data" {
             let data = &wav[at + 8..wav.len().min(at + 8 + length as usize)];
-            let sound = data.chunks_exact(2).map(|two| f32::from(i16::from_le_bytes([two[0], two[1]])) / 32768.0);
+            let sound = data.as_chunks::<2>().0.iter().map(|two| f32::from(i16::from_le_bytes(*two)) / 32768.0);
             return Ok((sound.collect(), rate));
         }
         at += 8 + length as usize;

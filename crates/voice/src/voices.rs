@@ -6,7 +6,7 @@ use sonora_common_audio::push_sinc_resampler::PushSincResampler;
 
 use crate::ears::Runtime;
 use crate::polish;
-use crate::store::{Entry, Speaks, Store};
+use crate::store::{Catalog, Entry, Speaks, Store};
 use crate::talk::{FRAMES, SPEAKS, SPOKEN_FRAME};
 
 mod llama;
@@ -31,14 +31,17 @@ pub struct Voice {
 
 impl Voice {
     /// Loads it, which can take seconds.
-    pub fn load(entry: &Entry, store: &Store, runtime: &Runtime) -> Result<Voice, String> {
+    pub fn load(entry: &Entry, catalog: &Catalog, store: &Store, runtime: Option<&Runtime>) -> Result<Voice, String> {
         let model: Box<dyn Model> = match &entry.speaks {
             Speaks::Phonon { model, voice } => Box::new(phonon::Phonon::load(&store.path(model), &store.path(voice))?),
-            Speaks::Supertonic { model, style, language } => {
-                Box::new(supertonic::Supertonic::load(runtime, &store.path(model), &store.path(style), language)?)
-            }
+            Speaks::Supertonic { model, style, language } => Box::new(supertonic::Supertonic::load(
+                runtime.ok_or("ONNX Runtime isn't open")?,
+                &store.path(model),
+                &store.path(style),
+                language,
+            )?),
             Speaks::Llama { model, sound, voice, language, invented } => Box::new(llama::Llama::start(
-                &program(store)?,
+                &store.path(catalog.program("llama.cpp")).join("llama-server"),
                 &store.path(model),
                 &store.path(sound),
                 voice.clone(),
@@ -46,6 +49,9 @@ impl Voice {
                 invented.as_ref(),
             )?),
         };
+        let mut model = model;
+        // The first words take longer than all others, so they are said to nobody.
+        model.speak("Test.", &mut |_| true)?;
         let polish = entry.language == "pl";
         Ok(Voice { model, respell: polish && !entry.knows_english, polish })
     }
@@ -67,16 +73,6 @@ impl Voice {
         }
         Ok(())
     }
-}
-
-fn program(store: &Store) -> Result<std::path::PathBuf, String> {
-    // Whichever version the list names.
-    let found = std::fs::read_dir(&store.root)
-        .map_err(|why| format!("{} can't be read: {why}", store.root.display()))?
-        .filter_map(|entry| Some(entry.ok()?.path().join("llama-server")))
-        .filter(|path| path.exists())
-        .max();
-    found.ok_or_else(|| "llama-server isn't downloaded".into())
 }
 
 /// Changes the speed of samples to [`SPEAKS`], piece by piece.

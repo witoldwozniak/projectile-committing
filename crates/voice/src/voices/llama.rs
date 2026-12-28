@@ -97,8 +97,6 @@ impl Llama {
         if let Some(invented) = invented {
             started.invent(invented)?;
         }
-        // The first sentence says how many samples a second has.
-        started.ask("Test.", &mut |_| false)?;
         Ok(started)
     }
 
@@ -175,8 +173,10 @@ impl Llama {
             }
             filled += count;
             let samples: Vec<f32> = buffer[..filled]
-                .chunks_exact(2)
-                .map(|two| f32::from(i16::from_le_bytes([two[0], two[1]])) / 32768.0)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|two| f32::from(i16::from_le_bytes(*two)) / 32768.0)
                 .collect();
             // Half a sample can be left.
             let used = samples.len() * 2;

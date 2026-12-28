@@ -91,7 +91,8 @@ impl Room {
         self.work();
         for _ in 0..frames(seconds) {
             let mut out = [0.0; SPOKEN_FRAME];
-            self.talk.frame(&Frame { sound: &[0.1; HEARD_FRAME], speech: Some(speech) }, &mut out);
+            self.talk.frame(&Frame { sound: &[0.1; HEARD_FRAME], speech: Some(speech) });
+            self.talk.play(&mut out);
             // A sound that is cut off fades, so only whole numbers are words.
             for sample in out.iter().filter(|sample| sample.fract() == 0.0) {
                 let word = *sample as usize;
@@ -415,10 +416,10 @@ fn a_sound_that_is_cut_off_does_not_click() {
     };
     talk.sound(line, &vec![0.5; SPEAKS]);
     let mut out = [0.0; SPOKEN_FRAME];
-    talk.frame(&Frame { sound: &[0.0; HEARD_FRAME], speech: None }, &mut out);
+    talk.play(&mut out);
     talk.quiet();
     let mut after = [0.0; SPOKEN_FRAME];
-    talk.frame(&Frame { sound: &[0.0; HEARD_FRAME], speech: None }, &mut after);
+    talk.play(&mut after);
     let steps = std::iter::once(out[SPOKEN_FRAME - 1]).chain(after);
     let biggest = steps.collect::<Vec<_>>().windows(2).map(|two| (two[1] - two[0]).abs()).fold(0.0, f32::max);
     assert!(biggest < 0.01, "{biggest}");
