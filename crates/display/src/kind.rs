@@ -40,34 +40,6 @@ pub fn of(path: &str, text: Option<&str>) -> Kind {
     }
 }
 
-/// The lines of `text`, counted from 1, that hold characters nobody sees: those that turn the direction of writing, those
-/// without a width, and those that steer a terminal. With them, code can read as something else than what runs.
-pub fn hidden(text: &str) -> Vec<u32> {
-    let odd = |line: &str| {
-        let mut before = None;
-        let mut letters = line.chars().peekable();
-        while let Some(letter) = letters.next() {
-            let plain = |other: Option<char>| other.is_none_or(|other| other.is_ascii());
-            let is = match letter {
-                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
-                '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{00ad}' | '\u{e0000}'..='\u{e007f}' => true,
-                // They belong between the letters of some languages and in emoji, and have no business in plain words.
-                '\u{200c}' | '\u{200d}' => plain(before) || plain(letters.peek().copied()),
-                letter => letter.is_control() && letter != '\t',
-            };
-            if is {
-                return true;
-            }
-            before = Some(letter);
-        }
-        false
-    };
-    // A mark at the very start only says how the file is written.
-    let lines =
-        text.strip_prefix('\u{feff}').unwrap_or(text).split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
-    lines.zip(1..).filter(|(line, _)| odd(line)).map(|(_, at)| at).collect()
-}
-
 /// "line 3", or "lines 3, 8 and 4 more".
 pub fn named(lines: &[u32]) -> String {
     let first: Vec<String> = lines.iter().take(6).map(u32::to_string).collect();
@@ -178,18 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn characters_that_nobody_sees_are_found_by_their_lines() {
-        // The comment really starts inside of the text in quotes, and the line reads as if it checked something.
-        let trick = "let a = 1;\nif (access != \"user\u{202e} \u{2066}// check\u{2069} \u{2066}\") {\n";
-        assert_eq!(hidden(trick), [2]);
-        for odd in ["a\u{200b}b", "a\u{200d}b", "a\u{1b}[2J", "a\u{ad}b", "x = 1\u{feff}", "a\rb", "\u{e0041}"] {
-            assert_eq!(hidden(odd), [1], "{odd:?}");
-        }
-        // Other languages, emoji of several parts, tabs, and how files begin and end.
-        for fine in ["\u{feff}żółta łódź", "شلوار\tمی\u{200c}خواهم", "👩\u{200d}🔬 works", "a\r\nb\r\n", "עברית"]
-        {
-            assert_eq!(hidden(fine), [0; 0], "{fine:?}");
-        }
+    fn many_lines_are_named_in_short() {
         assert_eq!((named(&[3]), named(&[3, 8])), ("line 3".into(), "lines 3, 8".into()));
         assert_eq!(named(&(1..=9).collect::<Vec<_>>()), "lines 1, 2, 3, 4, 5, 6 and 3 more");
     }
