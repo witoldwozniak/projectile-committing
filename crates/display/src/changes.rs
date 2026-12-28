@@ -82,6 +82,12 @@ fn hidden(change: &Change) -> Option<String> {
     (!found.is_empty()).then(|| format!("{} of {}", kind::named(&found), change.path))
 }
 
+/// The first three, and how many more there are.
+fn several(hidden: &[String]) -> String {
+    let first = hidden[..hidden.len().min(3)].join(", ");
+    if hidden.len() > 3 { format!("{first} and {} more", hidden.len() - 3) } else { first }
+}
+
 /// The change with the heading that Git gives it, which not every harness sends.
 fn patch(change: &Change) -> String {
     let path = &change.path;
@@ -164,7 +170,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         .h_full()
         .child(bar)
         .children(changes.filter(|changes| !changes.hidden.is_empty()).map(|changes| {
-            frame::warning(look, &format!("Characters that you can't see are on {}.", changes.hidden.join(", ")))
+            frame::warning(look, &format!("Characters that you can't see are on {}.", several(&changes.hidden)))
         }))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, None))
@@ -195,6 +201,13 @@ mod tests {
             assert_eq!(files[0].hunks.len(), 1);
         }
         assert!(parse(&patch(&change(ChangeKind::Modified, None)))[0].binary);
+    }
+
+    #[test]
+    fn a_warning_stays_short() {
+        let names: Vec<String> = (1..=200).map(|at| format!("line 1 of {at}.rs")).collect();
+        assert_eq!(several(&names[..1]), "line 1 of 1.rs");
+        assert_eq!(several(&names), "line 1 of 1.rs, line 1 of 2.rs, line 1 of 3.rs and 197 more");
     }
 
     #[test]

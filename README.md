@@ -98,15 +98,18 @@ plugin's folder in the server's `opencode.json`:
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
-- The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
-  description.
-- The viewer for PDFs, which the display doesn't use yet, reads each one in a process of its own. Only on Linux is that
-  process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
-  (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
+- The display has no editors for documents yet, and pictures inside a Markdown file show only their description.
+- A PDF can be read, searched and copied from, and not changed. One that needs a password isn't opened, and the text
+  of a scan isn't recognized.
+- Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
+  files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
+  here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
+  the usual ones of the user, also through links there, but not in others that a file of fontconfig names.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
-- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
-  still open to it (WebRTC through a relay), so don't type a secret into such a page.
+- A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
+  button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
+  type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.

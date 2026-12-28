@@ -18,9 +18,17 @@ pub struct Known {
     pub oldest: Option<String>,
     /// What the user runs to sign in.
     pub sign_in: Option<String>,
+    pub token: Option<Token>,
     looks: Vec<Look>,
     /// What is asked for however far agents may go, in words.
     pub always_says: Option<String>,
+}
+
+/// Where a tool has a token instead of the user's sign-in.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Token {
+    /// What helps when it is refused.
+    pub renew: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]

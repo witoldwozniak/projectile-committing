@@ -6,10 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Where the agents' own token for Proton Pass is when nobody says otherwise. `team/config/setups/setup.ts` has the same.
+pub const AGENTS_TOKEN: &str = "pass://Agents/projectile-committing-agents/token";
+
 /// The general setup, and each project's own lines by the project's folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Setups {
+    /// Where the agents' own token for Proton Pass is, with which their secrets are read. `None`: [`AGENTS_TOKEN`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_token: Option<Secret>,
     pub general: Setup,
     pub projects: BTreeMap<String, Setup>,
 }
@@ -198,7 +204,8 @@ mod tests {
             worktree_made: Some(Vec::new()),
             ..Setup::default()
         };
-        let mut setups = Setups { general: general.clone(), projects: BTreeMap::from([("/a".into(), own)]) };
+        let mut setups =
+            Setups { agents_token: None, general: general.clone(), projects: BTreeMap::from([("/a".into(), own)]) };
         let found = setups.of("/a");
         assert_eq!((found.tools["gh"], found.tools["just"]), (Reach::Never, Reach::Freely));
         assert_eq!((&found.variables, found.secrets.len()), (&line("TOKEN", "none"), 0));

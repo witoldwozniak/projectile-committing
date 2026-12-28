@@ -29,12 +29,23 @@ pub(crate) fn words<H: TextBoxHost>(s: &H, session: &str, pick: &Picked) -> Stri
         known.map_or_else(|| id.clone(), |agent| agent.name.clone())
     });
     let model = pick.model.as_ref().map(|choice| {
-        let known = catalog.and_then(|catalog| catalog.model(choice));
-        let name = known.map_or(&choice.id, |model| &model.name);
-        choice.effort.iter().fold(name.clone(), |name, effort| format!("{name} ({effort})"))
+        let (name, through) = names(s, session, choice);
+        let name = through.map_or(name.clone(), |provider| format!("{name} through {provider}"));
+        choice.effort.iter().fold(name, |name, effort| format!("{name} ({effort})"))
     });
     let mode = pick.permissions.map(|mode| mode_name(mode).to_owned());
     agent.into_iter().chain(model).chain(mode).collect::<Vec<_>>().join(", ")
+}
+
+/// What the next message of `session` changes about it.
+pub(crate) fn changed<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    let pick = to_send(s, session);
+    let runs = s.store().session(session);
+    Picked {
+        agent: pick.agent.filter(|agent| runs.is_none_or(|runs| runs.agent.as_ref() != Some(agent))),
+        model: pick.model.filter(|model| runs.is_none_or(|runs| runs.model.as_ref() != Some(model))),
+        permissions: pick.permissions.filter(|mode| runs.is_none_or(|runs| runs.permissions != Some(*mode))),
+    }
 }
 
 /// What has to go out with the next message. A new conversation starts with what the user set for the project or the app,
@@ -209,10 +220,16 @@ pub(crate) fn star<H: TextBoxHost>(s: &mut H, model: &ModelChoice) {
 /// The name on the button. It names the provider too when the same model is there through another.
 pub(crate) fn model_name<H: TextBoxHost>(s: &H, session: &str) -> String {
     let Some(now) = now(s, session).model else { return "Model".into() };
-    let Some(catalog) = commands::catalog(s, session) else { return now.id };
-    let Some(model) = catalog.model(&now) else { return now.id };
+    let (name, through) = names(s, session, &now);
+    through.map_or(name.clone(), |provider| format!("{name}, {provider}"))
+}
+
+/// The name of a model, and that of its provider when another one offers the same.
+fn names<H: TextBoxHost>(s: &H, session: &str, choice: &ModelChoice) -> (String, Option<String>) {
+    let known = commands::catalog(s, session).and_then(|catalog| Some((catalog, catalog.model(choice)?)));
+    let Some((catalog, model)) = known else { return (choice.id.clone(), None) };
     let twice = catalog.models.iter().filter(|other| other.name == model.name).count() > 1;
-    if twice { format!("{}, {}", model.name, model.provider_name) } else { model.name.clone() }
+    (model.name.clone(), twice.then(|| model.provider_name.clone()))
 }
 
 pub(crate) fn mode_name(mode: PermissionMode) -> &'static str {

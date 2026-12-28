@@ -42,7 +42,7 @@ const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis ap
 /** Shells, which read their commands from a file, from a word or from what runs before them. */
 const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|nu|pwsh)$/
 /** Programs that run the command that stands behind their own words. */
-const LAUNCH = new Set(
+export const LAUNCH = new Set(
 	"env sudo doas su runuser nohup timeout nice ionice chrt time stdbuf unbuffer setsid taskset numactl command exec builtin busybox chroot unshare nsenter strace ltrace systemd-run flock watch script firejail bwrap proot rtx mise asdf uv poetry pipenv nix npx bunx entr direnv pass-cli xargs parallel find fd".split(" "),
 )
 /** Programs that put more words behind the ones that stand there. */
@@ -90,6 +90,9 @@ function within({ words, input, redirects, assigns }: Simple, reading: Reading, 
 		return [{ ...step, speaks: true }, ...(file ? unclear : []), ...(command < 0 ? [] : within({ words: rest.slice(command + 1), input, redirects, assigns, targets: [], values: [] }, reading, depth))]
 	}
 	const asks = name === "command" && /^-p?[vV]/.test(rest[0]?.text ?? "")
+	// The command that is started stands behind these.
+	const behind = name === "corepack" ? 0 : name === "git" && /\bbisect run\b/.test(rest.map(({ text }) => text).join(" ")) ? rest.findIndex(({ text }, index) => text === "run" && rest[index - 1]?.text === "bisect") + 1 : undefined
+	if (behind !== undefined) return [{ ...step, speaks: true }, ...within({ words: rest.slice(behind), input, redirects, assigns, targets: [], values: [] }, reading, depth)]
 	if (reading.itself(name) || SPEAK.has(name) || asks) return [{ ...step, speaks: true }]
 	const steps: Step[] = [{ ...step, more: MORE.has(name) }]
 

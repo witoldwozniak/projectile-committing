@@ -2,10 +2,11 @@
 // `direnv` may load. Like the judge, it reads what a command says and is no wall against a program that hides it.
 
 import { existsSync, readdirSync, realpathSync } from "node:fs"
-import { homedir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { FED, HOLE, read, type Simple, type Word } from "./read.ts"
 import type { Env } from "./run.ts"
+import { PREFIX } from "./shells.ts"
 
 export const WHY = "This belongs to the setup, which only the user changes, on its page in the app."
 export const PERHAPS = "It isn't clear from the text whether this touches the setup, which only the user changes. Write the path plainly, without variables, and it doesn't have to be asked for."
@@ -46,7 +47,7 @@ export class Paths {
 		this.free = [...new Set(free.map(real))]
 	}
 
-	/** Whether a path is one of them or in one, or holds one when `whole` is set. */
+	/** Whether a path is one of them or in one, or holds one that is there when `whole` is set. */
 	has(path: string, whole: boolean) {
 		// The folder is the same for many files, and finding out what is behind a link takes time.
 		const folder = dirname(path)
@@ -54,7 +55,7 @@ export class Paths {
 		this.#real.set(folder, at)
 		const asked = existsSync(path) ? real(path) : join(at, basename(path))
 		if (this.isFree(asked)) return false
-		return this.paths.some((one) => asked === one || asked.startsWith(`${one}/`) || (whole && within(one, asked)))
+		return this.paths.some((one) => asked === one || asked.startsWith(`${one}/`) || (whole && within(one, asked) && existsSync(one)))
 	}
 
 	/** The files that are in them now, or `undefined` when they are too many. */
@@ -102,12 +103,25 @@ export class Kept extends Paths {
 		const state = own(folders(env.XDG_STATE_HOME, ".local/state"))
 		const direnv = [...config.map((folder) => join(folder, "direnv")), ...folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "direnv/allow"))]
 		super(
-			[...own(config), data, ...state, ...direnv],
+			[...own(config), data, ...state, ...direnv, ...signIns(env, folders), ...readdirSync(tmpdir()).filter((name) => name.startsWith(PREFIX)).map((name) => join(tmpdir(), name))],
 			home,
 			NEEDED.map((name) => join(data, name)),
 			[...own(config).map((folder) => join(folder, "setups.json")), join(data, "tracker.json"), ...config.map((folder) => join(folder, "direnv/direnv.toml"))],
 		)
 	}
+}
+
+/** Where OpenCode writes down how to sign in to its server, and the sign-ins that it keeps
+ * (packages/cli/src/services/service-config.ts and database-path.ts there). The names have the channel in them. */
+function signIns(env: Env, folders: (set: string | undefined, usual: string) => string[]): string[] {
+	const config = [...folders(env.XDG_CONFIG_HOME, ".config").map((folder) => join(folder, "opencode")), ...(env.OPENCODE_CONFIG_DIR ? [env.OPENCODE_CONFIG_DIR] : [])]
+	const data = folders(env.XDG_DATA_HOME, ".local/share").map((folder) => join(folder, "opencode"))
+	const there = (folder: string, name: RegExp) => (existsSync(folder) ? readdirSync(folder).filter((one) => name.test(one)).map((one) => join(folder, one)) : [])
+	return [
+		...folders(env.XDG_STATE_HOME, ".local/state").map((folder) => join(folder, "opencode")),
+		...config.flatMap((folder) => [join(folder, "service.json"), ...there(folder, /^service.*\.json/)]),
+		...data.flatMap((folder) => [join(folder, "auth.json"), join(folder, "opencode.db"), ...there(folder, /^opencode.*\.db/)]),
+	]
 }
 
 /** Whether a file or folder is one that agents may not touch, or holds one when `whole` is set. */

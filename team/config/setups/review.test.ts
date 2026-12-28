@@ -127,3 +127,46 @@ test("a text without an end is said to have none", () => {
 	expect(inside("echo 'gh pr merge")).toBe("ask")
 	expect(judged("echo 'gh pr merge", LOOK)).toBe("ask")
 })
+
+test("a call of `gh api` that changes something counts like the command that it replaces", () => {
+	const api = (rest: string) => inside(`gh api ${rest}`)
+	for (const rest of [
+		"-X PUT repos/a/b/pulls/7/merge",
+		"-XPUT repos/a/b/pulls/7/merge -f merge_method=squash",
+		"--method=PUT /repos/{owner}/{repo}/pulls/7/merge",
+		"repos/a/b/pulls/7/merge --method put",
+		"-X PUT https://api.github.com/repos/a/b/pulls/7/merge",
+		"-H 'accept: x' -X PUT repos/a/b/pulls/7/merge",
+		"repos/a/b/releases -f tag_name=v1",
+		"-X DELETE repos/a/b/releases/9",
+		"-X PATCH repos/a/b/git/refs/heads/main -f sha=1",
+		"repos/a/b/git/refs -f ref=refs/tags/v1 -f sha=1",
+		"repos/a/b/merges -f base=main -f head=x",
+		"-X PUT repos/a/b/contents/a.md -f message=x -f content=eA==",
+		"graphql -f query='mutation { mergePullRequest(input: {pullRequestId: 1}) { clientMutationId } }'",
+	])
+		expect([rest, api(rest)]).toEqual([rest, "deny"])
+	for (const rest of ['-X PUT "repos/a/b/pulls/$N/merge"', '-X PUT "repos/$REPOSITORY/pulls/$N/merge"', '"repos/$OWNER/$NAME/releases" -f tag_name=v1']) expect([rest, api(rest)]).toEqual([rest, "deny"])
+	for (const command of ["git bisect run gh pr merge 7", "corepack gh pr merge 7"]) expect([command, inside(command)]).toEqual([command, "deny"])
+	expect(inside("env gh -R a/b api -X PUT repos/a/b/pulls/7/merge")).toBe("deny")
+	for (const rest of ["-X $M repos/a/b/pulls/7/merge", "-X PUT $URL", '-X PUT "repos/a/b/pulls/$REST"', '-X PUT "$BASE/comments"', "graphql --input query.json", "repos/a/b/git/refs --input ref.json", "graphql -f query='mutation { x }'"]) expect([rest, api(rest)]).toEqual([rest, "ask"])
+	for (const rest of [
+		'"repos/a/b/pulls/$N/comments" -f body=x',
+		'"repos/$REPOSITORY/issues/$N/comments" -f body=x',
+		'"repos/$OWNER/$NAME/issues" -f title=x',
+		"repos/a/b/pulls/7/comments",
+		"repos/a/b/pulls/7/merge",
+		"repos/a/b/releases --jq '.[0]'",
+		"-X GET search/code -f q=x",
+		"repos/a/b/issues/7/comments -f body='merge it'",
+		"repos/a/b/pulls -f title=x -f head=y -f base=main",
+		"-X PATCH repos/a/b/git/refs/heads/part/x -f sha=1",
+		"repos/a/b/git/refs -f ref=refs/heads/part/x -f sha=1",
+		"-X PUT repos/a/b/contents/a.md -f branch=part/x -f content=eA==",
+		"graphql -f query='query { viewer { login } }'",
+		"graphql -f query='{ viewer { login } }'",
+	])
+		expect([rest, api(rest)]).toEqual([rest, undefined])
+	// The rest that can't be taken back is asked for everywhere, whoever denied nothing.
+	for (const rest of ["-X DELETE repos/a/b", "-X PUT repos/a/b/actions/secrets/X --input x", "-X PATCH repos/a/b -f private=false", "repos/a/b/releases -f tag_name=v1", "-X PUT repos/a/b/pulls/7/merge/../../../actions/secrets/X"]) expect([rest, judged(`gh api ${rest}`, {})]).toEqual([rest, "ask"])
+})
