@@ -248,13 +248,14 @@ impl Talk {
         }
     }
 
-    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, so it stands
-    /// behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, and a message of
+    /// the person that isn't came after that, so they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
     fn sort(&mut self, page: &HashSet<String>) {
         let in_page = |message: &Message| page.contains(message.id());
         let all = &self.talk.messages;
         let Some(first) = all.iter().position(in_page) else { return };
-        let newer = |message: &Message| matches!(message, Message::Assistant(_)) && !in_page(message);
+        let is_late = |message: &Message| matches!(message, Message::Assistant(_)) || self.mine.contains(message.id());
+        let newer = |message: &Message| is_late(message) && !in_page(message);
         let Some(at) = all[first..].iter().position(newer).map(|at| first + at) else { return };
         if all[at..].iter().any(in_page) {
             let mut messages = self.talk.messages.clone();
@@ -400,7 +401,18 @@ impl Talk {
             }
         }
         let new = if ty == "session.revert.committed" { self.cut(data) } else { Vec::new() };
+        let count = self.talk.messages.len();
         let again = self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1;
+        // The adapter changes these before it sends a message, which stands there already.
+        let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
+        if is_before && self.talk.messages.len() > count {
+            let mut messages = self.talk.messages.clone();
+            let mine = messages.iter().position(|message| self.mine.contains(message.id()));
+            if let Some(at) = mine.filter(|at| at + 1 < messages.len()) {
+                messages[at..].rotate_right(1);
+                self.talk = Transcript::new(self.id.clone(), messages);
+            }
+        }
         if !new.is_empty() {
             self.talk.merge(new);
         }

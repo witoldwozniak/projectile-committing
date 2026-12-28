@@ -806,6 +806,50 @@ fn a_message_after_a_step_back_stays_when_the_hidden_ones_go() {
     assert!(texts(&window).is_empty(), "{:?}", texts(&window));
 }
 
+/// The adapter changes the model before it sends the message, so the line that says so stands before it from the start, in
+/// the window that sent it too.
+#[test]
+fn what_the_server_puts_before_a_message_stands_before_it_while_it_is_on_its_way() {
+    let model = |id: &str| json!({"id": id, "providerID": "p"});
+    let line = json!({"id": "msg_switch", "type": "model-switched", "model": model("new"), "previous": model("old"),
+        "time": {"created": 5}});
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: id.to_owned().into() };
+    // It comes as an event, or in a page that was asked for before the message was there.
+    for (by_event, is_taken) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(vec![user("msg_1")], None) });
+        let prompt = Prompt { id: code.message_id(), text: "Go".into(), ..Prompt::default() };
+        let id = prompt.id.clone();
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        if is_taken {
+            code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        }
+        if by_event {
+            let data = json!({"model": model("new"), "previous": model("old"), "eventID": "evt_switch"});
+            event(&mut code, "session.model.selected", data);
+        } else {
+            let row = theirs::parse_message(&line).unwrap();
+            let asked = code.talks[ROOT].asked();
+            let messages = page_of(vec![user("msg_1"), row], None);
+            code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
+        }
+        step(&mut code, "msg_reply");
+        window.hear(&mut code);
+        let talk = window.0.talk(ROOT).unwrap();
+        let kinds = talk.messages.iter().map(|message| match message {
+            Message::User(message) => message.text.as_str(),
+            Message::Notice(notice) => &notice.text,
+            Message::Reply(_) => "the reply",
+            other => panic!("{other:?}"),
+        });
+        let kinds: Vec<&str> = kinds.collect();
+        assert_eq!(kinds.len(), 4, "{by_event} {is_taken}: {kinds:?}");
+        assert!(kinds[1].starts_with("The model is"), "{by_event} {is_taken}: {kinds:?}");
+        assert_eq!((kinds[0], kinds[2], kinds[3]), ("msg_1", "Go", "the reply"), "{by_event} {is_taken}");
+    }
+}
+
 /// Nobody had to read the messages between a message and the step back to it.
 #[test]
 fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
