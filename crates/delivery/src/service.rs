@@ -145,6 +145,8 @@ pub struct Service {
     connected: bool,
     /// It told of all conversations at least once.
     listed: bool,
+    /// Since when it is connected to the harness, or was the last time.
+    since: Option<Time>,
     letters: HashMap<Key, Letter>,
     /// How many times a letter was sent in vain, and how many times of these it was refused.
     tries: HashMap<Key, (u32, u32)>,
@@ -211,6 +213,7 @@ impl Service {
             tracked: false,
             connected: false,
             listed: false,
+            since: None,
             letters: HashMap::new(),
             tries: HashMap::new(),
             looks: HashMap::new(),
@@ -313,6 +316,7 @@ impl Service {
         let mut due: Vec<Time> = self.maybe.iter().map(|(at, _)| *at).collect();
         due.extend(self.looks.values().map(|look| look.asked + policy::LOOK));
         if self.connected {
+            due.extend(self.list_comes_until().filter(|until| *until > now));
             due.extend(self.letters.values().filter_map(|letter| match letter {
                 Letter::Looks => None,
                 Letter::Sent { at, .. } => Some(at + policy::TELL),
@@ -614,14 +618,22 @@ impl Service {
             if !ready {
                 continue;
             }
+            let untried = !self.letters.contains_key(&key(record));
             match letters::about(record).cloned() {
                 Some(on) if self.store.session(&on.session).is_some() => {
                     self.letters.insert(key(record), Letter::Looks);
                     self.look(&on.session, Why::Letter(key(record)), now);
                 }
+                // The list of conversations is still on its way, and without it the message can't be looked up.
+                Some(_) if untried && self.list_comes_until().is_some_and(|until| now < until) => {}
                 _ => self.send(&waiting, to, None, now),
             }
         }
+    }
+
+    /// Until when the first list of conversations is waited for. `None` when it is here.
+    fn list_comes_until(&self) -> Option<Time> {
+        self.since.filter(|_| !self.listed).map(|since| since + policy::LOOK)
     }
 
     /// The session that gets it. `None` while a project has no main channel, or while that isn't known.
@@ -827,7 +839,8 @@ impl Service {
         let last = match why {
             Refusal::Unsure(_) => false,
             Refusal::NotSupported(_) => true,
-            Refusal::Failed(_) | Refusal::Changed(_) => {
+            // Only a rewind can overwrite files.
+            Refusal::Failed(_) | Refusal::Changed(_) | Refusal::Overwrites { .. } => {
                 *refusals += 1;
                 *refusals >= policy::TRIES
             }
@@ -1028,6 +1041,7 @@ impl Service {
         match update {
             Update::Connected => {
                 self.connected = true;
+                self.since = Some(now);
                 self.problem("harness", None);
                 self.say_go_on();
             }
