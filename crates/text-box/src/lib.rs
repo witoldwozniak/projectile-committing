@@ -692,11 +692,11 @@ fn forget_sending<H: TextBoxHost>(s: &mut H, message: &str) {
 
 /// The ids of the messages of people among `messages`.
 fn said(messages: &[types::Message]) -> Vec<&str> {
-    let id = |message| match message {
-        &types::Message::User(ref said) => Some(&*said.id),
+    let of_people = messages.iter().filter_map(|message| match message {
+        types::Message::User(said) => Some(&*said.id),
         _ => None,
-    };
-    messages.iter().filter_map(id).collect()
+    });
+    of_people.collect()
 }
 
 /// The ids of the messages that the harness has in `talk`.
