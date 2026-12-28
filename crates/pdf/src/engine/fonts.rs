@@ -40,10 +40,9 @@ pub fn folders(variable: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     ]
 }
 
-/// Opens something only to make a rule for it, and says where it really is.
-fn opened(path: &Path, follow: bool) -> Option<(File, PathBuf)> {
-    let flags = libc::O_PATH | if follow { 0 } else { libc::O_NOFOLLOW };
-    let file = OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+/// Opens something only to make a rule for it, and says where it really is. A link is opened itself, and is no file.
+fn opened(path: &Path) -> Option<(File, PathBuf)> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path).ok()?;
     let place = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
     Some((file, place))
 }
@@ -53,25 +52,21 @@ fn holds(folder: &Path, home: &Path) -> bool {
     home.starts_with(folder)
 }
 
-/// One of [`folders`], of which everything may be read. It can be a link.
+/// One of [`folders`], of which everything may be read. One that is a link itself can lead to anything, so only the fonts
+/// in it count, as [`linked`] finds them.
 pub fn whole(folder: &Path, home: &Path) -> Option<File> {
-    let (file, place) = opened(folder, true)?;
-    if holds(&place, home) {
-        eprintln!("{} leads to the home folder, so no fonts are taken from there.", folder.display());
-        return None;
-    }
-    file.metadata().ok()?.is_dir().then_some(file)
+    self::folder(folder, home)
 }
 
 /// A font that a link leads to.
 pub fn font(path: &Path) -> Option<File> {
-    let (file, place) = opened(path, false)?;
+    let (file, place) = opened(path)?;
     (is_font(&place) && file.metadata().ok()?.is_file()).then_some(file)
 }
 
 /// A folder that a link leads to. Only the names in it are needed.
 pub fn folder(path: &Path, home: &Path) -> Option<File> {
-    let (file, place) = opened(path, false)?;
+    let (file, place) = opened(path)?;
     (!holds(&place, home) && file.metadata().ok()?.is_dir()).then_some(file)
 }
 
@@ -80,10 +75,18 @@ pub fn linked(folders: &[PathBuf], home: &Path) -> Linked {
     let mut linked = Linked::default();
     let mut seen = HashSet::new();
     let mut left = MOST;
-    // With whether it was reached through a link. The folders themselves may be read whole, also when they are links.
-    let mut todo: Vec<(PathBuf, bool)> = folders.iter().map(|folder| (folder.clone(), false)).collect();
+    // With whether it was reached through a link.
+    let mut todo: Vec<(PathBuf, bool)> = Vec::new();
+    for folder in folders {
+        let is_link = folder.is_symlink();
+        let Ok(place) = fs::canonicalize(folder) else { continue };
+        linked.folders.extend(is_link.then(|| place.clone()));
+        seen.insert(place.clone());
+        todo.push((place, is_link));
+    }
     while let Some((folder, through_link)) = todo.pop() {
-        if fs::canonicalize(&folder).is_ok_and(|place| holds(&place, home)) {
+        if holds(&folder, home) {
+            eprintln!("A folder of fonts leads to {}, so none are taken from there.", folder.display());
             continue;
         }
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -165,9 +168,29 @@ mod tests {
             std::os::unix::fs::symlink(&leads, &place).unwrap();
             assert!(folder(&place, &home).is_none() && whole(&place, &home).is_none(), "{}", leads.display());
             let linked = linked(std::slice::from_ref(&place), &home);
-            assert!(linked.fonts.is_empty() && linked.folders.is_empty());
+            assert!(linked.fonts.is_empty());
             fs::remove_file(&place).unwrap();
         }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// The link of a manager of dotfiles for the whole folder, and one that leads to something else.
+    #[test]
+    fn of_a_folder_that_is_a_link_only_the_fonts_count() {
+        let home = std::env::temp_dir().join(format!("pdf-top-{}", std::process::id()));
+        fs::create_dir_all(home.join("keys/deep")).unwrap();
+        let home = fs::canonicalize(&home).unwrap();
+        for file in ["keys/id", "keys/fonts.conf", "keys/deep/a.ttf"] {
+            fs::write(home.join(file), "").unwrap();
+        }
+        let top = home.join(".fonts");
+        std::os::unix::fs::symlink(home.join("keys"), &top).unwrap();
+        assert!(whole(&top, &home).is_none(), "not everything in it");
+        assert!(whole(&home.join("keys"), &home).is_some(), "without the link it would be");
+        let Linked { fonts, mut folders } = linked(&[top], &home);
+        folders.sort();
+        assert_eq!(fonts, [home.join("keys/deep/a.ttf")]);
+        assert_eq!(folders, [home.join("keys"), home.join("keys/deep")]);
         fs::remove_dir_all(&home).unwrap();
     }
 }

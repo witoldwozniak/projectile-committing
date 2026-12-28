@@ -9,13 +9,27 @@ use crate::{PdfHost, broken, frame};
 #[derive(Clone, Copy)]
 pub enum Spot {}
 
+/// There are no other programs either.
+#[derive(Default)]
+pub struct Copies;
+
+pub struct Keeper;
+
+impl Copies {
+    pub fn keeper(&self) -> Keeper {
+        Keeper
+    }
+
+    pub fn clear(&mut self) {}
+}
+
 /// A PDF on the display, of which only the name is shown.
 pub struct Pdf {
     path: String,
 }
 
 impl Pdf {
-    pub fn new(_: &str, path: &str, _: Waker) -> Pdf {
+    pub fn new(_: &str, path: &str, _: Keeper, _: Waker) -> Pdf {
         Pdf { path: path.to_owned() }
     }
 
