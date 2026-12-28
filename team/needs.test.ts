@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BLOOD, blood, computer, installer, missing, noDownload, plan, type Computer } from "./needs.ts"
@@ -80,15 +80,16 @@ test("a download that failed is said in one sentence, and other errors aren't ta
 	expect(noDownload("error[E0308]: mismatched types\n --> src/main.rs:1:1\nerror: could not compile `x`")).toBeUndefined()
 })
 
-test("rustup's cargo counts however it is linked, and the one of a toolchain doesn't", () => {
-	const rustup = Bun.which("rustup")
-	if (!rustup) return
+test("cargo is asked for real whether it is rustup's", () => {
 	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-needs-"))
-	const linked = join(folder, "cargo")
-	copyFileSync(rustup, linked)
-	const lacks = (cargo: string) => missing({ ...computer, which: (program) => (program === "cargo" ? cargo : "/usr/bin/there"), version: () => "clang version 21.1.8" })
-	expect(lacks(linked)).toBe("")
-	const [plain] = Bun.spawnSync([rustup, "which", "cargo"], { cwd: join(import.meta.dir, "..") }).stdout.toString().split("\n")
-	expect(lacks(plain!)).toContain("always uses its own version of Rust")
+	const cargo = join(folder, "cargo")
+	const lacks = (says: string, status: number) => {
+		writeFileSync(cargo, `#!/bin/sh\n[ "$1" = +projectile-committing-asks ] && echo "${says}" >&2\nexit ${status}\n`)
+		chmodSync(cargo, 0o755)
+		return missing({ ...computer, which: (program) => (program === "cargo" ? cargo : "/usr/bin/there"), version: () => "clang version 21.1.8" })
+	}
+	// What each of them says, recorded with rustup and cargo 1.99.
+	expect(lacks("error: toolchain 'projectile-committing-asks' is not installed", 1)).toBe("")
+	expect(lacks("error: no such command: \\`+projectile-committing-asks\\`", 101)).toContain("always uses its own version of Rust")
 	rmSync(folder, { recursive: true })
 })
