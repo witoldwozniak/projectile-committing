@@ -91,7 +91,11 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes the
   user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the task, and the
   tracker lets no agent make or change such an event. The newest one counts. When the task says something else, it is put right,
-  and the timeline says who had changed it.
+  and the timeline says who had changed it. An agent whose commands run as the user can still find the window's token and speak as
+  the user (`format/README.md`, "Finding it and signing in").
+- The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
+  A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
+- A Worker whose task was ended gets no messages of other agents, because each would start it.
 - When the user's window writes no such event, only the record says it. Then an agent that sets the task back to `working` within
   the two seconds before the plugin looks hides the stop. An end by an agent with the tracker's own tools holds too, and so does
   taking an open task back to "next". The timeline names who ended it only when the plugin saw the task right before that change.

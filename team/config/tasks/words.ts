@@ -100,6 +100,10 @@ export function happened(record: Kept<Task>, what: string, why: string): string 
 	return `${FROM}\nThe task ${record.id}, which the Worker ${record.fields.session} has, ${what}. The goal was:\n${quoted(line(record.fields.goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
 }
 
+/** The task of a Worker was removed, so there is no record to name any more. */
+export const removed = (id: string, session: string, goal: string, why: string) =>
+	`${FROM}\nThe Worker ${session} of the task ${id} was stopped. The task was called:\n${quoted(line(goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
+
 export const added = (record: Kept<Task>) =>
 	`${FROM}\nThe user added the task ${record.id}:\n${quoted(record.fields.goal)}\nIt hasn't been started. When its turn has come, start it with \`task_start\` and this id. Ask the user first only when the goal can't be understood.`
 

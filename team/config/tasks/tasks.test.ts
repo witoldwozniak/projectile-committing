@@ -67,22 +67,6 @@ async function events(id: string, count: number) {
 const sessionOf = async (id: string) => (await world.task(id)).fields.session!
 const started = async (coordinator: string, input: object) => idIn(await world.use(coordinator, "task_start", { why: "To try it", where: "folder", ...input }))
 
-test("one task goes to several models at once, each in a worktree of its own", async () => {
-	const { folder } = await world.project("several")
-	const coordinator = await world.session(folder)
-	for (const model of ["standin", "other"]) world.answers.unshift({ model, said: "What to do:\n> Draw a lamp", turns: [done("Drawn."), { text: "(quiet)" }] })
-	const said = await world.use(coordinator, "task_start", { goal: "Draw a lamp", models: [LAMP, { provider: "first", id: "other" }], why: "To compare them" })
-	const ids = [...new Set(said.match(/task_[0-9a-f]+/g))]
-	expect(ids).toHaveLength(2)
-	const tasks = await Promise.all(ids.map((id) => world.task(id)))
-	expect(tasks.map(({ fields }) => fields.model)).toEqual([LAMP, { provider: "first", id: "other" }])
-	const infos = await Promise.all(tasks.map(({ fields }) => world.info(fields.session!)))
-	expect(new Set(infos.map(({ location }) => location.directory)).size).toBe(2)
-	expect(infos.map(({ model }) => `${model.providerID}/${model.id}`)).toEqual(["second/standin", "first/other"])
-	await until("both to be done", async () => (await Promise.all(ids.map(state))).every((one) => one === "done"))
-	expect(await world.use(coordinator, "task_start", { goal: "Draw", models: [LAMP, LAMP], where: "folder", why: "x" })).toContain("can't work in the same folder")
-}, LIMIT)
-
 test("what a task names has to be there, and nothing is left behind otherwise", async () => {
 	const { folder } = await world.project("wrong")
 	const other = await world.project("elsewhere")

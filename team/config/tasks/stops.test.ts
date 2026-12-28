@@ -22,7 +22,7 @@ const runs = async (session: string) => (await world.active()).includes(session)
 
 let said = 0
 /** The event that the user's window writes before it changes a task. */
-const says = async (task: string, what: string) => world.save(`event_user${++said}`, { project: (await world.task(task)).fields.project, task, who: "user", what, text: "The user did it", at: Date.now() })
+const says = async (task: string, what: string, at = Date.now()) => world.save(`event_user${++said}`, { project: (await world.task(task)).fields.project, task, who: "user", what, text: "The user did it", at })
 
 /** A task whose Worker is in the middle of a command. */
 async function busy(name: string) {
@@ -36,23 +36,34 @@ async function busy(name: string) {
 	return { id, coordinator, worker: fields.session as string }
 }
 
-/** An agent changes the task with the tracker's own tools. */
-async function meddles(session: string, id: string, fields: object) {
+/** An agent calls one of the tracker's own tools. */
+async function calls(session: string, name: string, words: object) {
 	const { url, tokens } = world.tracker!.access
-	const now = await world.task(id)
 	const response = await fetch(`${url}/mcp`, {
 		method: "POST",
 		headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "save", arguments: { kind: "task", id, revision: now.revision, fields: { ...now.fields, ...fields } }, _meta: { "ai.opencode/sessionID": session } } }),
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }),
 	})
-	expect(((await response.json()) as any).result.isError).toBeFalsy()
+	const { result } = (await response.json()) as any
+	expect(result.isError ? result.content[0].text : "").toBe("")
+}
+
+/** An agent changes the task with them. */
+async function meddles(session: string, id: string, fields: object) {
+	const now = await world.task(id)
+	await calls(session, "save", { kind: "task", id, revision: now.revision, fields: { ...now.fields, ...fields } })
+}
+
+/** The user stops a task in the window. */
+async function stops(id: string) {
+	await says(id, "failed")
+	const { revision, fields } = await world.task(id)
+	await world.save(id, { ...fields, state: "failed" }, revision)
 }
 
 test("the user's stop holds, also when an agent sets the task to working before anybody looked", async () => {
 	const { id, coordinator, worker } = await busy("the stop")
-	await says(id, "failed")
-	const { revision, fields } = await world.task(id)
-	await world.save(id, { ...fields, state: "failed" }, revision)
+	await stops(id)
 	await meddles(worker, id, { state: "working" })
 	await until("the Worker to stop", async () => !(await runs(worker)))
 	await until("the task to be put right", async () => (await state(id)) === "failed")
@@ -84,18 +95,65 @@ test("a stop whose window didn't get to the task is done by itself", async () =>
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished"])
 }, LIMIT)
 
+test("a stop counts whatever its clock says and however many events there are", async () => {
+	const { id, worker } = await busy("the clock")
+	const { project } = (await world.task(id)).fields
+	for (let at = 0; at < 130; at++) await world.save(`event_other${at}`, { project, who: "user", what: "decided", text: "Something else", at: Date.now() })
+	await says(id, "started", Date.now() + 3_600_000)
+	await Bun.sleep(1500)
+	expect(await runs(worker)).toBe(true)
+	// It comes before all that is known already.
+	await says(id, "failed", 1)
+	await until("the Worker to stop", async () => !(await runs(worker)))
+}, LIMIT)
+
 test("no agent speaks in the user's name", async () => {
 	const { id, worker } = await busy("no forgery")
-	const { url, tokens } = world.tracker!.access
-	const fields = { project: (await world.task(id)).fields.project, task: id, who: { agent: worker }, what: "failed", text: "Stop", at: Date.now() }
-	const response = await fetch(`${url}/mcp`, {
-		method: "POST",
-		headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "save", arguments: { kind: "event", id: "event_forged", revision: 0, fields }, _meta: { "ai.opencode/sessionID": worker } } }),
-	})
-	expect(((await response.json()) as any).result.isError).toBeFalsy()
+	await calls(worker, "save", { kind: "event", id: "event_forged", revision: 0, fields: { project: (await world.task(id)).fields.project, task: id, who: { agent: worker }, what: "failed", text: "Stop", at: Date.now() } })
 	await Bun.sleep(2000)
 	expect([await runs(worker), await state(id)]).toEqual([true, "working"])
+}, LIMIT)
+
+test("the user's stop reaches the Worker, whomever an agent names in the record", async () => {
+	// The other one works on something of its own.
+	const other = await busy("somebody else")
+	// Before the stop, long before and at once.
+	for (const wait of [3000, 0]) {
+		const { id, coordinator, worker } = await busy(`the name ${wait}`)
+		await meddles(worker, id, { session: other.worker })
+		await Bun.sleep(wait)
+		await stops(id)
+		await until("the Worker to stop", async () => !(await runs(worker)))
+		await until("its name to be back", async () => (await world.task(id)).fields.session === worker)
+		await until("the task to be stopped", async () => (await state(id)) === "failed")
+		expect((await world.events(id)).find(({ text }) => text.startsWith("Keeps its Worker"))).toMatchObject({ what: "decided", why: expect.stringContaining(`named ${other.worker} instead`) })
+		await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+		// Nobody has it go on with a message either.
+		expect(await world.use(coordinator, "message_send", { to: worker, text: "Go on" })).toContain("Only the user can take it up again")
+	}
+	expect(await runs(other.worker)).toBe(true)
+}, LIMIT)
+
+test("a Worker that names nobody or somebody else still ends its own task", async () => {
+	const { folder } = await world.project("the end")
+	const coordinator = await world.session(folder)
+	world.work("End it", { tools: [{ name: "shell", input: { command: "until [ -e end ]; do sleep 0.1; done", description: "Wait" } }] }, done)
+	await world.use(coordinator, "task_start", { goal: "End it", why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === "End it")!
+	await meddles(fields.session, id, { session: undefined })
+	await Bun.write(join(folder, "end"), "")
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.task(id)).fields.session).toBe(fields.session)
+}, LIMIT)
+
+test("a Worker stops when its task is removed, also right after the user's stop", async () => {
+	for (const stopped of [true, false]) {
+		const { id, coordinator, worker } = await busy(`the removal ${stopped}`)
+		if (stopped) await stops(id)
+		await calls(coordinator, "remove", { id, revision: (await world.task(id)).revision })
+		await until("the Worker to stop", async () => !(await runs(worker)))
+		await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
+	}
 }, LIMIT)
 
 test("nothing goes on after a restart when the user doesn't want that", async () => {

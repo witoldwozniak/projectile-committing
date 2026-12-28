@@ -13,6 +13,10 @@ export const MODE = "projectile-committing-mode"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 
+/** Ends what our programs wrote. The window takes everything without it for somebody else's, and puts its own denials behind it
+ * once more, also "nothing at all" for a role that then allows some things. */
+export const END: Rule = rule("projectile-committing", "what comes after this is somebody else's", "deny")
+
 export const OWN: Record<Mode, Rule[]> = {
 	ask_first: [rule("*", "*", "ask"), rule("question", "*", "allow")],
 	accept_edits: [
@@ -51,7 +55,7 @@ export function rules(mode: Mode, agents: readonly Rule[]): Rule[] {
 			denied.push(rule(action, resource, free ? "allow" : "ask"))
 		}
 	}
-	return [...own, ...denied]
+	return [...own, ...denied, END]
 }
 
 /** The mode of a session, as its metadata has it. `undefined`: none, so what the settings say about its agent holds. One that

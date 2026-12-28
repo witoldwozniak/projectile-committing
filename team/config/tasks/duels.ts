@@ -78,6 +78,9 @@ export interface Around {
 	readonly harness: Harness
 	readonly policy: Policy
 	readonly storage: Storage
+	/** The tasks, each with the Worker that was made for it. */
+	tasks(): Promise<Kept<Task>[]>
+	task(id: string): Promise<Kept<Task> | undefined>
 	stored<T>(prefix: string): Promise<T[]>
 	/** Nobody else changes the task meanwhile. */
 	one<T>(task: string, work: () => Promise<T>): Promise<T>
@@ -164,7 +167,7 @@ export class Duels {
 
 	async #begin({ id, fields }: Kept<Duel>) {
 		const { tracker, harness, storage } = this.around
-		const [given, ...attempts] = await Promise.all([fields.task, ...fields.attempts].map((task) => tracker.task(task)))
+		const [given, ...attempts] = await Promise.all([fields.task, ...fields.attempts].map((task) => this.around.task(task)))
 		// The window saves them one after the other.
 		if (!fields.choice && (!given || attempts.some((task) => !task))) return
 		const known: Known = { id, task: fields.task, attempts: fields.attempts, models: {}, names: [], stage: "runs" }
@@ -200,9 +203,9 @@ export class Duels {
 
 	async #follow({ fields }: Kept<Duel>, known: Known) {
 		const { tracker, storage } = this.around
-		const given = await tracker.task(known.task)
+		const given = await this.around.task(known.task)
 		if (!given) return
-		const tasks = await Promise.all(known.attempts.map((task) => tracker.task(task)))
+		const tasks = await Promise.all(known.attempts.map((task) => this.around.task(task)))
 		const as = await this.#as(fields.project)
 		const goal = line(given.fields.goal)
 		const starting = await Promise.all(known.attempts.map((task) => storage.get(`start:${task}`)))
@@ -266,7 +269,7 @@ export class Duels {
 			await this.around.one(`task:${task}`, async () => {
 				// One on its way to its first message doesn't begin any more.
 				if (task !== winner) await storage.remove(`start:${task}`)
-				const now = await tracker.task(task)
+				const now = await this.around.task(task)
 				if (!now) return
 				const model = known.models[task]
 				if (model) await this.around.do(task, [{ change: { as, task, set: { model } } }])
@@ -277,7 +280,7 @@ export class Duels {
 				if (!(await storage.get(`loser:${task}`))) await storage.set(`loser:${task}`, { task, duel: id, at: changed.at, due: changed.at + this.around.policy.duel.keep_days * DAY } satisfies Loser)
 			})
 		}
-		const given = await tracker.task(known.task)
+		const given = await this.around.task(known.task)
 		const goal = line(given?.fields.goal ?? "")
 		const letter = winner && LETTERS[known.attempts.indexOf(winner)]
 		const said = winner ? `Attempt ${letter} won the duel, and its work goes on to review` : choice === "tie" ? "The duel ended in a tie, so nobody's work goes on" : "No attempt was good enough, so nobody's work goes on"
@@ -290,7 +293,7 @@ export class Duels {
 			)
 		if (winner)
 			await this.around.one(`task:${winner}`, async () => {
-				const now = await tracker.task(winner)
+				const now = await this.around.task(winner)
 				const session = now?.fields.session
 				if (!now || !session || now.fields.state !== "done" || (await storage.get(`won:${winner}`))) return
 				await this.around.do(winner, [
@@ -312,7 +315,7 @@ export class Duels {
 		for (const loser of await this.around.stored<Loser>("loser:")) {
 			if (loser.due > now) continue
 			const known = (await this.#all()).get(loser.duel)
-			const task = await this.around.tracker.task(loser.task)
+			const task = await this.around.task(loser.task)
 			const session = task?.fields.session
 			const worker = session && ((await this.around.storage.get(`worker:${session}`)) as { directory: string } | undefined)
 			const forget = () => this.around.storage.remove(`loser:${loser.task}`)
@@ -346,7 +349,7 @@ export class Duels {
 		if (at) return `Somebody works in it: ${at.title || at.id}.`
 		const other = there.find((one) => one.id !== session && one.parentID !== session)
 		if (other) return `Another conversation is in it: ${other.title || other.id}.`
-		const task = (await this.around.tracker.tasks()).find(({ fields }) => !["done", "failed"].includes(fields.state) && ("folder" in fields.place ? inside(fields.place.folder) : inside(fields.place.new_worktree.of)))
+		const task = (await this.around.tasks()).find(({ fields }) => !["done", "failed"].includes(fields.state) && ("folder" in fields.place ? inside(fields.place.folder) : inside(fields.place.new_worktree.of)))
 		return task && `A task that isn't over names it: ${line(task.fields.goal)}`
 	}
 
@@ -369,11 +372,11 @@ export class Duels {
 		const target = typeof given.sessionID === "string" ? given.sessionID : undefined
 		if (/^opencode_session_/.test(tool) && target && target !== session) {
 			const other = await this.attemptOf(target)
-			const task = other && (await this.around.tracker.tasks()).findLast(({ fields }) => fields.session === other)
+			const task = other && (await this.around.tasks()).findLast(({ fields }) => fields.session === other)
 			if (other && other !== caller && (!task || (await this.isSilent(task.id)))) return "This conversation is an attempt in a duel, and nobody reads or changes it until the user has chosen."
 		}
 		if (!caller) return undefined
-		const task = (await this.around.tracker.tasks()).findLast(({ fields }) => fields.session === caller)
+		const task = (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
 		const found = task && (await this.of(task.id))
 		if (task && found && !(await this.isSilent(task.id))) return undefined
 		if (/^(tracker_|opencode_session_|automation_)/.test(tool)) return ALONE

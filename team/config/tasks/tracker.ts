@@ -77,6 +77,8 @@ export class Refused extends Error {
 }
 
 const MOST = 100
+/** So many events that are known already are read again with the new ones. */
+const OVERLAP = 20
 /** How often a long list is read again that changed meanwhile. */
 const TRIES = 5
 
@@ -112,7 +114,8 @@ export class Tracker {
 			const at = await this.at()
 			const known = this.#lists.get(kind)
 			if (known?.at === at) return known.records
-			const records = await this.#read(kind)
+			// Events only ever get more, and there are many: every change would have all of them read again.
+			const records = (kind === "event" && known?.at.split(" ")[0] === this.history && (await this.#readOn(kind, known.records))) || (await this.#read(kind))
 			// Something changed while the parts came. Then one may be missing.
 			const whole = records.length <= MOST || (await this.at()) === at
 			if (!whole && tries < TRIES) continue
@@ -121,9 +124,18 @@ export class Tracker {
 		}
 	}
 
-	async #read(kind: string): Promise<Kept[]> {
+	/** What is known with what came after it. Nothing when the known end isn't where it was, because one was removed, or put in
+	 * before it. Only a change in an older one stays unseen, and nobody but its maker can make that. */
+	async #readOn(kind: string, known: Kept[]): Promise<Kept[] | undefined> {
+		const from = Math.max(0, known.length - OVERLAP)
+		const end = await this.#read(kind, from)
+		const same = known.slice(from).every(({ id, revision }, at) => end[at]?.id === id && end[at].revision === revision)
+		return same ? [...known.slice(0, from), ...end] : undefined
+	}
+
+	async #read(kind: string, from = 0): Promise<Kept[]> {
 		const all: Kept[] = []
-		for (let skip = 0; ; ) {
+		for (let skip = from; ; ) {
 			const { records, next } = await this.#call<{ records: Kept[]; next?: { skip: number } }>("tasks", "list", { kind, skip })
 			all.push(...records)
 			if (!next) return all
