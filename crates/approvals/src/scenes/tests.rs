@@ -100,6 +100,17 @@ fn a_command_that_does_not_fit_says_so_until_its_end() {
 }
 
 #[test]
+fn a_long_name_of_a_tool_fits_a_narrow_column() {
+    let mut stage = approval_as(Look::dark(), |approval| approval.action = "the_harbor_server_".repeat(6));
+    stage.part.grow_old();
+    let once = format!("once-{}", first(&stage));
+    let mut drawn = host::draw(stage, (320.0, 700.0), draw);
+    assert!(host::words(&mut drawn).contains(&"the_harbor_server_".repeat(6)));
+    let (x, y) = drawn.find(&once).unwrap();
+    assert!(x < 320.0 && y < 700.0, "{x}, {y}");
+}
+
+#[test]
 fn a_low_window_keeps_the_buttons_on_screen() {
     for make in [long, question, used_up] {
         let mut stage = make(Look::dark());
@@ -117,6 +128,21 @@ fn a_low_window_keeps_the_buttons_on_screen() {
         let (_, y) = drawn.find(&key).unwrap();
         assert!(y + size::ROW / 2.0 <= 330.0, "{key} is at {y}");
         assert!(host::words(&mut drawn).contains("More below"));
+    }
+}
+
+#[test]
+fn no_button_stands_there_without_a_line_of_its_command() {
+    for height in [200.0, 260.0, 300.0, 340.0] {
+        for make in [approval, long] {
+            let mut stage = make(Look::dark());
+            stage.part.grow_old();
+            let request = first(&stage);
+            let mut drawn = host::draw(stage, (320.0, height), draw);
+            drawn.frame(FRAME);
+            let ([_, y, _, high], _) = drawn.presented(&format!("commands-{request}")).unwrap();
+            assert!(y >= 0.0 && high >= 27.0, "{high} of the command in a window of {height}");
+        }
     }
 }
 

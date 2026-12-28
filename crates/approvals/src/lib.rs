@@ -174,6 +174,7 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
     // A thread's request also stands in the conversation that started it.
     let thread = request.session.as_deref().is_some_and(|asker| asker != session);
     let color = look.tint(&name).name;
+    let name = card::plain(&name);
     let name = card::title(look, if thread { format!("# {name}") } else { name }).color(color);
     row()
         .w_full()

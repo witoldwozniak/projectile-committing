@@ -107,6 +107,10 @@ pub fn main(look: &Look, button: El) -> El {
     button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12))
 }
 
+/// A line of code in its box. In a low window what scrolls gets this low and no lower: buttons without the command that they
+/// are about are worse than a command whose buttons are off the screen.
+const LEAST: f32 = 27.0;
+
 /// Something that can be long, in a box of at most `most`. When it doesn't fit, a line under it says so, and how much there
 /// is in all: nobody may think that they read all of it. `about` is that amount, such as "84 lines".
 pub fn long<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: El) -> El {
@@ -117,7 +121,7 @@ pub fn long<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: 
         .key(key)
         .w_full()
         .max_h(most)
-        .min_h(0.0)
+        .min_h(LEAST)
         .shrink()
         .scroll(ScrollSpec::default())
         .on_at_bottom(move |s: &mut H, end| {
@@ -132,7 +136,8 @@ pub fn long<H: ApprovalsHost>(s: &H, key: String, most: f32, about: &str, what: 
         let (says, color) = if end { ("The end", look.muted) } else { ("More below, scroll to read it", look.waits) };
         rune::text(format!("{says} · {about} in all")).font(text::SMALL).color(color).shrink_by(0.0)
     });
-    col().w_full().min_h(0.0).shrink().gap(space::XS).child(area).children(line)
+    let least = if line.is_some() { LEAST + space::XS + text::SMALL.line_px() } else { LEAST };
+    col().w_full().min_h(least).shrink().gap(space::XS).child(area).children(line)
 }
 
 /// How much there is of `text`.

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use look::{badge, corner, space, text};
+use look::{corner, space, text};
 use rune::{El, Tx, col, row};
 use types::{Answer, Approval, Request};
 
@@ -17,7 +17,8 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let look = s.look();
     let id = &*request.id;
     let mut card = Card::new(look, id);
-    let tool = badge(look, &approval.action);
+    // Its name as it is, also when it is long: a server for tools can name them as it likes.
+    let tool = card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
     card.add(asks(s, session, request, "wants to use", Some(tool)));
     if !approval.message.is_empty() {
         card.add(card::words(look, card::plain(&approval.message)).shrink_by(0.0));
@@ -70,7 +71,7 @@ fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El
     if approval.always.is_empty() {
         return card::note(look, "Not offered here: it isn't known what it would cover");
     }
-    let action = &approval.action;
+    let action = card::plain(&approval.action);
     let (says, patterns) = if approval.always.iter().any(|pattern| pattern == "*") {
         (format!("Every use of {action}, whatever it is given"), None)
     } else {
