@@ -175,12 +175,13 @@ test("an automation gets no secrets, and that is said", async () => {
 	}
 	expect((await automate("echo $LAMP_TOKEN > named.txt")).output).toContain("would run without LAMP_TOKEN: an automation's command gets no secrets")
 	expect(existsSync(join(project, "named.txt"))).toBe(false)
-	// One that hides that it uses it gets a sentence in its place.
+	// One that hides that it uses it finds it unset, so that no script takes something else for a token. Agents are told.
+	expect(server.seen()).toContain("An automation gets none of them")
 	const hides = "env > all.txt"
 	expect((await automate(hides)).output).toContain("aut_")
-	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("LAMP_TOKEN"))
+	await until("the automation", () => existsSync(join(project, "all.txt")) && readFileSync(join(project, "all.txt"), "utf8").includes("PATH="))
 	const all = readFileSync(join(project, "all.txt"), "utf8")
-	expect(all).toContain("LAMP_TOKEN=(not given: an automation gets none")
+	expect(all).not.toContain("LAMP_TOKEN")
 	for (const own of [SECRET, PASSWORD, PASS_TOKEN, "window-token"]) expect([own, all.includes(own)]).toEqual([own, false])
 	// The other kind, a script, can't run a command at all.
 	const code = { name: "Lamp", trigger: { type: "at", at: "in 1 second" }, action: { type: "code", code: 'const ran = await tools.shell({ command: "env > code.txt" }); return { done: true }' } }
@@ -331,6 +332,14 @@ test("a rule holds for nobody until the user accepts it, and then for those it i
 	for (const at of [1, 2, 3]) server.rules.push({ ...rule, id: `rule_more_${at}`, fields: { ...rule.fields, text: `Rule number ${at}.` } })
 	await server.shell(session, "true")
 	expect(server.seen()).toContain("- [rule_more_3] Rule number 3.")
+	// A rule of one project that contradicts a general one is an exception there, and changes nothing elsewhere.
+	const own = { ...rule, id: "rule_own", fields: { ...rule.fields, project: "project_one", text: "Name no lamp.", state: "on" as const, against: rule.id } }
+	server.rules.push(own)
+	const seen = async (to: string) => {
+		await server.shell(to, "true")
+		return [text, own.fields.text].map((one) => server.seen().includes(`] ${one}`))
+	}
+	expect([await seen(await server.session(ruled)), await seen(await server.session(other))]).toEqual([[false, true], [true, false]])
 	for (const one of server.rules) one.fields.state = "off"
 	expect(await told(await server.session(ruled))).toBe(false)
 	expect(server.callers).toContain(session)

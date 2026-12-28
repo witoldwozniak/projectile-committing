@@ -51,7 +51,11 @@ export class Tracker {
 	async rules(session: string, home: string): Promise<Holding[] | undefined> {
 		if (!existsSync(this.path)) return undefined
 		const [project, records] = await Promise.all([this.project(session, home), this.#list<Rule>(session, "rule")])
-		return records.filter(({ fields }) => fields.state === "on" && (fields.project === undefined || fields.project === null || fields.project === project)).map(({ id, fields }) => ({ id, text: fields.text }))
+		const holding = records.filter(({ fields }) => fields.state === "on" && (!fields.project || fields.project === project))
+		// A rule of the project is an exception from the general one that it contradicts, whichever of the two names the other.
+		const against = (one: Record<Rule>, other: Record<Rule>) => one.fields.against === other.id || other.fields.against === one.id
+		const excepted = (general: Record<Rule>) => !general.fields.project && holding.some((own) => own.fields.project && against(own, general))
+		return holding.filter((rule) => !excepted(rule)).map(({ id, fields }) => ({ id, text: fields.text }))
 	}
 
 	async suggest(session: string, rule: Omit<Rule, "state">): Promise<void> {

@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
 import { Shims } from "./shims.ts"
 
@@ -63,11 +65,20 @@ test("a secret as Base64 is hidden, wherever it stands in what was encoded", asy
 	expect((await masked('printf %s "$S" | base64', { S: long })).out).toMatch(/^(\[hidden\]\w?=*\n)+$/)
 })
 
-test("all that the shell wrote comes before its end, also when the filter is slow", async () => {
+test("all that the shell wrote is there when it ends, also when the filter is slow", async () => {
 	// Many secrets make it slow, and the shell is long gone when it is through.
-	const many = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
-	const { out } = await masked("yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end", many)
-	expect(out.endsWith("the end\n")).toBe(true)
-	expect(out.split("\n").length).toBe(60_002)
-	expect(out).not.toContain("secret-number")
-})
+	const secrets = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
+	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	try {
+		// Into a file, which has what was written until now and nothing that is still on its way.
+		const out = join(folder, "out")
+		const child = Bun.spawn([shims.shell("/bin/bash", { secrets, hide: [] }), "-c", "yes 'secret-number-7-of-many and more words' | head -n 60000; echo the end"], { env: { PATH: process.env.PATH }, stdin: "ignore", stdout: Bun.file(out), stderr: "inherit" })
+		await child.exited
+		const said = readFileSync(out, "utf8")
+		expect(said.slice(-20)).toEndWith("the end\n")
+		expect(said.split("\n").length).toBe(60_002)
+		expect(said).not.toContain("secret-number")
+	} finally {
+		rmSync(folder, { recursive: true, force: true })
+	}
+}, 60_000)

@@ -34,7 +34,7 @@ export function brief({ setup, reaches, tools, envrc, commands }: About): string
 	const secrets = Object.keys(setup.secrets)
 	const variables = [...new Set([...Object.keys(setup.variables), ...(envrc.state === "loaded" ? Object.keys(envrc.variables).filter((name) => !name.startsWith("DIRENV_") && name !== "PATH") : [])])].filter((name) => !secrets.includes(name))
 	if (variables.length > 0) parts.push(`Your commands have these variables: ${variables.map((name) => `\`${name}\``).join(", ")}.`)
-	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message.`)
+	if (secrets.length > 0) parts.push(`These variables hold secrets: ${secrets.map((name) => `\`${name}\``).join(", ")}. Use them by name. Never print one, write one to a file or put one into a message. An automation gets none of them: the variables aren't set there, because its output can't be kept clean of them.`)
 	if (envrc.state === "blocked") parts.push(`The user hasn't allowed ${envrc.file}, so its variables are missing. Only the user decides that: don't run \`direnv allow\`, tell them if you need it.`)
 	if (envrc.state === "missing") parts.push(`${envrc.file} isn't loaded, because \`direnv\` isn't installed.`)
 	if (commands.length > 0) {

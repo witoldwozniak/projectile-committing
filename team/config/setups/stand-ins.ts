@@ -241,7 +241,15 @@ export class Server {
 	/** The files under the home that hold `text`, with the logs of the server and its database. */
 	holding(text: string) {
 		const all = readdirSync(this.home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(this.home, "bin"))
-		return all.map((entry) => join(entry.parentPath, entry.name)).filter((path) => statSync(path).size < 200_000_000 && readFileSync(path).includes(text))
+		return all.map((entry) => join(entry.parentPath, entry.name)).filter((path) => {
+			try {
+				return statSync(path).size < 200_000_000 && readFileSync(path).includes(text)
+			} catch (problem) {
+				// The server took it away since it was listed.
+				if ((problem as NodeJS.ErrnoException).code === "ENOENT") return false
+				throw problem
+			}
+		})
 	}
 
 	#track(body: any, head: Headers) {

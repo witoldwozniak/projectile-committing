@@ -44,29 +44,72 @@ pub fn note<H: ToolsHost>(s: &H, message: &MessageRef) -> El {
     col().w_full().gap(space::XS).children(notes)
 }
 
-/// The rules that hold now and that `rule` can't hold beside, because one of the two names the other as what it contradicts.
+/// The rules that hold now and that contradict `rule`: one of the two names the other. A rule of another project isn't
+/// among them, because the two never meet.
 fn rivals<'a>(records: &'a types::tracker::Records, id: &str, rule: &Rule) -> Vec<(&'a Record, &'a Rule)> {
     let others = records.iter().filter_map(|record| match &record.content {
         Content::Rule(other) if record.id != id && other.state == RuleState::On => Some((record, other)),
         _ => None,
     });
+    let meet = |other: &Rule| rule.project.is_none() || other.project.is_none() || rule.project == other.project;
     others
         .filter(|(record, other)| rule.against.as_ref() == Some(&record.id) || other.against.as_deref() == Some(id))
+        .filter(|(_, other)| meet(other))
         .collect()
 }
 
-/// Shows the rules that go when this one holds, so that the user picks with both in sight.
+/// What becomes of the rule that contradicts `rule`, before the user decides. For the same projects one takes the place of
+/// the other. A rule for one project is an exception from one for all, and both hold.
+fn outcome<H: ToolsHost>(s: &H, rule: &Rule, other: &Rule) -> String {
+    let name = |project: &Option<String>| {
+        let record = project.as_ref().and_then(|id| s.store().records.get(id));
+        match record.map(|record| &record.content) {
+            Some(Content::Project(project)) => project.name.clone(),
+            _ => "this project".to_owned(),
+        }
+    };
+    let here = name(&if other.project.is_some() { other.project.clone() } else { project_of(s, rule) });
+    match (rule.state, &rule.project, &other.project) {
+        // It can still be taken for either.
+        (RuleState::Suggested, _, None) => format!(
+            "This rule for all projects says something else. Taken for {here}, the new one is an exception there. Taken for all projects, it takes the place of this one:"
+        ),
+        (RuleState::Suggested, _, Some(_)) => format!(
+            "This rule for {here} says something else. Taken for {here}, the new one takes its place. Taken for all projects, this one stays as an exception there:"
+        ),
+        (RuleState::On, Some(_), None) => format!("An exception in {here} from this rule for all projects:"),
+        (RuleState::On, here, there) if here == there => "This rule says something else, and both hold now:".into(),
+        (RuleState::On, _, _) => format!("In {here}, this rule holds instead:"),
+        (RuleState::Off, Some(_), None) => format!(
+            "This rule for all projects says something else. Switched on, the one above is an exception in {here}:"
+        ),
+        (RuleState::Off, None, Some(_)) => {
+            format!(
+                "This rule for {here} says something else. It stays as an exception there when you switch on the one above:"
+            )
+        }
+        (RuleState::Off, _, _) => {
+            "This rule says something else and holds now. It is switched off when you switch on the one above:".into()
+        }
+    }
+}
+
+/// The project that a rule is for, or that its suggestion comes from.
+fn project_of<H: ToolsHost>(s: &H, rule: &Rule) -> Option<String> {
+    let from = || s.store().home(&rule.from.session).and_then(|home| s.store().records.project_at(home));
+    rule.project.clone().or_else(|| from().map(|record| record.id.clone()))
+}
+
+/// Shows the rules that contradict this one, so that the user decides with both in sight.
 fn contradicts<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Option<El> {
     let look = s.look();
     let rivals = rivals(&s.store().records, &record.id, rule);
     let rows = rivals.iter().map(|(other, against)| {
-        let place = if against.project.is_none() { "This rule for all projects" } else { "This rule" };
-        let says = format!("{place} says something else, and is switched off when you take the new one:");
         col()
             .key(format!("against-{}-{}", record.id, other.id))
             .w_full()
             .gap(space::XS)
-            .child(words(says, text::SMALL, look.muted).w_full().wrap())
+            .child(words(outcome(s, rule, against), text::SMALL, look.muted).w_full().wrap())
             .child(words(against.text.clone(), text::BODY, look.text).w_full().wrap_anywhere())
     });
     (!rivals.is_empty()).then(|| col().w_full().gap(space::XS).children(rows))
@@ -153,14 +196,15 @@ fn rewrite<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> Vec<El> {
     save.into_iter().chain([cancel]).collect()
 }
 
-/// Saves a rule. When it begins to hold, those that it contradicts are switched off, and stay in the list.
+/// Saves a rule. When it begins to hold, those for the same projects that it contradicts are switched off, and stay in the
+/// list. One for all projects stays on beside its exception, and the plugin tells each agent the one that counts for it.
 fn save<H: ToolsHost>(s: &mut H, record: &Record, rule: Rule) {
     s.tools_mut().rewriting = None;
     let begins =
         rule.state == RuleState::On && !matches!(&record.content, Content::Rule(now) if now.state == RuleState::On);
     let off: Vec<Change> = if begins {
         let rivals = rivals(&s.store().records, &record.id, &rule);
-        let off = rivals.into_iter().map(|(other, now)| Change::Save {
+        let off = rivals.into_iter().filter(|(_, now)| now.project == rule.project).map(|(other, now)| Change::Save {
             id: other.id.clone(),
             content: Content::Rule(Rule { state: RuleState::Off, ..now.clone() }),
             revision: other.revision,
@@ -226,7 +270,7 @@ pub(crate) fn section_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
                     .child(remove(s, record, "delete", "Delete"))
             }
         };
-        let against = if rule.state == RuleState::On { None } else { contradicts(s, record, rule) };
+        let against = contradicts(s, record, rule);
         col().w_full().gap(space::XS).child(top.child(source)).children(against).child(actions)
     });
     let mut rows: Vec<El> = rows.collect();

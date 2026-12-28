@@ -397,21 +397,54 @@ mod tests {
             });
             changes.collect()
         };
-        let pair = |new, old| vec![("rule_new".to_owned(), new), ("rule_short".to_owned(), old)];
+        let one = |id: &str, state| (id.to_owned(), state);
+        let new = |drawn: &mut Runtime<Window>, key: &str| click(drawn, &format!("{key}-rule_new"));
+        // The old one is for all projects. For all, the new one takes its place.
         let mut drawn = draw(contradicting(Look::dark()), SIZE, suggestion);
         let said = words(&mut drawn);
         assert!(said.contains("Write long commit messages") && said.contains("Write short commit messages"), "{said}");
-        click(&mut drawn, "accept-here-rule_new");
-        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
-        // On the page too, and one that contradicts nothing takes nothing with it.
+        assert!(said.contains("Taken for Lighthouse, the new one is an exception there."), "{said}");
+        new(&mut drawn, "accept-all");
+        assert_eq!(states(&drawn, 0), [one("rule_new", RuleState::On), one("rule_short", RuleState::Off)]);
+        // For one project it is an exception, and the old one stays. On the page too.
+        for view in [suggestion as fn(&Window, &mut rune::Cx<Window>) -> rune::El, project] {
+            let mut drawn = draw(contradicting(Look::dark()), SIZE, view);
+            new(&mut drawn, "accept-here");
+            assert_eq!(states(&drawn, 0), [one("rule_new", RuleState::On)]);
+        }
+        // One that contradicts nothing takes nothing with it, and waving one away leaves the old one as it is.
         let mut drawn = draw(contradicting(Look::dark()), SIZE, project);
-        click(&mut drawn, "accept-all-rule_new");
-        assert_eq!(states(&drawn, 0), pair(RuleState::On, RuleState::Off));
         click(&mut drawn, "switch-rule_dusk");
-        assert_eq!(states(&drawn, 2), [("rule_dusk".to_owned(), RuleState::On)]);
-        // Waving it away leaves the old one as it is.
-        click(&mut drawn, "wave-away-rule_new");
-        assert_eq!(drawn.state.done.len(), 4);
+        new(&mut drawn, "wave-away");
+        assert_eq!(drawn.state.done.len(), 2);
+    }
+
+    /// The new rule was taken in the place of the old one, for all projects.
+    #[test]
+    fn a_rule_that_is_switched_on_again_says_what_becomes_of_the_other() {
+        let mut stage = contradicting(Look::dark());
+        let mut records: Vec<tracker::Record> = stage.store().records.iter().cloned().collect();
+        for record in &mut records {
+            let Content::Rule(rule) = &mut record.content else { continue };
+            match record.id.as_str() {
+                "rule_new" => (rule.state, rule.project) = (RuleState::On, None),
+                "rule_short" => rule.state = RuleState::Off,
+                _ => {}
+            }
+        }
+        stage.hear_tracker(tracker::Update::All(records));
+        let mut drawn = draw(stage, SIZE, general);
+        let said = words(&mut drawn);
+        assert!(
+            said.contains("It is switched off when you switch on the one above") && !said.contains("the new one"),
+            "{said}"
+        );
+        click(&mut drawn, "switch-rule_short");
+        let changed = drawn.state.done.iter().filter_map(|done| match done {
+            Done::Saved(Change::Save { id, content: Content::Rule(rule), .. }) => Some((id.as_str(), rule.state)),
+            _ => None,
+        });
+        assert_eq!(changed.collect::<Vec<_>>(), [("rule_short", RuleState::On), ("rule_new", RuleState::Off)]);
     }
 
     #[test]
