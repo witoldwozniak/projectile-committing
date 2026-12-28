@@ -208,7 +208,8 @@ impl Window {
         self.store = self.live.store.clone();
         self.store.arrange(&[]);
         self.store.records = self.records.clone();
-        for told in self.live.told[heard..].to_vec() {
+        let news = self.live.told[heard..].to_vec();
+        for told in news {
             overview::hear(self, &told.update, tx);
         }
         for update in self.tracker.poll() {
