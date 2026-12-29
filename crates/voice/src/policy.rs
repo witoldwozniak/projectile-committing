@@ -24,6 +24,8 @@ pub struct Policy {
     /// After so much silence the model is asked whether the sentence is finished, and from this on it is.
     pub judged_after: f32,
     pub finished: f32,
+    /// Who begins again so soon after their turn goes on with what they said.
+    pub goes_on: f32,
     pub longest_turn: f32,
     pub patience: Pauses,
     pub between_sentences: f32,
