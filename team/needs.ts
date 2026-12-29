@@ -78,17 +78,23 @@ const GIGABYTE = 1e9
 const FIRST = 6 * GIGABYTE
 /** What it takes when `built` is there. */
 const AGAIN = 2 * GIGABYTE
+/** The same for the phone's part, which comes on top. */
+const PHONE_FIRST = 4 * GIGABYTE
+const PHONE_AGAIN = GIGABYTE
 
 /** What the person should know before it begins, and whether there is too little space for it. */
-export function plan(computer: Computer, built: string) {
+export function plan(computer: Computer, built: string, phone = false) {
 	// It comes last, so a first build that was stopped is still a first one.
 	const again = computer.exists(join(built, "release/projectile-committing"))
-	const [time, space] = again ? ["a few minutes, and up to 20 after a bigger update", AGAIN] : ["about 15 minutes, and longer with a slow connection", FIRST]
+	const [time, most] = again ? ["a few minutes, and up to 20 after a bigger update", AGAIN] : ["about 15 minutes, and longer with a slow connection", FIRST]
+	const phoneAgain = computer.exists(join(built, "phone-small/wasm32-unknown-unknown/release/phone-page.wasm"))
+	const space = most + (phone ? (phoneAgain ? PHONE_AGAIN : PHONE_FIRST) : 0)
 	const least = Math.min(computer.free(built), computer.free(computer.home))
 	const gigabytes = (bytes: number) => `${(bytes / GIGABYTE).toFixed(1).replace(".0", "")} GB`
+	const more = phone ? ` The phone's part takes ${phoneAgain ? "up to" : "about"} 10 minutes more.` : ""
 	const voice =
 		'To talk with agents, voice also needs `pw-cat` of PipeWire (`pipewire-utils` on Fedora, `pipewire-bin` on Debian and Ubuntu) and Hex (https://anoma.ly/hex/). You can add both later: everything else works without them.'
-	const said = `This takes ${time}. It needs up to ${gigabytes(space)} of space. Ctrl+C stops it at any time, and the next start goes on from there.\n${voice}`
+	const said = `This takes ${time}.${more} It needs up to ${gigabytes(space)} of space. Ctrl+C stops it at any time, and the next start goes on from there.\n${voice}`
 	return { said, tooLittle: least < space ? `Only ${gigabytes(least)} are free.` : undefined }
 }
 

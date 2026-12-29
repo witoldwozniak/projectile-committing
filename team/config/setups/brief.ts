@@ -21,7 +21,7 @@ const LISTED = 60
 
 export function brief({ setup, reaches, tools, envrc, commands }: About): string {
 	const parts: string[] = []
-	const itself = "- `opencode`: you may not use this program, except for `--version` and `--help`. It would act as the user."
+	const itself = "- `opencode`: you may not use this program, except for `--version` and `--help`. It would act as the user. The same goes for `projectile-committing-phone`, but for its `--help`."
 	const lines = tools.flatMap(({ name, installed }) => {
 		const reach = reaches.get(name)!
 		const about = KNOWN.find((tool) => tool.name === name)

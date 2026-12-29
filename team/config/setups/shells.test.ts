@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Announced, KEY, Shells } from "./shells.ts"
+import { type Announced, Shells } from "./shells.ts"
 
 const said: string[] = []
 const shells = new Shells((what) => said.push(what))
@@ -19,9 +19,8 @@ const SECRET = "lamp-oil-4711"
 const command = 'echo "${#LAMP}"'
 const announce = (about: Partial<Announced> = {}) => shells.announce("/bin/bash", { command, cwd: folder, waits: true, ...about }, { secrets: { LAMP: SECRET }, hide: [] })
 
-/** With the key of the call, as OpenCode hands it over. */
-async function run({ path, key }: { path: string; key?: string }, said: string, { cwd = folder } = {}) {
-	const child = Bun.spawn([path, "-c", said], { cwd, env: { PATH: process.env.PATH, ...(key && { [KEY]: key }) }, stdout: "pipe", stderr: "pipe" })
+async function run({ path }: { path: string }, said: string, { cwd = folder } = {}) {
+	const child = Bun.spawn([path, "-c", said], { cwd, env: { PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	return { out: out.trim(), errors, exit: await child.exited }
 }
@@ -48,16 +47,16 @@ test("another command or folder gets nothing, and the right one still does", asy
 test("OpenCode starting the same command isn't enough: only the call that was approved has the key", async () => {
 	const call = announce()
 	const other = announce({ command: "true" })
-	for (const key of [undefined, other.key, crypto.randomUUID()]) expect(await run({ path: call.path, key }, command)).toEqual(refused)
-	expect(said.length).toBe(3)
-	expect(readFileSync(call.path, "utf8")).not.toContain(call.key)
+	// The script as it lies there, the way to another call, and one that is only a little different.
+	for (const path of [realpathSync(call.path), other.path, call.path.replace("/./", "/"), call.path.replace("shell/", "shell/./")]) expect([path, await run({ path }, command)]).toEqual([path, refused])
+	expect(said.length).toBe(4)
 	expect((await run(call, `${command}`)).out).toBe(String(SECRET.length))
 })
 
 test("nobody gets them who wasn't started by the server, such as another agent before the user's yes", async () => {
 	const call = announce()
 	// The same command and folder, but from a shell of an agent.
-	const inside = await run({ path: "/bin/sh", key: call.key }, `'${call.path}' -c '${command}'; true`)
+	const inside = await run({ path: "/bin/sh" }, `'${call.path}' -c '${command}'; true`)
 	expect(inside.out).toBe("")
 	expect(said).toEqual([expect.stringContaining("OpenCode didn't start it")])
 	expect((await run(call, command)).out).toBe(String(SECRET.length))
@@ -66,7 +65,7 @@ test("nobody gets them who wasn't started by the server, such as another agent b
 test("who claims to be the right process gets nothing: they go to that process", async () => {
 	const long = 'sleep 1; echo "${#LAMP}"'
 	const call = announce({ command: long })
-	const right = Bun.spawn([call.path, "-c", long], { cwd: folder, env: { PATH: process.env.PATH, [KEY]: call.key }, stdout: "pipe" })
+	const right = Bun.spawn([call.path, "-c", long], { cwd: folder, env: { PATH: process.env.PATH }, stdout: "pipe" })
 	const claim = (pipe: number) => fetch(`http://localhost/?pid=${right.pid}&pipe=${pipe}`, { unix: join(shells.folder, "socket") })
 	// Also not into its output, before it asked itself.
 	expect((await claim(1)).status).toBe(403)
@@ -94,8 +93,8 @@ test("a command waits as long as the user does, and not after its call ended", a
 	} finally {
 		globalThis.setTimeout = real
 	}
-	expect(await run({ ...announce({ command: "x" }), key: waiting.key }, command)).toEqual(refused)
-	expect((await run({ ...announce({ command: "x" }), key: well.key }, "echo background")).out).toBe("background")
+	expect(await run(waiting, command)).toEqual(refused)
+	expect((await run(well, "echo background")).out).toBe("background")
 })
 
 test("secrets of any size get through", async () => {

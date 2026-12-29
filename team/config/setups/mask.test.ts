@@ -3,15 +3,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
-import { KEY, Shells } from "./shells.ts"
+import { Shells } from "./shells.ts"
 
 const shells = new Shells()
 afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
 const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
-	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd(), waits: true }, { secrets, hide })
-	return { words: [path, "-c", command], env: { PATH: process.env.PATH, [KEY]: key } }
+	const { path } = shells.announce("/bin/bash", { command, cwd: process.cwd(), waits: true }, { secrets, hide })
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH } }
 }
 
 async function masked(command: string, secrets: Record<string, string>, hide: string[] = []) {
