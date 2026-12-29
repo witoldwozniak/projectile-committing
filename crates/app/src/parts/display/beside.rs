@@ -589,7 +589,7 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
         let went = asked.take(&drawn.state.agents);
         went.iter().filter(|asked| asked.contains(THREAD)).count()
     };
-    let item = json!({"kind": "picture", "session": THREAD, "message": "msg_plan", "at": 0});
+    let item = json!({"kind": "attached", "session": THREAD, "message": "msg_plan", "at": 0});
     let sides = json!([{"open": "1", "tabs": [{"id": "1", "item": item, "by": "user", "shown": 2}]}]);
     canvas(&mut drawn, 2, sides.clone());
     assert!(host::words(&mut drawn).contains("still loading"));
@@ -612,6 +612,30 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
     canvas(&mut drawn, 3, json!([]));
     canvas(&mut drawn, 4, sides);
     assert!(host::words(&mut drawn).contains("was deleted"));
+}
+
+/// The content is in the message, also when no file of that name is in the project.
+#[test]
+fn a_pdf_of_a_message_opens_in_the_view_for_pdfs() {
+    let (mut drawn, _) = window(HERE, "/work");
+    let pdf = |id: &str| {
+        let data = Some("JVBERi0xLjc=".into());
+        let file = types::Attachment { name: "Costs.pdf".into(), mime: "application/pdf".into(), data };
+        types::Message::User(types::UserMessage { id: id.into(), files: vec![file], ..Default::default() })
+    };
+    let messages = vec![pdf("msg_1"), pdf("msg_2")];
+    drawn.update(|s, _| s.store.apply(types::Update::Messages { session: HERE.into(), messages, older: false }));
+    let mut keys = Vec::new();
+    for message in ["msg_1", "msg_2"] {
+        let item = types::Item::Attached { session: HERE.into(), message: message.into(), step: None, at: 0 };
+        let name = ::display::name_of(&item);
+        drawn.update(|s, tx| show(s, item, host::Beside::Over, tx));
+        frame(&mut drawn);
+        let key = pdf::key_of(&name, HERE, "", "Costs.pdf");
+        assert!(drawn.state.display.pdfs.get(&key).is_some(), "{message} is open");
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1], "two files with one name");
 }
 
 /// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
