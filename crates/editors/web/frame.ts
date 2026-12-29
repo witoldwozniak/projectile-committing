@@ -97,7 +97,7 @@ export function redoWithBoth(heard: "y" | "shift+z") {
 }
 
 /** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
- * file goes through `follow`. */
+ * file goes through `tell`. */
 export function stay() {
   const outside = (event: Event) => {
     const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
@@ -106,12 +106,6 @@ export function stay() {
   for (const kind of ["click", "auxclick"]) document.addEventListener(kind, outside, true)
   document.addEventListener("submit", (event) => event.preventDefault(), true)
   window.open = () => null
-}
-const opens = globalThis.window?.open?.bind(window)
-
-/** Opens a link of the user's in a new window that learns nothing about this one. */
-export function follow(link: string) {
-  if (/^(https?|mailto):/i.test(link)) opens?.(link, "_blank", "noopener,noreferrer")
 }
 
 /** Runs `editor`. Call what it returns whenever something may have changed, or a cell or the like opens or ends. */

@@ -69,6 +69,8 @@ pub struct State {
     over: Option<(String, Item)>,
     /// On which side the sheet with what can be opened is, by session.
     plus: HashMap<String, usize>,
+    /// Where each view of a file in an editor went to last, by its session and tab.
+    went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
     web: web::Web,
@@ -162,13 +164,24 @@ pub trait DisplayHost: Host {
 
     /// Whether another part has an editor for files with this name. It does all there is to do with the file, from reading to
     /// saving and to saying what goes wrong, so nothing here asks for it. This comes before [`Self::draws`].
-    fn edits(&self, _path: &str) -> bool {
+    fn edits(&self, _file: &Id) -> bool {
         false
     }
 
     /// The file is on screen, so its editor opens it. Called before each frame, also when it is open already.
     fn edit(&mut self, file: &Id, _: &mut Tx) {
         unreachable!("no part edits {}", file.1)
+    }
+
+    /// Somebody named these lines of a file that is on screen in its editor, counted from 1. Returns whether that is done. It
+    /// is called again until then, because the file may not be read yet.
+    fn go_to(&mut self, _file: &Id, _lines: (u32, u32)) -> bool {
+        true
+    }
+
+    /// A button that shows the file in another way than now: in another part's editor, or here again.
+    fn other(&self, _file: &Id) -> Option<El> {
+        None
     }
 
     /// The editor with the file, on the display of `session`. It calls [`typing`] with each change that the user makes. It
@@ -193,6 +206,11 @@ pub trait DisplayHost: Host {
     /// Buttons of other parts for what "+" opens in `session`, such as a new document.
     fn more(&self, _session: &str) -> Vec<El> {
         Vec::new()
+    }
+
+    /// What another part has to tell the user on the display of `session`. It stands below what is open.
+    fn notice(&self, _session: &str) -> Option<El> {
+        None
     }
 
     /// The user opened something on the display. A window with room for one column shows the display now.
@@ -230,6 +248,9 @@ pub fn shown<H: DisplayHost>(s: &H) -> Vec<(String, Option<Vec<Id>>)> {
     });
     displays.collect()
 }
+
+/// The [`Seen::shown`] of then, the file, and the lines that somebody named.
+type Went = (u64, Id, (u32, u32));
 
 /// Something that is on screen now.
 #[derive(Clone, Debug, PartialEq)]
@@ -517,6 +538,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     state.mine.0.retain(|_, page| page.session != session);
     state.moved.retain(|moved| moved.session != session);
     state.plus.remove(session);
+    state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
     state.comment.take_if(|comment| comment.session == session);
 }
@@ -663,7 +685,20 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     let seen = seen(s);
     for seen in &seen {
         match &seen.item {
-            Item::File { path, .. } if s.edits(path) => s.edit(&(seen.directory.clone(), path.clone()), tx),
+            Item::File { path, lines } if s.edits(&(seen.directory.clone(), path.clone())) => {
+                let file = (seen.directory.clone(), path.clone());
+                s.edit(&file, tx);
+                let view = (seen.session.clone(), seen.tab.clone());
+                // Once for each time that they are named. Nobody names lines of the same file twice in one dialog.
+                let named = lines.map(|lines| (seen.shown, file.clone(), lines));
+                if s.display().went.get(&view) != named.as_ref() {
+                    match named {
+                        Some(named) if s.go_to(&file, named.2) => drop(s.display_mut().went.insert(view, named)),
+                        Some(_) => {}
+                        None => drop(s.display_mut().went.remove(&view)),
+                    }
+                }
+            }
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
@@ -672,6 +707,8 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
     }
     let state = s.display_mut();
+    let dialog = state.over.as_ref().map(|(session, _)| session.clone());
+    state.went.retain(|(session, tab), _| tab.is_some() || dialog.as_ref() == Some(session));
     let over = state.over.as_ref().map(|(_, item)| item);
     let items: Vec<&Item> =
         state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();

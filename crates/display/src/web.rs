@@ -133,6 +133,12 @@ impl Web {
         self.failed = true;
     }
 
+    /// Lets go of all pages, as when their tabs are closed. Returns whether the user types an address in one.
+    #[cfg(test)]
+    pub fn let_go(&mut self) -> bool {
+        self.pages.drain().any(|(_, open)| open.typing)
+    }
+
     /// From now on, this computer gives pages of the project no port.
     #[cfg(test)]
     pub fn refuse(&mut self) {

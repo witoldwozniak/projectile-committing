@@ -853,6 +853,78 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
+/// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
+#[test]
+fn a_stop_that_is_made_again_is_no_error() {
+    use types::tracker::{Author, Change, Content, Project, ProjectState, Task, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let is = Project { name: "lamp".into(), directory: "/lamp".into(), state: ProjectState::Active };
+    let task: Task =
+        serde_json::from_value(json!({"project": "project_lamp", "goal": "Paint", "place": {"folder": "/lamp"},
+        "check": "", "state": "working", "session": "ses_a", "position": 1.0}))
+        .unwrap();
+    let records = vec![
+        sample("project_lamp", Author::User, 1, Content::Project(is)),
+        sample("task_lamp", Author::User, 1, Content::Task(Box::new(task))),
+    ];
+    told.borrow_mut().news.push(Update::All(records));
+    let shortcut = types::Shortcut {
+        id: "command:update-now".into(),
+        name: "update-now".into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let catalog = types::Catalog { shortcuts: vec![shortcut], ..Default::default() };
+    app.store.apply(types::Update::Catalog { directory: "/lamp".into(), catalog: Ok(catalog) });
+    app.go(Place::Home, &mut Tx::default());
+    let size = (1300.0, 3000.0);
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+    (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    host::click(&mut drawn, "stop-task_lamp");
+    let nth = told.borrow().sent.len() as u64;
+    assert!(matches!(told.borrow().sent.last(), Some(Change::Save { id, .. }) if id == "task_lamp"));
+    told.borrow_mut()
+        .news
+        .push(Update::Refused { ticket: Ticket(nth), why: types::Refusal::Changed("It changed.".into()) });
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(drawn.state.problem, None);
+}
+
+/// The note can be answered, so it is the one that stays. Without it the question must not get lost.
+#[test]
+fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
+    let mut app = app();
+    let words = "Two agents started each other 20 times within an hour.";
+    app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
+    assert_eq!(app.trouble().len(), 1);
+    let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
+    let note = ::projects::Note {
+        key: "talk".into(),
+        title: "Agents write to each other a lot".into(),
+        words: words.into(),
+        mark: look::Mark::Waits,
+        opens: Place::Home,
+        choices: vec![stop],
+    };
+    // News without buttons can't be answered.
+    ::projects::show_note(&mut app, ::projects::Note { choices: Vec::new(), ..note.clone() });
+    assert_eq!(app.trouble().len(), 1);
+    ::projects::show_note(&mut app, note);
+    assert!(app.trouble().is_empty(), "{:?}", app.trouble());
+    ::projects::take_back_note(&mut app, "talk");
+    assert_eq!(app.trouble().len(), 1);
+}
+
 #[test]
 fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_agents() {
     let folder = crate::kept::tests::nowhere();
@@ -1109,13 +1181,15 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let homes = [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser)];
-    let known = ["a", "b", "c"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
+    let homes =
+        [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser), ("d", TaskState::Working)];
+    let known = ["a", "b", "c", "d"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
     arrive(&mut app, known.to_vec());
     let records = homes.into_iter().flat_map(|(name, state)| {
         let (project, directory) = (format!("project_{name}"), format!("/{name}"));
         let is = Project { name: name.into(), directory: directory.clone(), state: ProjectState::Active };
-        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0});
+        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0,
+            "session": (state == TaskState::Working).then(|| format!("ses_{name}"))});
         let task: Task = serde_json::from_value(task).unwrap();
         let id = format!("task_{name}");
         [
@@ -1126,7 +1200,7 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     told.borrow_mut().news.push(Update::All(records.collect()));
     // There is no server here, so the answer is that it couldn't be read.
     let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/a").is_none() || app.store.catalog("/c").is_none() {
+    while ["/a", "/c", "/d"].iter().any(|home| app.store.catalog(home).is_none()) {
         assert!(Instant::now() < until, "nobody read it");
         app.poll(0.0, &mut Tx::default());
         std::thread::sleep(Duration::from_millis(10));
@@ -1992,6 +2066,28 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
         assert!(display::presented(app).is_none(), "{ends}");
         assert!(!display::presenting(app, &other, &mut tx), "{ends}");
     }
+}
+
+#[test]
+fn a_list_in_json_opens_as_a_table_and_as_text_again() {
+    let (app, _) = shows("a.json");
+    let file = ("/work".to_owned(), "a.json".to_owned());
+    let edits = |app: &App| ::display::DisplayHost::edits(app, &file);
+    assert!(!edits(&app) && !is_open(&app, "a.json"), "JSON is text first");
+    let mut drawn = host::draw(app, (1400.0, 800.0), draw);
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(edits(&drawn.state));
+    ::display::DisplayHost::edit(&mut drawn.state, &file, &mut Tx::default());
+    assert!(is_open(&drawn.state, "a.json"));
+    drawn.frame(1.0 / 60.0);
+    assert!(host::words(&mut drawn).contains("Source"));
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(!edits(&drawn.state));
+    // Two would save it otherwise, and the page of the table would stand over the text.
+    drawn.state.poll(1.0, &mut Tx::default());
+    assert!(!is_open(&drawn.state, "a.json"));
+    let other = ("/work".to_owned(), "a.rs".to_owned());
+    assert!(::display::DisplayHost::other(&drawn.state, &other).is_none());
 }
 
 // Pointing at the display

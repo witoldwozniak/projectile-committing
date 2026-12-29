@@ -1,6 +1,7 @@
 // Keeps the display of each conversation and thread, and changes one at a time.
 
-import { type Canvas, current, EMPTY } from "./layout.ts"
+import { type Canvas, current, EMPTY, renamed, tabs } from "./layout.ts"
+import { MADE } from "./trash.ts"
 
 /** The storage of a plugin, as far as it's needed here. */
 export interface Storage {
@@ -41,12 +42,31 @@ export class Store {
 
 	/** Forgets the conversations that were deleted while no plugin listened: it's loaded only while a project is in use. */
 	async forgetUnless(exists: (session: string) => Promise<boolean>): Promise<void> {
+		for (const session of await this.#sessions()) if (!(await exists(session))) await this.forget(session)
+	}
+
+	/** The conversations that have the file `path` of their folder on their display. */
+	async showing(path: string): Promise<string[]> {
+		const found: string[] = []
+		for (const session of await this.#sessions())
+			if (tabs(await this.read(session)).some(({ item }) => item.kind === "file" && item.path === path)) found.push(session)
+		return found
+	}
+
+	/** The file `from` is `to` now. */
+	rename(session: string, from: string, to: string) {
+		return this.change(session, (canvas) => renamed(canvas, from, to))
+	}
+
+	async #sessions(): Promise<string[]> {
+		const all: string[] = []
 		let after: string | undefined
 		do {
 			const { entries, next } = await this.#storage.scan({ prefix: "", ...(after !== undefined && { after }) })
-			for (const { key } of entries) if (!(await exists(key))) await this.forget(key)
+			all.push(...entries.map(({ key }) => key).filter((key) => !key.startsWith(MADE)))
 			after = next
 		} while (after !== undefined)
+		return all
 	}
 
 	#inTurn<T>(work: () => Promise<T>): Promise<T> {

@@ -159,11 +159,11 @@ impl All {
 
     /// Rune also asks for it after it's gone: the pointer leaves a line only once the line isn't drawn any more. Then it gets
     /// one without files, where nothing happens.
-    fn state(&self, id: &Id) -> &DiffState {
+    pub fn state(&self, id: &Id) -> &DiffState {
         self.0.get(id).and_then(|changes| changes.here.as_ref()).unwrap_or(&self.1)
     }
 
-    fn state_mut(&mut self, id: &Id) -> &mut DiffState {
+    pub fn state_mut(&mut self, id: &Id) -> &mut DiffState {
         self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).unwrap_or(&mut self.1)
     }
 }
@@ -297,10 +297,12 @@ fn known(asks: &Approval, path: &str, is_new: bool) -> Vec<String> {
             told.push(maybe_changed(&from));
         }
     }
-    if has(&asks.replaces, path) {
+    let is_there = has(&asks.replaces, path);
+    if is_there {
         told.push(format!("{to} is there already. Allowing replaces it."));
-    } else if has(&asks.uncompared, path) {
-        told.push(if is_new || !moves.is_empty() {
+    }
+    if has(&asks.uncompared, path) {
+        told.push(if !is_there && (is_new || !moves.is_empty()) {
             format!("It isn't known whether {to} is there already. If it is, allowing replaces it.")
         } else {
             maybe_changed(&to)
@@ -736,7 +738,8 @@ mod tests {
         assert_eq!(told(heading, source), format!("{moves}|{changed}"));
         // What is sure goes before what isn't.
         let both = Approval { uncompared: replaces.clone(), replaces, ..Approval::default() };
-        assert_eq!(told("", both), there);
+        let unread = "It isn't known whether a.md was changed after the agent asked.";
+        assert_eq!(told("", both), format!("{there}|{unread}"), "something is there, and nobody could read it");
         // Other files of the same request.
         let elsewhere = vec![Moved { from: "a.md".into(), to: "b.md".into() }];
         assert_eq!(told("", Approval { moves: elsewhere, replaces: vec!["b.md".into()], ..Approval::default() }), "");
