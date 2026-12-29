@@ -2056,6 +2056,8 @@ dependencies = [
  "tools",
  "tracker",
  "types",
+ "voice-view",
+ "voice-wire",
 ]
 
 [[package]]

@@ -30,6 +30,13 @@ impl TextBoxHost for App {
     fn only_answers(&self, session: &str) -> bool {
         self.store.family.parent(session).is_some()
     }
+    fn beside_microphone(&self, session: &str) -> Option<El> {
+        // The answer to a Worker is written.
+        (!self.only_answers(session)).then(|| voice_view::button(self, session))
+    }
+    fn no_dictation(&self) -> Option<String> {
+        super::voice::no_dictation(self)
+    }
     fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.
@@ -48,7 +55,9 @@ pub fn view(s: &App) -> El {
 
 /// A key that nothing with the focus took. While something waits in its place there is no text box to use.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    s.writes() && !super::approvals::waits(s) && ::text_box::key(s, ev, tx)
+    // Escape stops the agent also while voice is on. The other keys open what belongs to the text box.
+    let covered = super::approvals::waits(s) || super::voice::is_on(s) && ev.key != rune::Key::Escape;
+    s.writes() && !covered && ::text_box::key(s, ev, tx)
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {

@@ -87,7 +87,11 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = super::approvals::waits(self);
+        let covered = if super::approvals::waits(self) {
+            Some("Answer what waits here first.")
+        } else {
+            (self.voice.state.session() == Some(session)).then_some("Choose “Write instead” first: voice is on here.")
+        };
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
@@ -97,7 +101,7 @@ impl ProjectsHost for App {
                 What::Own(_) => one.says,
                 What::Shortcut(_) => format!("{} ({})", one.says, one.from),
             };
-            let why_not = (covered && in_text_box(&one.what)).then(|| "Answer what waits here first.".to_owned());
+            let why_not = covered.filter(|_| in_text_box(&one.what)).map(str::to_owned);
             Offered { id: id_of(&one.what), name: one.name, says, why_not }
         });
         offered.collect()
@@ -119,6 +123,9 @@ impl ProjectsHost for App {
             self.projects.canvas_first = false;
         }
         commands::run(self, session, &one.what, tx);
+    }
+    fn more_settings(&self) -> Vec<(&'static str, El)> {
+        vec![("Voice", super::voice::settings(self))]
     }
 }
 
@@ -246,6 +253,11 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     let heading = row().w_full().h(HEADER_H).shrink().items_center().px(12.0).child(back);
     let display = display().grow(1.0).min_h(0.0);
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
+}
+
+/// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
+pub fn shows_chat(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH || !s.projects.canvas_first
 }
 
 /// `alone`: the window has no room for the display beside the chat.
