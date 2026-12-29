@@ -52,6 +52,8 @@ const LEFT = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "LD_PRELOAD", "LD_AUDIT", "L
 const renamed = <T>(env: Record<string, T>, name: (name: string) => string) => Object.fromEntries(Object.entries(env).map(([old, value]) => [name(old), value]))
 /** The variables for a shell of ours. */
 export const kept = <T>(env: Record<string, T>) => renamed(env, (name) => (FIRST.test(name) ? KEPT + name : name))
+/** Those of them in `env` that aren't the user's own, which are in `base`. */
+export const first = (env: Record<string, unknown>, base: Record<string, unknown>) => Object.keys(env).filter((name) => FIRST.test(name) && env[name] !== base[name])
 /** The same under their own names again, for the command. */
 export const given = <T>(env: Record<string, T>) => renamed(env, (name) => (name.startsWith(KEPT) ? name.slice(KEPT.length) : name))
 /** After its call ended well, a command that runs in the background may still be starting. */

@@ -675,7 +675,7 @@ fn a_thread_that_asks_is_answered_in_its_chat_on_the_display() {
     };
     has_task(&mut drawn, THREAD, TaskState::Working, 3);
     gone(&mut drawn);
-    assert_eq!(text(&drawn, THREAD), "Red.");
+    assert_eq!(text(&drawn, THREAD), "Red.!");
     assert!(host::words(&mut drawn).contains("It is back in the text box when this thread asks"));
 
     // It asks again, and gets that. With the answer it works, so the text box goes.
@@ -2423,4 +2423,31 @@ fn letters_go_on_under_the_second_request_after_the_first_moved_away() {
     assert!(on.ends_with(&format!("waits-in-{HERE}/request-per_{HERE}")), "{on}");
     types(&mut drawn, "three");
     assert_eq!(text(&drawn, HERE), "onetwothree");
+}
+
+/// They write in a thread on the display that has a text box, and the thread goes on, so that goes. What they type next is kept.
+#[test]
+fn letters_are_not_lost_when_a_thread_on_the_display_goes_on() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THREAD);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": "needs_user", "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let task = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    drawn.state.store.records.apply(Update::All(vec![project, task]));
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(THREAD));
+    types(&mut drawn, "Re");
+    hears(&mut drawn, THREAD, "session.execution.started", json!({}));
+    ["d", " roof"].into_iter().for_each(|words| types(&mut drawn, words));
+    press(&mut drawn, Key::Enter);
+    // It was meant for the thread, and stands there where they see it.
+    assert_eq!((text(&drawn, THREAD), text(&drawn, HERE)), ("Red roof".into(), String::new()));
+    assert!(host::words(&mut drawn).contains("Red roof"));
+    // Whoever clicks elsewhere writes there.
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Hello");
+    assert_eq!((text(&drawn, THREAD), text(&drawn, HERE)), ("Red roof".into(), "Hello".into()));
 }
