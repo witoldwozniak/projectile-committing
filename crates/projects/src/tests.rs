@@ -425,8 +425,10 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
     assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
     assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
-    click(&mut drawn, "first-folder");
-    assert!(drawn.state.part.finder.is_some());
+    let (x, y) = drawn.find("first-folder").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.state.part.finder.is_some(), "it acts at the press, before the page can move");
 
     let mut stage = begin();
     stage.store.arrange(&["/work/lamp".into()]);
@@ -3358,6 +3360,68 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let stops = says(&busy, "Stop this task: Choose the lamp").len();
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
     assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
+
+    // An approval of the hold itself has its reason from the harness, and the card stands for it, also for a subagent's.
+    // Nothing else is left out, and all of it is back when the card is gone.
+    let counts = |session: &str, reason: &str, question: bool| {
+        let mut stage = crate::scenes::held(Look::dark());
+        let before = waits::all(&stage).len();
+        stage.hear(Update::Session(Box::new(types::Session {
+            id: "ses_sub".into(),
+            parent: Some(THREAD.into()),
+            directory: folder("Lighthouse"),
+            ..Default::default()
+        })));
+        let ask = match types::recordings::approval().ask {
+            _ if question => types::Ask::Questions(Default::default()),
+            types::Ask::Approval(asks) => types::Ask::Approval(types::Approval { message: reason.into(), ..asks }),
+            other => other,
+        };
+        let request = types::Request { id: "per_held".into(), session: Some(session.into()), directory: None, ask };
+        stage.hear(Update::Asked(request));
+        let all = waits::all(&stage).len();
+        let sums = doing::sums(&stage, &doing::goings(&stage));
+        assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), all, "the projects count the same");
+        // The user agreed, and it still waits.
+        let mut started = sample::gives("task_next_0", 1, "");
+        let Content::Event(event) = &mut started.content else { panic!("it is an event") };
+        event.what = Happened::Started;
+        started.made.by = Author::User;
+        stage.hear_tracker(Tracked::Record(Box::new(started)));
+        assert!(
+            waits::all(&stage).iter().any(|one| matches!(one, waits::Waiting::Request(one) if one.id == "per_held"))
+        );
+        all - before
+    };
+    const REASON: &str = "A change was missed, so you are asked.";
+    for (session, reason, question, more) in [
+        (THREAD, REASON, false, 0),
+        ("ses_sub", REASON, false, 0),
+        (THREAD, "", false, 1),
+        (THREAD, "", true, 1),
+        ("ses_land", REASON, false, 1),
+    ] {
+        assert_eq!(counts(session, reason, question), more, "{session} {reason} {question}");
+    }
+
+    // What the agent says is one line until somebody wants all of it.
+    let high = |drawn: &Runtime<Window>| drawn.presented("said-task_next_0").unwrap().0[3];
+    let mut said = crate::scenes::held(Look::dark());
+    said.place = Place::Home;
+    let long = about_held(1, Author::Agent(THREAD.into()), |event| {
+        event.asks = Some(tracker::Asks::GoOn);
+        event.why = Some("This task gives everything without asking.\n".repeat(12));
+    });
+    said.hear_tracker(Tracked::Record(Box::new(long)));
+    let mut said = drawn_in(said, (1300.0, 3000.0));
+    settle(&mut said);
+    let one = high(&said);
+    click(&mut said, "said-task_next_0");
+    settle(&mut said);
+    assert!(one < 30.0 && high(&said) > 5.0 * one, "{one} {}", high(&said));
+    click(&mut said, "said-task_next_0");
+    settle(&mut said);
+    assert_eq!(high(&said), one);
 
     // The click is the user's start of what they saw, and the Worker keeps its conversation.
     let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
