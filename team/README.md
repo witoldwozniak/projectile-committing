@@ -38,8 +38,8 @@ On the computer where you'll use it, Linux with an x64 processor:
      `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
-   and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
+4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
+   voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
 
 ## Use it
@@ -71,7 +71,8 @@ The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pu
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 To run this folder as it is instead, install the window and the program that delivers to agents with
-`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker
+`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
+agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
 ([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh

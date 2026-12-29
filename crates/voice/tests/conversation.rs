@@ -287,7 +287,7 @@ fn talking(choices: &str) -> Talking {
         .unwrap();
     });
     let mut talking = Talking { room, asks, tells, told: Vec::new() };
-    talking.ask(Ask::Listen { to: "1 here".into(), pressed: true });
+    talking.ask(Ask::Listen { to: "1 here".into(), pressed: true, name: "Lamps".into(), take: false });
     talking.until("it listens", 20.0, |tell| *tell == Tell::State { state: State::Listening });
     talking
 }
@@ -845,7 +845,7 @@ fn without_a_microphone_it_stops_and_says_so() {
     microphone.lock().unwrap()(Sound::Failed("The microphone is gone".into()));
     for again in [false, true] {
         if again {
-            talking.ask(Ask::Listen { to: "2 here".into(), pressed: true });
+            talking.ask(Ask::Listen { to: "2 here".into(), pressed: true, name: "Lamps".into(), take: false });
         }
         let told = talking.wait(2.0);
         let is_problem = |tell: &Tell| matches!(tell, Tell::Problem { text } if text.contains("microphone"));

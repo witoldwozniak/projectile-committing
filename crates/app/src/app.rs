@@ -18,7 +18,9 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools};
+use crate::parts::{
+    approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
+};
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
@@ -82,6 +84,7 @@ pub struct App {
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
+    pub voice: voice::Part,
     pub clock: f64,
     tracker_there: Tracked,
     team: Option<Team>,
@@ -153,6 +156,7 @@ impl App {
             overview: ::overview::State::default(),
             display: display::Part::default(),
             pointing: pointing::Part::default(),
+            voice: voice::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
             team: None,
@@ -236,6 +240,7 @@ impl App {
     /// The person comes to the window, or leaves it.
     pub fn looks(&mut self, focused: bool) {
         self.focused = focused;
+        voice::looks(self, focused);
         if focused {
             // They may come from another one that they closed.
             text_box::restore(self);
@@ -245,6 +250,7 @@ impl App {
     /// The window closes. Keeps the drafts, waits a moment for the tracker and for files, and keeps what isn't
     /// saved then for the next window.
     pub fn quit(&mut self) {
+        voice::quit(self);
         display::end(self);
         // First, because it waits for nobody. Whatever comes of it, the changes for the tracker have their turn.
         let before = self.problem.take();
@@ -309,11 +315,16 @@ impl App {
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
+        // Before the text box, which it gives words to.
+        changed |= voice::poll(self, tx);
         changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if voice::key(self, ev, tx) {
+            return true;
+        }
         let talks = self.page == Page::Talk;
         let taken = talks
             && (approvals::key(self, ev, tx)
@@ -342,6 +353,7 @@ impl App {
             projects::hear_tracker(self, &update, tx);
             overview::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
+            voice::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
         }
         changed
@@ -411,7 +423,8 @@ impl App {
                     || overview::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
-                    || display::shows_itself(self, update) => {}
+                    || display::shows_itself(self, update)
+                    || voice::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -434,6 +447,7 @@ impl App {
         overview::hear(self, update, tx);
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
+        voice::hear(self, update, tx);
     }
 
     // What is open

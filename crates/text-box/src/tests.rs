@@ -13,7 +13,7 @@ use types::{
     Update, UserMessage,
 };
 
-use crate::dictation::Heard;
+use crate::dictation::{self, Heard};
 use crate::draft::Comes;
 use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Kind, Picked, State, Written, commands};
@@ -2699,6 +2699,37 @@ fn without_hex_the_microphone_says_so() {
     assert!(words(&mut drawn).contains(why));
     type_in(&mut drawn, "Then I type");
     assert_eq!(text(&drawn), "Then I type");
+}
+
+#[test]
+fn a_dictation_that_makes_way_leaves_its_words() {
+    let mut drawn = on(with(Look::dark(), SESSION, "Before"));
+    // The user may have stopped it already, and wait for the last words.
+    for ends in [false, true] {
+        click(&mut drawn, "dictate-ses_lighthouse");
+        hears(&mut drawn, Heard::SoFar("and more".into()));
+        if ends {
+            click(&mut drawn, "dictate-ses_lighthouse");
+        }
+        drawn.update(|s, _| dictation::leave(s));
+        assert!(!dictation::goes_on(&drawn.state));
+        hears(&mut drawn, Heard::All("something else".into()));
+    }
+    assert_eq!(text(&drawn), "Before and more and more");
+    type_in(&mut drawn, "!");
+    assert!(text(&drawn).contains('!'), "it can be written in again");
+}
+
+#[test]
+fn a_dictation_into_a_message_that_waits_leaves_its_words_there() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let before = drawn.state.part.draft(HARBOR).unwrap().edit.text.clone();
+    drawn.update(|s, _| dictation::toggle(s, HARBOR));
+    hears(&mut drawn, Heard::SoFar("and more".into()));
+    drawn.update(|s, _| dictation::leave(s));
+    let draft = drawn.state.part.draft(HARBOR).unwrap();
+    assert_eq!((&*draft.edit.text, draft.changing()), (&*format!("{before} and more"), Some("msg_3")));
 }
 
 #[test]

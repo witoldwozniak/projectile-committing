@@ -190,10 +190,18 @@ fn shown<H: VoiceHost>(s: &mut H, session: &str) {
     }
 }
 
+fn is_it(sent: &Sent, ticket: Ticket) -> bool {
+    sent.asked.as_ref().is_some_and(|asked| asked.ticket == ticket)
+}
+
+/// Whether the command `ticket` changes a message for this file.
+pub fn asked<H: VoiceHost>(s: &H, ticket: Ticket) -> bool {
+    s.voice().messages.values().any(|sent| is_it(sent, ticket))
+}
+
 fn answered<H: VoiceHost>(s: &mut H, ticket: Ticket, refused: Option<&Refusal>, tx: &mut Tx) {
     let now = s.clock();
-    let is_it = |sent: &Sent| sent.asked.as_ref().is_some_and(|asked| asked.ticket == ticket);
-    let Some((session, sent)) = s.voice_mut().messages.iter_mut().find(|(_, sent)| is_it(sent)) else { return };
+    let Some((session, sent)) = s.voice_mut().messages.iter_mut().find(|(_, sent)| is_it(sent, ticket)) else { return };
     let session = session.clone();
     match refused {
         None => {
