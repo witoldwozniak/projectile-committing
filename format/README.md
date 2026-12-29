@@ -371,6 +371,7 @@ does.
 - `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
   is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
   a terminal, where no button can do it.
-- `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `wrote` are the lines that
+- `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
+  `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
   the step writes. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
 - What was typed is never written to a log or into a message, also not when a line can't be read.

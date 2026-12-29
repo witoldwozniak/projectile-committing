@@ -1,7 +1,7 @@
 {
   "asks": {
     "check": { "ask": "check" },
-    "do": { "ask": "do", "id": "git", "given": { "name": "Ada", "email": "ada@example.com" } }
+    "do": { "ask": "do", "id": "git", "given": { "name": "Ada", "email": "ada@example.com" }, "shown": "It is saved in Git's settings for all that you do on this computer." }
   },
   "tells": {
     "rows": {
@@ -15,7 +15,7 @@
           "state": "missing",
           "says": "Missing: GitHub's `gh`.",
           "button": "Install",
-          "shows": "Your desktop asks for your password and runs: dnf install gh"
+          "shows": "Your desktop asks for your password and runs: dnf install -y gh. With -y, what they need in turn comes too, without another question."
         },
         {
           "id": "git",

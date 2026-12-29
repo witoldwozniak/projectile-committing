@@ -4,10 +4,11 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { createInterface } from "node:readline"
+import { HOME } from "../home.ts"
 import { computer } from "../needs.ts"
-import { carryOut, look, type At, type Shown } from "./rows.ts"
+import { carryOut, look, type At, type Do, type Shown } from "./rows.ts"
 
-export type Ask = { ask: "check" } | { ask: "do"; id: string; given: Record<string, string> }
+export type Ask = { ask: "check" } | ({ ask: "do" } & Do)
 export type Tell =
 	| { tell: "rows"; rows: Shown[] }
 	/** Something that a step wrote. */
@@ -20,6 +21,7 @@ const ERRORS = 20_000
 
 /** This computer. */
 export const here: At = {
+	home: HOME,
 	computer,
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
 	async run(command, say) {
@@ -53,8 +55,8 @@ function read(line: string): Ask {
 
 async function answer(ask: Ask, tell: (tell: Tell) => void) {
 	if (ask.ask === "do") {
-		const { id, given } = ask
-		const problem = await carryOut(here, id, given, (line) => tell({ tell: "wrote", id, line }))
+		const { id } = ask
+		const problem = await carryOut(here, ask, (line) => tell({ tell: "wrote", id, line }))
 		// First what is there now, so that nobody sees a step that is done beside a row that isn't.
 		tell({ tell: "rows", rows: await look(here) })
 		return tell({ tell: "ended", id, problem })

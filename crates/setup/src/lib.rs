@@ -25,7 +25,13 @@ pub enum Ask {
     /// How everything is now.
     Check,
     /// What the button of the row `id` says.
-    Do { id: String, given: HashMap<String, String> },
+    Do {
+        id: String,
+        given: HashMap<String, String>,
+        /// [`Row::shows`], as the user saw it: nothing else is done.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
+    },
 }
 
 /// What the program says.
@@ -156,6 +162,12 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
         Tell::Rows { rows } => {
             let before = state.rows.take().unwrap_or_default();
             for row in &rows {
+                // It may have come in another way, and then what went wrong before is over.
+                if row.state == Is::There {
+                    state.problems.remove(&row.id);
+                    state.wrote.remove(&row.id);
+                    state.unfolded.remove(&row.id);
+                }
                 for field in &row.fields {
                     let was = before.iter().find(|one| one.id == row.id);
                     let was = was.and_then(|row| row.fields.iter().find(|one| one.id == field.id));
@@ -202,9 +214,9 @@ fn act<H: SetupHost>(s: &mut H, id: &str) {
         let edit = state.edits.get(&(id.to_owned(), field.id.clone()));
         (field.id.clone(), edit.map_or_else(String::new, |edit| edit.text.clone()))
     };
-    let given = row.fields.iter().map(typed).collect();
+    let (given, shown) = (row.fields.iter().map(typed).collect(), row.shows.clone());
     state.problems.remove(id);
     state.wrote.remove(id);
     state.does = Some(id.to_owned());
-    s.ask_setup(Ask::Do { id: id.to_owned(), given });
+    s.ask_setup(Ask::Do { id: id.to_owned(), given, shown });
 }

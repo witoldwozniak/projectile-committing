@@ -8,6 +8,8 @@ import { sound, uses } from "./programs.ts"
 
 /** What a row works on. The tests have one of their own. */
 export interface At {
+	/** The folder with the data of the app. */
+	home: string
 	computer: Computer
 	/** Runs a command and hands on each line that it writes. Returns how it ended. */
 	run(command: string[], say?: (line: string) => void): Promise<{ code: number; out: string; errors: string }>
@@ -54,6 +56,14 @@ export interface Row {
 /** In the order in which they stand in the window. */
 export const ROWS: Row[] = [uses, git, sound]
 
+/** The click on a button, with what was typed. */
+export interface Do {
+	id: string
+	given: Record<string, string>
+	/** {@link State.shows}, as the user saw it. */
+	shown?: string
+}
+
 export type Shown = Pick<Row, "id" | "group" | "title" | "why"> & State
 
 /** What each row is at now. One that can't be checked doesn't hide the others. */
@@ -72,11 +82,16 @@ export async function lacks(at: At, rows = ROWS) {
 	return (await look(at, rows.filter(({ group }) => group === "start"))).some(({ state }) => state === "missing")
 }
 
-/** Does what the button of the row `id` says. Returns why that didn't work. */
-export async function carryOut(at: At, id: string, given: Record<string, string>, say: (line: string) => void, rows = ROWS): Promise<string | undefined> {
+/** Does what the button of the row `id` says. `shown` is what stood beside it: nothing else is ever done than what was seen.
+ * Returns why that didn't work. */
+export async function carryOut(at: At, { id, given, shown }: Do, say: (line: string) => void, rows = ROWS): Promise<string | undefined> {
 	const row = rows.find((row) => row.id === id)
 	if (!row?.do) return `Nothing is known about "${id}". Close the app and open it again.`
 	try {
+		const now = await row.check(at)
+		// It came in another way, such as by a terminal.
+		if (now.state === "there" && now.button === undefined) return
+		if (now.shows !== shown) return "Something else is missing by now than what stood here. Look at it again, then click once more."
 		await row.do(at, given, say)
 	} catch (problem) {
 		return problem instanceof Problem ? problem.message : `Something went wrong that this app didn't expect: ${(problem as Error).message}`

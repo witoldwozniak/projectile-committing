@@ -14,6 +14,8 @@ export PATH
 if [ ! -x ${shell(bun)} ]; then
 	exec projectile-committing --problem ${shell(`Bun isn't at ${bun} anymore. To repair the app, clone https://github.com/${REPOSITORY} and run \`bun install\` and \`bun run install-app\` in its \`team\` folder.`)}
 fi
+# Bun reads settings in the folder where it starts, and those of the user's home aren't meant for this.
+cd /
 exec ${shell(bun)} ${shell(`${app}/team/start.ts`)} --desktop "$@"
 `
 }

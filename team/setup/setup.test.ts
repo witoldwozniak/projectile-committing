@@ -1,23 +1,28 @@
 // The rows of the page "Set up", on computers that don't exist, and the program that the window talks with on this one.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { computer } from "../needs.ts"
+import { author } from "./git.ts"
 import { DNF, PKEXEC } from "./programs.ts"
 import { carryOut, lacks, look, ROWS, type At, type Row } from "./rows.ts"
+import { here } from "./run.ts"
 
 const FEDORA = 'NAME="Fedora Linux"\nID=fedora\nVERSION_ID=44\n'
 const USES = ["git", "gh", "notify-send", "setpriv"]
 
-/** A computer with these programs. `installs`: how `pkexec` ends, and which programs are there after that. */
-function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], installs = { code: 0, adds: USES, errors: "" }, git = {} as Record<string, string> } = {}) {
+/** A computer with these programs. `installs`: how `pkexec` ends, and which programs are there after that. Git is the real one,
+ * with `settings` as those of the user. */
+function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], installs = { code: 0, adds: USES, errors: "" }, settings = "" } = {}) {
+	if (settings) writeFileSync(join(home, ".gitconfig"), settings)
 	const ran: string[][] = []
 	const has = new Set(programs)
 	const at: At = {
+		home: join(home, "data"),
 		computer: { ...computer, which: (program) => (has.has(program) ? `/usr/bin/${program}` : null), exists: (path) => files.includes(path) },
-		read: (path) => (path === "/etc/os-release" ? release : undefined),
+		read: (path) => (path === "/etc/os-release" ? release : here.read(path)),
 		async run(command, say) {
 			ran.push(command)
 			if (command[0] === PKEXEC) {
@@ -25,56 +30,70 @@ function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], i
 				for (const program of installs.adds) has.add(program)
 				return { code: installs.code, out: "", errors: installs.errors }
 			}
-			const key = command[3]!
-			if (key !== "--replace-all") return { code: key in git ? 0 : 1, out: `${git[key] ?? ""}\n`, errors: "" }
-			git[command[4]!] = command[5]!
-			return { code: 0, out: "", errors: "" }
+			const { exitCode, stdout, stderr } = Bun.spawnSync(command, { env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } })
+			return { code: exitCode, out: stdout.toString(), errors: stderr.toString() }
 		},
 	}
-	return { at, ran, git }
+	return { at, ran, has }
 }
-const rowOf = async (at: At, id: string) => (await look(at)).find((row) => row.id === id)!
+const ADA = "[user]\n\tname = Ada\n\temail = ada@example.com\n"
+const settings = () => (existsSync(join(home, ".gitconfig")) ? readFileSync(join(home, ".gitconfig"), "utf8") : "")
+const rowOf = async (at: At, id: string, rows = ROWS) => (await look(at, rows)).find((row) => row.id === id)!
+/** Clicks the button, with what stands beside it now. */
+const click = async (at: At, id: string, given: Record<string, string> = {}, say: (line: string) => void = nothing, rows = ROWS) =>
+	carryOut(at, { id, given, shown: (await rowOf(at, id, rows))?.shows }, say, rows)
 const nothing = () => {}
 
 test("nothing is asked for where everything is there", async () => {
-	const { at } = having([...USES, "pw-play", "pw-cat"], { git: { "user.name": "Ada", "user.email": "ada@example.com" } })
+	const { at } = having([...USES, "pw-play", "pw-cat"], { settings: ADA })
 	expect((await look(at)).map(({ state }) => state)).toEqual(["there", "there", "there"])
 	expect(await lacks(at)).toBe(false)
 	expect((await rowOf(at, "git")).says).toBe("Ada <ada@example.com>")
 })
 
 test("only what the team can't do without keeps it from starting", async () => {
-	const git = { "user.name": "Ada", "user.email": "ada@example.com" }
-	expect(await lacks(having(USES, { git }).at)).toBe(false)
 	expect(await lacks(having(USES).at)).toBe(true)
-	for (const program of USES) expect(await lacks(having(USES.filter((each) => each !== program), { git }).at)).toBe(true)
+	expect(await lacks(having(USES, { settings: ADA }).at)).toBe(false)
+	for (const program of USES) expect(await lacks(having(USES.filter((each) => each !== program)).at)).toBe(true)
 })
 
 test("Fedora installs exactly what is missing, and the command is seen before", async () => {
 	const { at, ran } = having(["git", "setpriv"])
 	const { says, shows, button } = await rowOf(at, "programs")
 	expect([says, button]).toEqual(["Missing: GitHub's `gh`, `notify-send`.", "Install"])
-	expect(shows).toEndWith("dnf install gh libnotify")
+	expect(shows).toContain("dnf install -y gh libnotify.")
 	const wrote: string[] = []
-	expect(await carryOut(at, "programs", {}, (line) => wrote.push(line))).toBeUndefined()
-	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([["/usr/bin/pkexec", "/usr/bin/dnf", "install", "-y", "gh", "libnotify"]])
+	expect(await click(at, "programs", {}, (line) => wrote.push(line))).toBeUndefined()
+	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([["/usr/bin/pkexec", "--disable-internal-agent", "/usr/bin/dnf", "install", "-y", "gh", "libnotify"]])
 	expect(wrote).toEqual(["Installing"])
 	expect((await rowOf(at, "programs")).state).toBe("there")
 })
 
 test("what the window sends changes nothing about what is installed", async () => {
 	const { at, ran } = having(["git", "setpriv", "notify-send"])
-	await carryOut(at, "programs", { packages: "evil", program: "evil", "0": "--nogpgcheck" }, nothing)
-	expect(ran.at(-1)).toEqual([PKEXEC, DNF, "install", "-y", "gh"])
-	for (const id of ["evil", "../programs", "__proto__", ""]) expect(await carryOut(at, id, {}, nothing)).toContain("Nothing is known")
+	await click(at, "programs", { packages: "evil", program: "evil", "0": "--nogpgcheck" })
+	expect(ran.at(-1)).toEqual([PKEXEC, "--disable-internal-agent", DNF, "install", "-y", "gh"])
+	for (const id of ["evil", "../programs", "__proto__", ""]) expect(await click(at, id)).toContain("Nothing is known")
 	// A second click after it is there asks for no password.
-	const before = ran.length
-	await carryOut(having([...USES]).at, "programs", {}, nothing)
-	expect(ran.length).toBe(before)
+	expect(await click(at, "programs")).toBeUndefined()
+	expect(ran.filter(([program]) => program === PKEXEC).length).toBe(1)
+})
+
+test("nothing is installed that didn't stand beside the button", async () => {
+	const { at, ran, has } = having(["git", "setpriv", "notify-send"])
+	const { shows: shown } = await rowOf(at, "programs")
+	has.delete("setpriv")
+	expect(await carryOut(at, { id: "programs", given: {}, shown }, nothing)).toContain("Something else is missing by now")
+	expect(await carryOut(at, { id: "programs", given: {} }, nothing)).toContain("Something else is missing by now")
+	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([])
+	// All of it came by a terminal meanwhile.
+	for (const program of USES) has.add(program)
+	expect(await carryOut(at, { id: "programs", given: {}, shown }, nothing)).toBeUndefined()
+	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([])
 })
 
 test("a refusal and a failure are said in plain words", async () => {
-	const fails = (code: number, errors = "", adds: string[] = []) => carryOut(having([], { installs: { code, errors, adds } }).at, "programs", {}, nothing)
+	const fails = (code: number, errors = "", adds: string[] = []) => click(having([], { installs: { code, errors, adds } }).at, "programs")
 	expect(await fails(126)).toContain("the password wasn't given")
 	expect(await fails(127, "Error executing command as another user: No authentication agent found.")).toContain("No authentication agent found")
 	expect(await fails(1, "Curl error (6): Could not resolve host: mirrors.fedoraproject.org")).toContain("A download failed")
@@ -90,7 +109,7 @@ test("where no button can do it, there is the command", async () => {
 	expect([kinoite.copy, kinoite.button]).toEqual(["sudo rpm-ostree install gh libnotify", undefined])
 	expect(kinoite.says).toContain("Restart the computer")
 	expect((await uses({ files: [DNF] })).copy).toBe("sudo dnf install gh libnotify")
-	for (const release of ["ID=arch\n", ""]) {
+	for (const release of ["ID=arch\n", 'ID="rhel"\nID_LIKE="fedora"\n', ""]) {
 		const other = await uses({ release })
 		expect([other.copy, other.button]).toEqual([undefined, undefined])
 		expect(other.says).toContain("gh, libnotify")
@@ -98,15 +117,44 @@ test("where no button can do it, there is the command", async () => {
 })
 
 test("Git's name and address are saved, and what can't be one isn't", async () => {
-	const { at, git } = having(USES)
+	const { at } = having(USES)
 	expect((await rowOf(at, "git")).says).toBe("Git doesn't know your name and email address yet.")
 	for (const given of [{}, { name: " ", email: "a@b" }, { name: "Ada <x>", email: "a@b" }, { name: "--unset", email: "a@b" }, { name: "Ada\nB", email: "a@b" }, { name: "Ada", email: "ada" }, { name: "Ada", email: "-a@b" }])
-		expect(await carryOut(at, "git", given as Record<string, string>, nothing)).toStartWith("Write ")
-	expect(git).toEqual({})
-	expect(await carryOut(at, "git", { name: " Ada Żółw ", email: " ada@example.com " }, nothing)).toBeUndefined()
-	expect(git).toEqual({ "user.name": "Ada Żółw", "user.email": "ada@example.com" })
-	expect((await rowOf(at, "git")).fields!.map(({ value }) => value)).toEqual(["Ada Żółw", "ada@example.com"])
+		expect(await click(at, "git", given as Record<string, string>)).toStartWith("Write ")
+	// Git leaves nothing of it in a commit.
+	expect(await click(at, "git", { name: '"\'"', email: "a@b" })).toContain("disallowed characters")
+	expect(settings()).toBe("")
+	const name = `Ada "Żółw" \\ $(x); #1`
+	expect(await click(at, "git", { name: ` ${name} `, email: " ada@example.com " })).toBeUndefined()
+	expect((await rowOf(at, "git")).fields!.map(({ value }) => value)).toEqual([name, "ada@example.com"])
+	expect(existsSync(join(home, "data"))).toBe(false)
 	expect(await rowOf(having([]).at, "git")).toMatchObject({ state: "unknown", says: "Git has to be installed first." })
+})
+
+test("a name from a file that Git's settings include is known", async () => {
+	writeFileSync(join(home, "mine"), ADA)
+	const { at } = having(USES, { settings: `[include]\n\tpath = ${join(home, "mine")}\n` })
+	expect(await rowOf(at, "git")).toMatchObject({ state: "there", says: "Ada <ada@example.com>" })
+})
+
+test("saving a name never changes who the user's own commits are by", async () => {
+	const work = join(home, "work")
+	mkdirSync(work)
+	mkdirSync(join(home, "data"))
+	const before = `[includeIf "gitdir:${work}/"]\n\tpath = ${join(home, "employer")}\n`
+	writeFileSync(join(home, "employer"), "[user]\n\tname = W\n\temail = w@work.example\n")
+	const { at } = having(USES, { settings: before })
+	Bun.spawnSync(["git", "init", "-q", work])
+	const who = async () => (await at.run(["git", "-C", work, "var", "GIT_AUTHOR_IDENT"])).out.split(">")[0]
+	expect(await who()).toBe("W <w@work.example")
+	expect((await rowOf(at, "git")).shows).toContain("for the team alone")
+	expect(await click(at, "git", { name: "Ada", email: "ada@example.com" })).toBeUndefined()
+	expect([await who(), settings()]).toEqual(["W <w@work.example", before])
+	expect(await author(at)).toEqual({ name: "Ada", email: "ada@example.com" })
+	// Once the settings include nothing any more, both say the same after a change.
+	writeFileSync(join(home, ".gitconfig"), "")
+	expect(await click(at, "git", { name: "Ben", email: "ben@example.com" })).toBeUndefined()
+	expect([(await author(at)).name, settings().includes("name = Ben")]).toEqual(["Ben", true])
 })
 
 test("a row that can't be checked says why, hides no other and blocks nothing", async () => {
@@ -161,7 +209,7 @@ test("a step goes on to its end when the window is gone", async () => {
 	// Git is slow here, and by the time it saves the address nobody reads any more.
 	writeFileSync(join(home, "bin/git"), `#!/bin/sh\nsleep 0.2\nexec ${Bun.which("git")} "$@"\n`)
 	chmodSync(join(home, "bin/git"), 0o755)
-	const script = `echo '{"ask":"check"}'; echo '{"ask":"do","id":"git","given":{"name":"Ada","email":"ada@example.com"}}'`
+	const script = `echo '{"ask":"check"}'; echo '{"ask":"do","id":"git","given":{"name":"Ada","email":"ada@example.com"},"shown":"It is saved in Git\'\\\'\'s settings for all that you do on this computer."}'`
 	const child = Bun.spawn(["sh", "-c", `{ ${script}; } | "$0" "$1" | head -c 1 > /dev/null; exit 0`, process.execPath, join(import.meta.dir, "run.ts")], {
 		env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home },
 	})
@@ -171,7 +219,7 @@ test("a step goes on to its end when the window is gone", async () => {
 
 test("it answers each line in order and ends with its input", async () => {
 	const example = JSON.parse(readFileSync(join(import.meta.dir, "../../format/setup.json"), "utf8"))
-	expect(example.asks.do).toEqual({ ask: "do", id: "git", given: { name: "Ada", email: "ada@example.com" } })
+	expect(example.asks.do).toMatchObject({ ask: "do", id: "git", given: { name: "Ada", email: "ada@example.com" } })
 	const [first, second, ended, refused, problem] = await told(example.asks.check, example.asks.do, { ...example.asks.do, given: {} })
 	const git = (tell: { rows: { id: string }[] }) => tell.rows.find(({ id }) => id === "git")
 	expect(git(first)).toEqual(example.tells.rows.rows.find(({ id }: { id: string }) => id === "git"))

@@ -18,7 +18,7 @@ fn program(does: &str) -> (String, PathBuf) {
     };
     let script = format!(
         r#"home='{}'
-env > "$home/env"
+pwd > "$home/where"
 while read -r line; do
   printf '%s\n' "$line" >> "$home/asked"
   case "$line" in
@@ -90,6 +90,8 @@ fn what_is_missing_is_set_up_and_then_the_team_starts() {
     assert!(asked_of(&folder).contains(r#"{"ask":"do","id":"git","given":{"name":""}}"#));
     host::click(&mut drawn, "setup-start");
     assert_eq!(STARTED.get(), 1);
+    // Not in the folder of a project, whose settings for Bun would count there.
+    assert_eq!(std::fs::read_to_string(folder.join("where")).unwrap(), "/\n");
 }
 
 /// Closing the window never cuts a step off: it could be in the middle of an installation.

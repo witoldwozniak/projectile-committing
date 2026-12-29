@@ -29,11 +29,16 @@ export const DNF = "/usr/bin/dnf"
 /** A Fedora whose system is one picture, such as Kinoite. `dnf` changes nothing there. */
 const IMAGE = "/run/ostree-booted"
 
+/** Systems with all of Fedora's packages. */
+const FEDORAS = ["fedora", "nobara", "ultramarine"]
+
 /** Which packages this system has. */
 function system(at: At) {
 	const release = at.read("/etc/os-release") ?? ""
-	const ids = [...release.matchAll(/^ID(?:_LIKE)?="?([^"\n]*)"?$/gm)].flatMap(([, ids]) => ids!.split(" "))
-	if (ids.includes("fedora")) return "fedora"
+	const names = (key: string) => (new RegExp(`^${key}="?([^"\\n]*)"?$`, "m").exec(release)?.[1] ?? "").split(" ")
+	// Red Hat's and its like call themselves like Fedora, but have no `gh`.
+	if (FEDORAS.includes(names("ID")[0]!)) return "fedora"
+	const ids = [...names("ID"), ...names("ID_LIKE")]
 	return ids.includes("debian") || ids.includes("ubuntu") ? "debian" : undefined
 }
 
@@ -52,7 +57,7 @@ function check(at: At, programs: Program[]): State {
 			const names = packages("fedora")
 			if (at.computer.exists(IMAGE)) return { ...lacks, says: `${lacks.says} Restart the computer after this command.`, copy: `sudo rpm-ostree install ${names.join(" ")}` }
 			if (!at.computer.exists(PKEXEC) || !at.computer.exists(DNF)) return { ...lacks, copy: `sudo dnf install ${names.join(" ")}` }
-			return { ...lacks, button: "Install", shows: `Your desktop asks for your password and runs: dnf install ${names.join(" ")}` }
+			return { ...lacks, button: "Install", shows: `Your desktop asks for your password and runs: dnf install -y ${names.join(" ")}. With -y, what they need in turn comes too, without another question.` }
 		}
 		case "debian":
 			return { ...lacks, copy: `sudo apt install ${packages("debian").join(" ")}` }
@@ -64,7 +69,8 @@ function check(at: At, programs: Program[]): State {
 async function install(at: At, programs: Program[], say: (line: string) => void) {
 	// What is missing now, and not what was when the row was drawn.
 	if (check(at, programs).button === undefined) return
-	const { code, errors } = await at.run([PKEXEC, DNF, "install", "-y", ...missing(at, programs).packages("fedora")], say)
+	// Only the desktop asks, in its own dialog, and never a terminal that the app may have been started from.
+	const { code, errors } = await at.run([PKEXEC, "--disable-internal-agent", DNF, "install", "-y", ...missing(at, programs).packages("fedora")], say)
 	// pkexec's own: the dialog was closed, or nobody may do this or can be asked.
 	if (code === 126) throw new Problem("Nothing was installed, because the password wasn't given.")
 	if (code === 127) throw new Problem(`Nothing was installed. Your desktop didn't allow it, or couldn't ask for your password. ${errors.trim()}`.trim())

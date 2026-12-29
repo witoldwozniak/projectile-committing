@@ -38,6 +38,8 @@ impl Program {
         let (program, args) = words.split_first().ok_or_else(|| format!("{PROGRAM} is empty."))?;
         let mut child = Command::new(program)
             .args(args)
+            // Bun would run what the settings in this folder name, and that can be anybody's project.
+            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

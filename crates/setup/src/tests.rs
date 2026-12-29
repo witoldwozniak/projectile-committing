@@ -90,6 +90,30 @@ fn a_failure_is_said_and_what_was_typed_stays() {
 }
 
 #[test]
+fn a_problem_goes_once_it_is_solved_in_another_way() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-programs");
+    drawn.update(|s, _| {
+        hear(s, Tell::Wrote { id: "programs".into(), line: "No match for argument".into() });
+        hear(s, tell("rows"));
+        hear(s, Tell::Ended { id: "programs".into(), problem: Some("It couldn't install them.".into()) });
+    });
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_some());
+    drawn.update(|s, _| hear(s, there()));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_none());
+}
+
+#[test]
+fn what_was_seen_beside_the_button_is_what_is_asked_for() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-programs");
+    let Some(Ask::Do { shown: Some(shown), .. }) = drawn.state.asked.last().cloned() else { panic!("nothing") };
+    assert!(shown.contains("dnf install -y gh") && words(&mut drawn).contains(&shown), "{shown}");
+}
+
+#[test]
 fn a_program_that_is_gone_is_said_and_can_be_asked_again() {
     let mut drawn = open(first(Look::dark()));
     click(&mut drawn, "setup-do-programs");
