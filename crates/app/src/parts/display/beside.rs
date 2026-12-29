@@ -1519,11 +1519,13 @@ fn a_choice_in_a_duel_sends_no_message() {
     // A choice counts only when it could be read.
     (0..3).for_each(|_| frames(&mut drawn));
     goes_to(&mut drawn, "duel-tie");
-    for _ in 0..2 {
+    // The question has the keyboard on "Back".
+    for asks in [true, false] {
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
-        assert!(drawn.find("duel-sure").is_some(), "it asks, and nobody has said yes");
+        assert_eq!(drawn.find("duel-sure").is_some(), asks);
+        assert!(drawn.find("duel-tie").is_some() != asks, "nothing was chosen");
     }
     assert_eq!(text(&drawn, HERE), "Half a");
 }

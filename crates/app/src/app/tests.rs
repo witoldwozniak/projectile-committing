@@ -3767,6 +3767,27 @@ fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place(
     assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
 }
 
+/// The file is read again after its last save, and "Keep" can move it before that. It isn't lost, so nothing says so.
+#[test]
+fn a_file_that_was_kept_while_it_was_read_isn_t_said_to_be_gone() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (mut app, _) = shows(new);
+    let gone = |ticket| {
+        let why = types::Refusal::NoFile { why: format!("There is no file {new}."), path: new.into() };
+        Update::Refused { ticket: Ticket(ticket), why }
+    };
+    let asked: Vec<u64> = (1..200).filter(|ticket| display::shows_itself(&app, &gone(*ticket))).collect();
+    assert!(!asked.is_empty(), "it is being read");
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert!(!is_open(&app, new) && app.problem.is_none());
+    for ticket in asked {
+        app.hear(&gone(ticket), &mut Tx::default());
+        assert_eq!(app.problem, None);
+        assert!(!display::shows_itself(&app, &gone(ticket)), "it is answered");
+    }
+}
+
 /// The process of [`what_was_typed_is_there_after_a_kill`].
 #[test]
 #[ignore = "another test runs it, and kills it"]
