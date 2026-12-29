@@ -99,8 +99,9 @@ fn only_a_conversation_that_rests_without_an_agent_may_get_one() {
 #[test]
 fn a_run_goes_on_between_its_steps() {
     let (mut code, mut window) = (new(), Window::default());
-    say(&mut code, "hello");
+    let id = say(&mut code, "hello");
     assert!(window.hear(&mut code).works(ROOT), "a run is expected");
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     step(&mut code, "msg_2");
     event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
@@ -257,7 +258,8 @@ fn what_a_session_asks_shows_where_it_is_shown_until_that_one_is_gone() {
 #[test]
 fn a_run_that_fails_before_its_first_step_is_over() {
     let mut code = new();
-    say(&mut code, "hello");
+    let id = say(&mut code, "hello");
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     event(&mut code, "session.execution.failed", json!({"error": {"type": "auth", "message": "no model"}}));
     assert!(!store(&mut code).works(ROOT));
@@ -945,6 +947,7 @@ fn what_the_server_puts_before_a_message_stands_before_it_while_it_is_on_its_way
             let messages = page_of(vec![user("msg_1"), row], None);
             code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
         }
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
         step(&mut code, "msg_reply");
         window.hear(&mut code);
         let talk = window.0.talk(ROOT).unwrap();
@@ -1177,6 +1180,7 @@ fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
     exists(&mut code);
     let id = say(&mut code, "Hello");
     code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
     event(&mut code, "session.execution.started", json!({}));
     event(&mut code, "session.execution.succeeded", json!({}));
     let prompt = Prompt { id: code.message_id(), text: "And".into(), ..Prompt::default() };
@@ -1185,6 +1189,71 @@ fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
     code.send(Command::Rewind { session: ROOT.into(), to: id.clone(), files: false, overwrite: false });
     event(&mut code, "session.revert.committed", json!({"to": id}));
     assert!(window.hear(&mut code).talk(ROOT).unwrap().messages.is_empty());
+}
+
+/// On a busy computer the server's events come up to seconds late, so the end of the run before can come after a message was
+/// sent, and after the server has begun with it.
+#[test]
+fn the_late_end_of_a_run_before_does_not_end_the_one_of_a_new_message() {
+    let mut code = new();
+    let mut window = Window::default();
+    exists(&mut code);
+    let post = |code: &mut Opencode, text: &str| {
+        let id = code.message_id();
+        let prompt = Prompt { id: id.clone(), text: text.into(), ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        id
+    };
+    let heard = |code: &mut Opencode, ty: &str, id: &str| event(code, ty, json!({"inboxID": id}));
+    let nothing_waits = |code: &mut Opencode| {
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+    };
+    let reply = |code: &mut Opencode, reply: &str| {
+        step(code, reply);
+        event(code, "session.step.ended", json!({"assistantMessageID": reply, "finish": "stop"}));
+    };
+    let one = post(&mut code, "one");
+    heard(&mut code, "session.inbox.enqueued", &one);
+    event(&mut code, "session.execution.started", json!({}));
+    heard(&mut code, "session.inbox.delivered", &one);
+    let two = post(&mut code, "two");
+    reply(&mut code, "msg_r1");
+    event(&mut code, "session.execution.succeeded", json!({}));
+    let works = |code: &Opencode| code.talks[ROOT].busy(&code.runs);
+    assert!(works(&code), "the server has the second message");
+    let three = post(&mut code, "three");
+    heard(&mut code, "session.inbox.enqueued", &two);
+    event(&mut code, "session.execution.started", json!({}));
+    heard(&mut code, "session.inbox.delivered", &two);
+    reply(&mut code, "msg_r2");
+    heard(&mut code, "session.inbox.enqueued", &three);
+    heard(&mut code, "session.inbox.delivered", &three);
+    reply(&mut code, "msg_r3");
+    nothing_waits(&mut code);
+    let ids: Vec<String> =
+        window.hear(&mut code).talk(ROOT).unwrap().messages.iter().map(|m| m.id().to_owned()).collect();
+    assert_eq!(ids, [&one, "msg_r1", &two, "msg_r2", &three, "msg_r3"]);
+    event(&mut code, "session.execution.succeeded", json!({}));
+    assert!(!works(&code), "all of them are read");
+}
+
+/// Whatever the events said, a page has the messages in their order.
+#[test]
+fn a_page_puts_messages_right_that_stand_in_another_order() {
+    let mut runs = Runs::default();
+    let mut talk = Talk::new(ROOT.into(), "/work".into(), true);
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: id.into() };
+    for ids in [["a", "b", "c"], ["a", "c", "b"]] {
+        let asked = talk.ask_page();
+        talk.messages(ids.map(user).into(), None, asked);
+        assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ids);
+    }
+    talk.post(UserMessage { id: "d".into(), ..UserMessage::default() }, When::Now, &mut runs);
+    let asked = talk.ask_page();
+    talk.messages(["b", "a", "c"].map(user).into(), None, asked);
+    assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ["b", "a", "c", "d"]);
 }
 
 /// Another window can delete it at any time, and only this one knows what was written here.
