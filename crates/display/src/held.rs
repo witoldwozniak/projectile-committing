@@ -22,8 +22,21 @@ pub struct Held {
     /// When the user typed last, and when the plugin was told.
     typed: Time,
     told: Time,
-    /// Words that weren't sent stood there.
-    unsent: bool,
+    /// The message in it was sent.
+    sent: bool,
+}
+
+impl Held {
+    /// The server may have started again, and forgotten it.
+    pub fn gap(&mut self) {
+        self.told = Time::MIN;
+    }
+}
+
+/// A message left the text box of `chat`, so the user is done there.
+pub fn sent<H: DisplayHost>(s: &mut H, chat: &str) {
+    let held = s.display_mut().held.as_mut().filter(|held| held.chat.as_deref() == Some(chat));
+    held.into_iter().for_each(|held| held.sent = true);
 }
 
 /// The tab in which the element at Rune's path `path` stands, on the display that is on screen, and the chat in it. `None`:
@@ -61,8 +74,7 @@ pub fn poll<H: DisplayHost>(
         (before, Some((session, tab, chat))) if types => {
             before.into_iter().for_each(|held| tell(s, &held, 0));
             let (session, tab, chat) = (session.clone(), tab.clone(), chat.clone());
-            // As if it were told long ago.
-            Held { session, tab, chat, typed: now, told: now - AGAIN, unsent: false }
+            Held { session, tab, chat, typed: now, told: Time::MIN, sent: false }
         }
         _ => return,
     };
@@ -71,13 +83,12 @@ pub fn poll<H: DisplayHost>(
         held.typed = now;
     }
     let unsent = held.chat.as_ref().is_some_and(|chat| unsent(s, chat));
-    let sent = std::mem::replace(&mut held.unsent, unsent) && !unsent;
     // Nothing goes away under the user's hands.
     let goes_on = now < held.typed + QUIET || there && unsent;
-    if sent || !goes_on {
+    if held.sent || !goes_on {
         return tell(s, &held, 0);
     }
-    if now >= held.told + AGAIN {
+    if now >= held.told.saturating_add(AGAIN) {
         held.told = now;
         tell(s, &held, now + AGAIN + QUIET);
     }

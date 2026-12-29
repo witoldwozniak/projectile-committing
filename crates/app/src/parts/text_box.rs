@@ -53,6 +53,7 @@ impl TextBoxHost for App {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.
         if from_field {
+            ::display::sent(self, session);
             self.problem = None;
             // The message flies to its place, and the messages scroll to their end.
             super::conversation::sent(self, session, message, &format!("text-box-{session}/prompt"));
