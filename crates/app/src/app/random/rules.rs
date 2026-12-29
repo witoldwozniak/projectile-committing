@@ -675,24 +675,9 @@ impl Writer {
     fn look_at_what_was_asked(&mut self) {
         for (ticket, command) in std::mem::take(&mut self.used.drawn.state.asked) {
             match command {
-                Command::Send { session, prompt, .. } => {
-                    self.say(format!("the window sends {:?} to {session}", prompt.text));
-                    let sends = self.sends.take();
-                    self.rule(sends.as_ref() == Some(&session), || {
-                        format!("sent to {session}, and Enter was for {sends:?}")
-                    });
-                    let from = [At::Draft(session.clone()), At::Astray(Some(session.clone()))];
-                    for letter in prompt.text.chars().filter(|letter| !letter.is_whitespace()) {
-                        let at = self.letters.get(&letter);
-                        self.rule(at.is_some_and(|at| from.contains(at)), || {
-                            format!("{letter} is sent to {session}, and was in {at:?}")
-                        });
-                        let again = self.going.iter().any(|going| going.text.contains(letter));
-                        self.rule(!again, || format!("{letter} is sent twice"));
-                    }
-                    self.did.sent += 1;
-                    self.going.push(Going { session, id: prompt.id, text: prompt.text });
-                }
+                Command::Send { session, prompt, .. } => self.is_sent(session, prompt),
+                // The first message of a new conversation.
+                Command::Start(new) => self.is_sent(new.session, new.prompt),
                 Command::Answer { request, .. } => {
                     self.say(format!("the window answers {request}"));
                     let means = self.means.take();
@@ -718,6 +703,23 @@ impl Writer {
         }
         // Enter that sent nothing by now never will.
         self.sends = None;
+    }
+
+    fn is_sent(&mut self, session: String, prompt: types::Prompt) {
+        self.say(format!("the window sends {:?} to {session}", prompt.text));
+        let sends = self.sends.take();
+        self.rule(sends.as_ref() == Some(&session), || format!("sent to {session}, and Enter was for {sends:?}"));
+        let from = [At::Draft(session.clone()), At::Astray(Some(session.clone()))];
+        for letter in prompt.text.chars().filter(|letter| !letter.is_whitespace()) {
+            let at = self.letters.get(&letter);
+            self.rule(at.is_some_and(|at| from.contains(at)), || {
+                format!("{letter} is sent to {session}, and was in {at:?}")
+            });
+            let again = self.going.iter().any(|going| going.text.contains(letter));
+            self.rule(!again, || format!("{letter} is sent twice"));
+        }
+        self.did.sent += 1;
+        self.going.push(Going { session, id: prompt.id, text: prompt.text });
     }
 
     fn check(&self) {
