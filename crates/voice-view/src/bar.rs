@@ -45,7 +45,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
     }
     let ready = voice.setup.as_ref().is_some_and(|setup| setup.is_ready());
-    let take = voice.now == Now::Off && voice.elsewhere.is_some();
+    let take = voice.now == Now::Off && voice.elsewhere.as_ref().is_some_and(Option::is_some);
     if voice.now == Now::Paused || voice.now == Now::Off && (ready || voice.unsure) {
         let says = match (take, voice.is_unsure(), voice.now) {
             (true, ..) => "Move it here",
@@ -160,8 +160,12 @@ fn words<H: VoiceHost>(s: &H, session: &str) -> (String, String) {
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }
+        Now::Off if voice.elsewhere == Some(None) => (
+            "You dictate in another window",
+            "Voice would take that for words to this agent. Try again after it.".into(),
+        ),
         Now::Off if voice.elsewhere.is_some() => {
-            let name = voice.elsewhere.as_deref().filter(|name| !name.is_empty());
+            let name = voice.elsewhere.iter().flatten().next().filter(|name| !name.is_empty());
             let with = name.map_or("Only one can listen.".into(), |name| format!("It listens there for “{name}”."));
             ("Voice is on in another window", with)
         }

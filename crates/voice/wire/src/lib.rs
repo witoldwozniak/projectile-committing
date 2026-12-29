@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod one;
+#[cfg(not(target_arch = "wasm32"))]
 mod program;
 #[cfg(not(target_arch = "wasm32"))]
 pub use program::Program;
@@ -166,11 +168,15 @@ pub enum Tell {
     /// The screen was locked, so the conversation has ended. It doesn't begin again by itself.
     Locked,
     /// Another window listens, for the thread with this name. Only one does, or everything would go to two agents.
+    /// `dictates`: the user dictates there, and it has no name.
     Elsewhere {
         name: String,
+        dictates: bool,
     },
-    /// Another window listens now, because the user asked for it there. The conversation has ended here.
-    Moved,
+    /// Another window listens now, because the user asked for it there, or dictates. The conversation has ended here.
+    Moved {
+        dictates: bool,
+    },
     /// Nobody pressed anything, and this desktop doesn't say whether the screen is locked. So the microphone stays closed
     /// until the user asks for it.
     Unsure,

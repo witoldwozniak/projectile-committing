@@ -27,6 +27,8 @@ pub struct Kept {
     pub since: Time,
     pub timeline: Looked,
     pub updates: Updates,
+    /// What each task gave when the user had their last word about it, by its id: each part by its name.
+    pub agreed: BTreeMap<String, BTreeMap<String, String>>,
     /// The display is in the center, and the chat on the right.
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.
