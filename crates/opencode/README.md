@@ -135,8 +135,8 @@ What to know about the rest:
   once the server has loaded the folder. One without an agent gets it just before the person's next message, unless it
   runs then. None is named when that isn't sure: the server doesn't say in a second, or a file of the settings is known
   that can't be read. A thread, a session shown under another one, and one that an agent or a program began never get it.
-  OpenCode drops a switch to the agent that gave the last whole reply, so a conversation in which the default agent
-  answered already stays without a name there.
+  A conversation from before this version that the Coordinator has answered already stays under "Other conversations".
+  Begin a new one. (OpenCode drops a switch to the agent that gave the last whole reply.)
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
   "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
   none of the three show as `None`.
