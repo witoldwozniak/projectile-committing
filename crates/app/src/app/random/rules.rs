@@ -621,7 +621,7 @@ impl Writer {
             // Otherwise the page would stay empty for most of the time that somebody is there.
             return self.accounts_are_told();
         }
-        if self.is_on_set_up() && self.used.dice.one_in(3) {
+        if self.is_on_set_up() && self.used.dice.one_in(2) {
             return self.set_up_is_told();
         }
         match self.used.dice.upto(16) {

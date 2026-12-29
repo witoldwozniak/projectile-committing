@@ -84,6 +84,8 @@ impl Writer {
             5 | 6 if self.used.drawn.find(FIELD).is_some() => {
                 self.say("clicks into the covered field".into());
                 host::click(&mut self.used.drawn, FIELD);
+                // Somewhere in the middle, which would make the order of the letters another one.
+                self.key(Key::End, Mods::NONE);
                 self.finds_the_keyboard();
                 self.rule(self.writes == Some(At::Key), || format!("the click got them to {:?}", self.focus()));
             }
@@ -204,7 +206,9 @@ impl Writer {
             return self.hears(Update::AccountsChanged);
         };
         let refuses = self.used.dice.one_in(4);
-        if refuses && waits(Known::KeyGoesWithTheList) {
+        // Neither before nor behind the refusal does a letter come in the same moment.
+        let apart = refuses && waits(Known::KeyGoesWithTheList);
+        if apart {
             self.frame();
         }
         self.say(format!("the server answers {ask:?}, and refuses it: {refuses}"));
@@ -227,6 +231,9 @@ impl Writer {
             Ask::Look => Update::Accounts { ticket, told: Told::Services(services()) },
             _ => Update::Done(ticket),
         });
+        if apart {
+            self.frame();
+        }
     }
 
     pub fn check_the_key(&self) {

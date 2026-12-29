@@ -81,6 +81,8 @@ impl Writer {
                 self.key(Key::Command('k'), Mods { ctrl: true, ..Mods::NONE });
                 self.finds_the_keyboard();
             }
+            // Most of what can go wrong here needs several rows that come and go.
+            _ if !self.used.dice.one_in(3) => self.goes_to_a_field_of_set_up(),
             _ => {
                 self.leaves_set_up();
                 self.finds_the_keyboard();
@@ -226,7 +228,7 @@ impl Writer {
         if self.set_up.does.is_some() {
             return;
         }
-        let changes = self.used.dice.one_in(3).then(|| self.used.dice.of(&ROWS).0);
+        let changes = self.used.dice.one_in(2).then(|| self.used.dice.of(&ROWS).0);
         self.tells_that(|row, was| was != (changes == Some(row)));
         // They see that their field went.
         let gone = |at: &At| match at {
