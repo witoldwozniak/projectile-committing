@@ -12,6 +12,7 @@ mod missing;
 mod notice;
 mod parts;
 mod right_click;
+mod setting_up;
 mod stopping;
 mod team;
 mod unsaved;
@@ -59,6 +60,10 @@ fn main() -> ExitCode {
     }
     if let Some(works) = stopping::asked(args) {
         stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
+    if setting_up::asked(args) {
+        setting_up::open();
         return ExitCode::SUCCESS;
     }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {

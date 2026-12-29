@@ -35,6 +35,7 @@ fn scenes() -> Vec<Scene> {
         pdf::scenes(),
         editors::scenes(),
         tools::scenes(),
+        setup::scenes(),
         duel::scenes(),
         voice_view::scenes(),
         phone::scenes(),

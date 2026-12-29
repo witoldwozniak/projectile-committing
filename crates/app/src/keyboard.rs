@@ -328,7 +328,8 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let chat = chat.filter(|chat| !idle || swapped.contains(chat));
     if let Some(chat) = chat.as_ref().filter(|_| lost && was_a_button(s, last.as_ref())) {
         s.keyboard.place = None;
-        if !to_card(s, chat, tx) {
+        // A request that stood there already has nothing to do with that button. Tab would lead to its first answer.
+        if !(swapped.contains(chat) && to_card(s, chat, tx)) {
             s.keyboard.waits_for_a_letter = Some(chat.clone());
         }
         return true;
@@ -353,7 +354,7 @@ fn wakes(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let is_letter = matches!(&ev.key, Key::Text(words) if !words.trim().is_empty());
     let Some(chat) = s.keyboard.waits_for_a_letter.take_if(|_| is_letter) else { return false };
     let writes = s.writes_in(&chat) && approvals::writes_on(s, &chat, ev);
-    if writes {
+    if writes && !to_card(s, &chat, tx) {
         to_text_box(s, &chat, tx);
     }
     writes
@@ -397,7 +398,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => Some(s.talks_in().to_owned()).filter(|chat| s.writes_in(chat)),
     };
     let Some(chat) = chat else { return false };
-    if s.keyboard.begins_a_line && takes_back(ev) {
+    if s.keyboard.begins_a_line && s.keyboard.is_unaware() && takes_back(ev) {
         return true;
     }
     if std::mem::take(&mut s.keyboard.begins_a_line) && matches!(ev.key, Key::Text(_)) {
@@ -476,14 +477,14 @@ pub fn writes_beside(s: &App, session: &str) -> bool {
 }
 
 /// The first key in a text box that got the keyboard by itself. A letter begins a line there. What takes a letter back was meant
-/// for one that is gone, and changes nothing. Returns whether the key is done with that.
+/// for one that is gone, and changes nothing until they noticed. Returns whether the key is done with that.
 fn begins_line(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
     if !s.keyboard.begins_a_line {
         return false;
     }
     let in_foot = |chat: &String| tx.focus_within(&foot_key(chat));
     let chat = s.chats().into_iter().find(in_foot);
-    if takes_back(pressed) {
+    if takes_back(pressed) && s.keyboard.is_unaware() {
         return chat.is_some();
     }
     s.keyboard.begins_a_line = false;

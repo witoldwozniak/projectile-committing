@@ -16,7 +16,12 @@ test("the program starts the installed team with the installed window, and passe
 	const program = join(app, "projectile-committing")
 	writeFileSync(program, launcher(app, process.execPath))
 	chmodSync(program, 0o755)
-	const started = Bun.spawn([program, "--new"], { stdout: "pipe" })
+	// Where somebody else's settings for Bun are, such as in a project, they count for nothing.
+	const project = join(app, "project")
+	mkdirSync(project)
+	writeFileSync(join(project, "bunfig.toml"), 'preload = ["./first.ts"]\n')
+	writeFileSync(join(project, "first.ts"), 'console.log("foreign")')
+	const started = Bun.spawn([program, "--new"], { stdout: "pipe", cwd: project })
 	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(app, "bin/projectile-committing"), "--desktop", "--new"])
 })
 
