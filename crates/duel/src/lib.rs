@@ -66,6 +66,8 @@ pub struct State {
     table: bool,
     /// The duels that were on screen, for what has to be asked about them.
     seen: BTreeSet<String>,
+    /// How wide each duel is on the screen, by its id.
+    wide: HashMap<String, f32>,
 }
 
 enum Changes {

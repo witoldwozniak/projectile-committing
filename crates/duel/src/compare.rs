@@ -54,6 +54,8 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
     let columns = duel.attempts.iter().enumerate().map(|(at, task)| attempt(s, id, duel, open, through, at, task));
     let columns = row().key(format!("duel-columns-{id}")).w_full().grow(1.0).min_h(0.0).scroll_x().children(columns);
     let foot = if open { choice(s, id, duel, through) } else { verdict(s, duel) };
+    let needs = NARROW * duel.attempts.len() as f32;
+    let all = s.duels().wide.get(id).filter(|wide| **wide < needs).map(|_| leads::<H>(look, id, duel));
     let wanted = id.to_owned();
     col()
         .key(format!("duel-{id}"))
@@ -62,12 +64,29 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
         .fill(look.chat)
         .child(head)
         .child(look::line_across(look))
+        .children(all)
         .child(columns)
         .child(look::line_across(look))
         .child(foot)
-        .on_layout_tx(move |s: &mut H, _, _| {
+        .on_layout_tx(move |s: &mut H, [_, _, wide, _], _| {
             s.duels_mut().seen.insert(wanted.clone());
+            s.duels_mut().wide.insert(wanted.clone(), wide);
         })
+}
+
+/// How many attempts there are and a way to each, where not all of them fit side by side.
+fn leads<H: DuelHost>(look: &Look, id: &str, duel: &Duel) -> El {
+    let to = (0..duel.attempts.len()).map(|at| {
+        let letter = bits::letter(at);
+        let columns = format!("duel-columns-{id}");
+        look::button(look, &format!("duel-to-{letter}"), &letter.to_string())
+            .label(format!("Go to attempt {letter}"))
+            // Each is as narrow as it gets, because they don't fit.
+            .on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_to_x(columns.clone(), NARROW * at as f32))
+    });
+    let words = bits::note(look, format!("{} attempts, and not all fit here. Go to", duel.attempts.len()));
+    let bar = row().key("duel-leads").w_full().shrink_by(0.0).flex_wrap().items_center().gap(space::XS);
+    bar.px(space::L).py(space::S).child(words).children(to)
 }
 
 fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool, at: usize, id: &str) -> El {
