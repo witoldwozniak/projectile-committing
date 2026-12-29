@@ -37,6 +37,9 @@ pub use table::words as won;
 #[derive(Default)]
 pub struct State {
     start: Option<start::Form>,
+    begins: Option<start::Begins>,
+    /// The duel that was written down just now, with the folder of its project. It is opened with the next frame.
+    opens: Option<(String, String)>,
     /// What changed in the folder of each attempt, by its task.
     changes: HashMap<String, Changes>,
     asked: HashMap<Ticket, Asked>,
@@ -102,10 +105,16 @@ fn task<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task)> {
     }
 }
 
+/// Whether the program for tasks says it. Every agent can write an event about any task, also in an attempt's name, but
+/// none can sign it with this (`#tell` in `team/config/tasks/duels.ts`).
+fn is_told(record: &Record) -> bool {
+    record.made.by == tracker::Author::Agent("tasks".into())
+}
+
 /// The newest event about a task that the program for tasks wrote and that `fits`.
 fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -> bool) -> Option<&'a tracker::Event> {
     let events = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Event(event) if event.task.as_deref() == Some(task) && record.made.by != tracker::Author::User => {
+        Content::Event(event) if event.task.as_deref() == Some(task) && is_told(record) => {
             Some((record.revision, event))
         }
         _ => None,
@@ -114,7 +123,10 @@ fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -
 }
 
 /// Runs before each frame. Asks for what the duels on screen need by now.
-pub fn poll<H: DuelHost>(s: &mut H) {
+pub fn poll<H: DuelHost>(s: &mut H, tx: &mut Tx) {
+    if let Some((duel, home)) = s.duels_mut().opens.take() {
+        s.open_duel(&duel, &home, tx);
+    }
     for id in s.duels().seen.clone() {
         need_changes(s, &id);
     }
@@ -162,6 +174,7 @@ pub fn shows_itself<H: DuelHost>(s: &H, update: &Update) -> bool {
 
 /// Forgets what was about something else once the records say that it is over.
 pub fn hear_tracker<H: DuelHost>(s: &mut H, update: &tracker::Update) {
+    start::hear(s, update);
     let tracker::Update::Record(record) = update else { return };
     if let Content::Duel(Duel { choice: Some(_), attempts, .. }) = &record.content {
         let state = s.duels_mut();

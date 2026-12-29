@@ -12,7 +12,7 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
-import { branchOf, brief as briefForAttempt, Duels, ownBranch, SESSION as DUEL } from "./duels.ts"
+import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
@@ -1059,7 +1059,7 @@ export class Manager {
 		} else if (type === "session.execution.failed") {
 			const { type: kind, message = "", response } = data.error ?? {}
 			const usedUp = USED_UP.includes(kind) || (kind === "provider.rate-limit" && USED_UP_WORDS.test(`${message} ${response?.body ?? ""}`))
-			if (usedUp) await this.#fell(record, "needs_user", "waits, because a limit is used up", `${message} The user is asked whether to wait or to go on with another model.`, false)
+			if (usedUp) await this.#fell(record, "needs_user", LIMIT, `${message} The user is asked whether to wait or to go on with another model.`, false)
 			else await this.#fell(record, "failed", "stopped with an error", message || String(kind))
 		} else if (data.reason === "user") await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
 	}

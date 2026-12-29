@@ -21,11 +21,15 @@ const DAY = 86_400_000
 /** Who made what this program says itself. No conversation has this id. */
 const PROGRAM = "tasks"
 const QUIET = "It stopped answering."
+/** How the manager says that a limit is used up. */
+export const LIMIT = "waits, because a limit is used up"
 /** So much of what an attempt says comes into the timeline. */
 const MOST = 6000
 const GIT_MS = 60_000
 /** So much time counts between two looks at most. The rest is a computer that slept, and nothing could come from an attempt. */
 const LOOK_MS = 60_000
+/** The longest time that OpenCode lets a command run (`CODEMODE_MAX_TIMEOUT_MS` in its tool/plugin/shell.ts). */
+const COMMAND_MS = 2 * 60 * 60_000
 /** So long the window may take to write all of a duel down. */
 const WRITTEN_MS = 60_000
 
@@ -107,8 +111,12 @@ export const isAttempt = (session: string) => session.startsWith(SESSION)
 
 export class Duels {
 	#known: Map<string, Known> | undefined
-	/** How long nothing came from an attempt that works, by its task. */
+	/** How long nothing came from an attempt that works, by its session. */
 	readonly #quiet = new Map<string, { last: string; looked: number; quiet: number }>()
+	/** The attempts at a limit that the user was told of, each with the revision of its task. */
+	readonly #limits = new Set<string>()
+	/** The tools that attempts and their subagents run right now, by the attempt's session. */
+	readonly #running = new Map<string, Set<string>>()
 
 	constructor(readonly around: Around) {}
 
@@ -202,8 +210,8 @@ export class Duels {
 		if (!home) return
 		const all = attempts.filter((task) => task !== undefined)
 		for (const { id, fields } of all) if (fields.model) known.models[id] = fields.model
-		const models = await harness.models(home)
-		known.names = [...new Set(Object.values(known.models).flatMap(({ provider, id }) => [provider, id, ...models.filter((one) => one.providerID === provider && one.id === id).map(({ name }) => name ?? id)]))]
+		const [models, providers] = [await harness.models(home), await harness.providers(home)]
+		known.names = [...new Set(Object.values(known.models).flatMap(({ provider, id }) => [provider, id, ...models.filter((one) => one.providerID === provider && one.id === id).map(({ name }) => name ?? id), ...providers.filter((one) => one.id === provider).map(({ name }) => name)]))]
 		const place = given?.fields.place
 		if (place && "new_worktree" in place) {
 			const found = await git(place.new_worktree.of, "rev-parse", "--verify", `${place.new_worktree.branch ?? "HEAD"}^{commit}`)
@@ -267,6 +275,12 @@ export class Duels {
 			const open = (await storage.get(`question:${task.id}`)) === "open"
 			const words = open && ((await storage.get(`words:${task.id}`)) as { summary: string; at: number } | undefined)
 			needs.push(`${task.id} ${words ? words.at : ""}`)
+			// Otherwise nobody tells a user who isn't looking. Which limit it is would tell the model.
+			const limit = `${task.id} ${task.revision}`
+			if (!this.#limits.has(limit) && ((await storage.get(`said:${task.id}`)) as Said | undefined)?.text.endsWith(LIMIT)) {
+				await this.#tell(idOf("event", known.id, nth, "limit", task.revision), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: "A limit is used up, so it can't go on now. Try again later, or stop it and compare the others.", leads_to: { session: task.fields.session }, at: Date.now() })
+				this.#limits.add(limit)
+			}
 			// A question has to be read before the others are through.
 			if (words) await this.#tell(idOf("event", known.id, nth, "question", words.at), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: cut(hide(words.summary, known.names)), leads_to: { session: task.fields.session }, at: words.at })
 		}
@@ -276,29 +290,43 @@ export class Duels {
 		if ((known.asked ?? "") !== asked) await this.#keep({ ...known, asked })
 	}
 
+	/** A tool begins or ends in a session. */
+	async runs(session: string, call: string, now: boolean) {
+		const attempt = await this.attemptOf(session)
+		if (!attempt) return
+		const running = this.#running.get(attempt) ?? new Set()
+		if (now) running.add(call)
+		else running.delete(call)
+		// What it took isn't counted.
+		this.#quiet.delete(attempt)
+		if (running.size > 0) this.#running.set(attempt, running)
+		else this.#running.delete(attempt)
+	}
+
 	/** Ends an attempt from which nothing comes any more. Otherwise it would hold up the choice for ever. The next look sees that
 	 * it is over. */
 	async #endWhenQuiet(task: Kept<Task>) {
 		const { harness, policy, storage } = this.around
 		const { session, state } = task.fields
 		// One that waits for the user, also because of a limit, is shown to them.
-		if (state !== "working" || !session) return void this.#quiet.delete(task.id)
+		if (state !== "working" || !session) return void (session && this.#quiet.delete(session))
 		const worker = await harness.session(session)
 		if (!worker) return
 		const helpers = await harness.sessionsIn(worker.location.directory)
 		const last = JSON.stringify([worker, ...helpers].map(({ id, time }) => [id, time.updated, time.busy, time.idle]))
 		const now = Date.now()
-		const before = this.#quiet.get(task.id)
+		const before = this.#quiet.get(session)
 		const quiet = before?.last === last ? before.quiet + Math.min(now - before.looked, LOOK_MS) : 0
-		this.#quiet.set(task.id, { last, looked: now, quiet })
+		this.#quiet.set(session, { last, looked: now, quiet })
 		const { quiet_minutes } = policy.duel
-		if (quiet < quiet_minutes * 60_000) return
+		// A command may be silent for as long as it runs. One that never comes back ends too.
+		if (quiet < quiet_minutes * 60_000 + (this.#running.get(session)?.size ? COMMAND_MS : 0)) return
 		await this.around.one(`task:${task.id}`, async () => {
 			if ((await this.around.task(task.id))?.fields.state !== "working") return
 			await storage.set(`said:${task.id}`, { what: "failed", text: QUIET, why: `Nothing came from it for ${quiet_minutes} minutes, so it was ended.` } satisfies Said)
 			// First, because whoever is stopped while the task still works counts as stopped by the user.
 			await this.around.do(task.id, [{ change: { as: session, task: task.id, session, set: { state: "failed" } } }])
-			this.#quiet.delete(task.id)
+			this.#quiet.delete(session)
 			await harness.stop(session)
 		})
 	}

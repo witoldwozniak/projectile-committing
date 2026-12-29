@@ -7,6 +7,9 @@ use types::tracker::{Change, Content, Duel, Record, TaskState};
 
 use crate::{DuelHost, bits, compare, stands, start, table, task, was_read};
 
+/// So long all of a duel may take to be written down (`WRITTEN_MS` in `team/config/tasks/duels.ts`).
+const WRITTEN: i64 = 60_000;
+
 /// `None` while there never was a duel.
 pub fn view<H: DuelHost>(s: &H) -> Option<El> {
     let look = s.look();
@@ -26,8 +29,10 @@ pub fn view<H: DuelHost>(s: &H) -> Option<El> {
     let mut open: Vec<_> = open.map(|(record, duel)| (rank(s, record, duel), *record, *duel)).collect();
     // What waits for the user comes first.
     open.sort_by_key(|(rank, record, _)| (*rank, record.made.at));
-    let rows = open.into_iter().filter_map(|(_, record, duel)| {
-        if is_open(record, duel) { Some(line(s, record, duel)) } else { suggested(s, record, duel) }
+    let rows = open.into_iter().filter_map(|(_, record, duel)| match is_open(record, duel) {
+        true if torn(s, record, duel) => Some(broken(s, record)),
+        true => Some(line(s, record, duel)),
+        false => suggested(s, record, duel),
     });
     let decided = duels.iter().filter(|(_, duel)| duel.choice.is_some()).count();
     let shown = s.duels().table;
@@ -42,6 +47,25 @@ pub fn view<H: DuelHost>(s: &H) -> Option<El> {
     let foot = row().w_full().items_center().gap(space::S).child(begin).children(table).child(spacer()).children(past);
     let all = col().w_full().gap(space::XS).children(rows).child(foot);
     Some(all.children((shown && decided > 0).then(|| table::view(s))))
+}
+
+/// The window that started it ended before it had written all of it down, so the program for tasks begins nothing.
+fn torn<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> bool {
+    let all = std::iter::once(&duel.task).chain(&duel.attempts).all(|id| task(s, id).is_some());
+    !all && s.now() - record.made.at >= WRITTEN
+}
+
+fn broken<H: DuelHost>(s: &H, record: &Record) -> El {
+    let look = s.look();
+    let (id, name) = (record.id.clone(), format!("torn-{}", record.id));
+    let seen = name.clone();
+    let away = look::button(look, &format!("duel-away-{id}"), "Take it away").on_press(move |s: &mut H, _: &mut Tx| {
+        if was_read(s, &seen) {
+            remove(s, &id);
+        }
+    });
+    let about = "Not all of it could be written down, or a part was removed. Start another one.".to_owned();
+    stands::<H>(card(s, name.clone()).child(words(s, "A duel that isn't whole", about)).child(away), name)
 }
 
 fn rank<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> u8 {

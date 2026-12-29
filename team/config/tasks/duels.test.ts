@@ -18,7 +18,7 @@ const WAGTAIL = { provider: "first", id: "wagtail-3" }
 const REED = { provider: "second", id: "reed-4" }
 const THREE = [HERON, WAGTAIL, REED]
 /** Everything that could tell one of them. */
-const NAMES = /heron|wagtail|reed/i
+const NAMES = /heron|wagtail|reed|meadow/i
 
 const end = (state: string, summary: string, more: object = {}) => ({ tools: [{ name: "task_end", input: { state, summary, ...(state === "done" && { check: "I checked." }), ...more } }] })
 const shell = (command: string) => ({ tools: [{ name: "shell", input: { command } }] })
@@ -47,7 +47,7 @@ test("one task runs three times, nobody can tell whose an attempt is, and the wi
 	const goal = "Light the rooms"
 	attempt("heron-2", goal, { ...commit("a"), wait: 1000 }, end("done", "As Heron 2 I lit them."))
 	attempt("wagtail-3", goal, commit("b"), { ...end("done", "Lit."), wait: 2500 })
-	attempt("reed-4", goal, { ...commit("c"), wait: 1000 }, end("failed", "Reed 4 found no lamp."))
+	attempt("reed-4", goal, { ...commit("c"), wait: 1000 }, end("failed", "Reed 4 of Meadow found no lamp."))
 	const { duel, task, attempts } = await world.duel(project, folder, goal, THREE)
 	await begun(attempts)
 	const sessions = await Promise.all(attempts.map(sessionOf))
@@ -68,7 +68,7 @@ test("one task runs three times, nobody can tell whose an attempt is, and the wi
 	expect(results.map(({ what, text, why }) => [what, text, why])).toEqual([
 		["finished", "As [hidden] I lit them.", "I checked."],
 		["finished", "Lit.", "I checked."],
-		["failed", "[hidden] found no lamp.", undefined],
+		["failed", "[hidden] of [hidden] found no lamp.", undefined],
 	])
 	expect(new Set(results.map(({ at }) => at)).size).toBe(1)
 	expect((await world.events(task)).map(({ what, text }) => [what, text])).toEqual([["asked", `2 of 3 attempts have a result, and you choose: ${goal}`]])
@@ -185,12 +185,14 @@ test("an attempt that can't begin, stops or fails doesn't stop the others, and a
 	const coordinator = await world.session(folder)
 	const goal = "Fix it"
 	attempt("heron-2", goal, end("done", "Fixed."))
-	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ fail: { status: 400, message: "wagtail-3 says no" } } as any] })
+	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ fail: { status: 400, message: "wagtail-3 says no, like every Quillfish" } } as any] })
 	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL, { provider: "first", id: "nobody-7" }])
 	await until("the choice to be due", async () => (await state(task)) === "needs_user", 40_000)
 	const results = (await Promise.all(attempts.map((id) => world.events(id)))).flat()
 	expect(results.map(({ what }) => what)).toEqual(["finished", "failed", "failed"])
 	expect(results[1].text).toBe("It stopped with an error.")
+	// The words of a provider can tell who it is without any name that is known.
+	expect(JSON.stringify(results)).not.toContain("Quillfish")
 	expect(results[2].text).toBe("It couldn't be started.")
 	expect(JSON.stringify(await told(duel))).not.toMatch(/heron|wagtail|nobody/i)
 	await world.choose(duel, "tie")
@@ -303,4 +305,24 @@ test("a duel whose record is removed starts nobody else, and nobody speaks for a
 	await until("the results", async () => (await world.events(task)).length > 0, 40_000)
 	const results = (await world.records("event")).filter(({ fields }) => fields.task === attempts[0] && fields.what === "finished")
 	expect(results.filter(({ made }) => (made.by as any).agent === "tasks").map(({ fields }) => fields.text)).toEqual(["Lit."])
+}, LIMIT)
+
+test("all begin with the commit that was checked out at the start, also when somebody commits meanwhile", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("pinned")
+	await world.session(folder)
+	const goal = "Begin alike"
+	attempt("heron-2", goal, end("done", "A."))
+	attempt("wagtail-3", goal, end("done", "B."))
+	const base = world.git(folder, "rev-parse", "HEAD")
+	world.tracker.before = (id, fields: any) => {
+		// The first one is about to get its worktree.
+		if (!id.startsWith("task_") || !fields.session || fields.goal !== goal) return
+		world.tracker!.before = undefined
+		world.git(folder, "commit", "-q", "--allow-empty", "-m", "Meanwhile")
+	}
+	const { task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 40_000)
+	expect(world.git(folder, "rev-parse", "HEAD")).not.toBe(base)
+	for (const id of attempts) expect(world.git((await world.info(await sessionOf(id))).location.directory, "rev-parse", "HEAD")).toBe(base)
 }, LIMIT)

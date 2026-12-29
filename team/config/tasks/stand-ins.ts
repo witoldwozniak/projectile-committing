@@ -297,7 +297,7 @@ export class World {
 				OPENCODE_SERVER_PASSWORD: PASSWORD,
 				GH_TOKEN: "github-token",
 				PROJECTILE_COMMITTING_GITHUB_API: this.github.url,
-				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second") } }),
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second Meadow") } }),
 			},
 			stdout: log,
 			stderr: log,

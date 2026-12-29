@@ -311,7 +311,7 @@ impl App {
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
-        ::duel::poll(self);
+        ::duel::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use look::{corner, space, text};
-use rune::{El, Tx, col, row, spacer};
+use rune::{El, Tx, col, row};
 use types::ModelChoice;
 use types::tracker::{Author, Content, Duel, Verdict};
 
@@ -12,6 +12,9 @@ use crate::{DuelHost, bits, task};
 
 /// With fewer duels than this, the table says little.
 const FEW: usize = 10;
+/// How wide a number and at least a name is.
+const CELL: f32 = 52.0;
+const NAME: f32 = 160.0;
 
 /// How a model did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,10 +104,12 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         option(Some(kind.clone()), words)
     });
     let options = row().w_full().flex_wrap().gap(space::XS).role("radiogroup").child(all).children(options);
-    let cell = |words: String, wide: f32| row().w(wide).shrink_by(0.0).justify_end().child(bits::body(look, words));
+    let cell = |words: String| row().w(CELL).shrink_by(0.0).justify_end().child(bits::body(look, words));
     let line = |name: El, cells: [String; 5]| {
-        let cells = cells.into_iter().map(|words| cell(words, 64.0));
-        row().w_full().min_h(look.row).items_center().px(space::S).child(name.grow(1.0).min_w(0.0)).children(cells)
+        // Where it is narrow, the numbers go below the name, which stays whole.
+        let cells = row().shrink_by(0.0).children(cells.into_iter().map(cell));
+        let name = name.grow(1.0).flex_basis(NAME).min_w(0.0);
+        row().w_full().min_h(look.row).flex_wrap().items_center().justify_end().px(space::S).child(name).child(cells)
     };
     let head = ["Duels", "Won", "Tied", "Lost", "None"].map(|words| words.to_owned());
     let head = line(bits::note(look, "Model"), head);
@@ -142,5 +147,5 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         .children(few)
         .child(col().w_full().child(head).children(rows))
         .children(unknown)
-        .child(row().w_full().child(bits::note(look, about).wrap()).child(spacer()))
+        .child(bits::note(look, about).wrap().w_full())
 }

@@ -1,13 +1,14 @@
 //! The dialog that starts a duel. It says beforehand what the duel uses up, and nothing starts without its button.
 
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use look::{Look, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
 use types::agents::{PermissionMode, Place};
-use types::tracker::{Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
-use types::{Catalog, Command, Model, ModelChoice};
+use types::tracker::{self, Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
+use types::{Catalog, Command, Model, ModelChoice, Ticket};
 
 use crate::{DuelHost, bits, list, stands, task, was_read};
 
@@ -30,51 +31,34 @@ pub struct Form {
     place: Place,
     issue: Option<String>,
     models: Vec<ModelChoice>,
-    /// The ids of what is saved are chosen here, so a second click makes no second duel.
-    ids: Ids,
     /// The suggestion that it came from.
     from: Option<String>,
+    /// The rights that an agent asked for and the project's Coordinator doesn't have. The user can give them.
+    too_much: Option<PermissionMode>,
     problem: Option<String>,
 }
 
-struct Ids {
+/// A duel that is being written down. The tracker takes its record first, and each id once: when it refuses it, such as
+/// because another window has started the same suggestion, nothing else is saved, and so nothing starts.
+pub struct Begins {
+    ticket: Ticket,
     duel: String,
-    task: String,
-    /// For any number of models.
-    seed: String,
+    home: String,
+    /// The tasks and what the timeline says, for when it was taken.
+    rest: Vec<Change>,
+    /// The suggestion, which is over then.
+    from: Option<String>,
 }
 
-/// Always the same for the same words, and nothing that anybody could read a model out of.
-fn hashed(kind: &str, seed: &str, what: &str) -> String {
+/// The id of the duel that a suggestion becomes. It is the same in every window, so the tracker takes one of them. Agents can
+/// work it out too, so nothing else follows from it.
+fn from_the(suggestion: &str) -> String {
     let part = |salt: u8| {
         let mut hasher = DefaultHasher::new();
-        (salt, seed, what).hash(&mut hasher);
+        (salt, suggestion).hash(&mut hasher);
         hasher.finish()
     };
-    format!("{kind}_{:016x}{:016x}", part(1), part(2))
-}
-
-impl Ids {
-    /// Two windows that start the same suggestion make the same duel, and the tracker takes one.
-    fn from(seed: String) -> Ids {
-        Ids { duel: hashed("duel", &seed, "duel"), task: hashed("task", &seed, "given"), seed }
-    }
-
-    fn attempt(&self, model: &ModelChoice) -> String {
-        hashed("task", &self.seed, &format!("{}/{}/{:?}", model.provider, model.id, model.effort))
-    }
-}
-
-/// A number that nobody can guess.
-fn random() -> String {
-    let duel = Duel {
-        project: String::new(),
-        task: String::new(),
-        attempts: Vec::new(),
-        kind_of_work: String::new(),
-        choice: None,
-    };
-    new_id(&Content::Duel(duel))
+    format!("duel_{:016x}{:016x}", part(1), part(2))
 }
 
 /// Opens the dialog for the project that is open.
@@ -91,7 +75,7 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         permissions: None,
         issue: None,
         models: Vec::new(),
-        ids: Ids::from(random()),
+        too_much: None,
         from: None,
         problem: None,
         home,
@@ -104,21 +88,38 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     let Some((record, duel)) = crate::duel(s, id) else { return };
     let project = s.store().records.get(&duel.project).map(|record| &record.content);
     let (Some(Content::Project(project)), Some((_, given))) = (project, task(s, &duel.task)) else { return };
+    // An agent can write anything into a suggestion.
+    let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
     let form = Form {
         home: project.directory.clone(),
         goal: TextEdit::new(given.goal.clone()),
         check: TextEdit::new(given.check.clone()),
         kind: TextEdit::new(duel.kind_of_work.clone()),
         role: given.agent.clone().unwrap_or_else(|| ROLE.into()),
-        permissions: given.permissions,
+        permissions: given.permissions.filter(|_| fits),
+        too_much: given.permissions.filter(|_| !fits),
         place: given.place.clone(),
         issue: given.issue.clone(),
         models: duel.attempts.iter().filter_map(|id| task(s, id)?.1.model.clone()).collect(),
-        ids: Ids::from(record.id.clone()),
         from: Some(record.id.clone()),
         problem: None,
     };
     show(s, form);
+}
+
+/// How far the rights go.
+fn far(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::AskFirst => 0,
+        PermissionMode::AcceptEdits => 1,
+        PermissionMode::FullAccess => 2,
+    }
+}
+
+/// The rights of the project's Coordinator, when it has some of its own.
+fn coordinator<H: DuelHost>(s: &H, home: &str) -> Option<PermissionMode> {
+    let talks = s.store().conversations(home);
+    talks.into_iter().find(|session| session.agent.as_deref() == Some("coordinator"))?.permissions
 }
 
 fn show<H: DuelHost>(s: &mut H, form: Form) {
@@ -148,11 +149,18 @@ fn missing(form: &Form) -> Option<&'static str> {
     }
 }
 
-fn begin<H: DuelHost>(s: &mut H, tx: &mut Tx) {
+fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     if !was_read(s, NAME) {
         return;
     }
+    if s.duels().begins.is_some() {
+        return;
+    }
     let Some(form) = s.duels().start.as_ref().filter(|form| missing(form).is_none()) else { return };
+    if s.store().records.offline.is_some() {
+        self::form(s).problem = Some("The tracker isn't there, so nothing was started.".into());
+        return;
+    }
     let records = &s.store().records;
     let Some(project) = records.project_at(&form.home).map(|record| record.id.clone()) else {
         let why = "The tracker doesn't know this project, so nothing was started.";
@@ -178,44 +186,74 @@ fn begin<H: DuelHost>(s: &mut H, tx: &mut Tx) {
         commits: Vec::new(),
         pull_requests: Vec::new(),
     };
-    // The lot: which model is A has nothing to do with the order in which they were picked.
-    let lot = random();
-    let mut models = form.models.clone();
-    models.sort_by_key(|model| hashed("lot", &lot, &format!("{}/{}/{:?}", model.provider, model.id, model.effort)));
-    let attempts: Vec<String> = models.iter().map(|model| form.ids.attempt(model)).collect();
-    let duel = Duel {
+    // The lot: which model is A has nothing to do with the order in which they were picked. The ids are random, so nobody
+    // can work out from them whose an attempt is.
+    let new = |content| Change::Save { id: new_id(&content), content, revision: 0 };
+    let attempts = form.models.iter().map(|model| {
+        let content = Content::Task(Box::new(Task { model: Some(model.clone()), ..given.clone() }));
+        (new_id(&content), content)
+    });
+    let attempts: BTreeMap<String, Content> = attempts.collect();
+    let content = Content::Task(Box::new(given.clone()));
+    let task = new_id(&content);
+    let duel = Content::Duel(Duel {
         project: project.clone(),
-        task: form.ids.task.clone(),
-        attempts: attempts.clone(),
+        task: task.clone(),
+        attempts: attempts.keys().cloned().collect(),
         kind_of_work: form.kind.text.trim().to_owned(),
         choice: None,
-    };
-    let (id, home, from) = (form.ids.duel.clone(), form.home.clone(), form.from.clone());
+    });
     let event = Event {
         project,
-        task: Some(form.ids.task.clone()),
+        task: Some(task.clone()),
         who: Author::User,
         what: Happened::Started,
-        text: format!("Started a duel of {} models: {}", models.len(), bits::line(&given.goal)),
+        text: format!("Started a duel of {} models: {}", attempts.len(), bits::line(&given.goal)),
         why: None,
         leads_to: None,
         at: s.now(),
     };
-    let event_id = hashed("event", &form.ids.seed, "started");
-    let task_id = form.ids.task.clone();
-    // The duel comes first: without it, the others would be tasks like any other. The plugin begins when all are there.
-    let new = |id: String, content| Change::Save { id, content, revision: 0 };
-    s.save(new(id.clone(), Content::Duel(duel)));
-    s.save(new(task_id, Content::Task(Box::new(given.clone()))));
-    for (id, model) in attempts.into_iter().zip(models) {
-        s.save(new(id, Content::Task(Box::new(Task { model: Some(model), ..given.clone() }))));
+    let id = form.from.as_deref().map_or_else(|| new_id(&duel), from_the);
+    let mut rest = vec![Change::Save { id: task, content, revision: 0 }];
+    rest.extend(attempts.into_iter().map(|(id, content)| Change::Save { id, content, revision: 0 }));
+    rest.push(new(Content::Event(event)));
+    let (home, from) = (form.home.clone(), form.from.clone());
+    let ticket = s.save(Change::Save { id: id.clone(), content: duel, revision: 0 });
+    self::form(s).problem = None;
+    s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
+}
+
+/// The tracker has taken the duel's record, or not.
+pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
+    let ours = |ticket: &Ticket| s.duels().begins.as_ref().is_some_and(|begins| begins.ticket == *ticket);
+    match update {
+        tracker::Update::Done(ticket) if ours(ticket) => {
+            let begins = s.duels_mut().begins.take().expect("it is ours");
+            for change in begins.rest {
+                s.save(change);
+            }
+            if let Some(from) = begins.from {
+                list::remove(s, &from);
+            }
+            let state = s.duels_mut();
+            state.start = None;
+            state.opens = Some((begins.duel, begins.home));
+        }
+        tracker::Update::Refused { ticket, why } if ours(ticket) => {
+            let begins = s.duels_mut().begins.take().expect("it is ours");
+            let there = s.store().records.get(&begins.duel).is_some_and(|record| record.made.by == Author::User);
+            let why = if there {
+                "It was started already, maybe in another window. Nothing more was started.".to_owned()
+            } else {
+                format!("The tracker didn't take the duel, so nothing was started. {}", why.words())
+            };
+            match &mut s.duels_mut().start {
+                Some(form) => form.problem = Some(why),
+                None => s.say(why),
+            }
+        }
+        _ => {}
     }
-    s.save(new(event_id, Content::Event(event)));
-    if let Some(from) = from {
-        list::remove(s, &from);
-    }
-    s.duels_mut().start = None;
-    s.open_duel(&id, &home, tx);
 }
 
 /// The dialog, over the whole window.
@@ -235,10 +273,12 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         labeled(look, "What the agents may do", rights(s, form)),
     ];
     let wrong = form.problem.clone().or_else(|| missing(form).map(str::to_owned));
-    let start = look::button(look, "duel-begin", &format!("Start {} attempts", form.models.len()));
+    let begins = s.duels().begins.is_some();
+    let words = if begins { "Starting…".to_owned() } else { format!("Start {} attempts", form.models.len()) };
+    let start = look::button(look, "duel-begin", &words);
     let start = match missing(form) {
-        None => start.fill(look.accent).on_press(begin::<H>),
-        Some(_) => start.opacity(0.5).disabled(true),
+        None if !begins => start.fill(look.accent).on_press(begin::<H>),
+        _ => start.opacity(0.5).disabled(true),
     };
     let foot = row()
         .w_full()
@@ -476,6 +516,34 @@ fn uses<H: DuelHost>(s: &H, form: &Form) -> El {
         .fill(look.raised)
         .child(rune::text(head).font(text::NAME).color(look.waits).wrap())
         .children(lines)
+        .child(may(s, form))
+}
+
+/// The rights that all of them get. An agent may have suggested them, so they stand where the user sees them before they start.
+fn may<H: DuelHost>(s: &H, form: &Form) -> El {
+    let look = s.look();
+    let mode = form.permissions.or_else(|| coordinator(s, &form.home));
+    let does = match mode {
+        Some(PermissionMode::FullAccess) => "full access: they run commands and change files without asking",
+        Some(PermissionMode::AcceptEdits) => "they change files by themselves, and ask before other things",
+        Some(PermissionMode::AskFirst) => "they ask before commands and changes",
+        None => "what the settings allow",
+    };
+    let whose = if form.permissions.is_none() { "As the project's Coordinator, " } else { "" };
+    let words = format!("Rights: {whose}{does}. Role: {}.", bits::line(&form.role));
+    let free = mode == Some(PermissionMode::FullAccess);
+    let words = rune::text(words).font(text::BODY).color(if free { look.waits } else { look.text }).wrap();
+    let asked = form.too_much.filter(|asked| form.permissions != Some(*asked)).map(|asked| {
+        let asked = match asked {
+            PermissionMode::FullAccess => "full access",
+            PermissionMode::AcceptEdits => "to change files without asking",
+            PermissionMode::AskFirst => "to ask first",
+        };
+        let words =
+            format!("The agent asked for {asked}. The project's Coordinator doesn't have that, so it isn't set.");
+        rune::text(words).font(text::SMALL).color(look.waits).wrap()
+    });
+    col().key("duel-may").w_full().gap(space::XS).child(words).children(asked)
 }
 
 /// How much is left of what the provider allows.

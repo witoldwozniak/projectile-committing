@@ -308,3 +308,62 @@ fn a_sum_has_the_use_of_a_duel_without_the_models() {
     }
     assert_eq!(answers, [Update::Refused { ticket: Ticket(6), why: Refusal::Failed("no".into()) }]);
 }
+
+#[test]
+fn a_choice_that_is_due_and_an_attempt_that_stands_still_wait_for_the_user() {
+    let mut window = running();
+    assert_eq!(waiting(&window.store), 0);
+    window.task(0, TaskState::NeedsUser, false);
+    window.task(1, TaskState::NeedsUser, false);
+    assert_eq!(waiting(&window.store), 2);
+    let ask = Ask::Approval(Approval::default());
+    window.hear(Update::Asked(Request { id: "per_1".into(), session: Some(session(1)), directory: None, ask }));
+    assert_eq!(waiting(&window.store), 1, "requests are counted elsewhere");
+    (0..3).for_each(|at| window.task(at, TaskState::Done, false));
+    assert_eq!(waiting(&window.store), 1, "the choice");
+    window.duel(Some(Verdict::Tie));
+    assert_eq!(waiting(&window.store), 0);
+}
+
+#[test]
+fn what_the_provider_calls_itself_is_hidden_too() {
+    let mut window = running();
+    window.duel(None);
+    let approval =
+        Approval { action: "shell".into(), resources: vec!["say Heron 2 by The Pond".into()], ..Default::default() };
+    let ask = Ask::Approval(approval);
+    window.hear(Update::Asked(Request { id: "per_1".into(), session: Some(session(0)), directory: None, ask }));
+    let words = window.store.requests()[0].words();
+    assert!(!words.contains("Pond") && !words.contains("Heron"), "{words}");
+}
+
+#[test]
+fn an_agents_duel_takes_in_none_of_the_users_tasks_whatever_their_state() {
+    let duel = Duel {
+        project: "project_1".into(),
+        task: "task_0".into(),
+        attempts: vec!["task_1".into(), "task_2".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    let agents = |id: &str, content| sample(id, Author::Agent("ses_a".into()), 5, content);
+    let duel = agents("duel_a", Content::Duel(duel));
+    for state in [TaskState::Next, TaskState::Working, TaskState::Done] {
+        let mut window = Window::default();
+        window.task(0, state, true);
+        let task = window.store.records.get("task_0").unwrap().clone();
+        assert!(!is_part(&duel, &task), "{state:?}");
+        let theirs = agents("task_0", task.content);
+        assert_eq!(is_part(&duel, &theirs), state == TaskState::Next, "a suggestion is over once somebody starts it");
+    }
+}
+
+#[test]
+fn an_attempt_that_lost_is_no_task_like_any_other() {
+    let mut window = running();
+    (0..3).for_each(|at| window.task(at, TaskState::Done, false));
+    window.duel(Some(Verdict::Winner("task_1".into())));
+    let parts = parts(&window.store.records);
+    let roles: Vec<_> = (0..3).map(|at| parts.get(&*format!("task_{at}")).copied()).collect();
+    assert_eq!(roles, [Some(Role::Lost), None, Some(Role::Lost)]);
+}

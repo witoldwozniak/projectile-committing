@@ -202,10 +202,10 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     let duels = types::blind::parts(&s.store().records);
-    // An attempt stands under "Duels", and so does all of a duel that is only suggested.
+    // An attempt stands under "Duels", also one that lost, and so does all of a duel that is only suggested.
     let stands_there = |record: &Record| {
         let role = duels.get(&*record.id);
-        role == Some(&Role::Attempt) || (role.is_some() && record.made.by != Author::User)
+        matches!(role, Some(Role::Attempt | Role::Lost)) || (role.is_some() && record.made.by != Author::User)
     };
     for record in s.store().records.iter() {
         let Content::Task(task) = &record.content else { continue };

@@ -165,11 +165,14 @@ fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
     let ended = |event: &types::tracker::Event| matches!(event.what, Happened::Finished | Happened::Failed);
     // The first one: a winner ends its task once more after the choice.
     let ends = s.store().records.iter().filter_map(|record| match &record.content {
-        types::tracker::Content::Event(event) if event.task.as_deref() == Some(id) && ended(event) => Some(event),
+        types::tracker::Content::Event(event)
+            if event.task.as_deref() == Some(id) && ended(event) && crate::is_told(record) =>
+        {
+            Some(event)
+        }
         _ => None,
     });
-    let agents = ends.filter(|event| event.who != types::tracker::Author::User);
-    let Some(event) = agents.min_by_key(|event| event.at) else { return vec![bits::note(look, "It said nothing.")] };
+    let Some(event) = ends.min_by_key(|event| event.at) else { return vec![bits::note(look, "It said nothing.")] };
     let mut said = vec![bits::said(look, &event.text)];
     if let Some(why) = &event.why {
         let words = if event.what == Happened::Finished { "Its check" } else { "Why" };

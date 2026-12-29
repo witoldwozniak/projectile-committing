@@ -54,6 +54,22 @@ test("the worktrees of the others go after their time, their commits stay, and w
 	expect(world.git(folder, "branch", "--list", "duel/*")).not.toMatch(/heron|wagtail|reed/i)
 }, LIMIT)
 
+test("a worktree that somebody else is in stays", async () => {
+	const { id: project, folder } = await world.project("guest")
+	await world.session(folder)
+	const goal = "Have a guest"
+	attempt("heron-2", goal, end("A."))
+	attempt("wagtail-3", goal, end("B."))
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)
+	const theirs = await tree(attempts[1]!)
+	await world.session(theirs, "builder")
+	await world.choose(duel, "tie")
+	await until("the reason", async () => (await world.events(attempts[1]!)).some(({ text }) => text.includes("stays for now")), 30_000)
+	expect((await world.events(attempts[1]!)).at(-1)?.why).toStartWith("Another conversation is in it")
+	expect(existsSync(theirs)).toBe(true)
+}, LIMIT)
+
 test("one that the user stops, one that runs into a limit and one that waits for an approval don't hold up the choice", async () => {
 	const { id: project, folder } = await world.project("stopped")
 	const coordinator = await world.session(folder)
@@ -66,7 +82,9 @@ test("one that the user stops, one that runs into a limit and one that waits for
 	await until("the duel to say so", async () => (await state(task)) === "needs_user")
 	// Every one has the rights that were given, and none more.
 	for (const id of attempts) expect((await world.info(await sessionOf(id))).metadata["projectile-committing-mode"]).toBe("ask_first")
-	expect((await Promise.all(attempts.map((id) => world.events(id)))).flat()).toEqual([])
+	// The one at a limit is told, for a user who isn't looking, but not which limit it is.
+	await until("the limit to be told", async () => (await world.events(attempts[1]!)).length > 0)
+	expect((await Promise.all(attempts.map((id) => world.events(id)))).flat().map(({ what, text }) => [what, text])).toEqual([["asked", "A limit is used up, so it can't go on now. Try again later, or stop it and compare the others."]])
 	const stop = async (id: string, letter: string) => {
 		const { fields, revision } = await world.task(id)
 		await world.save(`event_stop${letter}${id.slice(5, 15)}`, { project, task: id, who: "user", what: "failed", text: `Stopped attempt ${letter}`, at: Date.now() })
@@ -83,7 +101,7 @@ test("one that the user stops, one that runs into a limit and one that waits for
 		for (const { id } of data) await world.call("POST", `session/${session}/permission/${id}/reply`, { decision: "once" })
 		return (await world.events(task)).length > 0
 	}, 40_000)
-	const results = (await Promise.all(attempts.map(async (id) => (await world.events(id)).filter(({ who }) => who !== "user")))).flat()
+	const results = (await Promise.all(attempts.map(async (id) => (await world.events(id)).filter(({ who, what }) => who !== "user" && what !== "asked")))).flat()
 	expect(results.map(({ what, text }) => [what, text])).toEqual([["failed", "It was stopped."], ["failed", "It was stopped."], ["finished", "It is lit."]])
 	expect(JSON.stringify(results)).not.toMatch(/limit|heron|wagtail|reed/i)
 	const stopped = await sessionOf(attempts[0]!)
@@ -103,8 +121,8 @@ test("one from which nothing comes any more ends by itself, and one that works o
 		const goal = "Say something"
 		const does = (model: string, ...turns: any[]) => other.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns })
 		does("heron-2", { text: "Never", wait: 600_000 })
-		// Longer than the limit in all, but never so long without a sign.
-		does("wagtail-3", ...Array.from({ length: 5 }, (_, at) => shell(`sleep 2; echo ${at}`)), end("It is lit."), { text: "(quiet)" })
+		// One command that says nothing for longer than that.
+		does("wagtail-3", shell("sleep 10; echo lit"), end("It is lit."), { text: "(quiet)" })
 		does("reed-4", { tools: [{ name: "task_end", input: { state: "needs_user", summary: "Red or blue?" } }] }, { text: "(quiet)" })
 		const { task, attempts } = await other.duel(project, folder, goal, [HERON, WAGTAIL, REED])
 		const states = async () => Promise.all(attempts.map(async (id) => (await other.task(id)).fields.state))

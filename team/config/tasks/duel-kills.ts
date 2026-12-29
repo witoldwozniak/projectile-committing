@@ -28,7 +28,7 @@ async function seen(world: World) {
 	if (!duel) return "There is no duel."
 	const ids = [duel.fields.task, ...duel.fields.attempts]
 	const its = all.filter(({ id, fields }) => id === duel.id || ids.includes(id) || ids.includes(fields.task))
-	const talks = await Promise.all(its.filter(({ fields }) => fields.session).map(async ({ id, fields }) => ({ task: id, ...(await world.info(fields.session).catch(String)), heard: await heard(world, fields.session) })))
+	const talks = await Promise.all(its.filter(({ fields }) => fields.session).map(async ({ id, fields }) => ({ task: id, ...(await world.info(fields.session).catch(String)), messages: await world.messages(fields.session).catch(String), inbox: await world.call("GET", `session/${fields.session}/inbox`).catch(String) })))
 	const log = world.log().split("\n").filter((line) => !line.includes("mcp ")).slice(-60)
 	return [...its, ...talks].map((one) => JSON.stringify(one)).concat("The server:", log).join("\n")
 }

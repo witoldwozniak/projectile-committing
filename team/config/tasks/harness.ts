@@ -150,6 +150,11 @@ export class Harness {
 		}
 	}
 
+	/** The providers in a folder, with the names that they give themselves. */
+	async providers(directory: string): Promise<{ id: string; name: string }[]> {
+		return ((await within(`the providers in ${directory}`, this.ctx().provider.list({ location: { directory } } as any))) as unknown as { data: { id: string; name: string }[] }).data
+	}
+
 	/** Makes the session, or finds the one with that id. */
 	async create(session: { id: string; directory: string; agent: string; title: string; model?: Choice; mode?: Mode; permissions?: Rule[]; parent?: string }) {
 		const { id, directory, agent, title, model, mode, permissions, parent } = session

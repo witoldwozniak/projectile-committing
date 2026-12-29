@@ -602,4 +602,14 @@ fn a_duel_tells_that_it_waits_and_never_which_attempt_did_what() {
     world.window(1, true, &[]);
     world.pass(1000);
     assert_eq!(titles(&world.done()).len(), 1, "that the choice waits is said once");
+    // A command that one asks for can name its model, which the notification leaves out.
+    let model = types::ModelChoice { provider: "pond".into(), id: "heron-2".into(), effort: None };
+    let attempt = types::Session { model: Some(model), ..session("ses_duel_a") };
+    let approval =
+        types::Approval { action: "shell".into(), resources: vec!["echo heron-2".into()], ..Default::default() };
+    let request = types::Request { ask: types::Ask::Approval(approval), ..asks("per_1", Some("ses_duel_a")) };
+    world.agents(vec![Update::Session(Box::new(attempt)), Update::Asked(request)]);
+    world.pass(10_000);
+    let did = format!("{:?}", world.done());
+    assert!(did.contains("echo") && !did.contains("heron"), "{did}");
 }

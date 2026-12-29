@@ -201,7 +201,7 @@ pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, t
         at: BEGAN + 50 * MINUTE,
     };
     let id = format!("event_{name}_{at}_{}", window.part.revision);
-    record(window, &id, Author::Agent("ses_coordinator".into()), Content::Event(event));
+    record(window, &id, Author::Agent("tasks".into()), Content::Event(event));
 }
 
 const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";

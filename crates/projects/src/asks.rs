@@ -420,7 +420,7 @@ pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     fits && !starting(s, record) && !stopping(s, record, task) && !in_duel(s, record)
 }
 
-/// The task belongs to a duel that isn't decided, which stands under "Duels" with all that it needs. A duel that an agent
+/// The task belongs to a duel, which stands under "Duels" with all that it needs. That goes for the losers after the choice too. A duel that an agent
 /// wrote takes in nobody else's task.
 fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
     types::blind::parts(&s.store().records).contains_key(&*record.id)

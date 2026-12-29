@@ -236,10 +236,12 @@ const plugin: Plugin.Plugin = {
 		})
 
 		// Who takes part in a duel finds nobody else, and nobody looks at them.
-		await ctx.tool.hook("execute.before", async ({ tool, input, sessionID }) => {
+		await ctx.tool.hook("execute.before", async ({ tool, input, sessionID, id }) => {
 			const why = await manager.duels.refuses(tool, input, sessionID)
 			if (why) throw new Error(why)
+			await manager.duels.runs(sessionID, id, true)
 		})
+		await ctx.tool.hook("execute.after", ({ sessionID, id }) => manager.duels.runs(sessionID, id, false))
 
 		// A button of the window, or typed: `/update-now`.
 		await ctx.command.transform((editor) =>

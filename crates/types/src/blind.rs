@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState};
+use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState, Verdict};
 use crate::{
     Ask, Command, Family, Halt, Message, ModelChoice, Notice, Refusal, Request, Session, Spent, Store, Ticket, Update,
     UsageOf,
@@ -51,7 +51,8 @@ pub fn is_part(duel: &Record, record: &Record) -> bool {
     own && (duel.made.by == Author::User || task.state == TaskState::Next)
 }
 
-/// What each task of a duel that isn't decided is in it, by its id, also of one that is only suggested.
+/// What each task of a duel is in it, by its id, also of one that is only suggested. The winner of a decided one and what was
+/// given are tasks like any other then, and not in here.
 pub fn parts(records: &Records) -> HashMap<&str, Role> {
     let duels = records.iter().filter_map(|record| match &record.content {
         Content::Duel(duel) => Some((record, duel)),
@@ -64,8 +65,12 @@ pub fn parts(records: &Records) -> HashMap<&str, Role> {
 
 fn role_in(duel: &Record, record: &Record) -> Option<Role> {
     let Content::Duel(known) = &duel.content else { return None };
-    if known.choice.is_some() || !is_part(duel, record) {
+    if !is_part(duel, record) {
         return None;
+    }
+    if let Some(choice) = &known.choice {
+        let lost = known.attempts.contains(&record.id) && *choice != Verdict::Winner(record.id.clone());
+        return (lost && duel.made.by == Author::User).then_some(Role::Lost);
     }
     match () {
         () if known.task == record.id => Some(Role::Given),
@@ -128,6 +133,8 @@ pub enum Role {
     /// The one that was given to several.
     Given,
     Attempt,
+    /// An attempt that the user didn't choose. Nobody goes on with it.
+    Lost,
 }
 
 /// An answer that has to be changed.
