@@ -197,8 +197,9 @@ pub enum Command {
         model: Option<ModelChoice>,
     },
 
-    /// Asks with which model `session` wrote the last reply that began no later than `at`. Answered by
-    /// [`Update::RanWith`].
+    /// Asks with which model `session` wrote the last reply that began no later than `at`. That is a time on the clock of the
+    /// computer that the harness runs on, such as one of a message, or one of the tracker, which runs beside it. The
+    /// window's own clock can be another one. Answered by [`Update::RanWith`], or refused when it couldn't be found out.
     RanWith {
         session: String,
         at: Time,

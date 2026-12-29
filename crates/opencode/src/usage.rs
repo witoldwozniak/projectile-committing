@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::Server;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
 use types::{BankedReset, Limit, ModelChoice, Plan, Spent, Time, Tokens, UsageOf, Version, Versions};
 
@@ -71,17 +71,22 @@ pub async fn spent(server: &Server, of: UsageOf, from: Time, to: Time) -> Result
     Ok(all)
 }
 
-/// With which model `session` wrote the last reply that began no later than `at`.
+/// With which model `session` wrote the last reply that began no later than `at`. `None` only when every reply was read.
+///
+/// The rows are taken as the server orders them, not by their times: a reply that takes long to begin can have an earlier
+/// time than what stands before it.
 pub async fn ran_with(server: &Server, session: &str, at: Time) -> Result<Option<ModelChoice>, WireError> {
     let first = format!("/api/session/{session}/message?limit={MESSAGES}&type=assistant");
     let mut path = format!("{first}&order=desc");
     loop {
         let page = server.get(&path).await?;
-        let rows = page["data"].as_array().map_or(&[][..], Vec::as_slice);
+        let shape = || WireError::new("GET", &path, WireKind::Shape("no list of messages in the reply".into()));
+        let rows = page["data"].as_array().ok_or_else(shape)?;
         if let Some(reply) = before(rows, at) {
             return Ok(model_of(reply));
         }
-        match page["cursor"]["next"].as_str().filter(|_| rows.len() == MESSAGES) {
+        // Behind the last page comes an empty one, which names no other.
+        match page["cursor"]["next"].as_str() {
             Some(cursor) => path = format!("{first}&cursor={}", encode(cursor)),
             None => return Ok(None),
         }
