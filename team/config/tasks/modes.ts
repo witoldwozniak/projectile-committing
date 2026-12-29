@@ -29,6 +29,9 @@ export const OWN: Record<Mode, Rule[]> = {
 		rule("glob", "*", "allow"),
 		rule("grep", "*", "allow"),
 		rule("edit", "*", "allow"),
+		rule("edit", "*.env", "ask"),
+		rule("edit", "*.env.*", "ask"),
+		rule("edit", "*.env.example", "allow"),
 	],
 	full_access: [rule("*", "*", "allow")],
 }

@@ -291,3 +291,33 @@ fn a_field_that_comes_back_takes_the_keyboard_from_no_token() {
     types(&mut drawn, "oil");
     assert_eq!((text(&drawn, "git", "name"), text(&drawn, "github_token", "token")), (String::new(), "lampoil".into()));
 }
+
+/// The rows are looked at anew when somebody comes back to the window, and a button gets other words under their finger. What it
+/// says now is nothing that they read.
+#[test]
+fn a_button_does_only_what_was_read() {
+    let other = || {
+        let Tell::Rows { mut rows } = tell("rows") else { unreachable!("the example holds rows") };
+        rows[0].shows = Some("Your desktop asks for your password and runs: dnf install -y something-else.".into());
+        Tell::Rows { rows }
+    };
+    let mut drawn = open(first(Look::dark()));
+    let enter = |drawn: &mut Runtime<Window>| {
+        drawn.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    };
+    drawn.update(|_, tx| tx.focus("setup-do-programs", true));
+    drawn.frame(0.1);
+    // In the same moment, and right after it was drawn.
+    drawn.update(|s, _| hear(s, other()));
+    enter(&mut drawn);
+    enter(&mut drawn);
+    assert_eq!(drawn.state.asked, []);
+    // The same rows again change nothing.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    drawn.update(|s, _| hear(s, other()));
+    enter(&mut drawn);
+    let [Ask::Do { id, shown, .. }] = &drawn.state.asked[..] else { panic!("{:?}", drawn.state.asked) };
+    assert!(id == "programs" && shown.as_ref().unwrap().contains("something-else"));
+}

@@ -36,7 +36,8 @@ type Rules = &'static [(&'static str, &'static str, &'static str)];
 const ASK_FIRST: Rules = &[(ALL, ALL, "ask"), ("question", ALL, "allow")];
 
 /// Looks and edits inside the project's folder. Another folder is an action of its own, `external_directory`. Files with
-/// secrets ask, as OpenCode's own rules have it.
+/// secrets ask: for looking, as OpenCode's own rules have it, and for changes, which would tell what is in them or put it
+/// under another name.
 const ACCEPT_EDITS: Rules = &[
     (ALL, ALL, "ask"),
     ("question", ALL, "allow"),
@@ -47,6 +48,9 @@ const ACCEPT_EDITS: Rules = &[
     ("glob", ALL, "allow"),
     ("grep", ALL, "allow"),
     ("edit", ALL, "allow"),
+    ("edit", "*.env", "ask"),
+    ("edit", "*.env.*", "ask"),
+    ("edit", "*.env.example", "allow"),
 ];
 
 const FULL_ACCESS: Rules = &[(ALL, ALL, "allow")];
@@ -434,6 +438,31 @@ mod tests {
         }
         assert_eq!(info["permissions"], once);
         assert_eq!(decide(once.as_array().unwrap(), BROWSER, "x"), "allow", "it stays lent");
+    }
+
+    #[test]
+    fn accepting_edits_asks_about_files_with_secrets_also_in_older_sessions() {
+        let mode = PermissionMode::AcceptEdits;
+        let now = own(mode);
+        // Changes of such a file passed once, and a session has the rules of the day it was written.
+        let is_new = |rule: &&Value| rule["action"] == "edit" && rule["resource"] != ALL;
+        let before: Vec<Value> = now.iter().filter(|rule| !is_new(rule)).cloned().collect();
+        let agents = [rule("shell", "rm *", "deny")];
+        let older: Vec<Value> = before.into_iter().chain(agents.clone()).chain([rule(WHOSE, END, "deny")]).collect();
+        let info = json!({"permissions": older, "metadata": keep(&Value::Null, mode)});
+        assert_eq!(decide(&older, "edit", ".env"), "allow");
+        assert_eq!(replaced(&info, mode, &agents), rules(mode, &agents), "the next look brings it up to date");
+        for rules in [rules(mode, &agents), replaced_beside(&info, mode, &agents)] {
+            for action in ["read", "edit"] {
+                for file in [".env", "app/.env", ".env.local"] {
+                    assert_eq!(decide(&rules, action, file), "ask", "{action} {file}");
+                }
+            }
+            assert_eq!(decide(&rules, "shell", "rm x"), "deny");
+        }
+        for file in ["src/a.rs", ".env.example"] {
+            assert_eq!(decide(&now, "edit", file), "allow", "{file}");
+        }
     }
 
     /// The browser is lent until somebody says something else about it, or about everything.

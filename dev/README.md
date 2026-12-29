@@ -110,13 +110,14 @@ Two tests use the app at random and fail when it ends:
   do with it, so it only runs by hand.
 
 A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
-(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers and connects services with keys,
-while agents ask and show things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
-rules hold:
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers, connects services with keys and
+fills in the page "Set up", while agents ask and show things, conversations are deleted and the window changes its size.
+Every letter is another one, and after each step these rules hold:
 
 - A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
 - When that field goes away under whoever types, what they type next stands in the message of the chat that got the
-  keyboard, whole and in order. No key of the same run of typing sends it.
+  keyboard, whole and in order. Only the letters that came before the window was drawn without it can still be in the message
+  that they were typed in. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
 - A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
   agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
@@ -124,14 +125,17 @@ rules hold:
 - A key for a service, typed on the page "Accounts", is in one command, the one that hands it over, once and whole. No
   letter of it is in a message, in another field or command, in the words that a screen reader finds, or in a file that the
   window keeps. Its field has the keyboard as soon as it is there, and goes only when the key is saved or somebody leaves it.
+- What stands in the fields of a row on the page "Set up" goes to the program behind it when somebody presses its button,
+  whole and once. For the token of GitHub, the same goes as for a key. The page gives nobody the keyboard when it opens.
+  A button does nothing within half a second of when its row changed.
 - When somebody clicks a button, and it goes, Tab or Shift+Tab and Enter send no message. Every window ends with this.
 
-It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
-with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for
-the same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
+It says how often each thing happened, and fails when one never did. It runs only by hand, for the
+same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
 and chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given
 with the keyboard. Of the page "Accounts", it doesn't cover a sign-in in the browser, its code, what else a service asks, and
-what a real server keeps or logs of a key.
+what a real server keeps or logs of a key. Of the page "Set up", it plays the program behind it, with rows for Git and for the
+token only.
 
 Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
 

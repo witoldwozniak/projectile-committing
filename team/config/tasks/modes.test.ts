@@ -78,7 +78,10 @@ test("a lower mode allows by itself what a session of that mode may do, and noth
 		if (decide(agents, action, resource) === "deny") expect(allows(mode, agents, action, ["a", resource])).toBe(false)
 	}
 	expect(allows("accept_edits", [], "read", ["src/a.ts"])).toBe(true)
-	expect(allows("accept_edits", [], "read", ["src/a.ts", "app/.env"])).toBe(false)
+	for (const action of ["read", "edit"]) {
+		expect(allows("accept_edits", [], action, ["src/a.ts", ".env.example"])).toBe(true)
+		for (const file of [".env", "app/.env", ".env.local"]) expect([action, file, allows("accept_edits", [], action, ["src/a.ts", file])]).toEqual([action, file, false])
+	}
 	expect(allows("accept_edits", [], "external_directory", ["/etc/*"])).toBe(false)
 	expect(allows("full_access", [], "edit", [])).toBe(false)
 })
