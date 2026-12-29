@@ -109,6 +109,12 @@ fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
     _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
 }
 
+/// The field for an address takes the keyboard from nobody when it is drawn again, unless Rune's path `path` leads into it.
+pub fn unfocus<H: DisplayHost>(s: &mut H, path: &str) {
+    let address = &mut s.display_mut().address;
+    address.focused &= path.contains(frame::ADDRESS);
+}
+
 fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {
     crate::ask(s, &held.session, Ask::TypingIn { tab: held.tab.clone(), until });
 }

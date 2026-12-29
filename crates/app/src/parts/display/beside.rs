@@ -2271,3 +2271,46 @@ fn tab_after_a_click_never_leads_to_send() {
         assert!(!keyboard.contains("/foot-of-"), "with shift: {shift}: {keyboard}");
     }
 }
+
+/// They typed an address on an empty display when its conversation was deleted. Later they write over a card in another one, whose
+/// display is empty too.
+#[test]
+fn an_address_that_comes_back_takes_the_keyboard_from_nobody() {
+    let mut drawn = as_it_runs(THERE);
+    let empty = |drawn: &mut Runtime<App>, session: &str| {
+        let canvas = json!({"revision": 20, "next": 9, "front": 0, "ratio": 0.5, "sides": []});
+        hears(drawn, session, "rpc.command-center.canvas.changed", json!({"session": session, "canvas": canvas}));
+    };
+    empty(&mut drawn, HERE);
+    empty(&mut drawn, THERE);
+    hears(&mut drawn, THERE, "permission.asked", approval(THERE));
+    clicks(&mut drawn, "display-address");
+    types(&mut drawn, "har");
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    drawn.update(|s, tx| s.open(THERE, tx));
+    frames(&mut drawn);
+    ["one", "two"].into_iter().for_each(|words| types(&mut drawn, words));
+    assert_eq!(text(&drawn, THERE), "onetwo");
+}
+
+/// They write over a card in a thread that has a text box. The thread goes on, so that goes, and the card stays.
+#[test]
+fn words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THREAD);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": "needs_user", "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let task = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    drawn.state.store.records.apply(Update::All(vec![project, task]));
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(THREAD));
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    types(&mut drawn, "Re");
+    hears(&mut drawn, THREAD, "session.execution.started", json!({}));
+    ["d", " roof"].into_iter().for_each(|words| types(&mut drawn, words));
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(written, "Red roof");
+}

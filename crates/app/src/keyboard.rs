@@ -145,6 +145,12 @@ impl Keyboard {
         self.moved.is_some()
     }
 
+    /// Whether they were writing over a card in the chat of `session`.
+    pub fn wrote_on_card_of(&self, session: &str) -> bool {
+        let here = |place: &Place| place.written && place.path.split('/').any(|part| part == foot_key(session));
+        self.place.as_ref().is_some_and(here)
+    }
+
     /// The person writes in a chat although the keyboard is on its card, so that is their place now.
     pub fn writes_in_chat(&mut self) {
         self.on_card = true;
@@ -415,7 +421,9 @@ fn unseen(s: &mut App, tx: &Tx) {
     for chat in gone {
         s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
     }
-    ::approvals::unfocus_answers(s, tx.focused_path().unwrap_or_default());
+    let path = tx.focused_path().unwrap_or_default();
+    ::approvals::unfocus_answers(s, path);
+    ::display::unfocus(s, path);
 }
 
 /// Agents leave alone what the person types in on the display.
