@@ -328,3 +328,29 @@ test("a notice of another part is told once, also when a kill comes in the middl
 		await fake.stop()
 	}
 })
+
+test("a Worker whose old turn ends just as it is told to go on isn't reminded", async () => {
+	const fake = pretend("goes on", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "failed", "Not yet.", undefined, [])
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		await Bun.sleep(2)
+		await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+		// The message is still on its way, and only now the turn is over in which it said that.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		// A turn that began with the message and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toHaveLength(1)
+	} finally {
+		await fake.stop()
+	}
+})

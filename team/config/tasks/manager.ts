@@ -30,6 +30,8 @@ const DAY = 24 * HOUR
 const BETWEEN_MS = 10_000
 const MINUTE = 60_000
 const BACK = "Its task was put back for later."
+/** So long the message that has a Worker go on may be on its way. */
+const ARRIVES_MS = 30_000
 const REMOVED = "Its task was removed."
 /** So long a tool call waits for a tracker that doesn't answer, such as while it is started again. */
 const TRACKER_MS = 5000
@@ -1058,6 +1060,7 @@ export class Manager {
 	async end(session: string, state: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
+		if (question(summary) === "") throw new Refused(state === "needs_user" ? "The question is empty, so the user couldn't answer it. Say in `summary` what you want to know, with everything that is needed to answer it." : "Nothing was written down, because `summary` is empty. Say what came out.")
 		const parent = await this.#parentOf(record)
 		for (const pull of pulls) await this.#storage.set(`opened:${session}:${pull}`, true)
 		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
@@ -1109,6 +1112,7 @@ export class Manager {
 			const post = newId("post")
 			return {
 				steps: [
+					{ keep: { key: `sent:${id}`, value: String(Date.now()) } },
 					{ keep: { key: `nudged:${id}`, value: "0" } },
 					{ keep: { key: `question:${id}`, value: "" } },
 					...(await this.#waitsNoMore(worker)),
@@ -1131,6 +1135,9 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
+		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
+		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
+		if (Date.now() - sent < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
 		const awaits = await this.#awaits(session)
 		if (awaits.length > 0) {
 			const over: Waiting[] = []
