@@ -1059,6 +1059,60 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
     }
 }
 
+/// In the first seconds the server's lists come in, the first one of the models can be empty, and what is wrong is said. None
+/// of it may take the button away that a new user is about to click.
+#[test]
+fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![]);
+    app.store.waits = types::Waits::Known;
+    app.open_start(&mut Tx::default());
+    _ = app.agents.send(types::Command::Catalog { directory: "/work".into() });
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    hears_of_no_server(&mut app);
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    let button = |drawn: &rune::Runtime<App>| drawn.presented("first-conversation").expect("it is there").0;
+    let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
+        let update = types::Update::Catalog { directory: "/work".into(), catalog };
+        drawn.update(|s, tx| {
+            s.store.apply(update.clone());
+            s.hear(&update, tx);
+        });
+    };
+    let frames = |drawn: &mut rune::Runtime<App>, seconds: usize| {
+        (0..60 * seconds).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 1);
+    let place = button(&drawn);
+    // Empty for a moment, and nobody says that no provider is connected.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 1);
+    assert_eq!(button(&drawn), place);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    catalog(&mut drawn, vec![model]);
+    frames(&mut drawn, 3);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // It stays empty.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 3);
+    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // The tracker is away for longer than a moment.
+    told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
+    frames(&mut drawn, 4);
+    assert!(host::words(&mut drawn).contains("don't work right now"), "{}", host::words(&mut drawn));
+    assert_eq!(button(&drawn), place);
+    let [x, y, w, h] = place;
+    drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(drawn.state.page, Page::Talk, "it does something at once");
+}
+
 /// The thread's chat can stand on the display, beside the conversation that it belongs to.
 #[test]
 fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
@@ -1225,6 +1279,16 @@ fn the_text_box_stays_in_sight_in_a_low_window() {
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
+/// Waits until the window heard that nobody can say what there is in the folder.
+fn hears_of_no_server(app: &mut App) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+}
+
 /// How much room there is above the text box of a Worker that asks, for all that can stand there.
 fn above_the_text_box(size: (f32, f32)) -> f32 {
     let mut app = app();
@@ -1234,12 +1298,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
     told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
     app.go(Place::Session(THREAD.into()), &mut Tx::default());
     // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
-    let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/work").is_none() {
-        assert!(Instant::now() < until, "nobody read what the server can do there");
-        std::thread::sleep(Duration::from_millis(10));
-        app.poll(0.0, &mut Tx::default());
-    }
+    hears_of_no_server(&mut app);
     // No provider is connected, and three messages came back.
     let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
     let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
@@ -1252,7 +1311,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
         app.hear(&update, &mut Tx::default());
     }
     let mut drawn = in_window(app, size);
-    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..180).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
     place(&format!("connect-{THREAD}"));
     place(&format!("unsent-panel-{THREAD}"));
