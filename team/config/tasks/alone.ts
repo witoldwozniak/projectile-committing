@@ -42,6 +42,8 @@ function plain(words: Word[]): Word[] {
 export function refusesCommand(command: string, directory: string, branch: string, leads: (path: string) => boolean): string | undefined {
 	let folder = directory
 	const away = (word: Word, from = folder) => {
+		// `$PWD/..`, most of the time.
+		if (word.text.startsWith(`${HOLE}/..`)) return true
 		// Only running it would tell.
 		if (word.text.startsWith(HOLE) || word.text.startsWith(FED)) return false
 		// `--file=../x` and `if=../x` too.
@@ -99,6 +101,7 @@ function git(words: Word[], folder: string, branch: string, away: (word: Word, f
 	const spoken = plain(rest)
 	if (name === "push" || name === "send-pack") return LATER
 	if (OTHERS.has(name)) return ALONE
+	if (name === "ls-remote" && /^[./~]/.test(spoken[0]?.text ?? "")) return ALONE
 	if (COMMON.has(name)) return SHARED
 	if (LISTS.has(name) && has(/^--(all|branches|glob|reflog|tags|walk-reflogs|remotes)\b/)) return ALONE
 	if (name === "branch") {

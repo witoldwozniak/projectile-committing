@@ -16,9 +16,12 @@ none. The choices add up to a table.
 
 1. **It starts** with the button of the dialog, and with nothing else. "+" on the display opens the dialog, and so does "New duel"
    on the start screen. When an agent calls `task_start` with several models, that is only a suggestion, which the same dialog
-   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known.
-2. **The window saves** the duel, the task that was given, and a task for each model, in this order. All are the user's records.
-   The letters are drawn by lot, and the order of the attempts in the record is what keeps them.
+   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. An
+   agent's suggestion presets no more rights than the project's Coordinator has. More is the user's own choice.
+2. **The window saves** the duel's record alone. Once the tracker has taken it, the window saves the task that was given, and a
+   task for each model. When the tracker refuses it, nothing else is saved, so nothing starts, and the dialog says why. The
+   attempts have random ids, and the order of those is the lot that gives them their letters. When the window ends in between,
+   nothing begins either, and Home says that the duel isn't whole.
 3. **The plugin begins** when all of them are there. It keeps the models to itself and takes them out of the records, because
    every agent can read those. All attempts begin with the same commit, each in a worktree of its own, and get the same rights.
 4. **When all are through,** the results come at the same moment. Until then every attempt "works", so nobody sees which
@@ -32,7 +35,8 @@ none. The choices add up to a table.
    uses them. Their commits stay on a branch `duel/<duel>-<letter>` on this computer. The timeline and the duel say so.
 
 A second choice is refused by the tracker, because it was made from an older revision of the record. Two windows that start the
-same suggestion make one duel, because the ids of its records follow from the suggestion.
+same suggestion make one duel, because the id of its record follows from the suggestion, and the tracker takes each id once.
+Nothing else follows from it: an agent could work it out.
 
 Every agent can write a duel, and name any task in it. Such a record changes nothing about somebody else's task: only the user's own
 duel counts, and of a suggestion only what its maker wrote for it (`is_part` in `blind.rs`, and `#with` in the plugin).

@@ -326,15 +326,22 @@ fn a_choice_that_is_due_and_an_attempt_that_stands_still_wait_for_the_user() {
 }
 
 #[test]
-fn what_the_provider_calls_itself_is_hidden_too() {
+fn names_that_only_the_catalog_knows_are_hidden_too() {
     let mut window = running();
-    window.duel(None);
-    let approval =
-        Approval { action: "shell".into(), resources: vec!["say Heron 2 by The Pond".into()], ..Default::default() };
-    let ask = Ask::Approval(approval);
+    let named = Model {
+        provider: "pond".into(),
+        provider_name: "Blue Quarry".into(),
+        id: NAMES[0].into(),
+        name: "Gray Flier".into(),
+        ..Model::default()
+    };
+    let catalog = Ok(Catalog { models: vec![named], ..Catalog::default() });
+    window.hear(Update::Catalog { directory: "/rooms".into(), catalog });
+    let resources = vec!["say Gray Flier of Blue Quarry".into()];
+    let ask = Ask::Approval(Approval { action: "shell".into(), resources, ..Approval::default() });
     window.hear(Update::Asked(Request { id: "per_1".into(), session: Some(session(0)), directory: None, ask }));
     let words = window.store.requests()[0].words();
-    assert!(!words.contains("Pond") && !words.contains("Heron"), "{words}");
+    assert!(!words.contains("Quarry") && !words.contains("Flier"), "{words}");
 }
 
 #[test]

@@ -32,6 +32,8 @@ test("an attempt works in its own folder and on its own branch as it likes", () 
 		"git fetch origin && git rebase origin/main",
 		`echo "git push comes later, see ../other"`,
 		"gh pr view 3",
+		"git ls-remote origin",
+		"cat $HOME/notes.txt",
 		"gh pr list",
 		"npm test > /tmp/out.txt",
 		"cat /etc/hosts",
@@ -41,7 +43,7 @@ test("an attempt works in its own folder and on its own branch as it likes", () 
 
 test("it doesn't find the others", () => {
 	for (const command of [
-		"ls ..", "ls ../", "cat ../other/lamp", "cat ../*/lamp", `cat ${TREES}/other/lamp`, "cd .. && ls", "cd ..; cat other/lamp", "cd sub && cat ../../other/lamp", "ls /data",
+		"ls ..", "ls $PWD/..", 'ls "$(pwd)/../other"', "git ls-remote .", "ls ../", "cat ../other/lamp", "cat ../*/lamp", `cat ${TREES}/other/lamp`, "cd .. && ls", "cd ..; cat other/lamp", "cd sub && cat ../../other/lamp", "ls /data",
 		"git -C ../other log", "git --git-dir=../other/.git log", "git worktree list", "git log --all --oneline", "git log --branches", "git branch", "git branch -a", "git branch --list 'x*'", "git reflog", "git for-each-ref",
 		"cp lamp ../other/lamp", "echo x > ../other/lamp", "tar cf x.tar --directory=../other .", `sh -c "cat ../other/lamp"`, "env A=1 git worktree list", "(cd .. && ls)", `python3 -c "print(open('../other/lamp').read())"`,
 	])

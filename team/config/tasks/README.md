@@ -136,13 +136,22 @@ The same task for several models, which the user compares without knowing whose 
   names of the models hidden. Its session begins with `ses_duel`, which is how the window knows it before anything else.
 - **The attempts work alone.** They get no tool of the tracker and none that reads other conversations or lists worktrees, `task_list` shows them only
   their own task, and `message_send` and `note_decision` are refused. A path or a command that leads to the worktrees of
-  others is refused, and so are Git's commands that list what others made. Nobody else can write to them or read them.
+  others is refused, and so are Git's commands that list what others made. The words of a command count (`alone.ts`), and not what
+  stands in a commit message. Nobody else can write to them or read them.
+- **Each has a branch of its own,** `duel-` and random letters, before it begins. All worktrees share one repository, so two
+  attempts would otherwise make a branch with the same name, and the second would take the first one's commits away. What changes
+  something for all is refused for the same reason: other branches, `git stash`, tags and Git's settings. A clone for each would
+  need none of that, but OpenCode takes a clone for another project, so it would have neither the project's setup and secrets nor
+  its commands for new worktrees, and `origin` would lead to a folder.
+- **Only this program speaks for them.** What the window shows as an attempt's result is an event made by `tasks`, which no
+  conversation is called. Any agent can write an event about any task.
 - **They publish nothing.** Pushing and opening a pull request are refused until the user has chosen the attempt. `merge_pull` refuses
   the commits of every attempt that didn't win.
 - **After the choice** the winner goes on as a task of the Coordinator. Whoever else still works is stopped. The option `duel` says
   for how many days (`keep_days`) the other worktrees stay, and how many models can take part (`most`).
 - **None holds up the others.** An attempt that works, but whose conversation and subagents took no step for `quiet_minutes`, is
-  ended as failed. One that waits for the user or for a limit isn't, and time in which the computer slept doesn't count.
+  ended as failed. One that waits for the user or for a limit isn't, a command may be silent as long as OpenCode lets it run, and
+  time in which the computer slept doesn't count.
 
 What stays open: all worktrees share one Git repository. Commands are judged by their text, as in [../setups](../setups/README.md), so a script
 that lists the branches or reads the folders beside its own finds the others. A command that names a commit of another attempt
