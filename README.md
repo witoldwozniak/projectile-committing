@@ -199,7 +199,8 @@ cargo run -- --script steps.json --realtime --at 6 --snap window.png ~/some/proj
 `steps.json` holds timed input, such as
 `[{"t":2,"type":"tap","key":"prompt"},{"t":2.2,"type":"type","text":"Hello"},{"t":3,"type":"key","name":"Enter"}]`.
 `cargo run -- --help` lists Rune's other tools. They come with debug builds only. To try the window against a real
-OpenCode server without a paid model, follow [dev/README.md](dev/README.md).
+OpenCode server without a paid model, follow [dev/README.md](dev/README.md). `bun dev/hot.ts` puts what you change into the open
+window (the same file, "While you change the window").
 
 ### Updating OpenCode and Rune
 
@@ -210,7 +211,8 @@ every day. The commits between releases can hold a Rune that crashes. To move:
    as `v2.6.7`, and set it as `rev` for every OpenCode crate in
    `Cargo.toml`. Tags with another beginning, such as `cli-rs-`, don't ship
    the desktop app.
-2. Set Rune's `rev` to the one in that commit's `packages/desktop/Cargo.toml`.
+2. Set Rune's `rev` to the one in that commit's `packages/desktop/Cargo.toml`, also in `dev/hot/Cargo.toml`, and run
+   `cargo build --manifest-path dev/hot/Cargo.toml`. The version of `dx` in `dev/hot.ts` is the one that Rune's `rune doctor` wants.
 3. Replace `Cargo.lock` with that commit's `packages/desktop/Cargo.lock` and run `cargo build`, which trims it. A lock
    file made from nothing can pick library versions that OpenCode doesn't build with.
 4. Copy the toolchain version from its `rust-toolchain.toml`.
