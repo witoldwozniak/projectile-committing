@@ -9,6 +9,8 @@ use std::thread;
 
 use types::Sound;
 
+use crate::harness;
+
 /// The most pressing first: when several come at once, that one is played for all.
 pub const ALL: [Sound; 5] = [Sound::Failure, Sound::Question, Sound::Merge, Sound::Finished, Sound::Message];
 
@@ -112,36 +114,41 @@ pub struct Player {
 const PLAYERS: [(&str, &[&str]); 3] = [("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"])];
 
 impl Player {
-    /// Writes the files into `folder`. `tell` gets what goes wrong.
-    pub fn new(folder: &Path, tell: impl Fn(Option<String>) + Send + Sync + 'static) -> Result<Player, String> {
-        let failed = |problem| format!("The sounds can't be written to {}: {problem}", folder.display());
-        fs::create_dir_all(folder).map_err(failed)?;
-        for sound in ALL {
-            fs::write(folder.join(name(sound)).with_extension("wav"), wav(sound)).map_err(failed)?;
-        }
-        Ok(Player { folder: folder.to_owned(), tell: Arc::new(tell) })
+    /// The files go into `folder`, each when it is played the first time. `tell` gets what goes wrong.
+    pub fn new(folder: &Path, tell: impl Fn(Option<String>) + Send + Sync + 'static) -> Player {
+        Player { folder: folder.to_owned(), tell: Arc::new(tell) }
     }
 
     /// Plays it and waits until it is over.
     pub fn play_whole(&self, sound: Sound) -> Result<(), String> {
-        play(&self.file(sound))
-    }
-
-    fn file(&self, sound: Sound) -> String {
-        self.folder.join(name(sound)).with_extension("wav").to_string_lossy().into_owned()
+        play(&file(&self.folder, sound)?)
     }
 }
 
 impl Speaker for Player {
     fn play(&mut self, sound: Sound) {
-        let (file, tell) = (self.file(sound), self.tell.clone());
-        thread::spawn(move || tell(play(&file).err()));
+        let (folder, tell) = (self.folder.clone(), self.tell.clone());
+        thread::spawn(move || tell(file(&folder, sound).and_then(|file| play(&file)).err()));
     }
 }
 
-fn play(file: &str) -> Result<(), String> {
+/// The file with this sound. It is written unless it is there already, as it should be.
+fn file(folder: &Path, sound: Sound) -> Result<PathBuf, String> {
+    let file = folder.join(name(sound)).with_extension("wav");
+    let wav = wav(sound);
+    if fs::read(&file).is_ok_and(|there| there == wav) {
+        return Ok(file);
+    }
+    let new = file.with_extension("new");
+    let written = fs::create_dir_all(folder).and_then(|()| fs::write(&new, wav)).and_then(|()| fs::rename(&new, &file));
+    written.map_err(|problem| format!("A sound can't be written to {}: {problem}", file.display()))?;
+    Ok(file)
+}
+
+fn play(file: &Path) -> Result<(), String> {
     for (player, args) in PLAYERS {
-        let output = Command::new(player).args(args).arg(file).stdin(Stdio::null()).output();
+        let output =
+            Command::new(player).args(args).arg(file).env_remove(harness::PASSWORD).stdin(Stdio::null()).output();
         return match output {
             Ok(output) if output.status.success() => Ok(()),
             Ok(output) => {
@@ -202,6 +209,24 @@ mod tests {
                 assert!(!near, "{:?} and {:?} are alike: {a:?}, {b:?}", ALL[at], ALL[other]);
             }
         }
+    }
+
+    #[test]
+    fn a_file_is_written_when_it_is_not_there_as_it_should_be() {
+        let folder = crate::files::tests::nowhere();
+        // Something is in the way of the folder, as when the disk is full.
+        let sounds = folder.join("sounds");
+        fs::write(&sounds, "").unwrap();
+        let why = file(&sounds, Sound::Merge).unwrap_err();
+        assert!(why.contains("can't be written"), "{why}");
+        let (tell, told) = std::sync::mpsc::channel();
+        Player::new(&sounds, move |why| drop(tell.send(why))).play(Sound::Merge);
+        assert_eq!(told.recv().unwrap(), Some(why));
+        fs::remove_file(&sounds).unwrap();
+        let there = file(&sounds, Sound::Merge).unwrap();
+        fs::write(&there, "half").unwrap();
+        assert_eq!(fs::read(file(&sounds, Sound::Merge).unwrap()).unwrap(), wav(Sound::Merge));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

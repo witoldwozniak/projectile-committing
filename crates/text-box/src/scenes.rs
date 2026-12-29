@@ -36,6 +36,10 @@ impl TextBoxHost for Window {
         }
         Ok(taken)
     }
+    #[cfg(test)]
+    fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
+        self.part.went.push((message.to_owned(), from_field));
+    }
 }
 
 /// The conversation in [`recordings::usage`], with messages that wait.
@@ -81,6 +85,9 @@ pub fn scenes() -> Vec<Scene> {
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
+        scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
+        scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
+        scene("text-box/steer", "Another model was picked, and the message was to go out now", WIDE, steer),
         scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
         scene("text-box/overwrites", "Going back would overwrite files of the person", WIDE, overwrites),
@@ -318,6 +325,27 @@ fn overwrites(look: Look) -> Window {
     let kind = Kind::Overwrites { to: "msg_1".into(), files, unclear: vec!["notes.md".into()] };
     let mut stage = with(look, SESSION, "I am writing on");
     menu::ask(&mut stage, SESSION, kind);
+    stage
+}
+
+fn other_model(look: Look, text: &str) -> Window {
+    let mut stage = with(look, HARBOR, text);
+    let draft = stage.part.draft_mut(HARBOR).expect("just made");
+    draft.pick.model = Some(ModelChoice { effort: Some("low".into()), ..model("garden", "wide") });
+    stage
+}
+
+fn later(look: Look) -> Window {
+    let mut stage = other_model(look, "Then draw the boats");
+    let waiting = stage.store.talk(HARBOR).expect("it is in the recording").waiting[..1].to_vec();
+    stage.hear(Update::Queue { session: HARBOR.into(), waiting });
+    submit::submit(&mut stage, HARBOR, true, &mut Tx::default());
+    stage
+}
+
+fn steer(look: Look) -> Window {
+    let mut stage = other_model(look, "Then draw the boats");
+    submit::submit(&mut stage, HARBOR, false, &mut Tx::default());
     stage
 }
 

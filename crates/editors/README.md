@@ -16,6 +16,45 @@ editor implements, `src/frame.rs` what all have in common, and `web/` the pages 
 An agent makes and changes all of them with its file tools alone, except builds, which it makes with Baku. Every editor
 shows what an agent changed as soon as the file is written.
 
+## On the display
+
+`crates/app/src/parts/display/editors.rs` opens a file here when it is on screen, and closes it when no display has it any
+more. A display that isn't loaded may still have it, so until it is, nothing of its folder is closed. A file that is a link
+to one outside of the project isn't opened.
+
+**A new file** comes from a button behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
+server and the display hand out nothing from outside of it. A `.gitignore` in there holds `*`, so Git sees neither the
+folder nor itself: in every clone and worktree, in a folder that becomes a repository later, and without a change to
+anything of the user's. Each worktree is a folder of its own and has its own. When the folder is on this computer, the system
+makes the file and refuses a second one of the same name, so two windows never get the same. A server elsewhere looks first
+and then writes, so there two windows could, if both ask in the same moment. Baku makes a new build by itself, in the
+same folder.
+
+**The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
+text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and
+the events for copying and pasting work in the page as everywhere, so an editor from outside needs no change. A page can
+read the clipboard at any time, not only when the user presses Ctrl+V, so nothing that an agent wrote may ever run in one. A page stands still while
+the window answers, so what is typed right behind a paste stays there. The window marks each copy, and only a paste of that
+very copy gets all of it back, such as formulas.
+
+A worktree takes the folder with it when it is removed. So the app refuses to remove one that holds such files unless the
+user says so, and an agent that runs `git worktree remove` has to ask then (`team/config/setups/made.ts`). Deleting the
+folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
+
+**A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
+waits under "+", first in the list, until the user picks "Try again" or "Discard".
+
+**A large file:** 64 MB is the most that is read, so nothing larger is written either (`crates/opencode/src/files.rs`). The
+user hears of it when a file passes 16 and 48 MB.
+
+**What agents are told** is `about` and `blank` of each editor, in `team/config/canvas/kinds.json`. `canvas_look` says it
+when an agent asks for a kind. A test fails when the file is out of date, and writes it with
+`KINDS=write cargo test -p editors agents_are_told`.
+
+**When the window closes**, it waits for what is on its way, and for pages to finish. What no file has then goes into
+`window.json` under `editors-unsaved`, a long text in a file of its own beside it, and the next window brings it together with the file, or asks. That is only so for
+files that are read whole.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings
@@ -52,7 +91,7 @@ link to one elsewhere. A PDF keeps only links to the web and mail, so that it do
 
 [Baku](https://github.com/anomalyco/baku) is GPL and a program of its own, which the user installs. `src/builds.rs`
 calls its command `ba`, tried with 0.7.5. Tests use `src/builds/stand-in.py`, and one of them compares its answers with
-those of the real Baku in `src/builds/recorded.json`. Two more tests need the real one, and `src/builds/tests.rs` says
+those of the real Baku in `src/builds/recorded.json`. Three more tests need the real one, and `src/builds/tests.rs` says
 how to run them. `PROJECTILE_BAKU` names another program than `ba`. Each build that is shown has a session of its own in
 Baku, apart from those of the agents, so what an agent hasn't saved isn't shown.
 
@@ -66,11 +105,20 @@ and files that are broken on purpose.
 A library that a build links is read from wherever its path leads, also outside the project.
 
 Baku ends a session by itself after a while, and the next call starts one with a scene of Baku's own. That must never be
-shown as the user's build or saved over it. So before a file is replaced, `Build::change` looks at two things that don't
-depend on each other: whether the session says that it has this file, and whether its objects are those that were read
-from the file. If not, the file is opened again and the change made once more. If that doesn't help, nothing is written,
-and the change is kept as words beside the file, such as `chair (your change).txt`. The last 10 versions, up to 1 GB,
-are kept while the build is open, and "Undo" puts them back one by one, until somebody else has saved the file.
+shown as the user's build or saved over it. So before a file is replaced, `Build::change` looks at things that don't
+depend on each other: whether the session says that it has this file, whether its objects are those that were read from
+the file, and whether the changed one stood where it was read and stands in the end where the script left it. If not,
+the file is opened again and the change made once more. If that doesn't help, nothing is written, and the change is kept
+as words beside the file, such as `chair (your change).txt`.
+
+An object that an animation or a driver holds can't be changed, and the user is told so. A turn is shown and changed as
+angles around X, Y and Z, whichever way the object itself says it. After the user turned it, it says it that way too.
+When Baku ever lists fewer objects than there are, the build can only be looked at. It listed all of 6,000.
+
+The last 10 versions, up to 1 GB, are kept while the build is open, and "Undo" puts them back one by one, until somebody
+else has saved the file. They are in the app's cache folder on the disk (`src/builds/versions.rs`), such as
+`~/.cache/projectile-committing/builds`. What a crash leaves there goes when a build is changed the next time. When a
+version doesn't fit, nothing is changed.
 
 An agent that saves a build it opened earlier writes over what the user changed since, and Baku says nothing. While the
 build is open here, this is noticed: when something that the user changed is again exactly what it was before, their

@@ -37,6 +37,12 @@ pub struct Talk {
     posted: Vec<Posted>,
     /// Messages that were taken back, each with the number of the last list that was asked for before that.
     gone: HashMap<String, u64>,
+    /// What the person wrote since the last step back, and no page has named yet.
+    mine: HashSet<String>,
+    /// Those of them that the agent has.
+    delivered: HashSet<String>,
+    /// Where the server cut the conversation, each with the number of the last page that was asked for before that.
+    cuts: Vec<(String, u64)>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
     direct: HashSet<String>,
     /// How often the server was asked, and the number of the last list of those that wait that arrived.
@@ -75,6 +81,9 @@ impl Talk {
             waiting: Vec::new(),
             posted: Vec::new(),
             gone: HashMap::new(),
+            mine: HashSet::new(),
+            delivered: HashSet::new(),
+            cuts: Vec::new(),
             direct: HashSet::new(),
             asked: 0,
             answered: 0,
@@ -144,6 +153,13 @@ impl Talk {
             !(open && self.ended.get(message.id()).is_some_and(|before| asked <= *before))
         });
         self.ended.retain(|_, before| asked <= *before);
+        // The server had not cut the conversation yet.
+        self.cuts.retain(|(_, before)| asked <= *before);
+        for (to, _) in &self.cuts {
+            messages.truncate(messages.iter().position(|message| message.id() == to).unwrap_or(messages.len()));
+        }
+        messages.iter().for_each(|message| _ = self.mine.remove(message.id()));
+        self.delivered.retain(|message| self.mine.contains(message));
         // One where a tool went on since shows less than the events said. What was written before anybody listened is only
         // in a page, though, so such a reply is read once more.
         let mut again = false;
@@ -236,13 +252,14 @@ impl Talk {
         }
     }
 
-    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, so it stands
-    /// behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, and a message of
+    /// the person that isn't came after that, so they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
     fn sort(&mut self, page: &HashSet<String>) {
         let in_page = |message: &Message| page.contains(message.id());
         let all = &self.talk.messages;
         let Some(first) = all.iter().position(in_page) else { return };
-        let newer = |message: &Message| matches!(message, Message::Assistant(_)) && !in_page(message);
+        let is_late = |message: &Message| matches!(message, Message::Assistant(_)) || self.mine.contains(message.id());
+        let newer = |message: &Message| is_late(message) && !in_page(message);
         let Some(at) = all[first..].iter().position(newer).map(|at| first + at) else { return };
         if all[at..].iter().any(in_page) {
             let mut messages = self.talk.messages.clone();
@@ -255,6 +272,11 @@ impl Talk {
     fn add(&mut self, reply: &str, part: usize, piece: &str, now: i64) {
         let session = self.id.clone();
         self.talk.apply_delta_direct(&session, reply, true, Some(part), piece, now);
+    }
+
+    #[cfg(test)]
+    pub fn asked(&self) -> u64 {
+        self.asked
     }
 
     /// The number to ask the server for its messages with.
@@ -382,7 +404,43 @@ impl Talk {
                 _ => {}
             }
         }
-        self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1
+        let new = if ty == "session.revert.committed" { self.cut(data) } else { Vec::new() };
+        let count = self.talk.messages.len();
+        let again = self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1;
+        if ty == "session.inbox.delivered" {
+            self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
+        }
+        // The adapter changes these before it sends a message, which stands there already. The server puts them before every
+        // message that the agent doesn't have yet.
+        let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
+        if is_before && self.talk.messages.len() > count {
+            let mut messages = self.talk.messages.clone();
+            let mine = messages
+                .iter()
+                .position(|message| self.mine.contains(message.id()) && !self.delivered.contains(message.id()));
+            if let Some(at) = mine.filter(|at| at + 1 < messages.len()) {
+                messages[at..].rotate_right(1);
+                self.talk = Transcript::new(self.id.clone(), messages);
+            }
+        }
+        if !new.is_empty() {
+            self.talk.merge(new);
+        }
+        again
+    }
+
+    /// The server cuts the conversation at a message, because the person wrote on after a step back. Returns what stands
+    /// behind that and was written since: the server names it only later.
+    fn cut(&mut self, data: &Value) -> Vec<Message> {
+        let to = data["to"].as_str().unwrap_or_default();
+        self.cuts.push((to.to_owned(), self.asked));
+        let hidden = self.talk.messages.iter().skip_while(|message| message.id() != to);
+        hidden.filter(|message| message.id() != to && self.mine.contains(message.id())).cloned().collect()
+    }
+
+    /// The person goes back. Whatever they wrote so far is from before that.
+    pub fn goes_back(&mut self) {
+        self.mine.clear();
     }
 
     /// Whether a piece of text for `reply` can't simply be added, because pieces before it may be missing.
@@ -405,6 +463,7 @@ impl Talk {
             self.direct.insert(id.clone());
         }
         if when == When::Now || self.direct.contains(&id) {
+            self.mine.insert(id.clone());
             self.talk.merge(vec![Message::User { id, text: text.into() }]);
         }
         self.expect(runs);
@@ -461,6 +520,7 @@ impl Talk {
         }
         self.posted.retain(|posted| posted.waiting.message.id != id);
         self.direct.remove(id);
+        self.mine.remove(id);
         self.talk.messages.retain(|m| m.id() != id);
         Some(message)
     }

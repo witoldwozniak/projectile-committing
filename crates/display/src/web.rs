@@ -5,28 +5,30 @@
 //!
 //! - **The user's** have the sign-ins that the user made here, and keep them.
 //! - **The agents'** each run in a private profile that is gone with the tab. They never see the user's.
-//! - **A page of the project**, which an agent wrote, runs alone: it gets no sign-ins, no file but itself, and no network
-//!   but for one way that the engine leaves open (`crates/display/README.md`, "The browser").
-//!   Everything it asks for comes to [`answer`], and only the page itself is handed out.
+//! - **A page of the project**, which an agent wrote, gets no sign-ins and no network. Everything it asks for comes to a
+//!   [`Gate`] of its own. It gets the files of the project that agents may read, or it runs its scripts, but never both
+//!   ([`May`]).
 //! - **A page of another part of this app**, such as an editor, has a profile of its own that ends with it. Its address
 //!   holds a secret, so it isn't said, stored or sent anywhere.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::Sender;
 
 use browser_pane::prompts::PermissionDecision;
-use browser_pane::{BrowserHost, BrowserTab, ContextKind, EngineStatus, PreviewFetchRequest, PreviewSpec};
+use browser_pane::protocol::RemoteProxyConfig;
+use browser_pane::{BrowserHost, BrowserTab, ContextKind, EmbedKeyOutcome, EngineStatus};
 use look::{Look, space, text};
-use rune::{El, FileDialogOptions, Ime, TextEdit, Tx, Waker, col, row};
+use rune::{El, FileDialogOptions, Ime, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::{Item, Profile};
+use serde_json::{Value, json};
+use types::agents::DisplayRefusal;
+use types::{Command, Item, Profile, Ticket};
 
 use crate::files::{self, Id};
-use crate::kind::{self, Kind};
+use crate::gate::{self, Asks, Content, Gate, May};
+use crate::kind::Kind;
 use crate::{DisplayHost, Seen, State, frame};
-
-/// The name under which a page of the project knows itself.
-const ITSELF: &str = "page.html";
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -41,6 +43,10 @@ pub struct Web {
     allowed: HashSet<(String, String)>,
     /// Counts the pages of the project, for a name that no two have.
     count: u64,
+    /// What the user chose for pages of the project, where it isn't what the page itself suggests.
+    may: HashMap<Id, May>,
+    /// The files that pages of the project wait for.
+    beside: HashMap<Ticket, Beside>,
     /// The browser can't run here, so links open in the user's own. It is known once a page was opened.
     failed: bool,
     /// The user is asked where to save a file. There is one such window at a time.
@@ -48,6 +54,9 @@ pub struct Web {
     /// Stands where the page's picture would, in scenes: they have no browser.
     stand_in: Option<rune::Image>,
 }
+
+/// The browser asks for this one by itself.
+const ICON: &str = "favicon.ico";
 
 /// A page, by where it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -68,8 +77,28 @@ struct Open {
     typing: bool,
     /// For a file: which content it has.
     version: u64,
+    /// For a file: where all that it asks for goes, and the number of its profile.
+    gate: Option<(Gate, u64)>,
+    /// For a file: what it wanted and didn't get, last of all.
+    without: Option<String>,
+    /// For a file: it asked for another one while its scripts run.
+    wants_files: bool,
     /// For a page of another part: whether it was still loading when it was told to stay ([`STAYS`]).
     stays: Option<bool>,
+}
+
+/// A file that a page of the project waits for.
+struct Beside {
+    page: Id,
+    path: String,
+    reply: Sender<Content>,
+}
+
+impl Beside {
+    fn command(&self, session: String) -> Command {
+        let (directory, input) = (self.page.0.clone(), json!({"path": self.path}));
+        Command::Display { session, directory, method: "beside".to_owned(), input }
+    }
 }
 
 /// Runs in a page of another part, which stays where it is: what it wants to go to opens like a link. The engine has no other
@@ -97,6 +126,62 @@ impl Web {
     #[cfg(test)]
     pub fn fail(&mut self) {
         self.failed = true;
+    }
+
+    /// The plugin answered. Returns whether it was about a file for a page.
+    pub fn brought(&mut self, ticket: Ticket, answer: &Result<Value, DisplayRefusal>) -> bool {
+        let words = match answer {
+            Ok(answer) => match answer["data"].as_str() {
+                Some(data) => {
+                    let Some(beside) = self.beside.remove(&ticket) else { return false };
+                    // Without a receiver the page is closed, or stopped waiting.
+                    let _ = beside.reply.send(Content::Base64(data.to_owned()));
+                    return true;
+                }
+                None => "The plugin's answer has no content.",
+            },
+            Err(DisplayRefusal::NoPlugin) => "This OpenCode server doesn't have the display's plugin.",
+            Err(DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why)) => why,
+        };
+        self.not_brought(ticket, words)
+    }
+
+    /// The same when there was no answer of the plugin.
+    pub fn not_brought(&mut self, ticket: Ticket, why: &str) -> bool {
+        let Some(beside) = self.beside.remove(&ticket) else { return false };
+        if beside.path != ICON
+            && let Some(open) = self.pages.get_mut(&Page::File(beside.page))
+        {
+            open.without = Some(format!("The page did without {}. {why}", beside.path));
+        }
+        true
+    }
+
+    /// The connection was lost. Pages that waited for a file open anew, because its answer may never come.
+    pub fn gap(&mut self) {
+        for (_, beside) in std::mem::take(&mut self.beside) {
+            self.close(&Page::File(beside.page));
+        }
+    }
+
+    /// What the page `id` may do. Without scripts of its own it loses nothing with files.
+    fn may(&self, id: &Id, text: &str) -> May {
+        let suggests = if has_scripts(text) { May::RunScripts } else { May::HaveFiles };
+        self.may.get(id).copied().unwrap_or(suggests)
+    }
+
+    /// The user chose what the page `id` may do. It opens anew.
+    pub fn choose(&mut self, id: Id, may: May) {
+        self.may.insert(id.clone(), may);
+        self.close(&Page::File(id));
+    }
+
+    fn close(&mut self, page: &Page) {
+        let Some(open) = self.pages.remove(page) else { return };
+        self.host_mut().close_tab(open.id);
+        if let Some((_, count)) = open.gate {
+            self.host_mut().drop_context(ContextKind::RemoteServer { server_id: alone(count), proxy: None });
+        }
     }
 
     /// Draws `picture` where a page would be.
@@ -147,6 +232,17 @@ fn inherits(opener: Option<&ContextKind>) -> Profile {
     }
 }
 
+/// Whether a page has scripts, as far as its text says. This only decides what it shows first and what is offered: what it
+/// may do is up to its [`Gate`].
+fn has_scripts(text: &str) -> bool {
+    text.to_lowercase().contains("<script")
+}
+
+/// What the browser calls the profile of the project's page with this number. No two have the same.
+fn alone(count: u64) -> String {
+    format!("project-{count}")
+}
+
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
     let address = browser_pane::resolve_address(words);
@@ -165,7 +261,9 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
                     continue;
                 }
                 // Another window opened it, and knows its address.
-                let Some(address) = s.display().mine.address(address).map(str::to_owned) else { continue };
+                let Some(address) = s.display().stands_at(&seen.session, &tab, address).map(str::to_owned) else {
+                    continue;
+                };
                 visible.push((Page::Tab(seen.session.clone(), tab), Some((address, *profile))));
             }
             Item::File { path, .. } => {
@@ -200,22 +298,19 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         Page::Tab(..) | Page::Own(_) => false,
     });
     for page in changed_files.map(|(page, _)| page.clone()).collect::<Vec<_>>() {
-        let web = &mut s.display_mut().web;
-        let before = web.pages.remove(&page).expect("listed from there");
-        web.host_mut().close_tab(before.id);
+        s.display_mut().web.close(&page);
         if visible.iter().any(|(one, _)| *one == page) {
             open(s, &page, None, &waker);
         }
         changed = true;
     }
     let gone = gone(s);
-    let State { web, files, .. } = s.display_mut();
-    let host = web.host.as_mut().expect("a page is open");
+    let web = &mut s.display_mut().web;
     for page in gone {
-        let open = web.pages.remove(&page).expect("listed from there");
-        host.close_tab(open.id);
+        web.close(&page);
         changed = true;
     }
+    let host = web.host.as_mut().expect("a page is open");
     let shown: Vec<u64> = visible.iter().filter_map(|(page, _)| web.pages.get(page)).map(|open| open.id).collect();
     if host.visible_tabs() != shown {
         host.set_visible_tabs(&shown);
@@ -227,15 +322,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     let wake = wake.into_iter().chain(host.drawn_viewport_wake_at()).min();
     wake.into_iter().for_each(|at| tx.wake_after(at.saturating_duration_since(rune::time::Instant::now())));
     host.sync_hovered_cursor(tx, false, |id| shown.contains(&id));
-    for request in host.drain_preview_fetches() {
-        let page = web.pages.iter().find(|(_, open)| open.id == request.tab_id).map(|(page, _)| page);
-        let text = page.and_then(|page| match page {
-            Page::File(id) => files.page(id).map(|(text, _)| text),
-            Page::Tab(..) | Page::Own(_) => None,
-        });
-        answer(host, &request, text);
-    }
     stay(host, &mut web.pages);
+    changed |= hand_out(s);
     clipboard(s, tx);
     asks(s, tx);
     links(s, tx);
@@ -245,6 +333,10 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
 
 fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profile)>, waker: &Waker) {
     let State { web, files, .. } = s.display_mut();
+    let may = match page {
+        Page::File(file) => web.may(file, files.page(file).map_or("", |(text, _)| text)),
+        Page::Tab(..) | Page::Own(_) => May::RunScripts,
+    };
     let host = web.host.get_or_insert_with(|| {
         // Without this it would share its folder, and so the sign-ins, with OpenCode's own app.
         if let Some(home) = rune::dirs::AppDirs::new(HOME) {
@@ -255,16 +347,26 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         host.set_color_scheme(true);
         host
     });
+    let mut way = None;
     let id = match (page, address) {
         // The user drives it, so it isn't held back like one that an agent opened.
         (Page::Own(address), _) => host.open_tab_with_context(address, Vec::new(), ContextKind::Private, false, false),
         (_, Some((address, profile))) => {
             host.open_tab_with_context(address, Vec::new(), context(*profile), false, *profile == Profile::Agents)
         }
-        (Page::File(_), None) => {
+        (Page::File(file), None) => {
+            let made = Gate::new(may, waker.clone()).expect("this computer can be listened on");
+            let proxy = RemoteProxyConfig {
+                host: "127.0.0.1".to_owned(),
+                port: made.port(),
+                username: Some(made.user()),
+                password: Some(made.password()),
+                realm: Some(gate::REALM.to_owned()),
+            };
             web.count += 1;
-            let alone = PreviewSpec::Artifact { artifact_id: format!("art_{}", web.count), path: ITSELF.to_owned() };
-            host.open_preview_tab(&format!("artifact://art_{}/{ITSELF}", web.count), alone, true)
+            let alone = ContextKind::RemoteServer { server_id: alone(web.count), proxy: Some(proxy) };
+            way = Some((made, web.count));
+            host.open_tab_with_context(&gate::address(&file.1), Vec::new(), alone, false, true)
         }
         (Page::Tab(..), None) => unreachable!("a tab has an address"),
     };
@@ -272,7 +374,17 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         Page::File(id) => files.page(id).map_or(0, |(_, version)| version),
         Page::Tab(..) | Page::Own(_) => 0,
     };
-    web.pages.insert(page.clone(), Open { id, address: TextEdit::default(), typing: false, version, stays: None });
+    let open = Open {
+        id,
+        address: TextEdit::default(),
+        typing: false,
+        version,
+        gate: way,
+        without: None,
+        wants_files: false,
+        stays: None,
+    };
+    web.pages.insert(page.clone(), open);
 }
 
 /// The pages whose tab was closed. A display that isn't here, or a session that isn't open, says nothing about its own.
@@ -300,35 +412,44 @@ fn gone<H: DisplayHost>(s: &H) -> Vec<Page> {
     state.web.pages.keys().filter(|page| !there(page)).cloned().collect()
 }
 
-/// Hands a page of the project out to itself. It gets nothing else, whatever it asks for.
-fn answer(host: &BrowserHost, request: &PreviewFetchRequest, text: Option<&str>) {
-    let responder = host.preview_responder().for_generation(request.engine_gen);
-    let id = request.req_id;
-    let Some(text) = text.filter(|_| is_itself(&request.path)) else {
-        responder.send_head(id, false, 404, "text/plain".to_owned(), None, None);
-        return;
-    };
-    let bytes = text.as_bytes().to_vec();
-    let length = Some(bytes.len() as u64);
-    if !responder.send_head(id, true, 200, "text/html; charset=utf-8".to_owned(), length, None) {
-        return;
+/// Answers what the pages of the project ask for: each its own text at once, and the plugin brings the other files.
+fn hand_out<H: DisplayHost>(s: &mut H) -> bool {
+    let State { web, files, .. } = s.display_mut();
+    let (mut changed, mut wanted) = (false, Vec::new());
+    for (page, open) in &mut web.pages {
+        let (Page::File(id), Some((gate, _))) = (page, &open.gate) else { continue };
+        for asks in gate.asks() {
+            match asks {
+                Asks::File(path, reply) if path == id.1 => {
+                    let text = files.page(id).map(|(text, _)| Content::Text(text.to_owned()));
+                    let _ = text.map(|text| reply.send(text));
+                }
+                // Dropping the sender refuses it.
+                Asks::File(path, _) if gate.may == May::RunScripts => {
+                    if path != ICON {
+                        changed |= !open.wants_files;
+                        open.wants_files = true;
+                        open.without = Some(format!("The page did without {path}, because its scripts run."));
+                    }
+                }
+                Asks::File(path, reply) => wanted.push(Beside { page: id.clone(), path, reply }),
+                Asks::Out(host) => {
+                    let words = Some(format!("The page wanted something from {host}. {ALONE}"));
+                    changed |= open.without != words;
+                    open.without = words;
+                }
+            }
+        }
     }
-    let (head, alive) = (request.method.eq_ignore_ascii_case("HEAD"), host.preview_alive(request.tab_id));
-    // The browser takes a large page piece by piece, and nothing here waits for it.
-    let sent = std::thread::Builder::new().name("display-page".to_owned()).spawn(move || {
-        let pieces = if head { &[] } else { &bytes[..] };
-        let ok =
-            pieces.chunks(48 * 1024).all(|piece| responder.send_chunk(id, piece.len(), kind::base64(piece), &alive));
-        responder.send_end(id, ok);
-    });
-    sent.expect("the system starts a thread");
+    for beside in wanted {
+        let ticket = s.send(beside.command(s.here().unwrap_or_default()));
+        s.display_mut().web.beside.insert(ticket, beside);
+    }
+    changed
 }
 
-/// Whether a page asks for itself: `/api/experimental/artifacts/art_1/view/page.html`, as the browser names it.
-fn is_itself(path: &str) -> bool {
-    let rest = path.strip_prefix("/api/experimental/artifacts/art_").and_then(|rest| rest.split_once("/view/"));
-    rest.is_some_and(|(number, file)| number.bytes().all(|byte| byte.is_ascii_digit()) && file == ITSELF)
-}
+/// Why a page of the project gets nothing from the web, nor opens anything there.
+const ALONE: &str = "Pages of the project stay without the internet, so that they can't send your files out.";
 
 /// What a page copied goes to the system's clipboard. On Wayland the browser can't do that itself.
 fn clipboard<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
@@ -356,7 +477,7 @@ fn stay(host: &mut BrowserHost, pages: &mut HashMap<Page, Open>) {
             continue;
         }
         open.stays = Some(tab.loading);
-        let script = serde_json::json!({"expression": STAYS});
+        let script = json!({"expression": STAYS});
         // Before the engine is there, no page is.
         if let Ok(request) = host.send_cdp(open.id, "Runtime.evaluate", script, None) {
             host.cancel_cdp(request);
@@ -438,14 +559,31 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
                 opened(s, &session, popup.url, profile);
             }
             Some(Page::Own(address)) => own_link(s, &address, &popup.url, tx),
-            Some(Page::File(_)) | None => {}
+            Some(page @ Page::File(_)) => wanted(s, &page, &popup.url),
+            None => {}
         }
     }
-    for (_, link) in apps {
-        if link.starts_with("mailto:") {
-            s.open_outside(&link, tx);
+    for (tab, link) in apps {
+        let web = &s.display().web;
+        let from = web.pages.iter().find(|(_, open)| open.id == tab).map(|(page, _)| page.clone());
+        match from {
+            Some(page) if !may_write_mail(&page) => wanted(s, &page, &link),
+            _ if link.starts_with("mailto:") => s.open_outside(&link, tx),
+            _ => {}
         }
     }
+}
+
+/// Whether a click on an address of mail in this page opens the user's program. The engine gives none for a page of the
+/// project, and neither does this: the mail could have anything in it that the page has read.
+fn may_write_mail(page: &Page) -> bool {
+    !matches!(page, Page::File(_))
+}
+
+/// A page of the project wanted to open `link`. Its address could have anything in it that the page has read.
+fn wanted<H: DisplayHost>(s: &mut H, page: &Page, link: &str) {
+    let open = s.display_mut().web.pages.get_mut(page).expect("listed from there");
+    open.without = Some(format!("The page wanted to open {link}. {ALONE}"));
 }
 
 /// Shows what a page opened. Its address may have a code for a sign-in in it, so the next window doesn't get it.
@@ -465,8 +603,23 @@ pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut T
     s.follow(&session, link, None, false, tx);
 }
 
-/// The address fields follow their pages.
+/// The address fields follow their pages, and the next window will too.
 fn addresses<H: DisplayHost>(s: &mut H) {
+    let state = s.display_mut();
+    let host = state.web.host.as_ref().expect("a page is open");
+    let stand = state.web.pages.iter().filter_map(|(page, open)| {
+        let Page::Tab(session, tab) = page else { return None };
+        let at = host.tab(open.id).filter(|at| !at.loading && at.load_error.is_none())?;
+        let tabs = state.canvases.get(session)?.tabs();
+        let item = tabs.filter(|one| one.id == *tab).find_map(|one| match &one.item {
+            Item::Web { address, .. } => Some(address.clone()),
+            _ => None,
+        });
+        Some((session.clone(), tab.clone(), item?, at.url.clone()))
+    });
+    for (session, tab, item, at) in stand.collect::<Vec<_>>() {
+        state.went(&session, &tab, &item, &at);
+    }
     let web = &mut s.display_mut().web;
     let host = web.host.as_ref().expect("a page is open");
     for open in web.pages.values_mut().filter(|open| !open.typing) {
@@ -482,7 +635,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let look: &Look = s.look();
     let web = &s.display().web;
     let page = Page::Tab(session.to_owned(), tab.to_owned());
-    let Some(address) = s.display().mine.address(address) else {
+    let Some(address) = s.display().stands_at(session, tab, address) else {
         return frame::note(
             look,
             "A page of yours",
@@ -556,12 +709,48 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
 }
 
-/// A page of the project.
-pub fn page<H: DisplayHost>(s: &H, id: &files::Id) -> El {
+/// A page of the project, on the display of `session`.
+pub fn page<H: DisplayHost>(s: &H, session: &str, id: &files::Id) -> El {
     let page = Page::File(id.clone());
-    let refused = s.display().web.tab(&page).and_then(|tab| refused(s.look(), tab));
-    let area = col().w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
-    col().w_full().h_full().children(refused).child(area)
+    let web = &s.display().web;
+    let open = web.pages.get(&page);
+    let without = open.and_then(|open| open.without.clone());
+    let refused = || web.tab(&page).filter(|tab| tab.refusal.is_some() && stands(tab)).map(|_| REFUSED.to_owned());
+    let text = s.display().files.page(id).map_or("", |(text, _)| text);
+    let has_scripts = has_scripts(text);
+    // It has its files or its scripts, and the user says which when it wants both.
+    let may = open.and_then(|open| Some(open.gate.as_ref()?.0.may)).unwrap_or_else(|| web.may(id, text));
+    let (off, other) = match may {
+        May::HaveFiles if has_scripts => (
+            Some("With its files, its scripts don't run. A local server gives it both.".to_owned()),
+            Some(("Run its scripts", May::RunScripts)),
+        ),
+        May::RunScripts if open.is_some_and(|open| open.wants_files) => {
+            (None, Some(("Show its files, without scripts", May::HaveFiles)))
+        }
+        _ => (None, None),
+    };
+    let button = other.map(|(words, may)| {
+        let (look, id): (&Look, _) = (s.look(), id.clone());
+        look::button(look, "web-may", words)
+            .h(look.icon)
+            .on_press(move |s: &mut H, _: &mut Tx| s.display_mut().web.choose(id.clone(), may))
+    });
+    let serve = button.is_some().then(|| {
+        let (session, path) = (session.to_owned(), id.1.clone());
+        look::button(s.look(), "web-serve", "Ask for a server").h(s.look().icon).on_press(move |s: &mut H, tx: &mut Tx| {
+            let words = format!(
+                "Please serve `{path}` with a local server and open it on the display from there, so that it has its files \
+                 and its scripts."
+            );
+            s.insert(&session, host::Insert::Text(words), tx);
+        })
+    });
+    let words = without.or_else(refused).or(off);
+    let line = words.map(|words| line(s.look(), words).children(button).children(serve));
+    let said = web.tab(&page).and_then(|tab| dialog(s, tab));
+    let area = col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
+    col().w_full().h_full().children(line).children(said).child(area)
 }
 
 /// Whether there is a page to show, also when it wanted to go somewhere that isn't opened. The engine keeps it then.
@@ -569,13 +758,40 @@ fn stands(tab: &BrowserTab) -> bool {
     tab.preview.is_some() || !(tab.url.is_empty() || tab.url == "about:blank")
 }
 
+const REFUSED: &str = "This page wanted to open another app or an address that isn't opened here. It was left alone.";
+
 /// Says that the page wanted to go where it can't, such as to another app. It stays where it is.
 fn refused(look: &Look, tab: &BrowserTab) -> Option<El> {
-    tab.refusal.as_ref().filter(|_| stands(tab))?;
-    let words = "This page wanted to open another app or an address that isn't opened here. It was left alone.";
+    tab.refusal.as_ref().filter(|_| stands(tab)).map(|_| line(look, REFUSED.to_owned()))
+}
+
+/// What a page wanted, over it. A page may have written a part of it, so it stays on one line.
+fn line(look: &Look, words: String) -> El {
+    let words = words.replace(char::is_control, " ");
     let words = rune::text(words).font(text::SMALL).color(look.muted).truncate();
-    let line = row().key("web-refused").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.side);
-    Some(line.child(words))
+    // Wide enough for the longest of ours. Without room for that, the buttons go below it.
+    let words = words.grow(1.0).min_w(350.0);
+    let line = row()
+        .key("web-refused")
+        .flex_wrap()
+        .w_full()
+        .shrink_by(0.0)
+        .items_center()
+        .gap(space::S)
+        .px(space::M)
+        .py(space::XS)
+        .fill(look.side);
+    line.child(words)
+}
+
+/// Undo, redo, "select all" and those of the clipboard as keys that the page itself gets. The pane takes them for commands
+/// of the browser, which know only text: an editor with steps, shapes or cells of its own would never hear of them. A text
+/// field in the page still does the same with the key, but for the clipboard: the page has to do that with the window's
+/// help, because on Wayland the browser's own clipboard isn't the user's. Written as text, the pane hands a key on.
+fn for_the_page(pressed: &KeyEvent) -> Option<KeyEvent> {
+    let Key::Command(letter) = pressed.key else { return None };
+    let ours = matches!(letter.to_ascii_lowercase(), 'z' | 'a' | 'c' | 'x' | 'v') && !pressed.mods.alt;
+    ours.then(|| KeyEvent { key: Key::Text(letter.to_string()), ..pressed.clone() })
 }
 
 /// A page that another part of the app serves on this computer, drawn in its view of a file. It is one of
@@ -591,7 +807,13 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
         return frame::note(s.look(), "Another page took the place of the editor", "").child(back);
     }
     let area = col().key("own-page").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
-    let said = s.display().web.tab(&page).and_then(|tab| dialog(s, tab));
+    let area = area.on_key_preview(move |s: &mut H, pressed: &KeyEvent, tx: &mut Tx| {
+        let Some(key) = for_the_page(pressed) else { return false };
+        let web = &mut s.display_mut().web;
+        let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
+        host.embed_key(open.id, &key, true, tx) == EmbedKeyOutcome::Handled
+    });
+    let said = tab.and_then(|tab| dialog(s, tab));
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
 
@@ -637,6 +859,13 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         return frame::note(look, "The browser doesn't open this page", why);
     }
     if let Some(why) = tab.and_then(|tab| tab.load_error.as_ref()) {
+        // It went on to an address that it can't reach.
+        if let Page::File(_) = page {
+            let page = page.clone();
+            let again = look::button(look, "web-again", "Show the page again")
+                .on_press(move |s: &mut H, _: &mut Tx| s.display_mut().web.close(&page));
+            return frame::note(look, "The page went to another one that didn't load", ALONE).child(again);
+        }
         // The reason may name the address.
         let why = if matches!(page, Page::Own(_)) { "Close the tab and open it again." } else { why };
         return frame::note(look, "The page didn't load", why);
@@ -689,6 +918,23 @@ pub fn ime<H: DisplayHost>(s: &mut H, ime: &Ime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::Mods;
+
+    #[test]
+    fn an_editor_gets_the_keys_that_the_pane_would_keep() {
+        let ctrl = Mods { ctrl: true, cmd: true, ..Mods::NONE };
+        let gets = |letter, mods| {
+            for_the_page(&KeyEvent { key: Key::Command(letter), mods }).map(|key| (key.key.clone(), key.mods))
+        };
+        let shift = Mods { shift: true, ..ctrl };
+        for (letter, mods) in [('z', ctrl), ('z', shift), ('a', ctrl), ('c', ctrl), ('x', ctrl), ('v', ctrl)] {
+            assert_eq!(gets(letter, mods), Some((Key::Text(letter.to_string()), mods)));
+        }
+        // It hands on all others by itself.
+        for letter in ['s', 'f'] {
+            assert_eq!(gets(letter, ctrl), None);
+        }
+    }
 
     #[test]
     fn only_the_user_gets_the_profile_with_sign_ins() {
@@ -697,18 +943,27 @@ mod tests {
     }
 
     #[test]
-    fn a_page_of_the_project_gets_itself_and_nothing_else() {
-        assert!(is_itself("/api/experimental/artifacts/art_12/view/page.html"));
-        for path in [
-            "/api/experimental/artifacts/art_12/view/../page.html",
-            "/api/experimental/artifacts/art_12/view/.env",
-            "/api/experimental/artifacts/art_12/view/",
-            "/api/experimental/artifacts/art_x/view/page.html",
-            "/api/fs/read/page.html",
-            "page.html",
-        ] {
-            assert!(!is_itself(path), "{path}");
-        }
+    fn a_file_for_a_page_is_asked_for_as_the_format_says() {
+        let example = include_str!("../../../format/display/beside.json");
+        let example: Value = serde_json::from_str(example).unwrap();
+        let (reply, content) = std::sync::mpsc::channel();
+        let page = ("/work/lighthouse".to_owned(), "docs/page.html".to_owned());
+        let beside = Beside { page, path: "docs/map.svg".to_owned(), reply };
+        let Command::Display { method, input, .. } = beside.command(String::new()) else { unreachable!() };
+        assert_eq!((method.as_str(), &input), ("beside", &example["request"]["body"]["input"]));
+        let mut web = Web::default();
+        web.beside.insert(Ticket(1), beside);
+        assert!(!web.brought(Ticket(2), &Ok(json!({}))), "that is about something else");
+        assert!(web.brought(Ticket(1), &Ok(example["response"]["body"]["output"].clone())));
+        assert!(matches!(content.recv(), Ok(Content::Base64(data)) if data == "PHN2Zy8+"));
+    }
+
+    #[test]
+    fn a_page_of_the_project_writes_no_mail() {
+        assert!(!may_write_mail(&Page::File(("/work".into(), "docs/page.html".into()))));
+        assert!(
+            may_write_mail(&Page::Tab("ses_a".into(), "1".into())) && may_write_mail(&Page::Own("http://a/".into()))
+        );
     }
 
     #[test]

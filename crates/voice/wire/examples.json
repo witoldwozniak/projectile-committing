@@ -1,0 +1,59 @@
+{
+  "ask": [
+    { "ask": "listen", "to": "1 ses_first", "pressed": true },
+    { "ask": "stop" },
+    { "ask": "hold", "down": true },
+    { "ask": "answer", "answer": "msg_1", "part": 0, "text": "The tests pass. " },
+    { "ask": "answer_done", "answer": "msg_1", "part": 0 },
+    { "ask": "idle" },
+    { "ask": "doing", "what": "running" },
+    { "ask": "read", "what": { "approval": { "of": "cargo publish", "cut": false } } },
+    { "ask": "quiet" },
+    { "ask": "settled" },
+    {
+      "ask": "choose",
+      "choices": { "voices": { "pl": "supertonic-m" }, "language": null, "patience": "patient", "hold": false }
+    },
+    { "ask": "install", "what": "phonon", "licenses": ["Apache-2.0"] },
+    { "ask": "cancel", "what": "phonon" },
+    { "ask": "remove", "voice": "phonon" },
+    { "ask": "add", "voice": { "id": "kokoro-m" } },
+    { "ask": "sample", "voice": "phonon" }
+  ],
+  "tell": [
+    {
+      "tell": "setup",
+      "choices": { "voices": {}, "language": "pl", "patience": "normal", "hold": false },
+      "listening": {
+        "installed": false,
+        "missing": 11000000,
+        "licenses": [{ "name": "BSD-2-Clause", "of": "Smart Turn", "url": "https://example.com/license" }]
+      },
+      "voices": [
+        {
+          "id": "phonon",
+          "name": "Phonon",
+          "language": "en",
+          "files": { "installed": true, "missing": 0, "licenses": [] },
+          "chosen": true,
+          "graphics": false,
+          "added": false,
+          "measured": { "begins": 0.0625, "speed": 8.0 },
+          "keeps_up": true
+        }
+      ]
+    },
+    { "tell": "state", "state": "listening" },
+    { "tell": "microphone", "open": true },
+    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" }, "check": false },
+    { "tell": "checked", "send": true },
+    { "tell": "interrupted", "heard": { "answer": "msg_1", "text": "The tests" } },
+    { "tell": "went_on" },
+    { "tell": "too_long" },
+    { "tell": "locked" },
+    { "tell": "unsure" },
+    { "tell": "installing", "what": "phonon", "done": 1000, "total": 64512352 },
+    { "tell": "install_ended", "what": "phonon" },
+    { "tell": "problem", "text": "Hex isn't running, and it writes down what you say. Start it and try again." }
+  ]
+}

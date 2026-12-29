@@ -117,7 +117,7 @@ priv fn call_tool(call: mcp.Tool.Call, session: str) -> mcp.Tool.Result needs { 
         mcp.Tool.Result.text(text)
     } catch {
         std.json.Bad { .. } => mcp.Tool.Result.error("The arguments aren't JSON.")
-        Problem.Conflict { message, record } => mcp.Tool.Result.error(
+        Problem.Conflict { message, record, .. } => mcp.Tool.Result.error(
             if record is .Some(now) { "$message Nothing was changed. This is how it is now: ${now.as_json()}" }
             else { "$message Nothing was changed." },
         )

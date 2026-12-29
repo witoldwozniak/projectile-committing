@@ -42,6 +42,11 @@ struct Shared {
     did: Vec<Did>,
     updates: VecDeque<Update>,
     tickets: u64,
+    /// How many signs of life the windows got.
+    signs: usize,
+    /// Whether the test answers itself when the service looks a conversation up. Otherwise the harness has none.
+    looks_up: bool,
+    answered: bool,
 }
 
 #[derive(Clone, Default)]
@@ -60,7 +65,13 @@ impl Agents for Outer {
         let mut shared = self.0.borrow_mut();
         shared.tickets += 1;
         let ticket = Ticket(shared.tickets);
-        shared.did.push(Did::Sent(ticket, command));
+        match command {
+            Command::LookUp { session } if !shared.looks_up => {
+                shared.updates.push_back(Update::Gone(session));
+                shared.answered = true;
+            }
+            command => shared.did.push(Did::Sent(ticket, command)),
+        }
         ticket
     }
 
@@ -97,6 +108,11 @@ impl Desktop for Outer {
 impl Windows for Outer {
     fn tell(&mut self, who: Who, what: &Told) {
         self.did(Did::Told(who, what.clone()));
+    }
+
+    /// Not among what it did, because it does it all the time.
+    fn alive(&mut self) {
+        self.0.borrow_mut().signs += 1;
     }
 
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
@@ -171,6 +187,23 @@ impl World {
 
     pub fn hear(&mut self, heard: Heard) {
         self.service.hear(heard, self.clocks());
+        self.hear_answers();
+    }
+
+    /// How many signs of life the windows got since the last call.
+    pub fn signs(&mut self) -> usize {
+        std::mem::take(&mut self.outer.0.borrow_mut().signs)
+    }
+
+    /// From now on the test sees what is looked up, and answers it.
+    pub fn looks_up(&mut self) {
+        self.outer.0.borrow_mut().looks_up = true;
+    }
+
+    fn hear_answers(&mut self) {
+        while std::mem::take(&mut self.outer.0.borrow_mut().answered) {
+            self.service.hear(Heard::Agents, self.clocks());
+        }
     }
 
     pub fn agents(&mut self, updates: Vec<Update>) {
@@ -219,10 +252,12 @@ impl World {
             let before = self.now;
             self.now = self.now.max(due);
             self.service.tick(self.clocks());
+            self.hear_answers();
             assert!(self.now > before || next(self).is_none_or(|after| after > self.now), "it never sleeps");
         }
         self.now = end;
         self.service.tick(self.clocks());
+        self.hear_answers();
     }
 
     /// What it did since the last call.

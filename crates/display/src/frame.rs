@@ -11,7 +11,7 @@ use types::agents::Since;
 use types::{Command, Item};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, changes, files, folder, term, web};
+use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -102,6 +102,12 @@ fn sides<H: DisplayHost>(s: &H, session: &str, canvas: &Canvas) -> El {
         .child(divider.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
+/// Something about what is shown that it doesn't show by itself.
+pub fn told(look: &Look, words: &str) -> El {
+    let line = row().role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS).fill(look.raised);
+    line.child(rune::text(words.to_owned()).font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+}
+
 /// Something about what is shown below, which the user should know before they trust it.
 pub fn warning(look: &Look, words: &str) -> El {
     let words = rune::text(format!("{words} It may do something else than it seems to.")).font(text::SMALL);
@@ -175,7 +181,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .h_full()
         .child(strip)
         .child(look::line_across(look))
-        .child(col().w_full().grow(1.0).min_h(0.0).child(content))
+        .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
         .children(sheet)
 }
 
@@ -240,14 +246,16 @@ pub fn name_of(item: &Item) -> String {
 /// What a tab, or the dialog without one, shows.
 fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item) -> El {
     let directory = s.directory(session).unwrap_or_default();
-    match item {
+    let content = match item {
         Item::File { path, .. } => files::view(s, session, tab, &(directory, path.clone())),
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
-        Item::Changes { since } => changes::view(s, session, &(directory, *since)),
+        Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
-    }
+        Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
+    };
+    shown::placed::<H>(content, shown::key(session, tab))
 }
 
 /// What stands on the tab of `item`.
@@ -258,7 +266,8 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         Item::Folder { path } if path.is_empty() => "Files".to_owned(),
         Item::Folder { path } => last(path),
         Item::Changes { since } => {
-            let counts = s.display().changes.counts(&(s.directory(session).unwrap_or_default(), *since));
+            let counts =
+                s.display().changes.counts(&changes::Id::Since(s.directory(session).unwrap_or_default(), *since));
             counts.map_or_else(|| "Changes".to_owned(), |(more, less)| format!("Changes +{more} −{less}"))
         }
         Item::Web { address, .. } => {
@@ -268,8 +277,12 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         }
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Asked { path, .. } => last(path),
     }
 }
+
+/// The sheet with it leaves room for what is on the display, and scrolls when it has more.
+const SHEET: f32 = 360.0;
 
 /// What the user can open. An editor adds a button here that makes a new file and shows it.
 fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
@@ -280,6 +293,20 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
             crate::show(s, &session, item.clone(), host::Beside::Tab, tx);
         })
     };
+    // Over the window, because a deleted file can't have a tab.
+    let left = |directory: String| [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
+    let left = s.directory(session).map(left).unwrap_or_default();
+    let left = left.into_iter().map(|path| {
+        let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
+        look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::show(s, &session, item.clone(), host::Beside::Over, tx);
+        })
+    });
+    let left: Vec<El> = left.collect();
+    let left = (!left.is_empty()).then(|| {
+        let words = rune::text("Not saved, waits for you").font(text::SMALL).color(look.muted);
+        col().w_full().gap(space::S).child(words).child(row().w_full().flex_wrap().gap(space::XS).children(left))
+    });
     let terminals = s.store().talk(session).map(|talk| talk.terminals.clone()).unwrap_or_default();
     let next = (1..).map(|at| format!("Terminal {at}")).find(|name| terminals.iter().all(|one| one.name != *name));
     let new = {
@@ -305,8 +332,10 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         .child(opens("open-changes", "Changes", Item::Changes { since: Since::LastCommit }))
         .children(running)
         .child(new)
-        .children(s.more(session))
-        .children(threads);
+        .children(s.more(session));
+    // Any number of them can be there, so they come last.
+    let threads: Vec<El> = threads.collect();
+    let threads = (!threads.is_empty()).then(|| row().w_full().flex_wrap().gap(space::XS).children(threads));
     let address = {
         let session = session.to_owned();
         TextInput::new(&s.display().address)
@@ -325,13 +354,18 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     col()
         .key("display-sheet")
         .w_full()
-        .shrink_by(0.0)
+        .shrink_by(1.0)
+        .min_h(0.0)
+        .max_h(SHEET)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .padding(space::M)
         .gap(space::S)
         .fill(look.side)
+        .children(left)
         .child(rune::text("Open").font(text::SMALL).color(look.muted))
         .child(buttons)
         .child(row().w_full().max_w(420.0).child(address.w_full()))
+        .children(threads)
         .transition(motion::arrive())
 }
 

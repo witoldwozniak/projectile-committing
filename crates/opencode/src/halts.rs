@@ -1,7 +1,7 @@
 //! Why a session stands still, and what the adapter keeps about it: OpenCode knows neither a limit that somebody waits
 //! for, nor that a run was cut off when the server went away.
 
-use opencode_kit::model::StepError;
+use opencode_kit::model::{StepError, parse_session};
 use serde_json::{Value, json};
 use types::agents::PermissionMode;
 use types::{ModelChoice, Time, UsedUp};
@@ -11,6 +11,11 @@ use crate::usage::claudes_limit;
 
 /// Where the note stands in a session's metadata, which OpenCode keeps without looking inside.
 pub const NOTE: &str = "projectile-committing";
+
+/// Where a session's metadata names the one that it is shown under. OpenCode wakes the parent of a thread after each run,
+/// so who doesn't want that makes a session without one and names it here. An agent can write it, so it says where a session
+/// is shown and nothing else: no mode, no rights.
+const PARENT: &str = "projectile-committing-parent";
 
 /// The failures that mean a used-up limit, as OpenCode names them (`packages/core/src/session/to-session-error.ts`).
 /// `provider.rate-limit` isn't one: that is too many calls in a short time, and OpenCode tries again by itself.
@@ -59,6 +64,8 @@ pub struct Later {
     /// The message that tells the agent to go on. Every window that is open sends it, and it arrives once.
     pub id: String,
     pub model: Option<ModelChoice>,
+    /// When a window tried it for the first time. It didn't get through, as long as this is there.
+    pub tried: Option<Time>,
 }
 
 /// What the adapter keeps in a session.
@@ -73,9 +80,17 @@ pub struct Note {
     /// The limit that it waits for.
     pub limit: Option<UsedUp>,
     pub later: Option<Later>,
+    /// When the person stopped what was about to go on. Every window reads this before it tells the agent anything.
+    pub stopped: Option<Time>,
 }
 
 impl Note {
+    /// The note in the session `info`, unless a run has begun since it was made.
+    pub fn valid(info: &Value) -> Option<Note> {
+        let busy = parse_session(info).busy.get();
+        Note::of(info).filter(|note| busy.is_none_or(|busy| busy <= note.made))
+    }
+
     /// The note in the session `info`. A copy or a thread of a session gets its metadata too, but not its note.
     pub fn of(info: &Value) -> Option<Note> {
         let note = &info["metadata"][NOTE];
@@ -87,6 +102,7 @@ impl Note {
                 at: later["at"].as_i64()?,
                 id: later["id"].as_str()?.to_owned(),
                 model: choice(&later["model"]),
+                tried: later["tried"].as_i64(),
             })
         };
         Some(Note {
@@ -95,6 +111,7 @@ impl Note {
             restarts: note["restarts"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
             limit: serde_json::from_value(note["limit"].clone()).unwrap_or(None),
             later: later(&note["later"]),
+            stopped: note["stopped"].as_i64(),
         })
     }
 
@@ -108,13 +125,13 @@ impl Note {
                 let later = later.map(|later| {
                     let model = later.model.as_ref();
                     let model = model.map(|m| json!({"provider": m.provider, "id": m.id, "effort": m.effort}));
-                    json!({"at": later.at, "id": later.id, "model": model})
+                    json!({"at": later.at, "id": later.id, "model": model, "tried": later.tried})
                 });
                 let (made, restart, restarts) = (note.made, note.restart, note.restarts);
                 let session = &info["id"];
                 let note = json!({
                     "session": session, "made": made, "restart": restart, "restarts": restarts, "limit": note.limit,
-                    "later": later,
+                    "later": later, "stopped": note.stopped,
                 });
                 fields.insert(NOTE.to_owned(), note)
             }
@@ -134,11 +151,16 @@ fn choice(value: &Value) -> Option<ModelChoice> {
 pub struct Details {
     pub permissions: Option<PermissionMode>,
     pub note: Option<Note>,
+    /// The session under which a program wants it shown ([`PARENT`]).
+    pub under: Option<String>,
 }
 
 impl Details {
     pub fn of(info: &Value) -> Details {
-        Details { permissions: permissions::mode(info), note: Note::of(info) }
+        let under = info["metadata"][PARENT].as_str();
+        let is_id = |id: &&str| id.starts_with("ses_") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let under = under.filter(is_id).map(str::to_owned);
+        Details { permissions: permissions::mode(info), note: Note::of(info), under }
     }
 }
 
@@ -185,9 +207,9 @@ mod tests {
     #[test]
     fn a_note_stays_with_its_session_and_leaves_the_rest_alone() {
         let model = Some(ModelChoice { provider: "p".into(), id: "m".into(), effort: None });
-        let later = Some(Later { at: 7, id: "msg_1".into(), model });
+        let later = Some(Later { at: 7, id: "msg_1".into(), model, tried: Some(8) });
         let limit = Some(UsedUp { provider: "p".into(), limit: Some("Week".into()), renews: None });
-        let note = Note { made: 3, restart: true, restarts: 2, limit, later };
+        let note = Note { made: 3, restart: true, restarts: 2, limit, later, stopped: Some(9) };
         let mut info = json!({"id": "ses_a", "metadata": {"theirs": 1}});
         info["metadata"] = Note::put(&info, Some(&note));
         assert_eq!(Note::of(&info), Some(note));

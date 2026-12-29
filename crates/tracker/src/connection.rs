@@ -146,6 +146,16 @@ impl Shared {
         true
     }
 
+    /// Passes on that `id` was removed, as the tracker at `access` said when it refused a change. The window may not
+    /// have heard of it: it was before the list, or the news is still on its way.
+    fn gone(&self, access: &Access, id: String, revision: u64) {
+        let seen = self.seen();
+        // The numbers of another tracker may be from an older file.
+        if matches!(&seen.reach, Reach::There(now) if now == access) {
+            self.tell(Update::Removed { id, revision });
+        }
+    }
+
     /// Nothing comes in any more. What the tracker had confirmed until then is done, whether the window heard of it or not.
     fn lost(&self, offline: Offline, news: bool) -> bool {
         let heard = !news || self.tell(Update::Offline(offline.why.clone()));
@@ -167,7 +177,7 @@ impl Shared {
                 seen.ids.insert(record.id.clone());
                 Some(record.id.clone())
             }
-            Update::Removed(id) => {
+            Update::Removed { id, .. } => {
                 seen.ids.remove(id);
                 Some(id.clone())
             }
@@ -257,7 +267,7 @@ fn hear(shared: &Shared, waker: &Waker, said: &mut Option<Offline>) -> Result<()
         let Some(data) = line.strip_prefix("data: ") else { continue };
         let changed: Changed = serde_json::from_str(data).map_err(|e| lasting(unreadable(&e)))?;
         let update = match changed.record {
-            None => Update::Removed(changed.id),
+            None => Update::Removed { id: changed.id, revision: changed.revision },
             Some(record) => match known(record)? {
                 Some(record) => Update::Record(Box::new(record)),
                 // Nobody waits for one of these, because the window can't make it.
@@ -333,6 +343,8 @@ struct Refused {
     /// The name of the problem, for a program.
     error: String,
     message: String,
+    /// The number of the removal, when the record is gone.
+    removed: Option<u64>,
 }
 
 fn refused(answer: Answer) -> Refused {
@@ -342,7 +354,8 @@ fn refused(answer: Answer) -> Refused {
         Some(message) => message.to_owned(),
         None => format!("The work tracker refused it with status {status}."),
     };
-    Refused { status, error: problem["error"].as_str().unwrap_or_default().to_owned(), message }
+    let error = problem["error"].as_str().unwrap_or_default().to_owned();
+    Refused { status, error, message, removed: problem["removed"].as_u64() }
 }
 
 // Changing
@@ -385,6 +398,9 @@ fn make(shared: &Shared, change: Change) -> Result<Until, Refusal> {
                     Ok(Err(answer)) => {
                         let refused = refused(answer);
                         if refused.error != "unsure" {
+                            if let Some(revision) = refused.removed {
+                                shared.gone(&access, id, revision);
+                            }
                             let kind = if refused.status == 409 { Refusal::Changed } else { Refusal::Failed };
                             return Err(kind(refused.message));
                         }

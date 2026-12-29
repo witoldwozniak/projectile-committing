@@ -1,13 +1,14 @@
 //! A small window with a message, for problems that come up without a terminal to say them in: `team/start.ts` opens it
 //! when it was started from the app menu.
 
+use look::Look;
 use opencode_ui::style::readable;
 use opencode_ui::widgets::BODY;
-use rune::{AppSpec, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
+use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use session_view::dock::{Variant, button};
-use session_view::palette::{Pal, pal};
 
 use crate::app::NAME;
+use crate::view::colors;
 
 /// The argument that asks for this window. The message follows it.
 pub const FLAG: &str = "--problem";
@@ -32,7 +33,8 @@ pub fn show(message: String) {
         on_key: Some(on_key),
         ..AppSpec::new(NAME, (560.0, 320.0), || unreachable!("the state is made below"), view)
     };
-    spec.with_state(Notice { message }).run();
+    // The title bar too.
+    spec.with_state(Notice { message }).color_scheme(ColorScheme::Dark).run();
 }
 
 fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -43,8 +45,8 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
     closes
 }
 
-fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
-    let p: &Pal = &pal(cx.system_dark());
+fn view(s: &Notice, _: &mut Cx<Notice>) -> El {
+    let p = &colors(&Look::dark());
     let message = readable(p, text(s.message.clone()).font(BODY).color(p.text).wrap_anywhere()).key("message");
     let close =
         button(p, "close", "Close", Variant::Contrast, None, true).on_press(|_: &mut Notice, tx: &mut Tx| tx.quit());

@@ -1,0 +1,26 @@
+//! The lamp at the top of the lighthouse.
+
+use std::time::Duration;
+
+/// How long one turn takes.
+const TURN: Duration = Duration::from_secs(12);
+
+pub struct Lamp {
+    lit: bool,
+    turned: Duration,
+}
+
+impl Lamp {
+    /// Turns it on by `passed`, and says where it points, from 0 to 1.
+    pub fn turn(&mut self, passed: Duration) -> f32 {
+        if !self.lit {
+            return self.at();
+        }
+        self.turned = (self.turned + passed) % TURN;
+        self.at()
+    }
+
+    fn at(&self) -> f32 {
+        self.turned.as_secs_f32() / TURN.as_secs_f32()
+    }
+}

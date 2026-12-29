@@ -8,21 +8,21 @@ use std::time::Duration;
 use opencode::Opencode;
 use types::{Agents, Command, Refusal, Ticket, Update, Waker};
 
-use crate::tell::Telling;
-
+/// The variable with the server's password. Programs that are started here don't get it, except for a window.
+pub const PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
 /// How often it looks for the server.
 const AGAIN: Duration = Duration::from_secs(1);
 
 enum News {
     /// The server's address, once it answers.
-    Found(Box<dyn FnOnce() -> Telling<Opencode> + Send>),
+    Found(Box<dyn FnOnce() -> Opencode + Send>),
     Nobody(String),
 }
 
 /// OpenCode, as soon as its server answers.
 #[derive(Default)]
 pub struct Harness {
-    found: Option<Telling<Opencode>>,
+    found: Option<Opencode>,
     looks: Option<(Receiver<News>, Waker)>,
     /// Commands from before that.
     refused: Vec<Ticket>,
@@ -37,11 +37,7 @@ impl Agents for Harness {
             let mut said = String::new();
             loop {
                 let found = match opencode::find_server() {
-                    Ok(server) => {
-                        let password = std::env::var("OPENCODE_SERVER_PASSWORD").unwrap_or_default();
-                        let url = server.base.clone();
-                        Some(News::Found(Box::new(move || Telling::new(Opencode::new(server), url, password))))
-                    }
+                    Ok(server) => Some(News::Found(Box::new(move || Opencode::new(server)))),
                     Err(why) if why != said => {
                         said.clone_from(&why);
                         Some(News::Nobody(why))

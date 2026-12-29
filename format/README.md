@@ -95,7 +95,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `project` | A project, found by the folder of its main checkout |
 | `issue` | Something to do, with a size, a priority and a status |
 | `task` | Work given to an agent, with the session that does it |
-| `event` | Something that happened, for the timeline: who did what in which task and why, and what a click on it opens |
+| `event` | Something that happened, for the timeline: who did what in which task and why, and what a click on it opens. The user's stop and start of a task are events by the user too |
 | `duel` | One task given to several models, a task for each attempt, and what the user chose |
 | `report` | How a project stands. The newest one counts |
 | `reaction` | An emoji on a message |
@@ -109,6 +109,11 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - Whoever makes a record chooses its `id`: the kind, `_`, and letters or digits, at most 128 characters in all. They
   should be at least 16 random ones, so that no two are the same. The tracker doesn't check that, and the examples are
   shorter.
+- The window makes the record of every project that it shows and the tracker doesn't know, with the state `active`. Its id is
+  `project_` and the first 16 hex digits of the SHA-256 of `directory`, which is the folder's real path as the harness
+  gives it, without a slash at the end. So two windows make the same record. Everybody else finds a project by
+  `directory`, because an older record can have another id. The window changes only its `name`, to the one in the harness.
+  A folder that moved is another project. Nothing in the window removes one, so it makes a removed one again.
 - `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
@@ -116,6 +121,9 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - `changed_from` is the revision that the last change was made from: 0 for a new record, and the number of the removal for one
   that was made again. A reader that knows the record at that revision has missed no change of it. With another number, it has
   missed at least one, and `changed.by` says only who made the last one. A tracker from before this field leaves it out.
+- The user's stop and start of a task are also an `event` by the user, with `who` = `"user"`: `failed` or `finished` for a stop,
+  as the task's new state says, and `started` for a start. It is saved before the task. After a stop nothing runs for that task
+  until a start, whatever the task says, because agents may change tasks but no event of the user.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
@@ -151,9 +159,10 @@ that is sent late undoes nothing newer.
 
 Of a removed record the tracker keeps the id and the number of the removal, for `/v1/changes` and for good:
 
-- `PUT` answers 409 with `null` as the record, also with revision 0 (`tracker/conflict-used.json`): the id was used. Whoever
-  wants to make the record again names the number of its removal as the revision, and shows with it that they know of the
-  removal (`tracker/create-again.json`).
+- `PUT` answers 409 with `null` as the record and the number of the removal as `removed`
+  (`tracker/conflict-removed.json`), also with revision 0 (`tracker/conflict-used.json`): the id was used. Whoever wants to
+  make the record again names that number as the revision, and shows with it that they know of the removal
+  (`tracker/create-again.json`). `/v1/changes` says the number too. An older tracker leaves `removed` out.
 - `DELETE` answers 204, because it is gone. For an id that never was, the answer is 404.
 
 Both can be sent again when the answer got lost. A `PUT` that repeats the last one (the same fields, by the same author,
@@ -168,7 +177,7 @@ What goes wrong is said with a status, and a body with the name of the problem f
 | 401 | `signed_out` | No token, or a wrong one (`tracker/signed-out.json`) |
 | 403 | `not_allowed` | The token isn't for this (`tracker/not-allowed.json`), or the call comes from a web page or for another host |
 | 404 | `unknown` | No such record or address (`tracker/unknown.json`) |
-| 409 | `conflict` | It has changed since. `record` has it as it is, or `null` |
+| 409 | `conflict` | It has changed since. `record` has it as it is, or `null` when there is none, with `removed` when it was removed |
 | 500 | `failed` | The tracker couldn't, and nothing is saved |
 | 500 | `unsure` | It may be saved, but the disk didn't confirm it, such as when it is full. From then on every change gets this answer, until the disk has confirmed all that is there. Sending the same change again is safe |
 
@@ -179,7 +188,9 @@ What isn't HTTP at all, or has a head of more than 8 KiB, gets a status and no s
 `history` in `GET /v1/health` and in a list names the row of changes that the numbers count. It stays the same when the
 tracker is started again, and becomes another one when an older file took the place of the records, such as a backup. The
 same numbers are used a second time then. So a reader that keeps a number while it is away keeps `history` too, and lists
-everything again when it is another one.
+everything again when it is another one. The number of a removal doesn't count then either. A record that isn't in the
+older file, and wasn't removed there, is new again: `PUT` answers 409 with `null` and without `removed` when it names another
+revision than 0.
 
 ### Changes as they happen
 
@@ -246,9 +257,10 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `beside` | `path` | `display/beside.json` |
 
-Each answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The examples
-follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
+Each but `beside` answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
 change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
@@ -258,9 +270,18 @@ all tabs as if they were on one side. A tab says what it shows (`item`), who ope
 which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
 there already brings its tab forward. With `beside`, a new tab goes to the other side.
 
+A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
+request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
+
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
 and a time that has passed ends it. The plugin forgets it when the server restarts.
+
+`beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
+only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,
+styles, pictures, fonts, sound and films. Files and folders whose names begin with a dot, folders that are named like a secret
+(`env`, `secrets`, `client-secret`, …) and lists of passwords stay out too, and so does what the rules of any agent deny to
+`read` or ask for. This works on a server on Linux only, and another one says so.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and

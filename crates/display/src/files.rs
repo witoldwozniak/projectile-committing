@@ -5,13 +5,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use look::{Look, space, text};
+use look::{Look, space, text, unseen};
 use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
-    Cell, CodeEditor, CodeLayoutHandle, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn,
-    TableState,
+    Cell, CodeEditor, GutterEvent, GutterLineFill, GutterPhase, SourceAnchor, Table, TableColumn, TableState,
 };
 use serde::{Deserialize, Serialize};
 use types::{Attachment, Command, Item, Refusal, Time};
@@ -19,7 +18,7 @@ use types::{Attachment, Command, Item, Refusal, Time};
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
 use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
-use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, wake_at, web};
+use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, shown as record, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
 pub type Id = (String, String);
@@ -47,10 +46,16 @@ struct File {
     /// The user chose the text of something that has a formatted view.
     source: bool,
     /// Where the view of the text stands.
-    layout: CodeLayoutHandle,
-    /// The lines that somebody named, and the [`Seen::shown`] they were scrolled to for.
+    layouts: record::Layouts,
+    /// What somebody named in each view, by its key.
+    aims: HashMap<String, Aim>,
+}
+
+/// The lines that somebody named in a view, and the [`Seen::shown`] they were scrolled to for.
+#[derive(Default)]
+struct Aim {
     lines: Option<(u32, u32)>,
-    aimed: Option<u64>,
+    done: Option<u64>,
 }
 
 struct Content {
@@ -93,9 +98,59 @@ struct Words {
     table: TableState,
     /// The lines with characters that nobody sees.
     hidden: Vec<u32>,
+    /// For the record of what was on screen.
+    versions: record::Versions,
+    beginnings: record::Words,
+}
+
+/// What a file is on screen as.
+pub enum OnScreen {
+    /// Its text, line by line, and which one that is.
+    Text(u64),
+    View(Kind),
 }
 
 impl Files {
+    /// `None` while it isn't here or can't be shown.
+    pub fn on_screen(&self, id: &Id) -> Option<OnScreen> {
+        let known = self.known.get(id).filter(|known| known.problem.is_none())?;
+        let content = known.content.as_ref()?;
+        if let Some(kind) = self.formatted(id) {
+            return Some(OnScreen::View(kind));
+        }
+        let words = content.text.as_ref()?;
+        Some(OnScreen::Text(words.versions.of(&words.edit.text)))
+    }
+
+    /// The rows of `id` that are to be seen in `rect`, where the view with the key `view` is, and what their lines begin with, for the text `version`. `None`: that
+    /// isn't known yet.
+    pub fn rows(&self, id: &Id, view: &str, rect: [f32; 4], version: u64) -> Option<(Vec<pointing::Row>, Arc<str>)> {
+        let known = self.known.get(id)?;
+        let rows = record::rows(&known.layouts.of(view), rect)?;
+        let words = known.content.as_ref()?.text.as_ref()?;
+        let text = Some(&*words.edit.text).filter(|text| words.versions.of(text) == version);
+        let beginnings = words.beginnings.of(version, &rows, text);
+        Some((rows.into_iter().map(|(row, _)| row).collect(), beginnings))
+    }
+
+    /// Forgets where texts stood in views that aren't on screen any more. `on` has the keys of those that are.
+    pub fn only_on(&mut self, on: &[String]) {
+        for (id, known) in &mut self.known {
+            known.layouts.only(on);
+            // The dialog has the same key each time that it opens, and somebody may name other lines then.
+            let over = key(None, &id.1);
+            if !on.contains(&over) {
+                known.aims.remove(&over);
+            }
+        }
+    }
+
+    /// Where the picture `id` is in `rect`.
+    pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
+        let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
+        Some(fitted(size, rect))
+    }
+
     /// `another`: a part of its own draws this file.
     pub fn arrived(&mut self, id: &Id, file: &Attachment, version: &str, another: bool, waker: Waker) {
         let known = self.known.entry(id.clone()).or_default();
@@ -138,14 +193,14 @@ impl Files {
         known.content = Some(Content { kind, text, raw, picture, version: number, from: version.to_owned() });
     }
 
-    pub fn unread(&mut self, id: &Id, why: &str) {
+    pub fn unread(&mut self, id: &Id, why: &Refusal) {
         let known = self.known.entry(id.clone()).or_default();
         known.asked = false;
         match known.words_mut().filter(|words| words.shared.unsaved()) {
-            // What the user typed makes a deleted file again. Any other failure says nothing about what is in the file.
-            Some(words) if why == missing(&id.1) => _ = words.shared.gone(),
-            Some(words) => words.shared.unread(why.to_owned()),
-            None => (known.problem, known.content) = (Some(why.to_owned()), None),
+            // Any other failure says nothing about what is in the file.
+            Some(words) if matches!(why, Refusal::NoFile { .. }) => _ = words.shared.gone(),
+            Some(words) => words.shared.unread(why.words().to_owned()),
+            None => (known.problem, known.content) = (Some(why.words().to_owned()), None),
         }
     }
 
@@ -169,7 +224,7 @@ impl Files {
     pub fn restore(&mut self, left: Vec<Left>, now: Time) {
         for Left { directory, path, unsaved } in left {
             let known = self.known.entry((directory, path.clone())).or_default();
-            self.left = true;
+            (self.left, known.problem) = (true, None);
             // Two windows may have left something of the same file.
             if let Some(words) = known.words_mut().filter(|words| words.shared.keeps()) {
                 words.shared.left_too(unsaved);
@@ -188,6 +243,14 @@ impl Files {
         self.unsaved().filter(|(_, shared)| shared.stuck().is_some()).map(|((_, path), _)| path.clone()).collect()
     }
 
+    /// Those of them in the folder `directory`, by their names.
+    pub fn stuck_in(&self, directory: &str) -> Vec<String> {
+        let stuck = self.unsaved().filter(|((one, _), shared)| one == directory && shared.stuck().is_some());
+        let mut names: Vec<String> = stuck.map(|((_, path), _)| path.clone()).collect();
+        names.sort();
+        names
+    }
+
     /// Writes at once what rests, because the window closes.
     pub fn hurry(&mut self) {
         self.known.values_mut().filter_map(File::words_mut).for_each(|words| words.shared.hurry());
@@ -201,6 +264,16 @@ impl Files {
     /// Why what the user typed in `id` isn't saved, when nothing goes on without them.
     pub fn stuck(&self, id: &Id) -> Option<&str> {
         self.known.get(id)?.content.as_ref()?.text.as_ref()?.shared.stuck()
+    }
+
+    /// The user doesn't want what they typed in the deleted file `id`. What other windows left of it is asked about next.
+    fn discard(&mut self, id: &Id, now: Time) {
+        let Some(words) = self.words_mut(id) else { return };
+        let left = words.shared.to_keep().into_iter().skip(1);
+        let left = left.map(|unsaved| Left { directory: id.0.clone(), path: id.1.clone(), unsaved }).collect();
+        let known = self.known.get_mut(id).expect("it was here");
+        (known.content, known.problem) = (None, Some(format!("There is no file {}.", id.1)));
+        self.restore(left, now);
     }
 
     /// Takes in what another window left of `id`, one after the other.
@@ -229,6 +302,7 @@ impl Files {
         let Some(words) = self.words_mut(id) else { return };
         match why {
             Refusal::Changed(_) => words.shared.refused(),
+            Refusal::NoFile { .. } => _ = words.shared.gone(),
             why => words.shared.not_written(why.words().to_owned()),
         }
     }
@@ -260,7 +334,7 @@ impl Files {
     /// Where the text of `id` begins on screen.
     #[cfg(test)]
     pub fn top(&self, id: &Id) -> f32 {
-        self.known[id].layout.text_rect().expect("it is drawn")[1]
+        self.known[id].layouts.of(&key(Some("0"), &id.1)).text_rect().expect("it is drawn")[1]
     }
 
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
@@ -299,15 +373,18 @@ pub struct Left {
     unsaved: Unsaved,
 }
 
-/// What the harness says of a file that isn't there.
-fn missing(path: &str) -> String {
-    format!("There is no file {path}.")
-}
-
 impl Words {
     fn new(shared: Shared, path: &str) -> Words {
         let table = TableState::new().key(format!("table-{path}"));
-        Words { edit: TextEdit::new(shared.text()), shared, rows: Vec::new(), table, hidden: Vec::new() }
+        Words {
+            edit: TextEdit::new(shared.text()),
+            shared,
+            rows: Vec::new(),
+            table,
+            hidden: Vec::new(),
+            versions: record::Versions::default(),
+            beginnings: record::Words::default(),
+        }
     }
 
     /// Puts the text into the editor. The caret stays at its words, and the step can be undone.
@@ -320,7 +397,7 @@ impl Words {
     }
 
     fn format(&mut self, kind: Kind) {
-        self.hidden = kind::hidden(self.shared.text());
+        self.hidden = unseen::hidden(self.shared.text());
         if let Kind::Table(between) = kind {
             self.rows = kind::rows(self.shared.text(), between);
         }
@@ -403,7 +480,7 @@ pub fn closes<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
     let Item::File { path, .. } = item else { return };
     let id = (s.directory(session).unwrap_or_default(), path.clone());
     let Some(why) = s.display().files.stuck(&id).map(str::to_owned) else { return };
-    s.say(format!("What you typed in {path} isn't saved: {why}. It's still there when you open the file again."));
+    s.say(format!("What you typed in {path} isn't saved: {why}. You find it under \"+\"."));
 }
 
 /// Scrolls to the lines that somebody named, once the text is drawn.
@@ -415,28 +492,28 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
         let Some(known) = s.display_mut().files.known.get_mut(&(seen.directory.clone(), path.clone())) else {
             continue;
         };
-        if known.aimed == Some(seen.shown) || known.content.is_none() {
+        let aim = known.aims.entry(key.clone()).or_default();
+        if aim.done == Some(seen.shown) || known.content.is_none() {
             continue;
         }
         if known.content.as_ref().is_some_and(|content| content.kind == Kind::Another) {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         }
-        if known.lines != *lines || (lines.is_some() && !known.source) {
+        if aim.lines != *lines || (lines.is_some() && !known.source) {
             // Formatted text has no lines, so the source comes when somebody named some.
-            (known.lines, known.source) = (*lines, lines.is_some() || known.source);
+            (aim.lines, known.source) = (*lines, lines.is_some() || known.source);
             changed = true;
         }
         let Some((first, _)) = lines else {
-            known.aimed = Some(seen.shown);
+            aim.done = Some(seen.shown);
             continue;
         };
         // A little above it, to see where it stands. The layout is there after the first frame.
         let anchor = SourceAnchor::new((*first as usize).saturating_sub(4), 0, 0, 0.0);
-        if known.layout.text_rect().is_some()
-            && known.layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some()
-        {
-            known.aimed = Some(seen.shown);
+        let layout = known.layouts.of(&key);
+        if layout.text_rect().is_some() && layout.scroll_to_anchor(tx, format!("{key}/scroll"), anchor).is_some() {
+            aim.done = Some(seen.shown);
         } else {
             changed = true;
             tx.wake_after(std::time::Duration::from_millis(16));
@@ -446,38 +523,44 @@ pub fn aim<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
 }
 
 /// The key of the view of a file. The same one can be in a tab and in the dialog.
-fn key(tab: Option<&str>, path: &str) -> String {
+pub fn key(tab: Option<&str>, path: &str) -> String {
     format!("file-{}-{path}", tab.unwrap_or("over"))
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) -> El {
     let look: &Look = s.look();
     let files = &s.display().files;
-    let Some(known) = files.known.get(id) else { return col() };
     let key = key(tab, &id.1);
+    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let folder = rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0);
+    if s.edits(&id.1) {
+        let editor = col().w_full().grow(1.0).min_h(0.0).child(s.editor(session, id, tab.is_none()));
+        return col().key(key).w_full().h_full().child(frame::bar(look).child(folder)).child(editor);
+    }
+    let Some(known) = files.known.get(id) else { return col() };
     let content = match (&known.problem, &known.content) {
         (Some(why), _) => frame::note(look, "The file didn't load", why),
         (None, None) => frame::note(look, "Reading the file…", ""),
         (None, Some(content)) => match (files.formatted(id), &content.text) {
             (Some(Kind::Another), words) => s.draw(Drawn {
-                key: format!("{key}-view"),
+                // The same tab and path can be of another project.
+                key: format!("{key}-view-{}", id.0),
                 session,
                 file: id,
                 content: words.as_ref().map_or(Raw::Bytes(&content.raw), |words| Raw::Text(words.shared.text())),
                 version: content.version,
                 from: &content.from,
             }),
-            (Some(Kind::Picture), _) => picture(look, content),
+            (Some(Kind::Picture), _) => picture::<H>(look, &key, content),
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
-            (Some(Kind::Page), Some(_)) => web::page(s, id),
+            (Some(Kind::Page), Some(_)) => web::page(s, session, id),
             (_, Some(words)) => editor::<H>(look, &key, session, id, known, words),
             (_, None) => {
                 frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")
             }
         },
     };
-    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
     let words = known.content.as_ref().and_then(|content| content.text.as_ref());
     let toggle = known
         .content
@@ -493,13 +576,13 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 known.source = !known.source;
             })
         });
-    // Otherwise a page with its styles in another file would only look broken.
+    // Otherwise a page with something from the web in it would only look broken.
     let alone = (files.formatted(id) == Some(Kind::Page)).then(|| {
-        let words = "Files beside this page aren't loaded";
+        let words = "This page can't reach the internet";
         rune::text(words).key("page-alone").font(text::SMALL).color(look.muted).truncate().min_w(0.0)
     });
     let bar = frame::bar(look)
-        .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
+        .child(folder)
         .children(alone)
         .children(words.and_then(|words| state(s, words)))
         .children(toggle);
@@ -532,6 +615,9 @@ fn state<H: DisplayHost>(s: &H, words: &Words) -> Option<El> {
 
 /// Asks what becomes of lines that both changed.
 fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
+    if words.shared.deleted() {
+        return Some(deleted::<H>(look, id));
+    }
     let clash = words.shared.clash()?;
     let places = clash.places();
     let (who, theirs_is) = if words.shared.from_another() {
@@ -573,7 +659,29 @@ fn question<H: DisplayHost>(look: &Look, id: &Id, words: &Words) -> Option<El> {
     Some(col().w_full().shrink_by(0.0).fill(look.raised).child(bar).child(theirs))
 }
 
-fn picture(look: &Look, content: &Content) -> El {
+/// Asks what becomes of what the user typed in a file that somebody deleted.
+fn deleted<H: DisplayHost>(look: &Look, id: &Id) -> El {
+    let choice = |key: &str, words: &str, act: fn(&mut Files, &Id, Time)| {
+        let id = id.clone();
+        look::button(look, key, words).h(look.icon).fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.now();
+            act(&mut s.display_mut().files, &id, now);
+        })
+    };
+    let again = |files: &mut Files, id: &Id, now| {
+        files.words_mut(id).into_iter().for_each(|words| words.shared.again(now));
+    };
+    let words = "This file was deleted. What you typed is still here, but isn't saved.";
+    let words = rune::text(words).font(text::BODY).color(look.text).wrap().grow(1.0).min_w(0.0);
+    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
+    bar.key("file-deleted")
+        .role("alert")
+        .child(words)
+        .child(choice("file-again", "Make it again", again))
+        .child(choice("file-discard", "Discard", Files::discard))
+}
+
+fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
     let Some(picture) = &content.picture else { return col() };
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
@@ -582,13 +690,22 @@ fn picture(look: &Look, content: &Content) -> El {
     // No larger than it is.
     let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
     let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
-    col().w_full().h_full().center().padding(space::L).child(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit))
+    let shown = record::watched::<H>(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit), record::inner_key(key));
+    col().w_full().h_full().center().padding(space::L).child(shown)
+}
+
+/// Where a picture of this size is in `rect`: as large as it can be, and in the middle.
+fn fitted([width, height]: [f32; 2], [left, top, across, down]: [f32; 4]) -> [f32; 4] {
+    let by = if width > 0.0 && height > 0.0 { (across / width).min(down / height) } else { 0.0 };
+    let (width, height) = (width * by, height * by);
+    [left + (across - width) / 2.0, top + (down - height) / 2.0, width, height]
 }
 
 fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
     let (session, file) = (session.to_owned(), id.1.clone());
     let words = Markdown::new(words.shared.text())
         .key(format!("{key}-markdown"))
+        .scroll_wide(true)
         .on_link_tx(move |s: &mut H, link, tx: &mut Tx| {
             let other = tx.mods().ctrl || tx.mods().cmd;
             crate::follow(s, &session, link, Some(&file), other, tx);
@@ -614,6 +731,7 @@ fn table<H: DisplayHost>(s: &H, look: &Look, key: &str, id: &Id, words: &Words) 
         |_: &H, row| row.to_string().into(),
     )
     .key(format!("{key}-table"))
+    .scroll_wide(true)
     .cell(move |s: &H, row, column: &str| {
         let row = &s.display().files.words(&cell).rows[row + 1];
         let text = column.parse::<usize>().ok().and_then(|column| row.get(column)).cloned().unwrap_or_default();
@@ -646,7 +764,7 @@ pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
 
 fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
-    let fill = known.lines.map(|(first, last)| {
+    let fill = known.aims.get(key).and_then(|aim| aim.lines).map(|(first, last)| {
         GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
             .bg(look.accent.alpha(0.45))
     });
@@ -655,7 +773,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
         .language_opt(lang_for_path(&id.1).map(str::to_owned))
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
-        .layout_handle(&known.layout)
+        .layout_handle(&known.layouts.of(key))
         .gutter_line_fills(fill)
         .on_edit(move |s: &mut H| &mut s.display_mut().files.words_mut(&edited).expect("it is drawn").edit)
         .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))
@@ -670,5 +788,6 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
         });
     // The editor itself scrolls only when it is told how high it is.
     let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
-    room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0))
+    let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    record::placed::<H>(room, record::inner_key(key))
 }

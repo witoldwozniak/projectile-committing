@@ -18,11 +18,14 @@ mod comment;
 mod files;
 mod folder;
 mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+mod gate;
 mod kind;
 mod links;
 mod merge;
 mod scenes;
 mod shared;
+mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,11 +40,12 @@ mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
-pub use frame::{layer, view};
+pub use frame::{layer, name_of, view};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
+pub use shown::record;
 #[cfg(not(target_arch = "wasm32"))]
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,6 +81,8 @@ pub struct State {
     own: Vec<OwnPage>,
     /// The addresses of the user's own pages.
     mine: Pages,
+    /// Where pages went on to since they were opened.
+    moved: Vec<Moved>,
     /// The open tabs that were scrolled to, and in how much room.
     revealed: Vec<(String, Option<[f32; 2]>)>,
     /// What an earlier window left was taken in.
@@ -87,6 +93,8 @@ pub struct State {
     rooms: HashMap<String, [f32; 2]>,
     /// Pixels of the screen for one of the window's units.
     scale: f32,
+    /// What was on screen, for marks on a picture of it.
+    kept: shown::Kept,
 }
 
 /// What a ticket of the harness is about.
@@ -152,6 +160,30 @@ pub trait DisplayHost: Host {
         unreachable!("no part draws {}", file.file.1)
     }
 
+    /// Whether another part has an editor for files with this name. It does all there is to do with the file, from reading to
+    /// saving and to saying what goes wrong, so nothing here asks for it. This comes before [`Self::draws`].
+    fn edits(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// The file is on screen, so its editor opens it. Called before each frame, also when it is open already.
+    fn edit(&mut self, file: &Id, _: &mut Tx) {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The editor with the file, on the display of `session`. It calls [`typing`] with each change that the user makes. It
+    /// can be drawn before [`Self::edit`] was called. `over`: it is drawn in the dialog, where the same file can be on a tab
+    /// behind it.
+    fn editor(&self, _session: &str, file: &Id, _over: bool) -> El {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
+    /// ones. "+" lists them, and opens them in the dialog.
+    fn left(&self, _directory: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
     /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
     fn own_pages(&self) -> Vec<OwnPage> {
@@ -165,6 +197,12 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+
+    /// The size of the window's content in the last frame, in points.
+    fn window(&self) -> Option<[f32; 2]>;
+
+    /// Whether something lay over the display in the last frame, such as a menu. The dialog of the display doesn't count.
+    fn covered(&self) -> bool;
 }
 
 /// A page that another part serves, for [`own_page`].
@@ -286,6 +324,132 @@ struct Mine {
     passing: bool,
 }
 
+/// A page of a tab that went on to another address. Only the window knows, like the addresses of the user's pages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Moved {
+    session: String,
+    tab: String,
+    /// What the tab shows, as the plugin has it. With something else there, this no longer counts.
+    from: String,
+    to: String,
+}
+
+impl State {
+    /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stands_at<'a>(&'a self, session: &str, tab: &str, item: &'a str) -> Option<&'a str> {
+        let is = |moved: &&Moved| (&*moved.session, &*moved.tab, &*moved.from) == (session, tab, item);
+        let first = self.mine.address(item)?;
+        Some(self.moved.iter().find(is).map_or(first, |moved| &moved.to))
+    }
+
+    /// The page of a tab with `item` is at `to` now.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn went(&mut self, session: &str, tab: &str, item: &str, to: &str) {
+        let passing = self.mine.0.get(item).is_some_and(|page| page.passing);
+        let Some(to) = without_secrets(to).filter(|to| !passing && leads_to_the_web(to)) else { return };
+        if self.stands_at(session, tab, item) == Some(&*to) {
+            return;
+        }
+        self.moved.retain(|moved| (&*moved.session, &*moved.tab) != (session, tab));
+        if self.mine.address(item) != Some(&*to) {
+            let [session, tab, from] = [session, tab, item].map(str::to_owned);
+            self.moved.push(Moved { session, tab, from, to });
+        }
+    }
+
+    /// Those that the next window may still show.
+    fn moved_to_keep(&self) -> Vec<&Moved> {
+        let there = |moved: &&Moved| {
+            let is = |tab: &Tab| tab.id == moved.tab;
+            self.canvases.get(&moved.session).is_none_or(|canvas| canvas.tabs().any(is))
+        };
+        self.moved.iter().filter(there).collect()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn leads_to_the_web(address: &str) -> bool {
+    address.starts_with("https://") || address.starts_with("http://")
+}
+
+/// `address` as the next window may know it. `None`: something in it lets in whoever has it, such as when a sign-in comes
+/// back to a page. Anything long that is given with it goes too, because nobody can tell what it is. What stands in the path
+/// itself can't be told either, and stays.
+#[cfg(not(target_arch = "wasm32"))]
+fn without_secrets(address: &str) -> Option<String> {
+    const NAMES: &[&str] = &[
+        "code",
+        "token",
+        "secret",
+        "password",
+        "signature",
+        "sig",
+        "session",
+        "sid",
+        "samlresponse",
+        "ticket",
+        "otp",
+        "pwd",
+        "auth",
+        "jwt",
+        "assertion",
+        "phpsessid",
+        "jsessionid",
+        "hash",
+        "magic",
+        "passwd",
+        "credential",
+        "credentials",
+        "sessionid",
+        "aspsessionid",
+        "clientsecret",
+        "passcode",
+        "pin",
+        "passphrase",
+        "verifier",
+        "invite",
+        "tokens",
+    ];
+    /// Longer than a name or a number of something.
+    const LONG: usize = 32;
+    let is_secret = |name: &str| {
+        let words = name.split(|letter: char| !letter.is_ascii_alphanumeric());
+        words.into_iter().any(|word| NAMES.contains(&word) || word.ends_with("token") || word.ends_with("key"))
+    };
+    // A name and a password before the site.
+    let (scheme, rest) = address.split_once("://")?;
+    let (site, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let site = site.rsplit_once('@').map_or(site, |(_, site)| site);
+    let address = &format!("{scheme}://{site}{rest}");
+    let mut kept = String::new();
+    for part in address.split_inclusive(['?', '#', '&', ';']) {
+        let (part, end) = match part.char_indices().next_back() {
+            Some((at, end @ ('?' | '#' | '&' | ';'))) => (&part[..at], Some(end)),
+            _ => (part, None),
+        };
+        let first = kept.is_empty();
+        let (name, value) = part.split_once('=').unwrap_or((part, ""));
+        let given = part.contains('=');
+        if !first && given && is_secret(&gate::decoded(name)?.to_lowercase()) {
+            return None;
+        }
+        let value = gate::decoded(value)?;
+        let leads_on = value.contains('=') || (value.contains("://") && value.contains(['?', '#', ';']));
+        // A question without a name can be one long secret. Behind "#" it is a place on the page.
+        let unnamed = !given && kept.ends_with(['?', '&', ';']) && part.len() > LONG;
+        if !first && (value.len() > LONG || leads_on || unnamed) {
+            // The next one takes its place.
+            let before = kept.pop();
+            kept.extend(if matches!(end, Some('#' | '?')) { end } else { end.and(before) });
+            continue;
+        }
+        kept.push_str(part);
+        kept.extend(end);
+    }
+    Some(kept)
+}
+
 /// How the names begin. No address of the web does.
 const NAME: &str = "page-";
 
@@ -346,6 +510,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     let state = s.display_mut();
     state.canvases.forget(session);
     state.mine.0.retain(|_, page| page.session != session);
+    state.moved.retain(|moved| moved.session != session);
     state.plus.remove(session);
     state.over.take_if(|(over, _)| over == session);
     state.comment.take_if(|comment| comment.session == session);
@@ -373,6 +538,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
+            state.web.gap();
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
             restore(s);
@@ -383,6 +549,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
         }
         Update::Display { ticket: Some(ticket), session, answer } => {
             let state = s.display_mut();
+            if state.web.brought(*ticket, answer) {
+                return;
+            }
             let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
             if mine && let (Ok(_), Some(canvas)) = (answer, state.canvases.get(session)) {
@@ -420,6 +589,17 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
+        Update::AskedChange { request, path, patch } => {
+            let folder = s.store().request(request).and_then(|asks| match &asks.session {
+                Some(session) => s.directory(session),
+                None => asks.directory.clone(),
+            });
+            let state = s.display_mut();
+            let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
+            // It names itself, and not its ticket.
+            state.asked.retain(|_, asked| *asked != about);
+            state.changes.arrived_asked(request, path, patch, folder.as_deref());
+        }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {
             let state = s.display_mut();
@@ -433,8 +613,9 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
     let state = s.display_mut();
+    state.web.not_brought(ticket, why.words());
     match state.asked.remove(&ticket) {
-        Some(Asked::Read(id)) => state.files.unread(&id, why.words()),
+        Some(Asked::Read(id)) => state.files.unread(&id, why),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
@@ -447,6 +628,13 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    shown::note(s);
+    let changed = prepare(s, tx);
+    shown::keep(s);
+    changed
+}
+
+fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     s.display_mut().scale = tx.scale();
     match s.display_mut().canvases.rested(Instant::now()) {
         Ok(Some(question)) => {
@@ -459,12 +647,22 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     let seen = seen(s);
     for seen in &seen {
         match &seen.item {
+            Item::File { path, .. } if s.edits(path) => s.edit(&(seen.directory.clone(), path.clone()), tx),
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
             Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
+    let state = s.display_mut();
+    let over = state.over.as_ref().map(|(_, item)| item);
+    let items: Vec<&Item> =
+        state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();
+    state.changes.keep_asked(|id| {
+        let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
+        items.iter().any(is)
+    });
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);
@@ -542,12 +740,13 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
-/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, and the
-/// addresses of their pages. Nothing before what an earlier window kept was taken in: that has to stay as it is.
+/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, the
+/// addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
 pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
     let Some(place) = state.keeps_in else { return Vec::new() };
-    let kept = json!({"unsaved": state.files.to_keep(), "pages": state.mine.to_keep(&state.canvases)});
+    let (unsaved, pages) = (state.files.to_keep(), state.mine.to_keep(&state.canvases));
+    let kept = json!({"unsaved": unsaved, "pages": pages, "moved": state.moved_to_keep()});
     // Once the first place can be read, the second has nothing that isn't in the first.
     let done = place == PART && s.kept(BESIDE).is_some_and(|kept| !kept.is_null());
     [(place, kept)].into_iter().chain(done.then_some((BESIDE, Value::Null))).collect()
@@ -558,6 +757,9 @@ pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
 struct Kept {
     unsaved: Vec<files::Left>,
     pages: HashMap<String, Mine>,
+    /// An older version kept none.
+    #[serde(default)]
+    moved: Vec<Moved>,
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
@@ -569,9 +771,10 @@ fn restore<H: DisplayHost>(s: &mut H) {
     let mut places = [PART, BESIDE].into_iter().filter(|part| {
         let Some(kept) = s.kept(part).filter(|kept| !kept.is_null()).cloned() else { return true };
         match serde_json::from_value::<Kept>(kept) {
-            Ok(Kept { unsaved, pages }) => {
+            Ok(Kept { unsaved, pages, moved }) => {
                 s.display_mut().files.restore(unsaved, now);
                 s.display_mut().mine.0.extend(pages);
+                s.display_mut().moved.extend(moved);
                 true
             }
             Err(problem) => {
@@ -602,9 +805,7 @@ fn left<H: DisplayHost>(s: &mut H) {
         names if names.is_empty() => {
             to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
-        names => {
-            s.say(format!("What you typed last time isn't saved yet. Open the file to decide: {}", names.join(", ")))
-        }
+        names => s.say(format!("What you typed last time isn't saved yet. Decide under \"+\": {}", names.join(", "))),
     }
 }
 

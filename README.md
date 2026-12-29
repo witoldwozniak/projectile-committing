@@ -12,6 +12,10 @@ What it does today:
 - **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send.
+  While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
+  the second time stands under "Waits for you" beside what it gives.
 - **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
@@ -35,6 +39,9 @@ What it does today:
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
+  the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
+  the message, and nothing is sent before you send that.
 - **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
   channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
   the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
@@ -42,6 +49,10 @@ What it does today:
   palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
   What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
   models. The app looks for them once a day, unless you switch that off, and installs nothing.
+- **Notes.** While the program that [delivers to agents](crates/delivery/README.md) runs, small notes in the window say
+  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
+  waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
+  reactions, replies and the like reach no agent.
 - **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
   favorite models. A new choice goes to the server with the next message.
 - **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
@@ -94,26 +105,33 @@ plugin's folder in the server's `opencode.json`:
 
 ## Known limits
 
+- On Linux, what you mark in a recording of Hex comes without the file and line, because Hex doesn't say which window it
+  recorded or where in it the marks are. The agent gets the marked picture and the words
+  ([what Hex would have to say](crates/pointing/README.md)).
 - Only the newest 500 conversations are listed, and only projects that have one of them.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
-- The display has no PDFs and no editors for documents yet, and pictures inside a Markdown file show only their
-  description.
-- The viewer for PDFs, which the display doesn't use yet, reads each one in a process of its own. Only on Linux is that
-  process limited in its memory and shut in, without files, network or other programs. Linux needs Landlock for that
-  (kernel 6.2 or newer), and without it the viewer reads no PDF and offers to open it in another program.
+- The display has no editors for documents yet, and pictures inside a Markdown file show only their description.
+- A PDF can be read, searched and copied from, and not changed. One that needs a password isn't opened, and the text
+  of a scan isn't recognized.
+- Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
+  files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
+  here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
+  the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
+  is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
-- A web page of the project that an agent wrote is shown without the files beside it and without the network. One way out is
-  still open to it (WebRTC through a relay), so don't type a secret into such a page.
+- A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
+  button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
+  type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
 - A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
   comes back.
-- "Allow always" on an approval saves a wider rule than the command it shows, such as every command with the same
-  beginning. That is OpenCode's design, and "Allow once" is in the menu beside it.
+- "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
+  rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
 - An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried
@@ -123,11 +141,12 @@ plugin's folder in the server's `opencode.json`:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
 cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
+cargo test -p pointing --features live --test live --locked   # the same, with a capture of the screen
 cd team && bun run check
 ```
 

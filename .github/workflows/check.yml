@@ -12,7 +12,12 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main goes to its end, because it saves the caches that all others start from.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What Cargo keeps to compile a crate faster the next time only makes the caches larger here.
+  CARGO_INCREMENTAL: 0
 
 jobs:
   check:
@@ -25,7 +30,10 @@ jobs:
       # Compiling OpenCode and Rune takes most of the time, and they only change with Cargo.lock.
       # Every job that uses this cache needs the same list of paths: the list is part of what a cache is found by. The last
       # one is the terminal's library, which its build puts outside of `target`. Without it, `target` can't be linked.
-      - uses: actions/cache@v6
+      # Only main saves one: each has 4 GB, GitHub keeps 10 GB for the repository, and one that a pull request saved would
+      # push out main's, which is the only one that every pull request can use.
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -35,10 +43,27 @@ jobs:
             ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # For the job `tasks`. The tests of its package have built it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: delivery
+          path: target/debug/projectile-committing-delivery
+          if-no-files-found: error
+          retention-days: 1
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ~/.cache/seer/ghostty-vt/ghostty-*
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
 
   # The phone runs the app in its browser, so everything that draws, the types and the adapter have to build for one.
   browser:
@@ -46,7 +71,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -59,8 +85,17 @@ jobs:
       - run: >
           cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery
           --exclude delivery --locked -- -D warnings
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: browser-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
 
-  # A real OpenCode server with the stand-in model. It waits for the job above, to start from what that has built.
+  # A real OpenCode server with the stand-in model. It waits for the first job: what doesn't pass there needs no more.
   live:
     needs: check
     runs-on: ubuntu-latest
@@ -84,6 +119,7 @@ jobs:
         working-directory: team
       - run: cargo test --package opencode --features live --test live --locked
       - run: cargo test --package delivery --features live --test live --locked
+      - run: cargo test --package pointing --features live --test live --locked
 
   # The editors that run in a browser: what is built in is what their sources make, and their tests with a real browser.
   editors:
@@ -99,6 +135,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - uses: oven-sh/setup-bun@v2
@@ -115,7 +152,7 @@ jobs:
 
   team:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: team
@@ -137,13 +174,20 @@ jobs:
       # Blood needs the first, the test of a backup the second.
       - run: clang --version && sqlite3 --version
       - run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch && blood check && blood lint && blood test
         working-directory: tracker
       - run: blood build --dev tracker.main -o build/projectile-committing-tracker
         working-directory: tracker
+      # For the job `tasks`.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tracker
+          path: tracker/build/projectile-committing-tracker
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -151,7 +195,36 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
+            ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
       - run: cargo clippy --package tracker --all-targets --features live --locked -- -D warnings
       - run: cargo test --package tracker --features live --test live --locked
+
+  # The tasks of the team with the real tracker and the real program that delivers. Their stand-ins, which the job `team` uses,
+  # can't show what those two do to a session.
+  tasks:
+    needs: [check, tracker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+          merge-multiple: true
+      - run: chmod +x programs/*
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+        working-directory: team
+      # With the stand-ins it would test nothing new. In `bash`, a test that fails isn't hidden by the pipe.
+      - run: |
+          bun test config/tasks/tasks.test.ts 2>&1 | tee tests.log
+          grep -q "With the real tracker" tests.log
+        shell: bash
+        working-directory: team
+        env:
+          PROJECTILE_COMMITTING_TRACKER: ${{ github.workspace }}/programs/projectile-committing-tracker
+          PROJECTILE_COMMITTING_DELIVERY: ${{ github.workspace }}/programs/projectile-committing-delivery

@@ -41,6 +41,12 @@ pub const BODY: usize = 200;
 /// The same for the title of a conversation.
 pub const TITLE: usize = 80;
 
+/// How often every window gets a sign of life. It gives up on this program after three times as long (`windows.rs`).
+pub const ALIVE: Time = 10 * SECOND;
+
+/// How long the tracker may be out of reach before the user is told. It takes a moment to start, and is asked every second.
+pub const OUT_OF_REACH: Time = 2 * SECOND;
+
 /// How long the harness may take to say that it has a letter.
 pub const TELL: Time = MINUTE;
 /// The wait before a letter that didn't get through is sent again. It doubles each time, up to the second one.
@@ -53,9 +59,13 @@ pub const TRIES: u32 = 5;
 pub const TALK_BETWEEN_TWO: usize = 20;
 pub const TALK_FROM_ONE: usize = 60;
 pub const TALK_WITHIN: Time = HOUR;
+/// How many letters are kept from one agent to another while they are held back. Of the rest only the number is.
+pub const HELD: usize = 20;
 /// How long it is taken for known when the user wrote something in a conversation.
 pub const LOOKED: Time = 10 * SECOND;
 
+/// After this time without a clear answer, the user is told that a letter may not have arrived.
+pub const UNCLEAR: Time = 10 * MINUTE;
 /// How long the windows are told of a letter that was given up.
 pub const LOST: Time = DAY;
 /// The wait before something that couldn't be saved is saved again.

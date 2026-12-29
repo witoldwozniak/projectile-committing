@@ -6,37 +6,69 @@ use rune_theme_opencode::icons;
 use types::Command as Ask;
 use types::agents::{Waiting, When};
 
-use crate::draft::{Draft, NOT_SENT, Stands, Unsent};
+use crate::draft::{Draft, Later, NOT_SENT, Stands, Unsent};
 use crate::menu::first_line;
 use crate::{TextBoxHost, choice, for_touch, least, pressable, small_button, submit};
 
-/// `None` when nothing waits.
+/// `None` when nothing waits. The harness's own messages come first, then those that are kept here for it.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
-    let waiting = &s.store().talk(session)?.waiting;
-    if waiting.is_empty() {
+    let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
+    let draft = s.text_box().draft(session)?;
+    let later = draft.later();
+    let count = waiting.len() + later.len();
+    if count == 0 {
         return None;
     }
     let look = s.look();
     let works = s.store().works(session);
-    let words = match (works, waiting.len()) {
+    let words = match (works, count) {
         (true, 1) => "1 message waits".to_owned(),
         (true, count) => format!("{count} messages wait"),
         (false, _) => "The queue waits until you go on".to_owned(),
     };
     let here = session.to_owned();
     let go_on = (!works).then(|| {
-        small_button(look, &format!("go-on-{session}"), "Go on").on_press(move |s: &mut H, _: &mut Tx| {
-            s.send(Ask::GoOn { session: here.clone(), model: None, at: None });
-        })
+        small_button(look, &format!("go-on-{session}"), "Go on")
+            .on_press(move |s: &mut H, tx: &mut Tx| submit::go_on(s, &here, tx))
     });
-    let changing = s.text_box().draft(session).and_then(|draft| draft.changing());
-    let last = waiting.len() - 1;
+    let changes = |id: &str| draft.changing() == Some(id);
     let rows = waiting.iter().enumerate();
     let rows = rows.map(|(at, waits)| {
-        let this = changing == Some(waits.message.id.as_str());
-        draw::<H>(look, session, waits, (at > 0, at < last), this).animate_layout()
+        draw::<H>(look, session, waits, (at > 0, at + 1 < waiting.len()), changes(&waits.message.id)).animate_layout()
     });
-    Some(panel(look, "queue", session, words, go_on, rows.collect()))
+    let kept = later.iter().enumerate();
+    let kept = kept.map(|(at, one)| {
+        draw_later(s, session, one, (at > 0, at + 1 < later.len()), changes(&one.id)).animate_layout()
+    });
+    Some(panel(look, "queue", session, words, go_on, rows.chain(kept).collect()))
+}
+
+/// One that goes out with other choices once the agent is done.
+fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, bool), changing: bool) -> El {
+    let look = s.look();
+    let id = &later.id;
+    let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| draft(s, session).move_later(id, up);
+    let buttons = tools::<H>(look, session, id, can, up_or_down, |s, session, id| {
+        if let Err(why) = draft(s, session).take_back_later(id) {
+            s.say(why.into());
+        }
+    });
+    let with = choice::words(s, session, &later.pick);
+    let when = if s.store().works(session) { "this is done" } else { "you go on" };
+    let says = match (changing, with.is_empty()) {
+        (true, _) => "In the text box".to_owned(),
+        (_, true) => format!("Goes out when {when}"),
+        (_, false) => format!("Goes out when {when}, with {with}"),
+    };
+    let says = rune::text(says).font(text::SMALL).color(look.muted).wrap().w_full().min_w(0.0).pb(space::XS);
+    let written = &later.written;
+    let words = if written.text.trim().is_empty() { "Files" } else { &written.text };
+    let row = entry(look, format!("waits-{session}-{id}"), words, written.files.len(), None, Some(says), buttons);
+    if changing { row.fill(look.selected) } else { row }
+}
+
+fn draft<'a, H: TextBoxHost>(s: &'a mut H, session: &str) -> &'a mut Draft {
+    s.text_box_mut().draft_mut(session).expect("it is drawn")
 }
 
 /// The messages that didn't get to the agent, or may not have, and wait beside the text box.
@@ -143,17 +175,16 @@ fn row_height(look: &Look) -> f32 {
     if for_touch(look) { look.row + space::XL } else { look.row }
 }
 
-/// `can`: whether it can go up and down.
-fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool, bool), changing: bool) -> El {
-    let id = &waits.message.id;
-    let (says, to, does, help) = match waits.when {
-        When::Now => ("next step", When::Queued, "Queue", "Keep it until the work is finished"),
-        When::Queued => ("queued", When::Now, "Send now", "Send it into the work that goes on"),
-    };
-    let button = |what: &str, says: &str, glyph: El, does: fn(&mut H, &str, &str, &mut Tx)| {
-        let (session, id) = (session.to_owned(), id.clone());
-        // The arrows move the rows themselves and lose nothing, and are pressed several times in a row.
-        let moves = matches!(what, "up" | "down");
+/// The buttons to change a message that waits, to move it, and to take it back. `can`: whether it can go up and down.
+fn tools<H: TextBoxHost>(
+    look: &Look,
+    session: &str,
+    id: &str,
+    can: (bool, bool),
+    moves: fn(&mut H, &str, &str, bool),
+    back: fn(&mut H, &str, &str),
+) -> Vec<El> {
+    let button = |what: &str, says: &str, glyph: El| {
         pressable(look, &format!("{what}-{session}-{id}"))
             .size(least(look, 24.0), least(look, 24.0))
             .shrink_by(0.0)
@@ -161,13 +192,40 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
             .label(says.to_owned())
             .help(says.to_owned())
             .child(glyph)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                if moves || is_still(s, &session) {
-                    does(s, &session, &id, tx);
-                }
-            })
     };
     let glyph = |glyph: &'static Icon| icon(glyph, 16.0).color(look.muted);
+    let here = || (session.to_owned(), id.to_owned());
+    // The buttons of all rows stand below each other.
+    let place = || el().size(least(look, 24.0), least(look, 24.0)).shrink_by(0.0);
+    // The arrows move the rows themselves and lose nothing, and are pressed several times in a row.
+    let step = |what: &str, says: &str, glyph: El, up: bool| {
+        let (session, id) = here();
+        button(what, says, glyph).on_press(move |s: &mut H, _: &mut Tx| moves(s, &session, &id, up))
+    };
+    let up = glyph(&icons::CHEVRON_DOWN).rotate(std::f32::consts::PI);
+    let up = step("up", "Move it up", up, true);
+    let down = step("down", "Move it down", glyph(&icons::CHEVRON_DOWN), false);
+    let (changes, takes) = (here(), here());
+    let change = button("change", "Change it", glyph(&icons::EDIT)).on_press(move |s: &mut H, tx: &mut Tx| {
+        if is_still(s, &changes.0) {
+            submit::start_change(s, &changes.0, &changes.1, tx);
+        }
+    });
+    let back = button("back", "Take it back", glyph(&icons::CLOSE_SMALL)).on_press(move |s: &mut H, _: &mut Tx| {
+        if is_still(s, &takes.0) {
+            back(s, &takes.0, &takes.1);
+        }
+    });
+    vec![change, if can.0 { up } else { place() }, if can.1 { down } else { place() }, back]
+}
+
+/// `can`: whether it can go up and down.
+fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool, bool), changing: bool) -> El {
+    let id = &waits.message.id;
+    let (says, to, does, help) = match waits.when {
+        When::Now => ("next step", When::Queued, "Queue", "Keep it until the work is finished"),
+        When::Queued => ("queued", When::Now, "Send now", "Send it into the work that goes on"),
+    };
     let (here, message) = (session.to_owned(), id.clone());
     let send = small_button(look, &format!("move-{session}-{id}"), does).shrink_by(0.0).help(help).on_press(
         move |s: &mut H, _: &mut Tx| {
@@ -176,23 +234,12 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
             }
         },
     );
-    // The buttons of all rows stand below each other.
-    let place = || el().size(least(look, 24.0), least(look, 24.0)).shrink_by(0.0);
-    let up = glyph(&icons::CHEVRON_DOWN).rotate(std::f32::consts::PI);
-    let up = button("up", "Move it up", up, |s, session, id, _| step(s, session, id, true));
-    let down = glyph(&icons::CHEVRON_DOWN);
-    let down = button("down", "Move it down", down, |s, session, id, _| step(s, session, id, false));
     let note = if changing { "in the text box" } else { says };
     let note = rune::text(note).font(text::SMALL).color(look.muted).truncate().shrink_by(1000.0).min_w(0.0);
-    let buttons = vec![
-        send,
-        button("change", "Change it", glyph(&icons::EDIT), submit::start_change),
-        if can.0 { up } else { place() },
-        if can.1 { down } else { place() },
-        button("back", "Take it back", glyph(&icons::CLOSE_SMALL), |s, session, id, _| {
-            s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
-        }),
-    ];
+    let tools = tools::<H>(look, session, id, can, step, |s, session, id| {
+        s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
+    });
+    let buttons = [send].into_iter().chain(tools).collect();
     let row = entry(
         look,
         format!("waits-{session}-{id}"),

@@ -8,7 +8,7 @@ use look::{Look, Mark, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
-use types::tracker::{Author, MessageRef};
+use types::tracker::{Author, Content, MessageRef};
 use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
 
 use crate::actions::{self, On};
@@ -69,6 +69,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
+    let sized = session.to_owned();
     let list = col()
         .key(format!("rows-{session}"))
         .w_full()
@@ -100,6 +101,10 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .on_near_top_if(NEAR_TOP, move |s: &mut H, is| state::near_top(s, &near, is))
         .on_scroll_tail_gap_if(BEHIND, move |s: &mut H, is| {
             std::mem::replace(&mut s.conversation_mut().room_mut(&tail).behind, is) != is
+        })
+        .on_layout_tx(move |s: &mut H, [_, _, w, h], tx: &mut Tx| {
+            s.conversation_mut().room_mut(&sized).size = (w, h);
+            tx.live_only();
         })
         .child(top(s, session, room))
         .child(list);
@@ -537,7 +542,7 @@ fn heading<H: ConversationHost>(s: &H, d: &Drawing, who: &Who, time: String, ids
 /// Who says something.
 struct Who {
     name: String,
-    /// The model.
+    /// The model, or that it is a program: it can call itself anything, also "You".
     label: Option<String>,
 }
 
@@ -662,18 +667,24 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     let look = s.look();
     let who = match said_by(s, d, talk, &message.id) {
         Some(Author::User) => Who { name: "You".into(), label: None },
+        Some(Author::Program(name)) if !name.trim().is_empty() => Who { name, label: Some("Program".into()) },
+        Some(Author::Program(_)) | None => Who { name: NOBODY_KNOWS.into(), label: None },
         Some(by) => Who { name: author(s, &by), label: None },
-        None => Who { name: NOBODY_KNOWS.into(), label: None },
     };
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    // It flies here from where it was written, when that names it alike.
-    let said = col().w_full().children(words(s, d, &message.id, &message.text, false));
-    let said = said.matched(format!("sent-{}", message.id)).matched_motion(motion::SEND);
+    let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
+    // On its way it lies over the text box, whose buttons have to work.
+    let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
     inside.extend(files);
     inside.extend(below(s, d, &message.id));
     framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
+}
+
+/// The words of a message of the person, which fly here from where they were written.
+pub(crate) fn sent_key(message: &str) -> String {
+    format!("sent-{message}")
 }
 
 /// Who said the message `id`.
@@ -767,8 +778,20 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             row().w_full().child(words.wrap_anywhere().shrink().min_w(0.0))
         }
     };
+    let record = s.store().records.get(id).map(|record| &record.content);
+    let rule = if let Some(Content::Rule(rule)) = record { Some(rule) } else { None };
+    let others = rule.map(|rule| actions::contradicts(s.store(), id, rule)).unwrap_or_default();
+    let others = others.into_iter().map(|(other, says)| {
+        let line = |words: String| rune::text(words).selectable(true).wrap_anywhere();
+        col()
+            .key(format!("against-{id}-{}", other.id))
+            .w_full()
+            .gap(space::XS)
+            .child(line(says).font(text::SMALL).color(look.waits))
+            .child(line(other.text).font(text::BODY).color(look.text))
+    });
     let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
-    let project = actions::project_of(s.store(), &d.session, id);
+    let project = rule.and_then(|rule| types::rules::project_of(s.store(), rule));
     let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
     let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
     let buttons = row()
@@ -791,6 +814,7 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
         .transition(motion::arrive())
         .child(title.wrap())
         .child(words)
+        .children(others)
         .child(buttons)
 }
 
@@ -802,10 +826,12 @@ fn author<H: ConversationHost>(s: &H, by: &Author) -> String {
     match by {
         Author::User => "you".into(),
         Author::Agent(session) => {
-            let agent = s.store().session(session).and_then(|session| session.agent.clone());
-            agent.map_or_else(|| s.name(session), |id| agent_name(s.store(), session, &id))
+            let Some(known) = s.store().session(session) else { return "An agent".into() };
+            known.agent.as_ref().map_or_else(|| s.name(session), |id| agent_name(s.store(), session, id))
         }
-        Author::Program(name) => name.clone(),
+        Author::Program(name) if name.trim().is_empty() => "a program".into(),
+        // It can call itself anything, also "you".
+        Author::Program(name) => format!("{name} (program)"),
     }
 }
 
@@ -842,6 +868,7 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
     match message {
         Message::User(_) => match state::source(s, &d.session).author(message) {
             Some(Author::User) => "You".into(),
+            Some(Author::Program(name)) if name.trim().is_empty() => NOBODY_KNOWS.into(),
             Some(by) => author(s, &by),
             None => NOBODY_KNOWS.into(),
         },
@@ -1308,26 +1335,51 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
         })
     });
     let rows = files.iter().take(shown).map(|file| {
-        let path = file.path.clone();
+        let item = Item::File { path: file.path.clone(), lines: None };
+        let (key, name) = (format!("file-{}-{}", one.key, file.path), s.tab_name(&item));
+        let what = row()
+            .h_full()
+            .shrink()
+            .min_w(0.0)
+            .gap(space::S)
+            .items_center()
+            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(
+                rune::text(file.path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0),
+            );
+        // The tab grows out of what stands here, and back into it. For that this has to be another element while there is
+        // no tab.
+        let turns = s.conversation().room(&d.session).cards.get(&name).is_some_and(|card| card.key == key)
+            && !s.has_tab(&d.session, &item);
+        let what = if turns {
+            what.key("becomes-tab").matched(name.clone()).matched_motion(motion::TURN)
+        } else {
+            what.key("stays")
+        };
+        let session = Rc::clone(&d.session);
         row()
-            .key(format!("file-{}-{path}", one.key))
+            .key(key.clone())
             .role("button")
-            .label(format!("Open {path}"))
+            .label(format!("Open {}", file.path))
             .focusable(true)
             .w_full()
             .h(dense(look, 24.0))
+            .radius(corner::ROW)
+            .hover(look.hover)
             .px(space::XS)
             .gap(space::S)
             .items_center()
-            .radius(corner::ROW)
-            .hover(look.hover)
             .focus_ring(2.0, 0.0, look.accent)
-            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
-            .child(rune::text(path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0))
+            .child(what)
             .child(rune::spacer())
             .child(lines(look, file.lines))
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                s.show(Item::File { path: path.clone(), lines: None }, Beside::Tab, tx);
+                let clock = s.clock();
+                let room = s.conversation_mut().room_mut(&session);
+                if room.shows(&name, clock) {
+                    room.turns(name.clone(), key.clone(), item.clone());
+                    s.show(item.clone(), Beside::Tab, tx);
+                }
             })
     });
     let card = col().w_full().max_w(CARD).py(space::S).px(space::M).gap(space::XS);

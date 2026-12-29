@@ -126,8 +126,14 @@ fn changes_go_on_where_a_list_ends() {
         records.on("ses_lighthouse", "msg_guide").filter(|r| matches!(r.content, Content::Reaction(_))).count()
     };
     assert_eq!(reactions(&records), 2);
-    records.apply(Update::Removed(seen[1].id.clone()));
+    let (id, revision) = (seen[1].id.clone(), seen[1].revision);
+    records.apply(Update::Removed { id: id.clone(), revision });
     assert_eq!(reactions(&records), 1);
+    let again = &self::example("tracker/create-again.json")["request"]["body"]["revision"];
+    assert_eq!(again, records.removed(&id).unwrap(), "it can be made again");
+    let used = &self::example("tracker/conflict-used.json")["response"]["body"];
+    let used: Problem = serde_json::from_value(used.clone()).unwrap();
+    assert_eq!((used.record, used.removed), (None, Some(revision)), "a late change hears of it too");
     assert_eq!(records.project_at("/work/lighthouse").unwrap().id, "project_1");
     assert_eq!(records.of_project("project_1").count(), 6);
 }
@@ -155,7 +161,10 @@ fn the_sign_in_and_the_items_are_read() {
     let items: Vec<Item> = same("items", &example("display/items.json")["items"]);
     let kinds: BTreeSet<String> =
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["changes", "chat", "file", "folder", "terminal", "web"]);
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        ["asked", "changes", "chat", "file", "folder", "terminal", "web"]
+    );
 }
 
 #[test]

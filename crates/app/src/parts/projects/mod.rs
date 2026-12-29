@@ -1,17 +1,21 @@
 //! The "Projects, channels and home" part: the strip, the channels, the pages without a session, the heading of the chat,
 //! and how the chat and the display share the window. All of it is drawn by the crate `projects`.
 
+use std::collections::HashSet;
+
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
-use projects::{Offered, Places, ProjectsHost};
+use projects::{Offered, Places, ProjectsHost, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col, row};
 use rune_knobs::Knobs;
-use session_view::dock;
 use text_box::commands::{self, Own, What};
-use types::{State, Update, tracker};
+use types::agents::When;
+use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
+pub mod delivery;
 mod icons;
+pub mod records;
 
 use host::Host as _;
 
@@ -20,7 +24,7 @@ use crate::view::{button, troubles};
 
 #[cfg(test)]
 pub use ::projects::{going_on, working};
-pub use ::projects::{page as start_page, shows_itself, turn_to};
+pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
 /// The width of everything beside the chat and the display.
 pub const BAR: f32 = projects::SIDE;
@@ -33,6 +37,12 @@ pub struct Part {
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
+    pub delivery: delivery::Link,
+    records: records::Records,
+    /// The projects whose catalogs were asked for since the server was reached.
+    catalogs: HashSet<String>,
+    /// Something came or changed, so a catalog may be missing.
+    look_for_tasks: bool,
 }
 
 impl Part {
@@ -72,7 +82,7 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = dock::shown(self).is_some();
+        let covered = super::approvals::waits(self);
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
@@ -124,10 +134,18 @@ fn id_of(what: &What) -> String {
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    if matches!(update, Update::Connected) {
+        s.projects.catalogs.clear();
+    }
+    // Which projects have a coordinator is known only once their conversations are.
+    let known = matches!(update, Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Connected);
+    s.projects.look_for_tasks |= known;
     ::projects::hear(s, update, tx);
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
+    s.projects.look_for_tasks = true;
+    records::hear_tracker(s, update);
     ::projects::hear_tracker(s, update, tx);
 }
 
@@ -141,7 +159,34 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for (home, bytes) in s.projects.icons.found() {
         projects::found_icon(s, &home, bytes);
     }
-    ::projects::poll(s, tx)
+    records::poll(s);
+    if std::mem::take(&mut s.projects.look_for_tasks) {
+        for directory in projects::need_catalogs(s) {
+            if s.projects.catalogs.insert(directory.clone()) {
+                s.send(Command::Catalog { directory });
+            }
+        }
+    }
+    for wanted in projects::wanted_reports(s) {
+        ask_for_a_report(s, wanted);
+    }
+    let changed = delivery::poll(s, tx);
+    let ours = ::projects::poll(s, tx);
+    // Such as a task that nobody took in time, which can be started again.
+    s.projects.look_for_tasks |= ours;
+    changed | ours
+}
+
+/// Runs the command that lets the Coordinator write a report, after what it does now.
+pub fn ask_for_a_report(s: &mut App, wanted: Wanted) {
+    let Wanted { home, session } = wanted;
+    let directory = s.store.session(&session).map_or_else(|| home.clone(), |info| info.directory.clone());
+    // The conversation may not have been opened in this window yet.
+    s.send(Command::Open { session: session.clone(), directory });
+    let shortcut = Some(format!("command:{}", projects::UPDATE_NOW));
+    let prompt = Prompt { id: s.agents.message_id(), shortcut, ..Prompt::default() };
+    projects::report_asked(s, &home, prompt.id.clone());
+    s.send(Command::Send { session, prompt, when: When::Queued });
 }
 
 /// Whether less motion is asked for, by the system or by the setting.

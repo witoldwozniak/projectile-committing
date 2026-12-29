@@ -1,13 +1,13 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use host::{Insert, Place};
-use look::motion;
+use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
-use types::tracker::{self, MessageRef};
-use types::{Command, Message, Refusal, Store, Talk, Ticket, Time, Update};
+use types::tracker::{self, MessageRef, RuleState};
+use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::remove;
 use crate::links::Leads;
@@ -19,7 +19,11 @@ const SETTLED: f64 = 1.5;
 /// How long the message that somebody jumped to stands out.
 const FLASH: f64 = 1.5;
 /// How long a question has to be on screen before a click can answer it.
-const READ: f64 = 0.5;
+const READ: f64 = motion::TOO_SOON.as_secs_f64();
+/// How long a sent message is on its way at most.
+const FLIGHT: f64 = 0.8;
+/// A second click on a file this soon belongs to the first one.
+const DOUBLE_CLICK: f64 = 0.5;
 
 /// What the view itself keeps, for every session that is drawn: folds, menus, how far it is scrolled.
 #[derive(Default)]
@@ -37,14 +41,13 @@ pub struct State {
     saves: HashMap<Ticket, Saving>,
     /// Reactions and bookmarks that were just given or taken back, until the records say so.
     toggles: HashMap<String, Toggle>,
-    /// The messages that this app sent to threads, by session. `None` until it was read from what the window keeps.
-    sent: Option<BTreeMap<String, HashSet<String>>>,
-    nothing_sent: HashSet<String>,
     /// Records of replies that weren't sent. They go as soon as the tracker has answered whether it has them: before that
     /// there is no revision to remove.
     unwanted: HashSet<String>,
     /// Steps back and forth on their way to the harness.
     steps: HashMap<Ticket, Step>,
+    /// What left the text box since the last [`poll`]: the session, the message, and the key of the field it left.
+    sent: Option<(String, String, String)>,
 }
 
 /// One session, as it is drawn.
@@ -56,6 +59,10 @@ pub(crate) struct Room {
     closing: HashMap<String, f64>,
     /// New rows, and since when: they arrive, while those that are scrolled to are simply there.
     fresh: HashMap<String, f64>,
+    /// The messages that fly here from the text box, and since when.
+    flying: HashMap<String, f64>,
+    /// How wide and how high the messages are drawn.
+    pub size: (f32, f32),
     /// The message under the pointer.
     pub pointed: Option<String>,
     pub older: Older,
@@ -91,6 +98,12 @@ pub(crate) struct Room {
     pub leads_to: Option<Leads>,
     /// A step back or forth that would overwrite files, until the person says what to do.
     pub asks: Option<Asks>,
+    /// The file cards that were opened, by the name of the tab. Such a card turns into the tab, and the tab back into it.
+    pub cards: HashMap<String, Card>,
+    /// One that was opened just now, with the name of the tab.
+    opens: Option<(String, Card)>,
+    /// The tab that was asked for last, and when.
+    shown: Option<(String, f64)>,
     /// The changes of the steps that were opened.
     pub diffs: HashMap<String, DiffState>,
 }
@@ -141,6 +154,15 @@ pub(crate) enum Seen {
     LongEnough,
 }
 
+/// A card in the chat that has a tab on the display, or had one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Card {
+    pub key: String,
+    pub item: Item,
+    /// Whether the tab was there at the last frame.
+    pub tab: bool,
+}
+
 /// Something that is written over what is there.
 #[derive(Default)]
 pub(crate) struct Writing {
@@ -166,9 +188,11 @@ pub(crate) enum Saving {
         session: String,
         message: String,
     },
+    /// The rule as it is going to be.
     Rule {
         session: String,
-        rule: String,
+        id: String,
+        rule: tracker::Rule,
     },
     Note {
         session: String,
@@ -257,11 +281,6 @@ impl State {
         })
     }
 
-    /// The messages that this app sent to the thread `session`.
-    pub(crate) fn sent(&self, session: &str) -> &HashSet<String> {
-        self.sent.as_ref().and_then(|sent| sent.get(session)).unwrap_or(&self.nothing_sent)
-    }
-
     /// Whether a step back or forth in `session` is on its way. A second click would take another one.
     pub(crate) fn steps_in(&self, session: &str) -> bool {
         self.steps.values().any(|step| step.session == session)
@@ -282,6 +301,24 @@ impl Room {
         }
     }
 
+    /// Whether a click on the file whose tab is `name` shows it, and isn't the second one of a double click.
+    pub fn shows(&mut self, name: &str, now: f64) -> bool {
+        let again = self.shown.as_ref().is_some_and(|(shown, at)| shown == name && now - at < DOUBLE_CLICK);
+        if !again {
+            self.shown = Some((name.to_owned(), now));
+        }
+        !again
+    }
+
+    /// The card with the key `key` is about to turn into the tab `name`. Another one that did so before lets go of it
+    /// first: two at once would turn into each other.
+    pub fn turns(&mut self, name: String, key: String, item: Item) {
+        if self.cards.get(&name).is_none_or(|card| card.key != key) {
+            self.cards.remove(&name);
+            self.opens = Some((name, Card { key, item, tab: false }));
+        }
+    }
+
     pub fn is_open(&self, fold: &str) -> bool {
         self.open.contains(fold)
     }
@@ -297,6 +334,11 @@ impl Room {
             && self.read.get(root).or(self.base.as_ref()).is_some_and(|read| is_after(talk, newest, read))
     }
 
+    /// Whether the message `id` flies here from the text box.
+    pub fn flies(&self, id: &str) -> bool {
+        self.flying.contains_key(id)
+    }
+
     /// Whether the row has just come.
     pub fn is_fresh(&self, row: &str) -> bool {
         self.fresh.contains_key(row)
@@ -310,38 +352,7 @@ pub(crate) fn thread_fold(root: &str) -> String {
 
 /// Who said what in `session`, for a page.
 pub(crate) fn source<'a, H: ConversationHost>(s: &'a H, session: &'a str) -> Source<'a> {
-    Source { store: s.store(), session, sent: s.conversation().sent(session) }
-}
-
-/// The part's name, for what the window keeps.
-const PART: &str = "conversation";
-
-/// Reads which messages this app sent to threads.
-fn read_sent<H: ConversationHost>(s: &mut H) -> &mut BTreeMap<String, HashSet<String>> {
-    if s.conversation().sent.is_none() {
-        let kept = s.kept(PART).and_then(|kept| kept.get("sent")).cloned();
-        let sent = kept.map(|kept| serde_json::from_value(kept).map_err(|e| e.to_string()));
-        let sent = sent.unwrap_or_else(|| Ok(BTreeMap::new())).unwrap_or_else(|why| {
-            s.say(format!("What was kept about your messages to threads can't be read: {why}"));
-            BTreeMap::new()
-        });
-        s.conversation_mut().sent = Some(sent);
-    }
-    s.conversation_mut().sent.as_mut().expect("read above")
-}
-
-/// Remembers that the user said this in a thread, where the harness can't tell it from what an agent says.
-fn remember_sent<H: ConversationHost>(s: &mut H, session: &str, message: &str) {
-    if s.store().family.parent(session).is_some()
-        && read_sent(s).entry(session.to_owned()).or_default().insert(message.to_owned())
-    {
-        keep_sent(s);
-    }
-}
-
-fn keep_sent<H: ConversationHost>(s: &mut H) {
-    let sent = serde_json::json!({ "sent": read_sent(s) });
-    s.keep(PART, sent);
+    Source { store: s.store(), session }
 }
 
 /// Puts words back into the reply field that they came from, before what was typed since.
@@ -532,8 +543,6 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 s.insert(&session, Insert::Text(words), tx);
             }
         }
-        // A stop can still overtake it. Then it comes back as not sent.
-        Update::Sent { session, message } => remember_sent(s, session, message),
         Update::NotSent { session, message, .. } => {
             if let Some(sending) = s.conversation_mut().replies.remove(message) {
                 forget(s, sending.record);
@@ -545,9 +554,6 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
         }
         Update::Gone(session) => {
-            if read_sent(s).remove(session).is_some() {
-                keep_sent(s);
-            }
             let state = s.conversation_mut();
             state.rooms.remove(session);
             state.menu.take_if(|menu| menu.session == *session);
@@ -573,8 +579,13 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
             Some(Saving::Edit { session, message }) => {
                 state.room_mut(&session).edits.remove(&message);
             }
-            Some(Saving::Rule { session, rule }) => {
-                state.room_mut(&session).wordings.remove(&rule);
+            Some(Saving::Rule { session, id, rule }) => {
+                state.room_mut(&session).wordings.remove(&id);
+                // Not before: if the tracker didn't take the new one, the old one would be off and nothing in its place.
+                if rule.state == RuleState::On {
+                    let off = types::rules::switched_off(&s.store().records, &id, &rule);
+                    off.into_iter().for_each(|change| _ = s.save(change));
+                }
             }
             Some(Saving::Note { session, message }) => {
                 state.room_mut(&session).notes.remove(&message);
@@ -589,8 +600,8 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     let edit = state.room_mut(&session).edits.get_mut(&message);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
-                Some(Saving::Rule { session, rule }) => {
-                    let edit = state.room_mut(&session).wordings.get_mut(&rule);
+                Some(Saving::Rule { session, id, .. }) => {
+                    let edit = state.room_mut(&session).wordings.get_mut(&id);
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
@@ -644,14 +655,49 @@ fn live(store: &Store, session: &str) -> Option<String> {
     Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 
+/// The message `message` of `session` left the field with the key `field` just now. Nothing happens to it here: [`poll`]
+/// shows it on its way, if it stands in the conversation by then.
+pub fn sent<H: ConversationHost>(s: &mut H, session: &str, message: &str, field: &str) {
+    s.conversation_mut().sent = Some((session.into(), message.into(), field.into()));
+}
+
+/// Lets a message that was just sent fly from its field to its place. Rune runs [`poll`] between the click that sent it
+/// and the next frame, so it is the same change that empties the field and brings the message. One that waits for the
+/// agent, or was refused, isn't in the conversation and stays where it is.
+fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
+    let Some((session, message, field)) = s.conversation_mut().sent.take() else { return };
+    let talk = s.store().talk(&session);
+    let said = talk.and_then(|talk| talk.messages.iter().rfind(|known| known.id() == message));
+    let Some(Message::User(said)) = said else { return };
+    // Whoever reads further up comes to it.
+    tx.scroll_to_bottom(crate::view::list_key(&session));
+    let (words, clock) = (said.text.trim().to_owned(), s.clock());
+    let room = s.conversation_mut().room_mut(&session);
+    // The words of a long one would lie over the text box while somebody types on.
+    if !room.behind && !words.is_empty() && height(&words, room.size.0) <= room.size.1 / 3.0 {
+        room.flying.insert(message.clone(), clock);
+        tx.motion(motion::SEND);
+        tx.launch(field, crate::view::sent_key(&message));
+        tx.wake_after(std::time::Duration::from_secs_f64(FLIGHT + 0.01));
+    }
+}
+
+/// About how high `words` are among messages that are `width` wide: a letter is about half as wide as it is high.
+fn height(words: &str, width: f32) -> f32 {
+    let beside = 2.0 * space::L + size::PICTURE + space::L;
+    let letters = ((width - beside) / (text::BODY.size / 2.0)).max(1.0) as usize;
+    let lines: usize = words.lines().map(|line| line.chars().count().div_ceil(letters).max(1)).sum();
+    lines as f32 * text::BODY.line_height
+}
+
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
-    read_sent(s);
     let place = s.place();
     let came = s.conversation().place.as_ref() != Some(&place);
     if came {
         enter(s, place);
     }
+    fly(s, tx);
     let sessions: Vec<String> = s.conversation().rooms.keys().cloned().collect();
     sessions.iter().fold(came, |changed, session| tend(s, session, tx) | changed)
 }
@@ -669,6 +715,8 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
     let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !is_here(s, room)).cloned().collect();
     left.iter().for_each(|session| give_up(s, session));
     let state = s.conversation_mut();
+    // A tab that goes with its session doesn't turn into a card of another one.
+    state.rooms.values_mut().for_each(|room| (room.cards, room.opens) = (HashMap::new(), None));
     state.menu = None;
     state.place = Some(place);
 }
@@ -694,6 +742,9 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         None => newest.clone(),
     };
     let rewound = s.store().session(session).and_then(|session| session.rewound_to.as_deref()).zip(loaded);
+    let cards = &s.conversation().room(session).cards;
+    let tabs: Vec<(String, bool)> =
+        cards.iter().map(|(name, card)| (name.clone(), s.has_tab(session, &card.item))).collect();
     let hides_older = rewound.is_some_and(|(to, talk)| is_older(talk, to));
     let room = s.conversation_mut().room_mut(session);
     let mut changed = false;
@@ -710,6 +761,17 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         (room.news, room.since) = (news, None);
         changed = true;
     }
+    if let Some((name, card)) = room.opens.take() {
+        room.cards.insert(name, card);
+        changed = true;
+    }
+    for (name, tab) in tabs {
+        // What the display says comes from outside, and Rune would show that at once.
+        if room.cards.get_mut(&name).is_some_and(|card| std::mem::replace(&mut card.tab, tab) != tab) {
+            tx.animated();
+            changed = true;
+        }
+    }
     if room.live != live {
         // The turn that ended folds itself.
         if let Some(done) = std::mem::replace(&mut room.live, live) {
@@ -720,6 +782,9 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let gone = |since: &mut f64| clock - *since > SETTLED;
     room.closing.retain(|_, since| !gone(since));
     room.fresh.retain(|_, since| !gone(since));
+    let fly = room.flying.len();
+    room.flying.retain(|_, since| clock - *since <= FLIGHT);
+    changed |= room.flying.len() != fly;
     changed |= room.flash.take_if(|(_, since)| clock - *since > FLASH).is_some();
     match room.older {
         Older::Arrived => (room.older, changed) = (Older::Idle, true),

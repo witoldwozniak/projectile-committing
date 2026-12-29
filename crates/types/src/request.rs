@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Step, command};
+use crate::Step;
+use crate::command::{self, Fits};
 
 /// How a [`Request`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,12 +75,37 @@ pub struct Approval {
     /// The files whose change in `step` is shown only in part, because it is very large. The window has to say so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
+    /// Whether what the agent wrote ([`Step::input`]) is there only in part, because it is very large. The change can be there
+    /// whole all the same: it is small when an agent writes a large file anew and changes little.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub input_cut: bool,
+    /// The files of the change where nobody can tell for sure whether they were changed since the agent asked, by the paths
+    /// in `step`: the harness doesn't show them, or this window came later than the request and knows only the lines around
+    /// each change. It is allowed all the same, so the window has to say so. A file that the change calls new, or moves
+    /// another one to, stands here and in `replaces` when something is there that nobody could read, and only here when
+    /// nobody can tell whether anything is there. A moved file has the name in [`Moved::from`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uncompared: Vec<String>,
+    /// The files that would be moved. The change shows only the new path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Moved>,
+    /// Where something is already that would be replaced, although the change doesn't say so: it calls the file new, or
+    /// moves another one there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+}
+
+/// A file that gets another place. The paths are as in [`Approval::step`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
 }
 
 impl Approval {
-    /// Whether everything in `resources` stands in the command that is shown, where a command can begin and to its end. It
-    /// is also true when there is no command to compare with, and false when in doubt.
-    pub fn fits(&self) -> bool {
+    /// Whether `resources` are the commands of the call that is shown. [`Fits::Yes`] also when there is no command to
+    /// compare with. It reads the whole command, so ask once and keep the answer.
+    pub fn fits(&self) -> Fits {
         let runs = self.automation.as_ref().and_then(|automation| match &automation.runs {
             Some(Runs::Command(command)) => Some(command.as_str()),
             _ => None,
@@ -87,7 +113,8 @@ impl Approval {
         // Another action, such as the use of a folder outside, names something else than the command.
         let own = |step: &&Step| self.automation.is_some() || step.tool == self.action;
         let step = self.step.as_deref().filter(own).and_then(|step| step.input["command"].as_str());
-        runs.or(step).is_none_or(|command| self.resources.iter().all(|resource| command::has(command, resource)))
+        let compare = |command| command::fits(command, self.resources.iter().map(String::as_str));
+        runs.or(step).map_or(Fits::Yes, compare)
     }
 }
 
@@ -173,7 +200,13 @@ pub enum Answer {
     Once,
     /// Allows it from now on. What counts as the same is up to the harness.
     Always,
+    /// Allows it this time although a file was changed since ([`crate::agents::Refusal::Outdated`]). That covers the files
+    /// that were named last, as they were then. Without such a refusal before it, it is the same as [`Answer::Once`].
+    Anyway,
     Reject,
+    /// Refuses it with words that the agent reads. The agent goes on after that. OpenCode refuses all other approvals of the
+    /// same message too, with the same words.
+    RejectWith(String),
     /// An object with an answer for each [`Question::key`].
     Answers(Value),
     /// Leaves the questions unanswered. The agent goes on without.
@@ -185,7 +218,11 @@ impl Request {
     pub fn words(&self) -> String {
         match &self.ask {
             Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
-            Ask::Approval(Approval { action, resources, .. }) if resources.is_empty() => {
+            Ask::Approval(Approval { automation: Some(automation), .. }) => {
+                format!("Asks to set up something that runs by itself: {}", automation.name)
+            }
+            // `*` says nothing about what it is for.
+            Ask::Approval(Approval { action, resources, .. }) if resources.iter().all(|resource| resource == "*") => {
                 format!("Asks to use {action}")
             }
             Ask::Approval(Approval { action, resources, .. }) => {
@@ -213,6 +250,11 @@ mod tests {
         let resources = vec!["ls".into(), "rm x".into()];
         let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
         assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        let approval = Approval { action: "execute".into(), resources: vec!["*".into()], ..Approval::default() };
+        assert_eq!(request(Ask::Approval(approval.clone())).words(), "Asks to use execute");
+        let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });
+        let words = request(Ask::Approval(Approval { automation, ..approval })).words();
+        assert_eq!(words, "Asks to set up something that runs by itself: Lamp check");
         let color = Question {
             key: "k".into(),
             title: "Color".into(),

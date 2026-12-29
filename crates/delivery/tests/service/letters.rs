@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use delivery::tracker::News;
-use delivery::windows::Told;
+use delivery::windows::{About, Problem, Told};
 use serde_json::json;
 use types::tracker::{
     Address, Author, Content, Edit, Forward, Post, Project, ProjectState, Reaction, Record, Reply, RuleState,
@@ -243,6 +243,47 @@ fn an_outage_of_any_length_loses_no_letter_and_a_refusal_after_it_is_the_first()
 }
 
 #[test]
+fn a_letter_without_a_clear_answer_for_ten_minutes_is_mentioned() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    world.record(reaction(1, "ses_x", "👍"));
+    world.record(reaction(2, "ses_y", "👍"));
+    let mut said = Vec::new();
+    for minute in 0..15 {
+        for letter in letters_of(&mut world, &mut said, minute) {
+            world.agents(vec![Update::Refused { ticket: letter.ticket, why: unsure() }]);
+        }
+        world.pass(60_000);
+    }
+    let words = "2 messages to agents have had no clear answer from OpenCode for more than ten minutes, and may not have \
+                 arrived. The app keeps trying.";
+    assert_eq!(said, [(10, vec![words.to_owned()])], "once");
+    loop {
+        let sent = letters_of(&mut world, &mut said, 15);
+        if sent.is_empty() && waiting(&world) == 0 {
+            break;
+        }
+        sent.iter().for_each(|letter| world.agents(vec![Update::Done(letter.ticket)]));
+        world.pass(60_000);
+    }
+    assert_eq!(said.last().unwrap().1, [] as [&str; 0]);
+}
+
+/// The letters of what was done, and in `said` what a window was told of all that is wrong.
+fn letters_of(world: &mut World, said: &mut Vec<(i32, Vec<String>)>, minute: i32) -> Vec<Letter> {
+    let did = world.done();
+    said.extend(did.iter().filter_map(|did| match did {
+        Did::Told(1, Told::Problems(problems)) if minute > 0 => Some((minute, problems.clone())),
+        _ => None,
+    }));
+    letters(
+        did.into_iter()
+            .filter_map(|did| if let Did::Sent(ticket, command) = did { Some((ticket, command)) } else { None })
+            .collect(),
+    )
+}
+
+#[test]
 fn a_post_goes_to_the_conversation_that_it_was_sent_to_first() {
     let coordinator = |id: &str, created| Session { agent: Some("coordinator".into()), created, ..session(id) };
     let mut world = World::silent(Settings::default());
@@ -285,6 +326,8 @@ fn a_letter_that_is_given_up_is_said_whatever_the_settings_are() {
         let did = world.done();
         let words = "A reaction didn't reach the agent of \"Title of ses_a\": it can't";
         assert!(did.contains(&Did::Told(1, Told::Problems(vec![words.into()]))), "{did:?}");
+        let wrong = Problem { about: About::Letters, words: words.into() };
+        assert!(did.contains(&Did::Told(1, Told::Wrong(vec![wrong]))), "{did:?}");
         let events = |did: &[Did]| -> Vec<(String, String)> {
             let saved = did.iter().filter_map(|did| match did {
                 Did::Saved(id, Content::Event(event)) => Some((id.clone(), event.text.clone())),
@@ -513,4 +556,63 @@ fn only_rules_that_the_user_accepted_are_handed_on_while_they_are_on() {
     assert_eq!(kept(&world), json!([first]));
     world.tracker(News::Changed { revision: 6, id: "rule_2".into(), record: None });
     assert_eq!(kept(&world), json!([]));
+}
+
+#[test]
+fn a_connection_that_breaks_again_and_again_does_not_hold_letters_back_in_silence() {
+    let mut world = World::silent(Settings::default());
+    world.window(1, true, &[]);
+    world.tracker(all(0, vec![]));
+    world.record(reaction(1, "ses_a", "👍"));
+    // It never lasts until the conversations are known.
+    let (mut sent, mut said) = (Vec::new(), Vec::new());
+    for round in 0..4 {
+        world.agents(vec![Update::Connected]);
+        world.pass(4000);
+        for did in world.done() {
+            match did {
+                Did::Sent(ticket, command @ Command::Tell { .. }) => sent.push((round, ticket, command)),
+                Did::Told(1, Told::Problems(problems)) => said.extend(problems),
+                _ => {}
+            }
+        }
+        world.agents(vec![Update::Offline("gone".into())]);
+        world.pass(11_000);
+        let did = world.done().into_iter();
+        said.extend(
+            did.filter_map(|did| if let Did::Told(1, Told::Problems(all)) = did { Some(all) } else { None }).flatten(),
+        );
+    }
+    assert_eq!(sent.first().map(|(round, ..)| *round), Some(2), "at the first connection after 20 seconds");
+    let words = "One message to an agent waits, because OpenCode hasn't told yet which conversations there are.";
+    assert!(said.iter().any(|problem| problem == words), "{said:?}");
+}
+
+#[test]
+fn a_conversation_that_is_not_on_the_list_is_looked_up_before_a_letter_about_it_goes() {
+    // It is archived, or it is gone, or nobody says anything.
+    for told in ["archived", "gone", "nothing"] {
+        let mut world = World::new(Settings::default());
+        world.looks_up();
+        world.record(reaction(1, "ses_far", "👍"));
+        world.record(reaction(2, "ses_far", "🎉"));
+        let sent = world.sent();
+        let asks: Vec<_> = sent.iter().map(|(_, command)| command.clone()).collect();
+        assert_eq!(asks, [Command::LookUp { session: "ses_far".into() }], "once, and no letter yet");
+        match told {
+            "archived" => {
+                world.agents(vec![Update::Session(Box::new(session("ses_far")))]);
+                world.messages("ses_far", vec![said("msg_1", "Light the lamp")]);
+            }
+            "gone" => world.agents(vec![Update::Gone("ses_far".into())]),
+            _ => {
+                world.pass(19_000);
+                assert_eq!(world.sent(), []);
+                world.pass(1000);
+            }
+        }
+        let first = letters(world.sent());
+        assert_eq!(first.len(), 1, "{told}");
+        assert_eq!(first[0].text.contains("> Light the lamp"), told == "archived", "{told}: {first:?}");
+    }
 }

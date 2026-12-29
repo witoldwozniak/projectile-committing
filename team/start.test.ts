@@ -1,9 +1,10 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { send } from "./control.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
@@ -35,6 +36,27 @@ const config = {
 	},
 }
 
+/** Stands in for the program that delivers, and for the tracker that it starts: a moment later it says where that is, and
+ * then it writes down who asks for the tools of agents. */
+const DELIVERY = `
+import { appendFileSync, writeFileSync } from "node:fs"
+const { HOME, OPENCODE_SERVER_URL, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN, PROJECTILE_COMMITTING_TEAM } = process.env
+if (PROJECTILE_COMMITTING_TEAM !== String(process.ppid)) throw new Error("the wrong team")
+const early = await fetch(OPENCODE_SERVER_URL).then(() => "late", () => "early")
+appendFileSync(HOME + "/deliveries", [process.pid, early, PROJECTILE_COMMITTING_CONTROL, PROJECTILE_COMMITTING_PASS_TOKEN ?? "none"].join(" ") + "\\n")
+await Bun.sleep(300)
+const tracker = Bun.serve({
+	hostname: "127.0.0.1",
+	port: 0,
+	async fetch(request) {
+		if (new URL(request.url).pathname === "/v1/health") return Response.json({ program: "projectile-committing-tracker" })
+		appendFileSync(HOME + "/calls", new URL(request.url).pathname + " " + request.headers.get("authorization") + "\\n")
+		return new Response(null, { status: 503 })
+	},
+})
+writeFileSync(HOME + "/.local/share/projectile-committing/tracker.json", JSON.stringify({ url: "http://127.0.0.1:" + tracker.port, tokens: { agents: "agents-token" } }))
+`
+
 let home: string
 let port: number
 let script: string
@@ -50,6 +72,9 @@ beforeEach(async () => {
 	program("gh", "exit 0")
 	program("pass-cli", "echo ghp_test")
 	program("notify-send", `printf '%s\\n' "$*" >> "$HOME/notices"`)
+	program("projectile-committing-tracker", "exit 1")
+	writeFileSync(join(home, "delivery.ts"), DELIVERY)
+	program("projectile-committing-delivery", `exec ${process.execPath} "$HOME/delivery.ts"`)
 	// A window: it writes down how it was opened, and stays until the test closes it.
 	program(
 		"projectile-committing",
@@ -97,6 +122,19 @@ function start(...given: (string | Record<string, string>)[]) {
 	})
 	started.push(child)
 	return child
+}
+
+/** Puts a copy of the start script in place whose OpenCode does this instead. */
+function standIn(does: string) {
+	script = join(home, "team/start.ts")
+	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
+	mkdirSync(dirname(opencode), { recursive: true })
+	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config/setups/setup.ts"]) {
+		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
+		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
+	}
+	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${does}'\n`)
+	chmodSync(opencode, 0o755)
 }
 
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
@@ -240,6 +278,28 @@ test("a team without a sign-in for Proton Pass starts as before", async () => {
 	expect(written("problems")).toBe("")
 })
 
+test("a project with secrets that can't be read is said in the first window, and only there", async () => {
+	mkdirSync(join(home, ".config/projectile-committing"), { recursive: true })
+	const setups = (secrets: object) => writeFileSync(join(home, ".config/projectile-committing/setups.json"), JSON.stringify({ general: { secrets }, projects: {} }))
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; *) echo "no such item" >&2; exit 1;; esac`)
+	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_TEAM $PROJECTILE_COMMITTING_CONTROL $PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ' >> "$HOME/windows"; echo >> "$HOME/windows"; exec sleep 60`)
+	setups({ LAMP: "pass://work/lamp/token" })
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await start("--desktop").exited
+	await until("the second window", () => windows().length === 2)
+	const itself = `${team.pid} ${join(home, ".local/share/projectile-committing/control.sock")}`
+	expect(windows()[0]).toStartWith(`${itself} Projects can't use secrets: their token for Proton Pass can't be read.`)
+	expect(windows()[1]!.trim()).toBe(itself)
+	await start("stop").exited
+	await team.exited
+	// Without a project that has secrets, nothing is missing.
+	setups({})
+	start("--desktop")
+	await until("the third window", () => windows().length === 3)
+	expect(windows()[2]).not.toContain("secrets")
+})
+
 test("a window opens in front with the desktop's token", async () => {
 	program("projectile-committing", `echo "$XDG_ACTIVATION_TOKEN" >> "$HOME/windows"; exec sleep 60`)
 	start({ XDG_ACTIVATION_TOKEN: "first" }, "--desktop")
@@ -325,6 +385,193 @@ test("a window that crashes says why, and the team ends without other windows", 
 	expect(await serverRuns()).toBe(false)
 })
 
+const deliveries = () => written("deliveries").split("\n").filter(Boolean).map((line) => line.split(" "))
+
+test("the program that delivers starts before the server, which then finds the tracker, and ends with the team", async () => {
+	const team = start("--desktop", { PROJECTILE_COMMITTING_PASS_TOKEN: "secret" })
+	await until("the window", () => windows().length === 1)
+	const [pid, when, ...rest] = deliveries()[0]!
+	expect([when, ...rest]).toEqual(["early", join(home, ".local/share/projectile-committing/control.sock"), "none"])
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	await until("a call from OpenCode", () => written("calls").includes("/mcp Bearer agents-token"))
+	expect(await start("stop").exited).toBe(0)
+	expect(await team.exited).toBe(0)
+	expect(commandOf(pid!)).toBe("")
+	expect(deliveries()).toHaveLength(1)
+})
+
+test("the program that delivers is started again when it ends by itself", async () => {
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	process.kill(Number(deliveries()[0]![0]), "SIGKILL")
+	await until("the next one", () => deliveries().length === 2)
+	expect(await serverRuns()).toBe(true)
+	expect(written("problems")).toBe("")
+})
+
+/** The programs whose command line has these words. */
+const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
+
+test("nothing is left of a team that was killed, and the next one starts", async () => {
+	const real = join(import.meta.dir, "../target/debug/projectile-committing-delivery")
+	// Built by `cargo build -p delivery`. In CI only the server is looked at.
+	if (existsSync(real)) program("projectile-committing-delivery", `echo $$ >> "$HOME/deliveries"; exec ${real}`)
+	program("projectile-committing", `echo $$ >> "$HOME/windows"; exec sleep 60`)
+	const team = start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "500" })
+	await until("the window", () => windows().length === 1)
+	expect(running("opencode", `--port\0${port}\0`)).toHaveLength(1)
+	await Bun.sleep(2000)
+	expect(team.exitCode).toBeNull()
+	const delivery = deliveries()[0]![0]!
+	process.kill(team.pid, "SIGKILL")
+	await until("the end of the server", async () => running("opencode", `--port\0${port}\0`).length === 0)
+	if (existsSync(real)) await until("the end of the program that delivers", () => commandOf(delivery) === "")
+	// The window stays, because it may hold what the person wrote.
+	expect(commandOf(windows()[0]!)).not.toBe("")
+	start("--desktop")
+	await until("the next window", () => windows().length === 2)
+	windows().forEach((pid) => process.kill(Number(pid)))
+	expect(written("problems")).toBe("")
+})
+
+test("a window can still write when its team was killed, and only the logs of the last windows stay", async () => {
+	const logs = join(home, ".local/share/projectile-committing/logs")
+	mkdirSync(logs, { recursive: true })
+	for (let day = 1; day < 8; day++) writeFileSync(join(logs, `window-2026-01-0${day}T00-00-00-000Z-abcd.log`), "")
+	program("projectile-committing", `echo $$ >> "$HOME/windows"; while [ ! -e "$HOME/close" ]; do sleep 0.05; done; echo "last words" >&2 && echo saved > "$HOME/saved"`)
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(readdirSync(logs)).toHaveLength(5)
+	expect(readdirSync(logs)).toContain("window-2026-01-07T00-00-00-000Z-abcd.log")
+	process.kill(team.pid, "SIGKILL")
+	await team.exited
+	writeFileSync(join(home, "close"), "")
+	await until("the end of the window", () => written("saved") !== "")
+	const newest = readdirSync(logs).sort().at(-1)!
+	expect(readFileSync(join(logs, newest), "utf8")).toBe("last words\n")
+	expect(statSync(join(logs, newest)).mode & 0o777).toBe(0o600)
+})
+
+/** Windows that write down their process and what they were told, and stay until they're asked to end with an error. */
+const MANY = `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; while [ ! -e "$HOME/crash-$$" ]; do sleep 0.05; done; echo "the reason of $$" >&2; exit 101`
+const problems = () => written("problems")
+const window = (does: string) => program("projectile-committing", `if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi; ${does}`)
+const pidOf = (at: number) => windows()[at]!.split(" ")[0]!
+
+async function open(count: number, ...given: Parameters<typeof start>) {
+	const team = start("--desktop", ...given)
+	for (let at = 1; at <= count; at++) {
+		if (at > 1) await start("--desktop").exited
+		await until(`window ${at}`, () => windows().length === at)
+	}
+	return team
+}
+
+/** Has a window crash, and checks that nothing else ends with it. */
+async function crash(team: Bun.Subprocess, at: number, says: string) {
+	writeFileSync(join(home, `crash-${pidOf(at)}`), "")
+	await until("the message", () => problems().includes("stopped with an error"))
+	expect(problems()).toContain(says)
+	await Bun.sleep(2500)
+	expect(team.exitCode).toBeNull()
+	expect(await serverRuns()).toBe(true)
+	windows().forEach((_, other) => expect([other, commandOf(pidOf(other)) !== ""]).toEqual([other, other !== at]))
+}
+
+test("the first of six windows crashes, and says why, and the others stay", async () => {
+	window(MANY)
+	const team = await open(6)
+	expect(readdirSync(join(home, ".local/share/projectile-committing/logs"))).toHaveLength(6)
+	await crash(team, 0, `the reason of ${pidOf(0)}`)
+})
+
+test("a window crashes after its log was deleted, and the other stays", async () => {
+	window(MANY)
+	const team = await open(2)
+	rmSync(join(home, ".local/share/projectile-committing/logs"), { recursive: true })
+	await crash(team, 0, `the reason of ${pidOf(0)}`)
+})
+
+test("windows open without a place for their logs, and only the first says it", async () => {
+	window(MANY)
+	writeFileSync(join(home, ".local/share/projectile-committing/logs"), "a file")
+	const team = await open(2)
+	expect(windows()[0]).toContain("can't be kept: ")
+	expect(windows()[1]).not.toContain("can't be kept")
+	await crash(team, 0, "The window stopped with an error.")
+})
+
+test("the log of a window whose team was killed stays while it is open", async () => {
+	window(MANY)
+	const logs = join(home, ".local/share/projectile-committing/logs")
+	const team = await open(1)
+	const [first] = readdirSync(logs)
+	process.kill(team.pid, "SIGKILL")
+	await team.exited
+	for (let day = 1; day < 8; day++) writeFileSync(join(logs, `window-9999-01-0${day}T00-00-00-000Z-abcd.log`), "")
+	await until("the end of the server", async () => !(await serverRuns()))
+	start("--desktop")
+	await until("the next window", () => windows().length === 2)
+	expect(readdirSync(logs)).toContain(first!)
+	expect(readdirSync(logs)).not.toContain("window-9999-01-01T00-00-00-000Z-abcd.log")
+	writeFileSync(join(home, `crash-${pidOf(0)}`), "")
+})
+
+test("a window that can't be opened is said, and the other stays", async () => {
+	window(MANY)
+	const team = await open(1)
+	rmSync(join(home, "bin/projectile-committing"))
+	// Not by a second start, which would look for the program first.
+	expect(await send(join(home, ".local/share/projectile-committing/control.sock"), { kind: "open", fresh: true })).toBe(true)
+	await until("the message", () => written("notices").includes("A window can't be opened."))
+	expect(team.exitCode).toBeNull()
+	expect(commandOf(pidOf(0))).not.toBe("")
+	expect(await serverRuns()).toBe(true)
+})
+
+test("a team without a window stays while its server can't say whether agents work", async () => {
+	standIn(`
+		const agents = ["coordinator", "builder", "reviewer"].map((id) => ({ id }))
+		const plugins = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.tasks", "projectile-committing.messages"]
+		const data = { "/api/agent": agents, "/api/plugin": plugins.map((id) => ({ id, state: { status: "active" } })), "/api/session/active": {} }
+		const knows = () => require("node:fs").existsSync(process.env.HOME + "/knows")
+		const answer = (path) => data[path] ?? (knows() ? [] : undefined)
+		Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: ({ url }) => {
+			const found = answer(new URL(url).pathname)
+			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
+		} })`)
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	writeFileSync(join(home, "close"), "")
+	await Bun.sleep(3000)
+	expect(team.exitCode).toBeNull()
+	writeFileSync(join(home, "knows"), "")
+	expect(await team.exited).toBe(0)
+	expect(written("problems")).toBe("")
+})
+
+test("a server that doesn't end when it is asked to is made to", async () => {
+	standIn(`process.on("SIGTERM", () => {}); require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`)
+	const team = start("--desktop")
+	await until("the first question", () => existsSync(join(project(), "asked")))
+	expect(await start("stop").exited).toBe(0)
+	expect(await Promise.race([team.exited, Bun.sleep(12_000)])).toBe(0)
+	expect(running(`listen(${port}`)).toEqual([])
+}, 30_000)
+
+test("the team starts without the tracker, and finds it when it comes", async () => {
+	program("projectile-committing-delivery", `while [ ! -e "$HOME/later" ]; do sleep 0.05; done; exec ${process.execPath} "$HOME/delivery.ts"`)
+	start("--desktop", { PROJECTILE_COMMITTING_TRACKER_MS: "500" })
+	await until("the window", () => windows().length === 1)
+	expect(written("problems")).toBe("")
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	const servers = async () => (await ask(`mcp?${new URLSearchParams({ "location[directory]": project() })}`)) as { name: string }[]
+	expect(await servers()).toEqual([])
+	writeFileSync(join(home, "later"), "")
+	await until("a call from OpenCode", () => written("calls").includes("/mcp Bearer agents-token"))
+	expect((await servers()).map(({ name }) => name)).toEqual(["tracker"])
+})
+
 test("stop closes the window and the server", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -349,16 +596,7 @@ test("a stop during the start ends what the start is doing", async () => {
 })
 
 test("a stop during the start doesn't wait for a server that never answers", async () => {
-	script = join(home, "team/start.ts")
-	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
-	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config/setups/setup.ts"]) {
-		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
-		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
-	}
-	const silent = `require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`
-	writeFileSync(opencode, `#!/bin/sh\nexec ${process.execPath} -e '${silent}'\n`)
-	chmodSync(opencode, 0o755)
+	standIn(`require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`)
 	const team = start("--desktop")
 	await until("the first question", () => existsSync(join(project(), "asked")))
 	expect(await start("stop").exited).toBe(0)

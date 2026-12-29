@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::TcpListener;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use types::tracker::{Access, Tokens};
 
-use crate::{files, tracker};
+use crate::{files, harness, tracker};
 
 /// How often it looks whether the tracker still runs.
 const LOOK: Duration = Duration::from_millis(500);
@@ -28,9 +28,9 @@ const LASTED: Duration = Duration::from_secs(60);
 /// How long the tracker may take to stop.
 const STOP: Duration = Duration::from_secs(5);
 
-/// Ends the tracker when it is dropped.
+/// Ends the tracker when it is dropped, and leaves `tracker.json` for the next one: the agents that run were told of it.
 pub struct Keeper {
-    stop: Option<Sender<()>>,
+    stop: Option<Sender<Orderly>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -39,6 +39,24 @@ pub fn keep(program: OsString, folder: PathBuf, tell: impl Fn(Option<String>) + 
     let (stop, stopped) = channel();
     let thread = thread::spawn(move || run(&program, &folder, &stopped, &tell));
     Keeper { stop: Some(stop), thread: Some(thread) }
+}
+
+/// The end that was asked for. After it nobody needs `tracker.json` any more.
+struct Orderly;
+
+/// Why it ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Orderly,
+    /// This program failed.
+    Dropped,
+}
+
+impl Keeper {
+    /// Ends the tracker in order, and removes `tracker.json`.
+    pub fn stop(self) {
+        self.stop.as_ref().expect("it is taken only at the end").send(Orderly).ok();
+    }
 }
 
 impl Drop for Keeper {
@@ -50,12 +68,16 @@ impl Drop for Keeper {
     }
 }
 
-/// Whether the program should go on after `time`.
-fn goes_on(stopped: &Receiver<()>, time: Duration) -> bool {
-    matches!(stopped.recv_timeout(time), Err(RecvTimeoutError::Timeout))
+/// Waits for `time`, or until the end.
+fn wait(stopped: &Receiver<Orderly>, time: Duration) -> Option<End> {
+    match stopped.recv_timeout(time) {
+        Ok(Orderly) => Some(End::Orderly),
+        Err(RecvTimeoutError::Disconnected) => Some(End::Dropped),
+        Err(RecvTimeoutError::Timeout) => None,
+    }
 }
 
-fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn(Option<String>)) {
+fn run(program: &OsString, folder: &Path, stopped: &Receiver<Orderly>, tell: &impl Fn(Option<String>)) {
     let mut again = AGAIN;
     let mut ends = 0;
     loop {
@@ -66,10 +88,12 @@ fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn
             Ok(mut child) => {
                 let mut said = false;
                 let ended = loop {
-                    if !goes_on(stopped, LOOK) {
+                    if let Some(why) = wait(stopped, LOOK) {
                         end(&mut child);
                         // Only a tracker that stopped on purpose may get other tokens the next time.
-                        fs::remove_file(folder.join(tracker::ACCESS)).ok();
+                        if why == End::Orderly {
+                            fs::remove_file(folder.join(tracker::ACCESS)).ok();
+                        }
                         return;
                     }
                     if let Some(ended) = child.try_wait().expect("the tracker is our own process") {
@@ -88,7 +112,7 @@ fn run(program: &OsString, folder: &Path, stopped: &Receiver<()>, tell: &impl Fn
                 if ends >= TOLD { tell(Some(why)) } else { eprintln!("{why}") }
             }
         }
-        if !goes_on(stopped, again) {
+        if wait(stopped, again).is_some() {
             return;
         }
         again = (again * 2).min(AGAIN_AT_MOST);
@@ -121,12 +145,13 @@ fn end(child: &mut Child) {
 
 fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
     fs::create_dir_all(folder).map_err(|problem| format!("{} can't be made: {problem}", folder.display()))?;
-    give_proof(&folder.join(tracker::ACCESS))?;
-    let access = match tracker::access(folder)? {
-        // OpenCode was told of it at its start, so a new tracker has to be where the last one was.
-        Some(access) if gets_free(&access) => access,
+    let file = folder.join(tracker::ACCESS);
+    give_proof(&file)?;
+    match tracker::access(folder)? {
+        // OpenCode was told of it at its start, so a new tracker has to be where the last one was. The file isn't written
+        // again: that would fail on a full disk.
+        Some(access) if gets_free(&access) => only_ours(&file)?,
         Some(access) => {
-            let file = folder.join(tracker::ACCESS);
             return Err(format!(
                 "The tracker can't start, because another program is at its address, {}. The agents that run were told of that \
                  address, so it can't take another one. End that program, or stop the team, delete {} and start it again.",
@@ -134,15 +159,16 @@ fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
                 file.display()
             ));
         }
-        None => new_access()?,
-    };
-    files::write(&folder.join(tracker::ACCESS), &access)?;
+        None => files::write(&file, &new_access()?)?,
+    }
     let log_file = log(folder);
     let log = OpenOptions::new().append(true).create(true).mode(0o600).open(&log_file);
     let log = log.map_err(|problem| format!("{} can't be written: {problem}", log_file.display()))?;
     let same = log.try_clone().map_err(|problem| format!("{}: {problem}", log_file.display()))?;
     let mut command = Command::new(program);
     command.arg(folder).stdin(Stdio::null()).stdout(same).stderr(log);
+    // The tracker has nothing to do with OpenCode.
+    command.env_remove(harness::PASSWORD);
     let us = std::process::id();
     // SAFETY: it only makes two system calls, which are allowed between fork and exec.
     unsafe {
@@ -167,6 +193,12 @@ fn give_proof(file: &Path) -> Result<(), String> {
         _ => return Ok(()),
     };
     files::write(file, &access)
+}
+
+/// The tracker doesn't start with a file that others may read.
+fn only_ours(file: &Path) -> Result<(), String> {
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600))
+        .map_err(|problem| format!("The rights of {} can't be set: {problem}", file.display()))
 }
 
 /// Whether nobody listens at the tracker's address, or soon nobody does: a tracker whose keeper was killed is just ending.
@@ -214,7 +246,6 @@ mod tests {
 
     /// A tracker that writes its process id into the folder and waits.
     fn stand_in(folder: &Path) -> OsString {
-        use std::os::unix::fs::PermissionsExt as _;
         let file = folder.join("stand-in");
         fs::write(&file, "#!/bin/sh\necho $$ >> \"$1/pids\"\nexec sleep 600\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
@@ -251,9 +282,36 @@ mod tests {
             assert_eq!(tracker::access(&folder).unwrap().unwrap(), access);
         }
         assert!(said.lock().unwrap().iter().flatten().any(|why| why.contains("stopped")));
-        drop(keeper);
+        keeper.stop();
         assert!(!runs(*pids(&folder).last().unwrap()), "it ends with its keeper");
         assert_eq!(tracker::access(&folder), Ok(None));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_sign_in_stays_when_this_program_fails() {
+        let folder = nowhere();
+        let keeper = keep(stand_in(&folder), folder.clone(), |_| {});
+        until("the start", || pids(&folder).len() == 1);
+        let access = tracker::access(&folder).unwrap();
+        assert!(access.is_some());
+        drop(keeper);
+        assert!(!runs(pids(&folder)[0]), "it ends with its keeper");
+        assert_eq!(tracker::access(&folder).unwrap(), access);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_start_does_not_need_to_write_the_file() {
+        let folder = nowhere();
+        let file = folder.join(tracker::ACCESS);
+        files::write(&file, &new_access().unwrap()).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        // In the way of every write, as a full disk is.
+        fs::create_dir(file.with_extension("new")).unwrap();
+        let mut child = start(&stand_in(&folder), &folder).unwrap();
+        end(&mut child);
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(folder).unwrap();
     }
 

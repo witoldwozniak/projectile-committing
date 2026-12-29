@@ -13,6 +13,7 @@
 use host::Host;
 use look::Look;
 use rune::{KeyEvent, LocalTime, Tx};
+use types::Item;
 
 mod actions;
 mod icons;
@@ -27,13 +28,17 @@ mod view;
 mod when;
 
 pub use scenes::scenes;
-pub use state::{State, hear, hear_tracker, poll, seek, shows_itself};
+pub use state::{State, hear, hear_tracker, poll, seek, sent, shows_itself};
 pub use view::view;
 
 /// The window, as this part sees it.
 pub trait ConversationHost: Host {
     fn conversation(&self) -> &State;
     fn conversation_mut(&mut self) -> &mut State;
+    /// What the tab of `item` on the display is called ([`rune::El::matched`]), so that a card can turn into it.
+    fn tab_name(&self, item: &Item) -> String;
+    /// Whether `item` has a tab on the display of `session`.
+    fn has_tab(&self, session: &str, item: &Item) -> bool;
 }
 
 /// How far the user's clock is ahead of UTC, in seconds.

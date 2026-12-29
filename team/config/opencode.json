@@ -4,9 +4,7 @@
 	"update": "disable",
 	"share": "disabled",
 	"instructions": [
-		"~/.config/opencode/AGENTS.md",
-		"~/.local/share/projectile-committing/project/AGENTS.md",
-		"~/.local/share/projectile-committing/project/CLAUDE.md"
+		"~/.config/opencode/AGENTS.md"
 	],
 	"plugins": [
 		{
@@ -17,11 +15,34 @@
 				"rounds": 3
 			}
 		},
-		{ "package": "./canvas", "options": { "panes": 6 } }
+		{ "package": "./canvas", "options": { "panes": 6 } },
+		{
+			"package": "./tasks",
+			"options": {
+				"base": "main",
+				"nudges": 2,
+				"answer_minutes": 30,
+				"restarts_a_day": 10,
+				"starts_an_hour": 30,
+				"report_after_idle_minutes": 30,
+				"report_every_minutes": 45,
+				"look_every_seconds": 2,
+				"check_every_seconds": 30,
+				"ready": {
+					"builder": { "where": "worktree", "check": "The project's own checks pass, and a pull request is open" },
+					"reviewer": { "where": "folder", "check": "The review is on the pull request" }
+				}
+			}
+		},
+		{ "package": "../../crates/delivery/plugin" }
 	],
 	"permissions": [
 		{ "action": "review_pull", "resource": "*", "effect": "deny" },
 		{ "action": "merge_pull", "resource": "*", "effect": "deny" },
+		{ "action": "task_start", "resource": "*", "effect": "deny" },
+		{ "action": "task_go_on", "resource": "*", "effect": "deny" },
+		{ "action": "task_undo", "resource": "*", "effect": "deny" },
+		{ "action": "project_report", "resource": "*", "effect": "deny" },
 		{ "action": "shell", "resource": "gh pr merge *", "effect": "deny" },
 		{ "action": "shell", "resource": "gh pr review *", "effect": "deny" },
 		{ "action": "shell", "resource": "gh release *", "effect": "deny" },

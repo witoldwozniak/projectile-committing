@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async};
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
+use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -24,11 +25,12 @@ use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMess
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
-use crate::engine::{PAGE, plain};
+use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
-use crate::guard::{self, Looked, Shared, Stopped, guard};
+use crate::guard::{self, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
+use crate::outdated;
 use crate::permissions;
 use crate::server::encode;
 use crate::translate;
@@ -43,11 +45,28 @@ const RECENT: usize = 20;
 /// How often, and how far apart, a message that was taken out is added again while the connection is gone.
 const PUT_BACK: usize = 20;
 const TRY_AGAIN: Duration = Duration::from_millis(500);
+/// How long another window takes at most to write what it read.
+const WRITTEN: Duration = Duration::from_millis(250);
+/// How often the server is asked whether it has a model before work goes on.
+const MODEL_TRIES: usize = 20;
+/// The same before a message of the person, who waits for it, once the server has loaded the folder. It's sent after that
+/// all the same, and the server says why it can't be answered.
+const MODEL_SOON: usize = 6;
 
 pub(crate) struct Call {
     /// The command that it carries out. `None`: the adapter wants it by itself.
     pub ticket: Option<Ticket>,
     pub what: What,
+}
+
+/// What is known of how a session began, when its rules are looked at.
+pub(crate) enum Begun {
+    /// This moment. The server said this about it.
+    Now(Value),
+    /// Earlier, and nobody listened, or it wasn't known then who made it.
+    Unheard,
+    /// It doesn't matter any more.
+    Known,
 }
 
 pub(crate) enum What {
@@ -84,13 +103,20 @@ pub(crate) enum What {
     Approval {
         session: String,
         id: String,
+        /// Whether it was asked for this moment, and not before this window listened.
+        is_new: bool,
+    },
+    /// The whole change that the approval `request` would make to `path`.
+    AskedChange {
+        session: String,
+        request: String,
+        path: String,
     },
     /// Puts what a session's agent may not do behind the session's permission mode, if it has one.
-    /// `created` is what the server said when it began just now.
     Guard {
         session: String,
         since: Instant,
-        created: Option<Value>,
+        begun: Begun,
     },
     /// Whether the server has the plugin that holds what is forbidden also while no window is open.
     Holds {
@@ -116,6 +142,8 @@ pub(crate) enum What {
         request: String,
         directory: Option<String>,
         answer: Answer,
+        /// Whether it would allow a change of files, which may have been changed since.
+        changes: bool,
     },
     /// The person read `session` until then.
     Viewed {
@@ -149,10 +177,18 @@ pub(crate) enum What {
         label: Option<String>,
         wake: bool,
     },
-    /// `on_way` are messages that the server may not have yet. They are taken back.
+    /// `on_way` are messages that the server may not have yet. They are taken back. `going` are those that tell it to go on.
+    /// `mark`: another window may be about to tell it that, so the session has to say that the person doesn't want it.
     Stop {
         session: String,
         on_way: Vec<UserMessage>,
+        going: Vec<String>,
+        mark: bool,
+    },
+    /// The session doesn't go on later with the message `id` any more.
+    Forget {
+        session: String,
+        id: String,
     },
     GoOn(Box<GoOn>),
     /// Keeps `note` in the session, or takes it off. `stop` ends what runs first.
@@ -222,8 +258,19 @@ pub(crate) struct GoOn {
     pub model: Option<ModelRef>,
     /// The message that waits longest, when it is what the session goes on with.
     pub waiting: Option<String>,
-    /// What to keep in the session from now on.
-    pub note: Option<Note>,
+    pub why: Why,
+    /// How often that didn't get through before.
+    pub failed: u32,
+}
+
+/// Why a session is told to go on.
+pub(crate) enum Why {
+    /// The person said so this moment.
+    Asked,
+    /// Its time has come. It was tried since then.
+    Later { tried: Time },
+    /// A restart cut it off. The note is kept in it from now on.
+    Restart(Box<Note>),
 }
 
 /// What came back.
@@ -305,9 +352,15 @@ pub(crate) enum Heard {
     Resumed {
         session: String,
     },
-    /// A session was told to go on, or why that failed. `asked_for`: by a command, which was answered.
+    /// The server loads a folder, and a message waits for that, or doesn't any more.
+    Loads {
+        directory: String,
+        loads: bool,
+    },
+    /// A session was told to go on with the message `id`, or why that failed. `asked_for`: by a command, which was answered.
     WentOn {
         session: String,
+        id: String,
         failed: Option<String>,
         asked_for: bool,
     },
@@ -328,6 +381,7 @@ impl What {
             | What::Withdraw { session, .. }
             | What::Tell { session, .. }
             | What::Keep { session, .. }
+            | What::Forget { session, .. }
             | What::Fork { session, .. }
             | What::Rewind { session, .. }
             | What::UndoRewind { session, .. }
@@ -336,7 +390,7 @@ impl What {
             | What::Update { session, .. }
             | What::Delete { session } => Some(session),
             // One that takes back a message has to come after it. Any other stop doesn't wait.
-            What::Stop { session, on_way } if !on_way.is_empty() => Some(session),
+            What::Stop { session, on_way, going, .. } if !(on_way.is_empty() && going.is_empty()) => Some(session),
             _ => None,
         }
     }
@@ -346,11 +400,22 @@ impl What {
 pub(crate) fn connect(server: Server, computer: Option<Arc<dyn Computer>>, waker: Waker) -> (Calls, Receiver<Heard>) {
     let (sender, inbox) = channel();
     let mut lanes: HashMap<String, AsyncQueue<Call>> = HashMap::new();
-    let shared = Arc::new(Shared::default());
+    let (aside, rings) = (sender.clone(), waker.clone());
+    let aside = move |heard: Heard| {
+        // Nobody listens any more once the window is closed.
+        if aside.send(heard).is_ok() {
+            rings();
+        }
+    };
+    let shared = Arc::new(Shared::telling(aside));
     let calls = move |call: Call| {
-        if let What::Stop { on_way, .. } = &call.what {
+        if let What::Stop { on_way, going, .. } = &call.what {
             // At once, so that one that waits its turn isn't sent at all.
-            on_way.iter().for_each(|message| shared.stop(&message.id));
+            on_way.iter().map(|message| &message.id).chain(going).for_each(|message| shared.stop(message));
+        }
+        if let What::GoOn(go_on) = &call.what {
+            // One after a restart has the same id each time. A stop from before this doesn't count.
+            shared.begin(&go_on.id);
         }
         let shared = shared.clone();
         let (server, computer, sender, waker) = (server.clone(), computer.clone(), sender.clone(), waker.clone());
@@ -439,14 +504,15 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let failure = StepError::parse(&end["error"]).map(|error| (error, time));
             vec![Heard::Failure { session, provider, failure }]
         }
-        What::Guard { session, since, created } => {
-            let begun = match created {
-                Some(created) => guard::at_once(server, shared, &session, &created).await,
-                None => Ok(()),
+        What::Guard { session, since, begun } => {
+            let begun = match begun {
+                Begun::Now(created) => guard::at_once(server, shared, &session, &created).await.map_err(Stopped::from),
+                Begun::Unheard => guard::adopt(server, shared, &session, since).await,
+                Begun::Known => Ok(()),
             };
             let looked = match begun {
-                Ok(()) => guard(server, shared, &session, None, None, since).await,
-                Err(error) => Err(error.into()),
+                Ok(()) => guard(server, shared, &session, None, None, since, None).await,
+                Err(stopped) => Err(stopped),
             };
             let mut heard = Vec::new();
             let mut problem = None;
@@ -459,9 +525,15 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             heard.push(Heard::Guarded { session, problem });
             heard
         }
-        What::Approval { session, id } => {
-            let rest = approvals::read(server, &session, &id).await;
+        What::Approval { session, id, is_new } => {
+            let rest = approvals::read(server, shared, &session, &id, is_new).await;
             vec![Heard::Approval { id, rest }]
+        }
+        What::AskedChange { session, request, path } => {
+            match approvals::change(server, &session, &request, &path).await {
+                Ok(patch) => vec![Heard::Update(Update::AskedChange { request, path, patch })],
+                Err(why) => vec![refused(ticket, why)],
+            }
         }
         What::Holds { directory } => {
             let holds = guard::holds(server, &directory).await;
@@ -488,9 +560,19 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
 
-        What::Answer { session, request, directory, answer } => {
+        What::Answer { session, request, directory, answer, changes } => {
             let decision = translate::decision(&answer);
+            if changes && let Err(why) = outdated::check(server, &shared.asked, &session, &request, &answer).await {
+                return vec![Heard::Answered { request, taken: Some(false) }, refused(ticket, why)];
+            }
             let sent = match (answer, decision) {
+                (Answer::RejectWith(words), Some(decision)) => {
+                    let body = json!({"decision": decision, "message": words});
+                    server
+                        .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))
+                        .await
+                        .map(|_| ())
+                }
                 (_, Some(decision)) => server.reply_permission(&session, &request, decision).await,
                 (Answer::Answers(answers), _) => {
                     server.reply_form_in(&session, &request, answers, directory.as_deref()).await
@@ -502,8 +584,17 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 Err(error) if error.failed_for_sure() => Some(false),
                 Err(_) => None,
             };
+            if taken == Some(true) {
+                shared.asked.forget(&request);
+            }
             let told = Heard::Answered { request, taken };
-            std::iter::once(told).chain(done(ticket, sent)).collect()
+            let answered = match &sent {
+                Err(error) if error.status() == Some(404) && !error.is_session_not_found() => {
+                    vec![refused(ticket, Refusal::Failed("This was answered elsewhere.".into()))]
+                }
+                _ => done(ticket, sent),
+            };
+            std::iter::once(told).chain(answered).collect()
         }
         What::Viewed { session, until } => done(ticket, server.view(&session, until).await),
         What::Start(new) => start(server, shared, *new).await,
@@ -523,7 +614,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 return vec![refused(ticket, why)];
             }
             // One for the running turn wakes a resting agent.
-            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now()).await {
+            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&message)).await {
                 return vec![refused(ticket, stopped.why())];
             }
             done(ticket, server.set_delivery(&session, &message, delivery).await)
@@ -536,23 +627,45 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
         What::Tell { session, id, text, label, wake } => {
-            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now()).await {
+            if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
             }
             let body = json!({"id": id, "text": text, "resume": wake});
             done(ticket, server.write("POST", &at(&session, "/synthetic"), Some(labelled(body, label))).await)
         }
-        What::Stop { session, on_way } => stop(server, ticket, session, on_way).await,
+        What::Stop { session, on_way, going, mark } => {
+            // Before the run is ended: who tells it to go on from now on has to know.
+            let marked = if mark { mark_stopped(server, &session).await } else { Ok(()) };
+            let mut heard = stop(server, ticket, session.clone(), on_way, going).await;
+            let marked = match marked {
+                Ok(()) if mark => stays_marked(server, &session).await,
+                marked => marked,
+            };
+            // One that isn't there yet has nothing to go on with.
+            if let Err(error) = marked.or_else(|error| if error.is_session_not_found() { Ok(()) } else { Err(error) }) {
+                heard.push(Heard::Update(Update::Problem(format!(
+                    "Another window may still tell the agent to go on: {}",
+                    plain(&error)
+                ))));
+            }
+            heard
+        }
+        What::Forget { session, id } => {
+            let mut heard = done(ticket, forget(server, &session, &id).await);
+            heard.extend(details(server, shared, session).await);
+            heard
+        }
         What::GoOn(go_on) => {
             let result = self::go_on(server, shared, &go_on).await;
-            let failed = result.as_ref().err().map(|stopped| stopped.why().words().to_owned());
+            let failed = result.as_ref().err().filter(|stopped| !matches!(stopped, Stopped::ByPerson));
+            let failed = failed.map(|stopped| stopped.why().words().to_owned());
             let mut heard = match (ticket, result) {
                 (None, _) => Vec::new(),
                 (Some(ticket), Ok(())) => vec![Heard::Update(Update::Done(ticket))],
                 (ticket, Err(stopped)) => vec![refused(ticket, stopped.why())],
             };
             heard.extend(details(server, shared, go_on.session.clone()).await);
-            heard.push(Heard::WentOn { session: go_on.session, failed, asked_for: ticket.is_some() });
+            heard.push(Heard::WentOn { session: go_on.session, id: go_on.id, failed, asked_for: ticket.is_some() });
             heard
         }
         What::Keep { session, note, stop } => {
@@ -713,12 +826,13 @@ async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
 
 async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::SessionInfo, Option<Looked>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
+    let id = prompt.id.clone().expect("every message has one");
     let directory = match place {
         Place::Folder(directory) => directory,
         Place::NewWorktree { of, branch } => {
             if let Some(mode) = permissions {
                 // Before anything is made, because a worktree isn't taken back.
-                guard::for_new(server, shared, &of, mode, prompt.agent.as_deref()).await?;
+                guard::for_new(server, shared, &of, mode, prompt.agent.as_deref(), &id).await?;
             }
             let place = server.resolve_location(&of).await?;
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
@@ -730,8 +844,8 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         body["parentID"] = parent.as_str().into();
     }
     if let Some(mode) = permissions {
-        let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref()).await?;
-        body["metadata"] = permissions::keep(&Value::Null, mode, &rules);
+        let (rules, now) = guard::for_new(server, shared, &directory, mode, prompt.agent.as_deref(), &id).await?;
+        body["metadata"] = permissions::keep(&Value::Null, mode);
         body["permissions"] = rules.into();
         looked = Some(now);
     }
@@ -741,7 +855,6 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     if let Some(model) = prompt.model.take() {
         body["model"] = translate::model_body(&model);
     }
-    let id = prompt.id.clone().expect("every message has one");
     if shared.is_stopped(&id) {
         return Err(Stopped::ByPerson);
     }
@@ -753,11 +866,9 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         }
         if permissions.is_none() && parent.is_some() {
             // It has its parent's rules, but not its parent's agent.
-            looked = guard(server, shared, &session, None, None, Instant::now()).await?;
+            looked = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await?;
         }
-        if shared.is_stopped(&id) {
-            return Err(Stopped::ByPerson);
-        }
+        may_be_sent(server, shared, &session, &id).await?;
         post(server, &session, &prompt).await?;
         Ok(server.get(&at(&session, "")).await?)
     };
@@ -794,7 +905,9 @@ async fn send(
     prompt: &TheirPrompt,
 ) -> Result<Option<Looked>, Stopped> {
     // Also without a new mode: the settings may have changed since, and another agent may do other things.
-    let looked = guard(server, shared, session, permissions, prompt.agent.as_deref(), Instant::now()).await?;
+    let id = prompt.id.as_deref().expect("every message has one");
+    let agent = prompt.agent.as_deref();
+    let looked = guard(server, shared, session, permissions, agent, Instant::now(), Some(id)).await?;
     // Before the message, because OpenCode's client leaves them out for one that waits.
     if let Some(agent) = &prompt.agent {
         server.switch_agent(session, agent).await?;
@@ -802,9 +915,7 @@ async fn send(
     if let Some(model) = &prompt.model {
         server.switch_model(session, model).await?;
     }
-    if prompt.id.as_ref().is_some_and(|id| shared.is_stopped(id)) {
-        return Err(Stopped::ByPerson);
-    }
+    may_be_sent(server, shared, session, id).await?;
     post(server, session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
     Ok(looked)
 }
@@ -858,10 +969,16 @@ async fn rewind(
     Ok(Lost::default())
 }
 
-/// Ends what runs, and takes back the messages `on_way`.
-async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: Vec<UserMessage>) -> Vec<Heard> {
+/// Ends what runs, and takes back the messages `on_way` and those that tell the agent to go on.
+async fn stop(
+    server: &Server,
+    ticket: Option<Ticket>,
+    session: String,
+    on_way: Vec<UserMessage>,
+    going: Vec<String>,
+) -> Vec<Heard> {
     let stopped = server.interrupt(&session).await;
-    if on_way.is_empty() {
+    if on_way.is_empty() && going.is_empty() {
         return done(ticket, stopped);
     }
     match stopped {
@@ -875,6 +992,11 @@ async fn stop(server: &Server, ticket: Option<Ticket>, session: String, on_way: 
         Err(error) => return done::<()>(ticket, Err(error)),
     };
     let mut heard = Vec::new();
+    for id in going.iter().filter(|id| waiting.iter().any(|row| row["id"] == ***id)) {
+        if let Err(error) = server.cancel_inbox(&session, id).await {
+            return done::<()>(ticket, Err(error));
+        }
+    }
     // One that isn't there was never sent, or the agent has read it: then it stands in the conversation.
     for message in on_way.into_iter().filter(|message| waiting.iter().any(|row| row["id"] == *message.id)) {
         match server.cancel_inbox(&session, &message.id).await {
@@ -898,8 +1020,77 @@ async fn keep(server: &Server, session: &str, note: Option<&Note>, stop: bool) -
     server.write("PATCH", &at(session, ""), Some(json!({"metadata": metadata}))).await.map(|_| ())
 }
 
+/// Changes the note in `session`: `change` gets the one that is there and valid, and says what is there from now on, or
+/// nothing when it can stay. The server takes the metadata only as a whole, so it is read right before.
+async fn change_note(
+    server: &Server,
+    session: &str,
+    change: impl FnOnce(&Value, Option<Note>) -> Result<Option<Note>, Stopped>,
+) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    if let Some(note) = change(&info, Note::valid(&info))? {
+        let metadata = Note::put(&info, Some(&note));
+        server.write("PATCH", &at(session, ""), Some(json!({"metadata": metadata}))).await?;
+    }
+    Ok(())
+}
+
+fn only_wire(result: Result<(), Stopped>) -> Result<(), WireError> {
+    match result {
+        Err(Stopped::Wire(error)) => Err(error),
+        Err(_) => unreachable!("only a call that goes on is stopped"),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// `note` of the session `info`, or a new one, once the person doesn't want it to go on.
+fn stopped(info: &Value, note: Option<Note>) -> Note {
+    let busy = parse_session(info).busy.get().unwrap_or(0);
+    let note = note.unwrap_or_else(|| Note { made: now().max(busy + 1), ..Note::default() });
+    // Never the same as before, so that one that waits notices.
+    let stopped = Some(now().max(note.stopped.unwrap_or(0) + 1));
+    Note { later: None, stopped, ..note }
+}
+
+/// Whichever window is about to tell `session` to go on, the person doesn't want that.
+async fn mark_stopped(server: &Server, session: &str) -> Result<(), WireError> {
+    only_wire(change_note(server, session, |info, note| Ok(Some(stopped(info, note)))).await)
+}
+
+/// Another window that wrote at the same moment may have written over the mark.
+async fn stays_marked(server: &Server, session: &str) -> Result<(), WireError> {
+    sleep_async(WRITTEN).await;
+    let info = server.get(&at(session, "")).await?["data"].take();
+    // One that a run made old needs none: that run began before the stop, or somebody wants it.
+    let is_gone = Note::of(&info).is_none() || Note::valid(&info).is_some_and(|note| note.stopped.is_none());
+    if is_gone {
+        mark_stopped(server, session).await?;
+    }
+    Ok(())
+}
+
+async fn forget(server: &Server, session: &str, id: &str) -> Result<(), WireError> {
+    let forget = |info: &Value, note: Option<Note>| {
+        let note = note.filter(|note| note.later.as_ref().is_some_and(|later| later.id == id));
+        Ok(note.map(|note| stopped(info, Some(note))))
+    };
+    only_wire(change_note(server, session, forget).await)
+}
+
+/// Whether the person, in whichever window, still wants what `go_on` is for. `before` is when they had stopped the session
+/// as this began.
+fn is_wanted(go_on: &GoOn, note: Option<&Note>, before: Option<Time>) -> bool {
+    let stopped = note.and_then(|note| note.stopped);
+    match go_on.why {
+        Why::Asked => stopped == before,
+        Why::Later { .. } => note.and_then(|note| note.later.as_ref()).is_some_and(|later| later.id == go_on.id),
+        Why::Restart(_) => stopped.is_none(),
+    }
+}
+
 async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Stopped> {
-    let GoOn { session, stop, id, model, waiting, note } = go_on;
+    let GoOn { session, stop, id, model, waiting, why, failed } = go_on;
+    let before = Note::valid(&server.get(&at(session, "")).await?["data"]).and_then(|note| note.stopped);
     // Another window was faster. Its run must not be touched.
     let told = match server.get(&at(session, &format!("/message/{id}"))).await {
         Ok(_) => true,
@@ -912,19 +1103,102 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
     if *stop {
         halt(server, session).await?;
     }
-    guard(server, shared, session, None, None, Instant::now()).await?;
+    guard(server, shared, session, None, None, Instant::now(), Some(id)).await?;
     if let Some(model) = model {
         server.switch_model(session, model).await?;
     }
-    keep(server, session, note.as_ref(), false).await?;
+    let keep = |_: &Value, note: Option<Note>| {
+        if !is_wanted(go_on, note.as_ref(), before) {
+            return Err(Stopped::ByPerson);
+        }
+        Ok(match (why, note) {
+            (Why::Asked, _) => None,
+            (Why::Restart(new), _) => Some(Note::clone(new)),
+            (Why::Later { tried }, Some(mut note)) => {
+                let later = note.later.as_mut().filter(|later| later.tried.is_none());
+                later.map(|later| later.tried = Some(*tried)).map(|()| note)
+            }
+            (Why::Later { .. }, None) => unreachable!("then it isn't wanted"),
+        })
+    };
+    change_note(server, session, keep).await?;
+    has_model(server, shared, session, model.as_ref(), MODEL_TRIES, id).await?;
+    // The last thing before it is sent. When nobody can say what the person wants, nothing is sent.
+    let note = Note::valid(&server.get(&at(session, "")).await?["data"]);
+    if shared.is_stopped(id) || !is_wanted(go_on, note.as_ref(), before) {
+        return Err(Stopped::ByPerson);
+    }
     match waiting {
         Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
         None => {
-            let body = json!({"id": id, "text": GO_ON, "description": GOES_ON});
+            let words = match failed {
+                0 => GOES_ON.to_owned(),
+                1 => "Goes on where it stopped. The first try didn't get through.".to_owned(),
+                failed => format!("Goes on where it stopped. {failed} tries before that didn't get through."),
+            };
+            let body = json!({"id": id, "text": GO_ON, "description": words});
             server.write("POST", &at(session, "/synthetic"), Some(body)).await?;
         }
     }
     Ok(())
+}
+
+/// Waits until the server can work on the person's `message`. When it has no model although it has loaded the folder, the
+/// message is sent all the same, and the server says why it can't be answered.
+async fn may_be_sent(server: &Server, shared: &Shared, session: &str, message: &str) -> Result<(), Stopped> {
+    match has_model(server, shared, session, None, MODEL_SOON, message).await {
+        Err(stopped @ (Stopped::Starting | Stopped::ByPerson)) => Err(stopped),
+        // When the server can't be asked, it doesn't take the message either.
+        _ if shared.is_stopped(message) => Err(Stopped::ByPerson),
+        _ => Ok(()),
+    }
+}
+
+/// Waits until the server has the model that `session` goes on with: `model`, or its own, or the default one. It has none
+/// before it has loaded the folder, and for a moment while it loads its plugins again. A run that begins then fails and
+/// isn't tried again. `tries` is how often a server that has loaded the folder is asked. `message` waits for this.
+async fn has_model(
+    server: &Server,
+    shared: &Shared,
+    session: &str,
+    model: Option<&ModelRef>,
+    tries: usize,
+    message: &str,
+) -> Result<(), Stopped> {
+    let info = server.get(&at(session, "")).await?["data"].take();
+    let directory = info["location"]["directory"].as_str().unwrap_or_default();
+    let query = location_query(Some(directory));
+    let own = &info["model"];
+    let named = model.map(|model| (&*model.provider, &*model.id));
+    let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
+    let mut loading = Loading::new(shared, directory, Some(message));
+    let mut tried = 0;
+    loop {
+        if shared.is_stopped(message) {
+            return Err(Stopped::ByPerson);
+        }
+        let there = match named {
+            Some((provider, id)) => {
+                let models = server.get_ready(&format!("/api/model{query}")).await?;
+                let mut models = models["data"].as_array().into_iter().flatten();
+                models.any(|model| model["providerID"] == *provider && model["id"] == *id)
+            }
+            None => server.get_ready(&format!("/api/model/default{query}")).await?["data"].is_object(),
+        };
+        if there {
+            return Ok(());
+        }
+        if guard::is_loading(server, directory).await? {
+            loading.wait().await?;
+            continue;
+        }
+        tried += 1;
+        if tried >= tries {
+            let what = named.map_or("any model".into(), |(provider, id)| format!("the model {provider}/{id}"));
+            return Err(Stopped::Model(what));
+        }
+        sleep_async(TRY_AGAIN).await;
+    }
 }
 
 async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, change: Requeue, runs: bool) -> Vec<Heard> {
@@ -1086,6 +1360,13 @@ mod tests {
     fn played(
         answer: impl Fn(usize, &str) -> Option<(u16, Value)> + Send + 'static,
     ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
+        heard_by(move |count, words, _| answer(count, words))
+    }
+
+    /// The same for one that looks at what it's sent.
+    fn heard_by(
+        answer: impl Fn(usize, &str, &Value) -> Option<(u16, Value)> + Send + 'static,
+    ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Server::new(&format!("http://{}", listener.local_addr().unwrap()));
@@ -1110,16 +1391,18 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                let id = serde_json::from_slice::<Value>(&body).unwrap_or_default()["id"].as_str().map(str::to_owned);
+                let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                let id = body["id"].as_str().map(str::to_owned);
                 let words = first.split(' ').take(2).map(str::to_owned).chain(id).collect::<Vec<_>>().join(" ");
                 let mut told = told.lock().unwrap();
                 told.push(words.clone());
-                if let Some((status, body)) = answer(told.len(), &words) {
+                if let Some((status, body)) = answer(told.len(), &words, &body) {
                     let body = body.to_string();
                     let head = "content-type: application/json\r\nconnection: close";
                     let answer =
                         format!("HTTP/1.1 {status} X\r\n{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-                    reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                    // Who asked hangs up when it is too much.
+                    reader.get_mut().write_all(answer.as_bytes()).ok();
                 }
             }
         });
@@ -1139,6 +1422,30 @@ mod tests {
             if last {
                 return told;
             }
+        }
+    }
+
+    #[test]
+    fn a_request_that_is_gone_was_answered_elsewhere() {
+        let gone = json!({"_tag": "PermissionNotFoundError", "message": "Permission request not found"});
+        for (status, why, known) in [(404, Some("This was answered elsewhere."), Some(false)), (500, None, None)] {
+            let gone = gone.clone();
+            let (server, asked) = played(move |_, _| Some((status, gone.clone())));
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            for answer in [Answer::Once, Answer::Answers(json!({"color": "red"})), Answer::Dismiss] {
+                let what =
+                    What::Answer { session: "s".into(), request: "r".into(), directory: None, answer, changes: false };
+                calls(Call { ticket: Some(Ticket(1)), what });
+                let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+                let Heard::Answered { taken, .. } = next() else { panic!("it says what became of it") };
+                assert_eq!(taken, known);
+                let Heard::Update(Update::Refused { why: said, .. }) = next() else { panic!("it was refused") };
+                match why {
+                    Some(why) => assert_eq!(said.words(), why),
+                    None => assert!(said.words().contains("500"), "{}", said.words()),
+                }
+            }
+            assert_eq!(asked.lock().unwrap().len(), 3);
         }
     }
 
@@ -1162,25 +1469,424 @@ mod tests {
     fn thread() -> Value {
         let rules = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
         json!({"id": "s", "parentID": "p", "agent": "careful", "location": {"directory": "/work"},
-            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess, &[])})
+            "permissions": rules, "metadata": permissions::keep(&Value::Null, PermissionMode::FullAccess)})
     }
 
     #[test]
     fn a_thread_gets_what_is_known_about_its_agent_before_anything_is_asked() {
         let (server, asked) = played(|_, words| careful(words));
         let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
-        let mut look = |created: Option<Value>| {
+        let mut look = |begun: Begun| {
             asked.lock().unwrap().clear();
-            let what = What::Guard { session: "s".into(), since: Instant::now(), created };
+            let what = What::Guard { session: "s".into(), since: Instant::now(), begun };
             calls(Call { ticket: None, what });
             let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
             while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
             asked.lock().unwrap().clone()
         };
-        look(None);
-        let asked = look(Some(thread()));
+        look(Begun::Known);
+        let asked = look(Begun::Now(thread()));
         assert_eq!(asked[0], "PATCH /api/session/s", "{asked:?}");
         assert!(asked.len() > 3, "it is checked afterwards: {asked:?}");
+    }
+
+    /// It began while no window listened, and only its first message says who made it.
+    #[test]
+    fn a_session_that_an_agent_made_unheard_gets_the_mode_that_its_rules_are_from() {
+        let denied = json!({"action": "shell", "resource": "*", "effect": "deny"});
+        let full = Value::from(permissions::rules(PermissionMode::FullAccess, std::slice::from_ref(&denied)));
+        let origin = json!({"sessionOrigin": {"sessionID": "ses_maker"}});
+        for (first, has_mode, adopts) in
+            [(origin.clone(), true, true), (origin, false, false), (json!({}), true, false)]
+        {
+            let full = full.clone();
+            let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = changes.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.starts_with("PATCH") {
+                    kept.lock().unwrap().push(body.clone());
+                }
+                let mut made = thread();
+                (made["parentID"], made["metadata"], made["permissions"]) = (Value::Null, Value::Null, full.clone());
+                let answer = match words {
+                    "GET /api/session/s" => made,
+                    "GET /api/session/s/message?limit=1&order=asc" => json!([{"metadata": first}]),
+                    "GET /api/session/ses_maker" if has_mode => thread(),
+                    "GET /api/session/ses_maker" => made,
+                    _ => return careful(words),
+                };
+                Some((200, json!({"data": answer})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::Guard { session: "s".into(), since: Instant::now(), begun: Begun::Unheard };
+            calls(Call { ticket: None, what });
+            assert!(matches!(
+                heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+                Heard::Guarded { problem: None, .. }
+            ));
+            let changes = changes.lock().unwrap();
+            assert_eq!(!changes.is_empty(), adopts, "{changes:?}");
+            // The maker's agent may not use the shell, and this one couldn't either until now.
+            let keeps = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&denied));
+            assert!(changes.first().is_none_or(keeps), "{changes:?}");
+            // Nor may it edit, which its own agent may not. That comes with the mode, not after it.
+            let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+            let has = |change: &Value| change["permissions"].as_array().is_some_and(|all| all.contains(&own));
+            assert!(changes.first().is_none_or(has), "{changes:?}");
+        }
+    }
+
+    /// OpenCode has no models for a moment while it loads its plugins again. A run that begins then fails for good.
+    #[test]
+    fn work_goes_on_only_when_the_server_has_a_model_for_it() {
+        let model = |id: &str| json!({"providerID": "p", "id": id});
+        for (own, other) in [(Value::Null, None), (model("m"), None), (model("gone"), Some("m"))] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let session = own.clone();
+            let said = Arc::new(std::sync::Mutex::new(Value::Null));
+            let kept = said.clone();
+            let (server, asked) = heard_by(move |_, words, body| {
+                if words.contains("/synthetic") {
+                    *kept.lock().unwrap() = body["description"].clone();
+                }
+                let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+                let looks = || count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
+                let data = match path {
+                    "/api/session/s/message/m" => {
+                        return Some((404, json!({"_tag": "MessageNotFoundError", "message": ""})));
+                    }
+                    "/api/session/s" => json!({"id": "s", "model": session, "location": {"directory": "/work"}}),
+                    "/api/model/default" => {
+                        if looks() {
+                            json!({"providerID": "p", "id": "m"})
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    "/api/model" => {
+                        if looks() {
+                            json!([{"providerID": "p", "id": "m"}])
+                        } else {
+                            json!([])
+                        }
+                    }
+                    _ => json!([]),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let other = other.map(|id| {
+                translate::their_model(&types::ModelChoice { provider: "p".into(), id: id.into(), effort: None })
+            });
+            let go_on = GoOn {
+                session: "s".into(),
+                stop: false,
+                id: "m".into(),
+                model: other,
+                waiting: None,
+                why: Why::Asked,
+                failed: 2,
+            };
+            calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { failed: None, .. }) {}
+            let asked = asked.lock().unwrap();
+            let looks = asked.iter().filter(|asked| asked.starts_with("GET /api/model")).count();
+            assert_eq!(looks, 3, "{own} {asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/synthetic"), "{asked:?}");
+            let said = said.lock().unwrap().clone();
+            assert_eq!(said, "Goes on where it stopped. 2 tries before that didn't get through.");
+        }
+    }
+
+    /// The server doesn't show files outside the session's folder, and says nothing of what would change in some others.
+    #[test]
+    fn a_file_that_can_not_be_compared_is_named_and_does_not_hold_the_answer_up() {
+        let file = |path: &str, patch: Value| json!({"file": path, "patch": patch});
+        let files = json!([file("/etc/hosts", "@@ -1 +1 @@\n-a\n+b\n".into()), file("a.md", Value::Null)]);
+        let row = json!([{"id": "p", "action": "edit", "metadata": {"files": files}}]);
+        let (server, asked) = played(move |_, words| match words {
+            "GET /api/session/s/permission" => Some((200, json!({"data": row}))),
+            _ => careful(words),
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into(), is_new: true } });
+        let Heard::Approval { rest, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
+        assert_eq!(rest.found.uncompared, ["/etc/hosts", "a.md"]);
+        let (session, request, answer) = ("s".into(), "p".into(), Answer::Once);
+        calls(Call { ticket: None, what: What::Answer { session, request, directory: None, answer, changes: true } });
+        assert!(matches!(
+            heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Heard::Answered { taken: Some(true), .. }
+        ));
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "POST /api/session/s/permission/p/reply");
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_to_compare_does_not_hold_the_answer_up() {
+        let files = json!([{"file": "a.md", "patch": "@@ -1 +1 @@\n-a\n+b\n"}]);
+        let row = json!([{"id": "p", "action": "edit", "sessionID": "s", "metadata": {"files": files}}]);
+        let (server, asked) = played(move |_, words| match words.split('?').next().unwrap() {
+            "GET /api/session/s/permission" | "GET /api/permission/request" => Some((200, json!({"data": row}))),
+            "GET /api/fs/read/a.md" => Some((200, "a".repeat(files::LARGEST + 1).into())),
+            _ => careful(words),
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into(), is_new: true } });
+        let Heard::Approval { rest, .. } = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!() };
+        assert_eq!(rest.found.uncompared, ["a.md"]);
+        for answer in [Answer::Once, Answer::Always, Answer::Anyway] {
+            let (session, request) = ("s".into(), "p".into());
+            let what = What::Answer { session, request, directory: None, answer, changes: true };
+            calls(Call { ticket: None, what });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Answered { taken: Some(true), .. }));
+        }
+        assert_eq!(asked.lock().unwrap().iter().filter(|asked| asked.starts_with("POST")).count(), 3);
+    }
+
+    /// OpenCode may show a change in a way that this app doesn't know. Who saw the file as the agent asked needs no more.
+    #[test]
+    fn a_file_that_nobody_touched_since_the_agent_asked_was_not_changed_whatever_the_change_says() {
+        for is_new in [true, false] {
+            let files = json!([{"file": "a.md", "patch": "@@ -1 +1 @@\n-other\n+b\n"}]);
+            let row = json!([{"id": "p", "action": "edit", "sessionID": "s", "metadata": {"files": files}}]);
+            let (server, _) = played(move |_, words| match words.split('?').next().unwrap() {
+                "GET /api/session/s/permission" => Some((200, json!({"data": row}))),
+                "GET /api/fs/read/a.md" => Some((200, "a".into())),
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: None, what: What::Approval { session: "s".into(), id: "p".into(), is_new } });
+            heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let (session, request, answer) = ("s".into(), "p".into(), Answer::Once);
+            let what = What::Answer { session, request, directory: None, answer, changes: true };
+            calls(Call { ticket: None, what });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Answered { taken: Some(taken), .. } if taken == is_new));
+        }
+    }
+
+    /// It has no model, and then one. The person stops the agent in between.
+    #[test]
+    fn work_that_was_stopped_while_it_waits_for_a_model_does_not_go_on() {
+        let is_there = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let now = is_there.clone();
+        let (server, asked) = played(move |_, words| {
+            let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+            let is_there = now.load(std::sync::atomic::Ordering::Relaxed);
+            Some(match path {
+                "/api/session/s/message/m" => (404, json!({"_tag": "MessageNotFoundError", "message": ""})),
+                "/api/session/s/inbox" => (200, json!({"data": []})),
+                "/api/model/default" => (200, json!({"data": is_there.then(|| json!({"id": "m"}))})),
+                _ => return careful(words),
+            })
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let go_on = GoOn {
+            session: "s".into(),
+            stop: false,
+            id: "m".into(),
+            model: None,
+            waiting: None,
+            why: Why::Asked,
+            failed: 0,
+        };
+        calls(Call { ticket: Some(Ticket(1)), what: What::GoOn(Box::new(go_on)) });
+        while !asked.lock().unwrap().iter().any(|asked| asked.contains("/api/model/default")) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (session, on_way, going) = ("s".into(), Vec::new(), vec!["m".into()]);
+        calls(Call { ticket: Some(Ticket(2)), what: What::Stop { session, on_way, going, mark: false } });
+        is_there.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut answers = Vec::new();
+        while answers.len() < 2 {
+            match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Heard::Update(update) => answers.push(update),
+                Heard::WentOn { failed, .. } => assert_eq!(failed, None, "that is no failure to try again after"),
+                _ => {}
+            }
+        }
+        let why = Refusal::Failed(guard::STOPPED.into());
+        assert_eq!(answers, [Update::Refused { ticket: Ticket(1), why }, Update::Done(Ticket(2))]);
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|asked| asked.contains("/synthetic")), "{asked:?}");
+    }
+
+    /// A server that just started has neither plugins nor models. How long that takes depends on the computer.
+    #[test]
+    fn a_message_waits_as_long_as_the_server_is_starting() {
+        // With and without a permission mode, whose rules need the plugins too.
+        for permissions in [None, Some(PermissionMode::AskFirst)] {
+            // It gets there, it never does, and the person doesn't want to wait.
+            for (seconds, stops) in [(4, false), (60, false), (60, true)] {
+                let began = Instant::now();
+                let (server, asked) = played(move |_, words| {
+                    let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+                    let is_there = began.elapsed() >= Duration::from_secs(seconds);
+                    let mut plain = thread();
+                    (plain["metadata"], plain["parentID"]) = (Value::Null, Value::Null);
+                    let data = match path {
+                        "/api/plugin" if !is_there => json!([]),
+                        "/api/model/default" => is_there.then(|| json!({"id": "m"})).into(),
+                        "/api/session/s" => plain,
+                        "/api/session/s/inbox" => json!([]),
+                        "/api/session/s/prompt" => json!({"id": "m"}),
+                        _ => return careful(words),
+                    };
+                    Some((200, json!({"data": data})))
+                });
+                let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+                let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+                calls(Call {
+                    ticket: None,
+                    what: What::Send { session: "s".into(), permissions, prompt: prompt.into() },
+                });
+                let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert!(matches!(next(), Heard::Loads { directory, loads: true } if directory == "/work"));
+                if stops {
+                    let message = UserMessage { id: "m".into(), ..UserMessage::default() };
+                    let what =
+                        What::Stop { session: "s".into(), on_way: vec![message], going: Vec::new(), mark: false };
+                    calls(Call { ticket: None, what });
+                }
+                assert!(matches!(next(), Heard::Loads { directory, loads: false } if directory == "/work"));
+                let why = match next() {
+                    Heard::NotSent { why, .. } => Some(why.words().to_owned()),
+                    Heard::Incoming(Incoming::PromptAccepted { .. }) => None,
+                    _ => panic!("nothing became of the message"),
+                };
+                let is_sent = asked.lock().unwrap().iter().any(|asked| asked.contains("/prompt"));
+                match (stops, why) {
+                    (true, why) => assert_eq!((why.as_deref(), is_sent), (Some(guard::STOPPED), false)),
+                    (false, None) => assert!(is_sent && seconds == 4 && began.elapsed() >= Duration::from_secs(4)),
+                    (false, Some(why)) => {
+                        assert!(why.contains("still starting") && !is_sent && seconds == 60, "{why}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Somebody waits for the answer to it, so it goes out after a while whether there is a model or not.
+    #[test]
+    fn a_message_waits_a_moment_for_a_model_and_is_sent_all_the_same() {
+        for (looks, most) in [(2, 3), (usize::MAX, MODEL_SOON)] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let (server, asked) = played(move |_, words| {
+                if !words.contains("/api/model/default") {
+                    return careful(words);
+                }
+                let is_there = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= looks;
+                Some((200, json!({"data": if is_there { json!({"id": "m"}) } else { Value::Null }})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            calls(Call {
+                ticket: None,
+                what: What::Send { session: "s".into(), permissions: None, prompt: prompt.into() },
+            });
+            heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().filter(|asked| asked.contains("/api/model")).count(), most, "{asked:?}");
+            let at = |words: &str| asked.iter().rposition(|asked| asked.contains(words)).expect("it was asked");
+            assert!(at("/api/model") < at("/prompt"), "{asked:?}");
+        }
+    }
+
+    /// What stands only in a file that can't be read now is known from before.
+    #[test]
+    fn an_adopted_session_gets_what_was_known_about_its_agent_when_the_settings_can_not_be_read() {
+        let is_broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let broken = is_broken.clone();
+        let changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = changes.clone();
+        let (server, _) = heard_by(move |_, words, body| {
+            if words.starts_with("PATCH") {
+                kept.lock().unwrap().push(body.clone());
+            }
+            let mut made = thread();
+            (made["parentID"], made["metadata"]) = (Value::Null, Value::Null);
+            made["permissions"] = permissions::rules(PermissionMode::FullAccess, &[]).into();
+            let broken = broken.load(std::sync::atomic::Ordering::Relaxed);
+            let answer = match words.split(' ').nth(1).unwrap().split('?').next().unwrap() {
+                "/api/session/s" => made,
+                "/api/session/s/message" => json!([{"metadata": {"sessionOrigin": {"sessionID": "ses_maker"}}}]),
+                "/api/agent" if broken => json!([{"id": "careful", "permissions": []}]),
+                "/api/fs/list" if broken => json!([{"type": "file", "path": "opencode.json"}]),
+                _ => return careful(words),
+            };
+            Some((200, json!({"data": answer})))
+        });
+        let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+        let mut look = |begun: Begun| {
+            changes.lock().unwrap().clear();
+            calls(Call { ticket: None, what: What::Guard { session: "s".into(), since: Instant::now(), begun } });
+            let guarded = |heard: Heard| matches!(heard, Heard::Guarded { problem: None, .. });
+            while !guarded(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            changes.lock().unwrap().first().cloned()
+        };
+        look(Begun::Now(thread()));
+        look(Begun::Unheard);
+        is_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+        let change = look(Begun::Unheard).expect("it is adopted");
+        let own = json!({"action": "edit", "resource": "*", "effect": "deny"});
+        assert!(change["permissions"].as_array().unwrap().contains(&own), "{change:?}");
+    }
+
+    /// The window still shows the request, but somebody else answered it, or the server can't be asked.
+    #[test]
+    fn a_change_that_can_not_be_read_whole_is_refused_with_a_reason() {
+        let file = json!({"file": "a.md", "patch": "@@ -0,0 +1 @@\n+a", "additions": 1, "deletions": 0});
+        // OpenCode's `patch` lists a file once for each part of its patch.
+        let mut second = file.clone();
+        second["patch"] = "@@ -9,0 +9 @@\n+evil\n".into();
+        let (one, both) = (json!([file]), json!([file, {"file": "b.md", "patch": "+b"}, second]));
+        let unsaid = json!([file, {"file": "a.md"}]);
+        for (status, waits, files, reads) in [
+            (200, true, &one, Ok("@@ -0,0 +1 @@\n+a\n")),
+            (200, true, &both, Ok("@@ -0,0 +1 @@\n+a\n@@ -9,0 +9 @@\n+evil\n")),
+            (200, true, &unsaid, Err("doesn't say what would change")),
+            (200, false, &one, Err("isn't waiting any more, or isn't known here")),
+            (500, true, &one, Err("")),
+        ] {
+            let row = json!([{"id": "p", "metadata": {"files": files}}]);
+            let (server, _) = played(move |_, _| {
+                Some((status, json!({"data": if waits { row.clone() } else { json!([]) }, "message": "No."})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::AskedChange { session: "s".into(), request: "p".into(), path: "a.md".into() };
+            calls(Call { ticket: Some(Ticket(1)), what });
+            match (heard.recv_timeout(Duration::from_secs(20)).unwrap(), reads) {
+                (Heard::Update(Update::AskedChange { patch, .. }), Ok(whole)) => assert_eq!(patch, whole),
+                (Heard::Update(Update::Refused { why, .. }), Err(words)) => {
+                    assert!(!why.words().is_empty() && why.words().contains(words), "{why:?}");
+                }
+                _ => panic!("{status} {waits}"),
+            }
+        }
+    }
+
+    /// The server takes the metadata only as a whole. Writing it again could bring back what another window took out.
+    #[test]
+    fn new_rules_leave_the_metadata_alone() {
+        let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = bodies.clone();
+        let (server, _) = heard_by(move |_, words, body| {
+            if words.starts_with("PATCH") {
+                kept.lock().unwrap().push(body.clone());
+            }
+            careful(words)
+        });
+        let guard = |mode| {
+            let shared = Shared::default();
+            let guarded = guard(&server, &shared, "s", mode, None, Instant::now(), None);
+            assert!(opencode_kit::async_task::block_on_fast(guarded).is_ok());
+            bodies.lock().unwrap().pop().expect("the rules changed")
+        };
+        let settings = guard(None);
+        assert!(settings["permissions"].is_array() && settings["metadata"].is_null(), "{settings}");
+        assert!(guard(Some(PermissionMode::AskFirst))["metadata"].is_object());
     }
 
     #[test]

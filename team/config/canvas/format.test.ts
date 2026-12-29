@@ -11,11 +11,12 @@ beforeAll(async () => {
 	server = await TestServer.start()
 	mkdirSync(join(server.home, "docs"))
 	for (const file of ["guide", "rooms"]) writeFileSync(join(server.home, `docs/${file}.md`), `# ${file}`)
+	writeFileSync(join(server.home, "docs/map.svg"), "<svg/>")
 }, 40_000)
 afterAll(() => server?.stop())
 
 test("the plugin answers as the format says", async () => {
-	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "close", "refused"]) {
+	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "beside", "close", "refused"]) {
 		const { request, response } = await Bun.file(join(import.meta.dir, `../../../format/display/${name}.json`)).json()
 		const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home))
 		const answer = await server.call(request.method, path, request.body)
