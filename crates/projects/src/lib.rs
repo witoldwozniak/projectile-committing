@@ -24,6 +24,7 @@ mod strip;
 mod tests;
 mod timeline;
 mod usage;
+mod waits;
 mod work;
 
 use host::{Host, Place, Scene};

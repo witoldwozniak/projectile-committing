@@ -347,7 +347,8 @@ pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
         Content::Task(task) if runs(task) || can_start(s, record, task) => home_of(s, record),
         _ => None,
     });
-    starts.chain(can_report(s)).map(str::to_owned).collect()
+    let waiting = waiting(s).into_iter().filter_map(|(record, ..)| home_of(s, record));
+    starts.chain(waiting).chain(can_report(s)).map(str::to_owned).collect()
 }
 
 /// Why nobody would do now what is asked of the project in the folder `home`: `what`, such as "start tasks".
@@ -379,18 +380,54 @@ fn nobody_for<H: ProjectsHost>(s: &H, record: &Record, what: &str) -> Option<Str
     }
 }
 
-/// Whether the task waits for the user's word: they started it, and it may give more than an agent may give.
-fn waits(task: &Task) -> bool {
-    task.state == TaskState::NeedsUser && task.session.is_none()
+/// What a task waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Waits {
+    /// That the user agrees to what it gives: they started it, and an agent may have written that it gives more than agents
+    /// may give, or changed it since.
+    Word,
+    /// An answer in the conversation of its Worker.
+    Talk,
 }
 
-/// The tasks that wait for the user's word. The others that need the user have a conversation where they are answered.
-pub fn waiting<H: ProjectsHost>(s: &H) -> impl Iterator<Item = (&Record, &Task)> {
+/// The tasks that wait for the user.
+pub fn waiting<H: ProjectsHost>(s: &H) -> Vec<(&Record, &Task, Waits)> {
+    // The tasks that the user started and somebody asked about since. The records come in the order they were made.
+    let mut again: HashSet<&str> = HashSet::new();
+    let mut started: HashSet<&str> = HashSet::new();
+    for record in s.store().records.iter() {
+        let Content::Event(event) = &record.content else { continue };
+        let Some(task) = event.task.as_deref() else { continue };
+        match event.what {
+            Happened::Started if record.made.by == Author::User => {
+                started.insert(task);
+                again.remove(task);
+            }
+            // Its Worker asked, and failed after that: nobody asks about the start.
+            Happened::Failed | Happened::Finished => {
+                if record.made.by == Author::User {
+                    started.remove(task);
+                }
+                again.remove(task);
+            }
+            Happened::Asked if started.contains(task) => _ = again.insert(task),
+            _ => {}
+        }
+    }
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
         Content::Task(task) => Some((record, &**task)),
         _ => None,
     });
-    tasks.filter(|(record, task)| waits(task) && !starting(s, record))
+    let waits = tasks.filter_map(|(record, task)| {
+        let waits = match (task.state, &task.session) {
+            (TaskState::NeedsUser, None) => Waits::Word,
+            (TaskState::NeedsUser, Some(_)) => Waits::Talk,
+            (TaskState::Failed, _) if again.contains(&*record.id) => Waits::Word,
+            _ => return None,
+        };
+        Some((record, task, waits))
+    });
+    waits.filter(|(record, task, _)| !starting(s, record) && !stopping(s, record, task)).collect()
 }
 
 /// The task was started long ago, and nobody took it.
@@ -415,7 +452,9 @@ pub fn users_words<H: ProjectsHost>(s: &H) -> HashMap<&str, (Happened, Time)> {
 }
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    let fits = task.state == TaskState::Next || waits(task) || left(s, record, task) || ended(s, record, task);
+    // One without a session waits for the user's word.
+    let word = task.state == TaskState::NeedsUser && task.session.is_none();
+    let fits = task.state == TaskState::Next || word || left(s, record, task) || ended(s, record, task);
     fits && !starting(s, record) && !stopping(s, record, task)
 }
 
@@ -566,16 +605,26 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
     all.into_iter().filter_map(|(name, words)| Some((name, words?))).collect()
 }
 
-/// What an agent wrote last about why the task waits.
-fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
+/// The newest question about the task, with who made that record. The tracker says that, and the event only who did it.
+fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author, &'a Event)> {
     let asked = s.store().records.iter().filter_map(|other| match &other.content {
         Content::Event(event) if event.what == Happened::Asked && event.task.as_ref() == Some(&record.id) => {
             Some((&other.made.by, event))
         }
         _ => None,
     });
-    // They come in the order they were made. The tracker says who made one, and the event only who did something.
-    let (by, event) = asked.last()?;
+    // They come in the order they were made.
+    asked.last()
+}
+
+/// What the Worker of the task asked last.
+pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
+    newest(s, record).map(|(_, event)| event.why.as_ref().unwrap_or(&event.text).clone())
+}
+
+/// What an agent wrote last about why the task waits.
+fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
+    let (by, event) = newest(s, record)?;
     let by = match by {
         Author::Agent(session) => format!("#{}", s.name(session)),
         Author::Program(name) => name.clone(),
@@ -584,43 +633,40 @@ fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     Some(format!("{by}: {}", event.why.as_ref()?))
 }
 
-/// The tasks that wait for the user's word as rows of Home. Everything that they agree to stands beside the button, whole.
-pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
+/// A task that waits for the user's word. Everything that they agree to stands beside the button, whole.
+pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
         let name = bits::note(look, name.to_owned()).w(84.0).shrink_by(0.0);
         let words = rune::text(words).font(text::SMALL).color(color).wrap_anywhere().grow(1.0).min_w(0.0);
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
-    let rows = waiting(s).map(|(record, task)| {
-        let free = task.permissions == Some(PermissionMode::FullAccess);
-        let gives = gives(task)
-            .into_iter()
-            .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
-        let title = rune::text(format!("Start it like that? {}", task.goal)).font(text::NAME).color(look.text);
-        col()
-            .key(format!("waits-{}", record.id))
-            .w_full()
-            .padding(space::M)
-            .gap(space::XS)
-            .radius(corner::ROW)
-            .fill(look.raised)
-            .child(
-                row()
-                    .w_full()
-                    .items_start()
-                    .gap(space::S)
-                    .child(title.wrap_anywhere().shrink().min_w(0.0))
-                    .child(look::badge(look, home::project_of(s, record)))
-                    .child(spacer())
-                    .children(settled::missed(s, &record.id).map(|words| bits::note(look, words).color(look.waits)))
-                    .child(stop(s, record, task))
-                    .child(start(s, record, task)),
-            )
-            .children(gives)
-            .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
-    });
-    rows.collect()
+    let free = task.permissions == Some(PermissionMode::FullAccess);
+    let gives = gives(task)
+        .into_iter()
+        .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let title = rune::text(format!("Start it like that? {}", task.goal)).font(text::NAME).color(look.text);
+    col()
+        .key(format!("waits-{}", record.id))
+        .w_full()
+        .padding(space::M)
+        .gap(space::XS)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(space::S)
+                .child(title.wrap_anywhere().shrink().min_w(0.0))
+                .child(look::badge(look, home::project_of(s, record)))
+                .child(spacer())
+                .children(settled::missed(s, &record.id).map(|words| bits::note(look, words).color(look.waits)))
+                .children(can_stop(s, record, task).then(|| stop(s, record, task)))
+                .child(start(s, record, task)),
+        )
+        .children(gives)
+        .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
 }
 
 /// The button that starts the task `record`.
